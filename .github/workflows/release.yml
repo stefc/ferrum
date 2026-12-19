@@ -3,13 +3,14 @@ name: Release
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-main
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -62,6 +63,30 @@ jobs:
           ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" "${{ matrix.target }}"
           ls -lh dist/
 
+      - name: Verify bootable GPT/FAT32 image
+        run: |
+          EFI_OUT="dist/ferrum-boot-${{ matrix.target }}.efi"
+          IMG_OUT="dist/ferrumos-${{ matrix.target }}.img"
+          PART_OFFSET=$((2048 * 512))
+
+          PARTED_OUT="$(LC_ALL=C parted -s "${IMG_OUT}" unit s print)"
+          echo "${PARTED_OUT}"
+          echo "${PARTED_OUT}" | grep -q "Partition Table: gpt"
+          echo "${PARTED_OUT}" | grep -q "fat32"
+          echo "${PARTED_OUT}" | grep -q "esp"
+
+          mdir -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/BOOT
+          mtype -i "${IMG_OUT}@@${PART_OFFSET}" ::/FERRUM.TXT
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+
+          mcopy -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/BOOT/BOOTX64.EFI "${TMP_DIR}/BOOTX64.EFI"
+          cmp -s "${EFI_OUT}" "${TMP_DIR}/BOOTX64.EFI"
+
+          dd if="${IMG_OUT}" of="${TMP_DIR}/esp.img" bs=512 skip=2048 count=126976 status=none
+          fsck.fat -n "${TMP_DIR}/esp.img"
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -72,6 +97,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,29 +113,67 @@ jobs:
         run: |
           VERSION="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
           SHORT_SHA="${GITHUB_SHA::7}"
-          TAG="v${VERSION}-dev.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            NAME="FerrumOS ${GITHUB_REF_NAME}"
+            UPDATE_TAG="false"
+            GENERATE_NOTES="true"
+            if [[ "${TAG}" == *-* ]]; then
+              PRERELEASE="true"
+              MAKE_LATEST="false"
+            else
+              PRERELEASE="false"
+              MAKE_LATEST="true"
+            fi
+            SOURCE_DESC="Tag \`${TAG}\` (\`${GITHUB_SHA}\`)"
+          else
+            TAG="latest"
+            NAME="FerrumOS Latest (v${VERSION}, ${SHORT_SHA})"
+            UPDATE_TAG="true"
+            GENERATE_NOTES="false"
+            PRERELEASE="false"
+            MAKE_LATEST="true"
+            SOURCE_DESC="Branch \`main\` (\`${GITHUB_SHA}\`)"
+          fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
-          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "name=${NAME}" >> "${GITHUB_OUTPUT}"
+          echo "update_tag=${UPDATE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "generate_notes=${GENERATE_NOTES}" >> "${GITHUB_OUTPUT}"
+          echo "prerelease=${PRERELEASE}" >> "${GITHUB_OUTPUT}"
+          echo "make_latest=${MAKE_LATEST}" >> "${GITHUB_OUTPUT}"
+          echo "source_desc=${SOURCE_DESC}" >> "${GITHUB_OUTPUT}"
           (cd dist && sha256sum *.efi *.img > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Update rolling latest tag
+        if: steps.meta.outputs.update_tag == 'true'
+        run: |
+          git tag -f latest "${GITHUB_SHA}"
+          git push --force origin refs/tags/latest
+
+      - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: FerrumOS ${{ steps.meta.outputs.tag }}
-          prerelease: true
-          generate_release_notes: true
+          name: ${{ steps.meta.outputs.name }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          make_latest: ${{ steps.meta.outputs.make_latest }}
+          generate_release_notes: ${{ steps.meta.outputs.generate_notes }}
           body: |
-            Automatischer Build aus `main` (`${{ github.sha }}`).
+            Komplettes, geprüftes FerrumOS-Release aus ${{ steps.meta.outputs.source_desc }}.
 
             ### Enthaltene Dateien
-            - `ferrum-boot-<target>.efi`: UEFI-Bootloader-Binary (`EFI/BOOT/BOOTX64.EFI`)
-            - `ferrumos-<target>.img`: Bootfähiges 64-MiB-GPT/FAT32-USB-Image
+            - `ferrumos-<target>.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-USB-Image** (inkl. `EFI/BOOT/BOOTX64.EFI` und `FERRUM.TXT`)
+            - `ferrum-boot-<target>.efi`: Einzelnes UEFI-Bootloader-Binary (`EFI/BOOT/BOOTX64.EFI`)
             - `SHA256SUMS.txt`: SHA-256-Prüfsummen
 
+            ### Prüfsumme verifizieren (optional)
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+
             ### Auf USB-Stick schreiben (Linux)
-            > **Achtung:** Alle Daten auf dem gewählten USB-Stick (`/dev/sdX`) werden überschrieben! Gerät vorher z. B. mit `lsblk` prüfen.
+            > **Achtung:** Alle Daten auf dem gewählten USB-Stick (`/dev/sdX`) werden überschrieben! Gerät vorher z. B. mit `lsblk` prüfen und niemals das interne macOS-Volume auswählen.
 
             ```bash
             sudo dd if=ferrumos-a1278.img of=/dev/sdX bs=4M status=progress conv=fsync

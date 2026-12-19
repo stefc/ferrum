@@ -127,12 +127,34 @@ ferrum/
 │   ├── hardware-targets.md    # Zielgeräte-Matrix (A1278 … A1181)
 │   └── roadmap.md             # Vollständiger Sprint- und Risikoplan
 ├── scripts/
+│   ├── make-usb-img.sh        # Erstellt bootfähige GPT/FAT32-USB-Images
 │   └── run-qemu.sh            # QEMU + OVMF Start-Skript
-├── .github/                   # CI-Workflow & Issue-Templates
+├── .github/                   # CI-/Release-Workflows & Issue-Templates
 ├── Cargo.toml                 # Cargo-Workspace
 ├── Makefile                   # Build-, Test- und QEMU-Befehle
 └── rust-toolchain.toml        # Rust nightly + rust-src + x86_64-unknown-uefi
 ```
+
+---
+
+## Fertiges Image herunterladen
+
+Auf GitHub wird bei jedem Push auf `main` automatisch ein fertiges, geprüftes 64-MiB-GPT/FAT32-USB-Image (`ferrumos-a1278.img`) unter dem Release **`latest`** bereitgestellt:
+
+- **Direkt-Download (A1278):** [`ferrumos-a1278.img`](https://github.com/stefc/ferrum/releases/latest/download/ferrumos-a1278.img)
+- **Alle Releases & Prüfsummen (`SHA256SUMS.txt`):** [GitHub Releases](https://github.com/stefc/ferrum/releases)
+
+> **Achtung:** Alle Daten auf dem gewählten USB-Stick (`/dev/sdX`) werden überschrieben! Gerät vorher z. B. mit `lsblk` prüfen und niemals das interne macOS-Volume auswählen.
+
+```bash
+# Optional: Prüfsumme prüfen (im Verzeichnis mit SHA256SUMS.txt)
+sha256sum -c SHA256SUMS.txt
+
+# Fertiges Image auf USB-Stick schreiben (Linux)
+sudo dd if=ferrumos-a1278.img of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+Danach den Stick in das MacBook Pro **A1278** einstecken und beim Einschalten die **Option**-Taste (`Alt`) gedrückt halten.
 
 ---
 
