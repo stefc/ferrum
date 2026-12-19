@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ESP_DIR="${1:-target/esp}"
+BOOT_SRC="${1:-target/esp}"
 
-if [[ ! -f "${ESP_DIR}/EFI/BOOT/BOOTX64.EFI" ]]; then
-  echo "Fehler: ${ESP_DIR}/EFI/BOOT/BOOTX64.EFI nicht gefunden. Bitte zuerst 'make esp' ausführen." >&2
+if [[ -d "${BOOT_SRC}" ]]; then
+  if [[ ! -f "${BOOT_SRC}/EFI/BOOT/BOOTX64.EFI" ]]; then
+    echo "Fehler: ${BOOT_SRC}/EFI/BOOT/BOOTX64.EFI nicht gefunden. Bitte zuerst 'make esp-release' ausführen." >&2
+    exit 1
+  fi
+  DISK_ARGS=(-drive "format=raw,file=fat:rw:${BOOT_SRC}")
+elif [[ -f "${BOOT_SRC}" ]]; then
+  DISK_ARGS=(-drive "format=raw,file=${BOOT_SRC}")
+else
+  echo "Fehler: Boot-Quelle '${BOOT_SRC}' nicht gefunden. Bitte zuerst 'make esp-release' oder 'make image-release' ausführen." >&2
   exit 1
 fi
 
@@ -29,12 +37,49 @@ if [[ -z "${OVMF_CODE}" ]]; then
   exit 1
 fi
 
+# Persistentes NVRAM (z. B. für ferrum_boot_duration) über lokale OVMF_VARS-Kopie.
+OVMF_VARS_SRC="${OVMF_VARS_SRC:-}"
+if [[ -z "${OVMF_VARS_SRC}" ]]; then
+  for candidate in \
+    /usr/share/edk2/x64/OVMF_VARS.4m.fd \
+    /usr/share/edk2-ovmf/x64/OVMF_VARS.fd \
+    /usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd \
+    /usr/share/OVMF/OVMF_VARS_4M.fd \
+    /usr/share/OVMF/OVMF_VARS.fd; do
+    if [[ -f "${candidate}" ]]; then
+      OVMF_VARS_SRC="${candidate}"
+      break
+    fi
+  done
+fi
+
+OVMF_VARS_ARGS=()
+if [[ -n "${OVMF_VARS_SRC}" ]]; then
+  OVMF_VARS="${OVMF_VARS:-target/OVMF_VARS.4m.fd}"
+  if [[ ! -f "${OVMF_VARS}" ]]; then
+    mkdir -p "$(dirname "${OVMF_VARS}")"
+    cp "${OVMF_VARS_SRC}" "${OVMF_VARS}"
+  fi
+  OVMF_VARS_ARGS=(-drive "if=pflash,format=raw,file=${OVMF_VARS}")
+  echo "NVRAM-Persistenz aktiv: ${OVMF_VARS}"
+else
+  echo "Hinweis: Keine OVMF_VARS-Vorlage gefunden – NVRAM ist nicht persistent." >&2
+fi
+
+KVM_ARGS=()
+if [[ "${QEMU_KVM:-auto}" != "0" && -r /dev/kvm && -w /dev/kvm ]]; then
+  KVM_ARGS=(-enable-kvm -cpu host)
+  echo "KVM-Beschleunigung aktiv."
+fi
+
 echo "Starte FerrumOS in QEMU mit OVMF: ${OVMF_CODE}"
 exec qemu-system-x86_64 \
+  "${KVM_ARGS[@]}" \
   -machine q35 \
   -m 512M \
-  -drive if=pflash,format=raw,readonly=on,file="${OVMF_CODE}" \
-  -drive format=raw,file=fat:rw:"${ESP_DIR}" \
+  -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
+  "${OVMF_VARS_ARGS[@]}" \
+  "${DISK_ARGS[@]}" \
   -serial stdio \
   -no-reboot \
   -no-shutdown

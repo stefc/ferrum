@@ -15,7 +15,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 | Meilenstein | Beschreibung | Ende Sprint |
 |---|---|---|
 | **M1** | UEFI-„Hello World“ läuft in QEMU und auf dem A1278 *(zusätzlich A1425, A1502)* | 1 ✅ |
-| **M2** | PNG-Splash erscheint auf dem A1278 | 2 |
+| **M2** | Prozeduraler GOP-Splash läuft auf A1278 *(zusätzlich A1425, A1502)* | 2 ✅ |
 | **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` | 3 |
 | **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) | 4 |
 | **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen | 5 |
@@ -47,18 +47,23 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 **Milestone M1:** ✅ **Erreicht** – „Hello FerrumOS!“ läuft in QEMU/OVMF sowie auf echter Hardware (**A1278**, **A1425**, **A1502**).
 **Risiko:** Apple-EFI bootet den Stick nicht. Gegenmaßnahme: Partitionierung (GPT) und Dateipfad prüfen.
 
-## Sprint 2 – Framebuffer und PNG-Splash (Woche 4–6)
+## Sprint 2 – Framebuffer und prozeduraler GOP-Bootscreen (Woche 4–6, `v0.2` auf `dev`) ✅
 
-**Ziel:** Grafikausgabe funktioniert, Boot-Bild wird angezeigt.
+**Ziel:** Grafikausgabe funktioniert, prozeduraler Bootscreen wird beim Start angezeigt.
 
-- [ ] GOP-Framebuffer holen (Auflösung, Pixelformat, Stride)
-- [ ] Pixel setzen, Rechtecke füllen, Bildschirm löschen
-- [ ] PNG-Decoder einbinden (`minipng` oder `zune-png`)
-- [ ] PNG per `include_bytes!` einbetten und zentriert zeichnen
-- [ ] Speicherkarte (Memory Map) auslesen und ausgeben
+- [x] GOP-Framebuffer holen (Auflösung, Pixelformat `RGBR`/`BGRR`/`Bitmask`, Stride)
+- [x] Prozeduraler `#![no_std]`-Renderer (Radialverlauf, PCB-Leiterbahnen, animierte Energie-Swirls mit Funken, zweischichtiges rostiges Parallax-Logo Zahnrad + Krabbe, prozedurale Bézier-Spline-Font mit proportionalem Kerning, `ϜerrumΩΣ` mit dezenter synchroner Bold/Normal/Italic-Animation, Versionsnummer `v0.2.0`, Boot-Stages `1.`–`6.`)
+- [x] Gestaffeltes Smooth-Fade-In, Zonen-Trennung, Zone-3-Caching, RAM-Zeilen-Bursts sowie Retina-2×2-Upscaling (`height >= 1200`)
+- [x] AVX als Hardware-FP-Basis (`targets/x86_64-unknown-uefi-avx.json`, reiner Integer-Prolog `efi_start`) + `#[repr(C)]` Shared State (`BootAnimState`) & `RDTSC`-Zeitbasis
+- [x] Dual-Boot-Modus: Default = grafischer Bootscreen ohne Pflicht-Tastendruck; `Esc` beim Start = Textkonsolen-Boot (`FerrumOS`)
+- [x] Persistentes `<timestamp>-boot.log` auf dem Boot-Volume *(veraltete `TestString`/`HII`-Checks nach negativem Apple-EFI-Test entfernt)*
+- [x] Persistente Bootdauer-Messung im UEFI-NVRAM (`ferrum_boot_duration`, Standard beim ersten Start: `10000 ms`)
+- [x] Hintergrundaudio (`audio_dt.rs`, Intel-HDA 4×500-ms-Ring-DMA) auf A1278 und A1425 bestätigt *(A1502 `CS4208` erkannt & DMA aktiv, aber noch ohne Ton; Lautstärke später dezenter)*
+- [x] Speicherkarte (Memory Map) auslesen und ausgeben *(bereits aus M1 übernommen)*
+- [x] In QEMU/OVMF-KVM sowie auf echter Hardware (**A1278**, **A1425**, **A1502**) verifiziert – Details siehe [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)
 
-**Milestone M2:** Splash-Bild erscheint auf dem A1278.
-**Risiko:** Pixelformat (BGR/RGB) und Stride falsch behandelt.
+**Milestone M2:** ✅ **Erreicht** – prozeduraler GOP-Bootscreen mit Parallax-Logo, AVX, Zone-3-Caching, Retina-2×2-Upscaling, `Esc`-Konsolenboot, NVRAM-Bootdauer und `<timestamp>-boot.log` auf A1278, A1425 und A1502 bestätigt (Abschlussbericht: [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)).
+**Offene Follow-ups (nach M2):** Tonausgabe auf A1502 (`CS4208` Pin-/Vendor-Init), etwas dezentere Audio-Lautstärke, Bereinigung der `ferrum_boot_duration`-Messung bei Endlos-Splash.
 
 ## Sprint 3 – Kernel-Grundlagen I (Woche 7–9)
 
