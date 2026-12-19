@@ -8,13 +8,13 @@ set -euo pipefail
 #   ./scripts/update-usb-efi.sh [partition] [efi-datei]
 # Beispiele:
 #   ./scripts/update-usb-efi.sh
-#   ./scripts/update-usb-efi.sh /dev/sda1 target/x86_64-unknown-uefi/release/ferrum-boot.efi
+#   ./scripts/update-usb-efi.sh /dev/sda1 target/x86_64-unknown-uefi-avx/release/ferrum-boot.efi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PART="${1:-/dev/sda1}"
-EFI_BIN="${2:-${REPO_ROOT}/target/x86_64-unknown-uefi/release/ferrum-boot.efi}"
+EFI_BIN="${2:-${REPO_ROOT}/target/x86_64-unknown-uefi-avx/release/ferrum-boot.efi}"
 
 if [[ ! -b "${PART}" ]]; then
   echo "Fehler: Blockgerät '${PART}' existiert nicht." >&2
@@ -23,7 +23,7 @@ fi
 
 if [[ ! -f "${EFI_BIN}" ]]; then
   echo "Fehler: EFI-Datei '${EFI_BIN}' nicht gefunden." >&2
-  echo "Hinweis: Zuerst 'make release' (oder 'cargo build -p ferrum-boot --target x86_64-unknown-uefi --release') ausführen." >&2
+  echo "Hinweis: Zuerst 'make release' ausführen." >&2
   exit 1
 fi
 

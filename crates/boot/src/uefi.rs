@@ -1,13 +1,15 @@
-//! Minimale, abhängigkeitsfreie UEFI-2.x-Bindings (x86_64) für Milestone M1.
+//! Minimale, abhängigkeitsfreie UEFI-2.x-Bindings (x86_64) für Milestone M1/M2.
 //!
-//! Umfasst ausschließlich `EFI_TABLE_HEADER`, `EFI_SYSTEM_TABLE` und
-//! `EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL` für die Konsolenausgabe vor
-//! `ExitBootServices`. Ab Sprint 2/3 (GOP, Memory Map) kann bei Bedarf auf die
-//! `uefi`-Crate umgestellt werden.
+//! Umfasst `EFI_TABLE_HEADER`, `EFI_SYSTEM_TABLE`, `EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL`,
+//! `EFI_SIMPLE_TEXT_INPUT_PROTOCOL`, `EFI_GRAPHICS_OUTPUT_PROTOCOL` (GOP),
+//! `EFI_CONSOLE_CONTROL_PROTOCOL` (Apple EFI) sowie `EFI_RUNTIME_SERVICES`
+//! (`GetVariable`/`SetVariable` für NVRAM-Persistenz) vor `ExitBootServices`.
 
 use core::ffi::c_void;
 use core::fmt;
 use core::mem::offset_of;
+
+use ferrum_common::{FramebufferInfo, PixelFormat};
 
 /// Opaque UEFI-Handle.
 pub type Handle = *mut c_void;
@@ -24,11 +26,59 @@ const EFI_ERROR_BIT: usize = 1usize << (usize::BITS - 1);
 /// UEFI-Statuscode `EFI_BUFFER_TOO_SMALL`.
 pub const EFI_BUFFER_TOO_SMALL: Status = EFI_ERROR_BIT | 5;
 
+/// UEFI-Statuscode `EFI_NOT_READY`.
+pub const EFI_NOT_READY: Status = EFI_ERROR_BIT | 6;
+
+/// UEFI-Statuscode `EFI_NOT_FOUND`.
+pub const EFI_NOT_FOUND: Status = EFI_ERROR_BIT | 14;
+
 /// UEFI-Speichertyp `EfiLoaderData` (für temporäre Bootloader-Puffer).
 pub const EFI_LOADER_DATA: u32 = 2;
 
+/// UEFI-Allokationstyp `AllocateAnyPages` (beliebige freie physische Adresse).
+pub const EFI_ALLOCATE_ANY_PAGES: u32 = 0;
+
 /// UEFI-Allokationstyp `AllocateMaxAddress` (für 32-Bit-DMA-Puffer unter 4 GiB).
 pub const EFI_ALLOCATE_MAX_ADDRESS: u32 = 1;
+
+/// UEFI-Variablenattribut: über Reboots hinweg persistent im NVRAM.
+pub const EFI_VARIABLE_NON_VOLATILE: u32 = 0x0000_0001;
+/// UEFI-Variablenattribut: zugreifbar während Boot Services.
+pub const EFI_VARIABLE_BOOTSERVICE_ACCESS: u32 = 0x0000_0002;
+/// UEFI-Variablenattribut: zugreifbar während Runtime Services (nach `ExitBootServices`).
+pub const EFI_VARIABLE_RUNTIME_ACCESS: u32 = 0x0000_0004;
+
+/// Standard-Bootdauer in Millisekunden beim allerersten Start (ohne NVRAM-Eintrag).
+pub const DEFAULT_BOOT_DURATION_MS: u64 = 10_000;
+/// Untere Plausibilitätsgrenze für gespeicherte Bootdauern (ms).
+pub const MIN_BOOT_DURATION_MS: u64 = 500;
+/// Obere Plausibilitätsgrenze für gespeicherte Bootdauern (ms).
+pub const MAX_BOOT_DURATION_MS: u64 = 600_000;
+
+/// UTF-16LE-Name der NVRAM-Variable `"ferrum_boot_duration"`.
+const BOOT_DURATION_VAR_NAME: [u16; 21] = [
+    b'f' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'r' as u16,
+    b'u' as u16,
+    b'm' as u16,
+    b'_' as u16,
+    b'b' as u16,
+    b'o' as u16,
+    b'o' as u16,
+    b't' as u16,
+    b'_' as u16,
+    b'd' as u16,
+    b'u' as u16,
+    b'r' as u16,
+    b'a' as u16,
+    b't' as u16,
+    b'i' as u16,
+    b'o' as u16,
+    b'n' as u16,
+    0,
+];
 
 /// UEFI-GUID (128 Bit, Little-Endian-Felder).
 #[repr(C)]
@@ -67,6 +117,43 @@ pub const SMBIOS3_TABLE_GUID: Guid = Guid {
     data3: 0x4A2C,
     data4: [0x99, 0x2E, 0xE5, 0xBB, 0xCF, 0x20, 0xE3, 0x94],
 };
+
+/// GUID des `EFI_GRAPHICS_OUTPUT_PROTOCOL` (`9042A9DE-23DC-4A38-96FB-7ADED080516A`).
+pub const GRAPHICS_OUTPUT_PROTOCOL_GUID: Guid = Guid {
+    data1: 0x9042_A9DE,
+    data2: 0x23DC,
+    data3: 0x4A38,
+    data4: [0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A],
+};
+
+/// Feste Vendor-GUID für FerrumOS-NVRAM-Variablen (`ferrum_boot_duration`).
+pub const FERRUM_NVRAM_GUID: Guid = Guid {
+    data1: 0xF388_0500,
+    data2: 0xA127,
+    data3: 0x4F32,
+    data4: [0x8A, 0x19, 0x46, 0x45, 0x52, 0x52, 0x55, 0x4D],
+};
+
+/// GUID des `EFI_LOADED_IMAGE_PROTOCOL` (`5B1B31A1-9562-11D2-8E3F-00A0C969723B`).
+pub const LOADED_IMAGE_PROTOCOL_GUID: Guid = Guid {
+    data1: 0x5B1B_31A1,
+    data2: 0x9562,
+    data3: 0x11D2,
+    data4: [0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
+};
+
+/// GUID des `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` (`964E5B22-6459-11D2-8E39-00A0C969723B`).
+pub const SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: Guid = Guid {
+    data1: 0x964E_5B22,
+    data2: 0x6459,
+    data3: 0x11D2,
+    data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
+};
+
+/// Datei-Öffnungsmodi für `EFI_FILE_PROTOCOL::Open`.
+pub const EFI_FILE_MODE_READ: u64 = 0x0000_0000_0000_0001;
+pub const EFI_FILE_MODE_WRITE: u64 = 0x0000_0000_0000_0002;
+pub const EFI_FILE_MODE_CREATE: u64 = 0x8000_0000_0000_0000;
 
 /// Bildschirmmodus für `EFI_CONSOLE_CONTROL_PROTOCOL::SetMode`.
 #[repr(u32)]
@@ -163,7 +250,20 @@ pub struct BootServices {
     pub allocate_pool:
         extern "efiapi" fn(pool_type: u32, size: usize, buffer: *mut *mut c_void) -> Status,
     pub free_pool: extern "efiapi" fn(buffer: *mut c_void) -> Status,
-    _reserved_events_to_monotonic: [usize; 21],
+    pub create_event: *const c_void,
+    pub set_timer: *const c_void,
+    pub wait_for_event: extern "efiapi" fn(
+        number_of_events: usize,
+        event: *const *mut c_void,
+        index: *mut usize,
+    ) -> Status,
+    _reserved_after_wait_to_handle: [usize; 6],
+    pub handle_protocol: extern "efiapi" fn(
+        handle: Handle,
+        protocol: *const Guid,
+        interface: *mut *mut c_void,
+    ) -> Status,
+    _reserved_after_handle_to_stall: [usize; 11],
     pub stall: extern "efiapi" fn(microseconds: usize) -> Status,
     _reserved_after_stall: [usize; 8],
     pub locate_protocol: extern "efiapi" fn(
@@ -171,6 +271,178 @@ pub struct BootServices {
         registration: *mut c_void,
         interface: *mut *mut c_void,
     ) -> Status,
+}
+
+/// UEFI-Zeitstruktur (`EFI_TIME`, 16 Bytes) für `<timestamp>-boot.log`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EfiTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub _pad1: u8,
+    pub nanosecond: u32,
+    pub timezone: i16,
+    pub daylight: u8,
+    pub _pad2: u8,
+}
+
+/// Minimales `EFI_RUNTIME_SERVICES`-Layout bis inkl. `SetVariable` (Offset `0x58`).
+#[repr(C)]
+pub struct RuntimeServices {
+    pub hdr: TableHeader,
+    pub get_time: extern "efiapi" fn(time: *mut EfiTime, capabilities: *mut c_void) -> Status,
+    _reserved_time_rest: [usize; 3],
+    _reserved_virtual: [usize; 2],
+    pub get_variable: extern "efiapi" fn(
+        variable_name: *const u16,
+        vendor_guid: *const Guid,
+        attributes: *mut u32,
+        data_size: *mut usize,
+        data: *mut c_void,
+    ) -> Status,
+    pub get_next_variable_name: *const c_void,
+    pub set_variable: extern "efiapi" fn(
+        variable_name: *const u16,
+        vendor_guid: *const Guid,
+        attributes: u32,
+        data_size: usize,
+        data: *const c_void,
+    ) -> Status,
+}
+
+/// Minimales `EFI_LOADED_IMAGE_PROTOCOL` bis inkl. `DeviceHandle` (Offset `0x18`).
+#[repr(C)]
+pub struct LoadedImageProtocol {
+    pub revision: u32,
+    pub parent_handle: Handle,
+    pub system_table: *mut SystemTable,
+    pub device_handle: Handle,
+}
+
+/// `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` (x86_64-Layout, 16 Bytes).
+#[repr(C)]
+pub struct SimpleFileSystemProtocol {
+    pub revision: u64,
+    pub open_volume: extern "efiapi" fn(this: *mut Self, root: *mut *mut FileProtocol) -> Status,
+}
+
+/// Minimales `EFI_FILE_PROTOCOL` bis inkl. `Flush` (Offset `0x50`).
+#[repr(C)]
+pub struct FileProtocol {
+    pub revision: u64,
+    pub open: extern "efiapi" fn(
+        this: *mut Self,
+        new_handle: *mut *mut Self,
+        file_name: *const u16,
+        open_mode: u64,
+        attributes: u64,
+    ) -> Status,
+    pub close: extern "efiapi" fn(this: *mut Self) -> Status,
+    pub delete: *const c_void,
+    pub read: *const c_void,
+    pub write: extern "efiapi" fn(
+        this: *mut Self,
+        buffer_size: *mut usize,
+        buffer: *const c_void,
+    ) -> Status,
+    pub get_position: *const c_void,
+    pub set_position: *const c_void,
+    pub get_info: *const c_void,
+    pub set_info: *const c_void,
+    pub flush: extern "efiapi" fn(this: *mut Self) -> Status,
+}
+
+/// Ergebnis des Schreibens von `<timestamp>-boot.log` auf das Boot-Volume.
+#[derive(Clone, Copy, Debug)]
+pub enum BootLogStatus {
+    Written,
+    LoadedImageFailed(Status),
+    FileSystemFailed(Status),
+    OpenVolumeFailed(Status),
+    OpenFileFailed(Status),
+    WriteFailed(Status),
+    Unavailable,
+}
+
+/// Tastatureingabe-Struktur (`EFI_INPUT_KEY`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InputKey {
+    pub scan_code: u16,
+    pub unicode_char: u16,
+}
+
+/// `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` (x86_64-Layout, 24 Bytes).
+#[repr(C)]
+pub struct SimpleTextInputProtocol {
+    pub reset: extern "efiapi" fn(this: *mut Self, extended_verification: bool) -> Status,
+    pub read_key_stroke: extern "efiapi" fn(this: *mut Self, key: *mut InputKey) -> Status,
+    pub wait_for_key: *mut c_void,
+}
+
+/// Farb-Bitmaske für `PixelFormat::Bitmask` (`EFI_PIXEL_BITMASK`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PixelBitmask {
+    pub red_mask: u32,
+    pub green_mask: u32,
+    pub blue_mask: u32,
+    pub reserved_mask: u32,
+}
+
+/// Modusinformationen eines GOP-Framebuffers (`EFI_GRAPHICS_OUTPUT_MODE_INFORMATION`).
+#[repr(C)]
+pub struct GraphicsOutputModeInformation {
+    pub version: u32,
+    pub horizontal_resolution: u32,
+    pub vertical_resolution: u32,
+    pub pixel_format: u32,
+    pub pixel_information: PixelBitmask,
+    pub pixels_per_scan_line: u32,
+}
+
+/// Aktueller GOP-Modus inkl. Framebuffer-Adresse (`EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE`).
+#[repr(C)]
+pub struct GraphicsOutputProtocolMode {
+    pub max_mode: u32,
+    pub mode: u32,
+    pub info: *mut GraphicsOutputModeInformation,
+    pub size_of_info: usize,
+    pub frame_buffer_base: u64,
+    pub frame_buffer_size: usize,
+}
+
+/// `EFI_GRAPHICS_OUTPUT_PROTOCOL` (x86_64-Layout, 32 Bytes).
+#[repr(C)]
+pub struct GraphicsOutputProtocol {
+    pub query_mode: *const c_void,
+    pub set_mode: *const c_void,
+    pub blt: *const c_void,
+    pub mode: *mut GraphicsOutputProtocolMode,
+}
+
+/// Zusammenfassung eines nutzbaren linearen GOP-Framebuffers.
+#[derive(Clone, Copy, Debug)]
+pub struct GopFramebuffer {
+    pub info: FramebufferInfo,
+    pub red_mask: u32,
+    pub green_mask: u32,
+    pub blue_mask: u32,
+}
+
+/// Herkunft der gelesenen Bootdauer (`ferrum_boot_duration`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootDurationSource {
+    /// Aus dem persistenten UEFI-NVRAM geladen.
+    Nvram,
+    /// Kein Eintrag vorhanden (erster Start) → Standard 10 s.
+    DefaultFirstBoot,
+    /// Gespeicherter Wert unplausibel oder RuntimeServices nicht verfügbar → Standard 10 s.
+    Fallback,
 }
 
 /// `EFI_CONSOLE_CONTROL_PROTOCOL` (Legacy Apple EFI / Intel Framework).
@@ -193,12 +465,12 @@ pub struct SystemTable {
     pub firmware_vendor: *const u16,
     pub firmware_revision: u32,
     pub console_in_handle: Handle,
-    pub con_in: *mut c_void,
+    pub con_in: *mut SimpleTextInputProtocol,
     pub console_out_handle: Handle,
     pub con_out: *mut SimpleTextOutputProtocol,
     pub standard_error_handle: Handle,
     pub std_err: *mut SimpleTextOutputProtocol,
-    pub runtime_services: *mut c_void,
+    pub runtime_services: *mut RuntimeServices,
     pub boot_services: *mut BootServices,
     pub number_of_table_entries: usize,
     pub configuration_table: *mut ConfigurationTable,
@@ -231,9 +503,46 @@ const _: () = {
     assert!(offset_of!(BootServices, get_memory_map) == 56);
     assert!(offset_of!(BootServices, allocate_pool) == 64);
     assert!(offset_of!(BootServices, free_pool) == 72);
+    assert!(offset_of!(BootServices, wait_for_event) == 96);
+    assert!(offset_of!(BootServices, handle_protocol) == 152);
     assert!(offset_of!(BootServices, stall) == 248);
     assert!(offset_of!(BootServices, locate_protocol) == 320);
     assert!(core::mem::size_of::<BootServices>() == 328);
+
+    assert!(core::mem::size_of::<EfiTime>() == 16);
+    assert!(offset_of!(RuntimeServices, get_time) == 24);
+    assert!(offset_of!(RuntimeServices, get_variable) == 72);
+    assert!(offset_of!(RuntimeServices, get_next_variable_name) == 80);
+    assert!(offset_of!(RuntimeServices, set_variable) == 88);
+    assert!(core::mem::size_of::<RuntimeServices>() == 96);
+
+    assert!(offset_of!(LoadedImageProtocol, device_handle) == 24);
+    assert!(offset_of!(SimpleFileSystemProtocol, open_volume) == 8);
+    assert!(offset_of!(FileProtocol, open) == 8);
+    assert!(offset_of!(FileProtocol, close) == 16);
+    assert!(offset_of!(FileProtocol, write) == 40);
+    assert!(offset_of!(FileProtocol, flush) == 80);
+
+    assert!(offset_of!(SimpleTextInputProtocol, reset) == 0);
+    assert!(offset_of!(SimpleTextInputProtocol, read_key_stroke) == 8);
+    assert!(offset_of!(SimpleTextInputProtocol, wait_for_key) == 16);
+    assert!(core::mem::size_of::<SimpleTextInputProtocol>() == 24);
+    assert!(core::mem::size_of::<InputKey>() == 4);
+
+    assert!(offset_of!(GraphicsOutputModeInformation, horizontal_resolution) == 4);
+    assert!(offset_of!(GraphicsOutputModeInformation, vertical_resolution) == 8);
+    assert!(offset_of!(GraphicsOutputModeInformation, pixel_format) == 12);
+    assert!(offset_of!(GraphicsOutputModeInformation, pixel_information) == 16);
+    assert!(offset_of!(GraphicsOutputModeInformation, pixels_per_scan_line) == 32);
+    assert!(core::mem::size_of::<GraphicsOutputModeInformation>() == 36);
+
+    assert!(offset_of!(GraphicsOutputProtocolMode, info) == 8);
+    assert!(offset_of!(GraphicsOutputProtocolMode, frame_buffer_base) == 24);
+    assert!(offset_of!(GraphicsOutputProtocolMode, frame_buffer_size) == 32);
+    assert!(core::mem::size_of::<GraphicsOutputProtocolMode>() == 40);
+
+    assert!(offset_of!(GraphicsOutputProtocol, mode) == 24);
+    assert!(core::mem::size_of::<GraphicsOutputProtocol>() == 32);
 
     assert!(offset_of!(ConsoleControlProtocol, get_mode) == 0);
     assert!(offset_of!(ConsoleControlProtocol, set_mode) == 8);
@@ -300,6 +609,356 @@ pub unsafe fn ensure_text_console(boot_services: *mut BootServices) -> ConsoleCo
     } else {
         ConsoleControlResult::SetModeFailed(set_status)
     }
+}
+
+/// Schaltet (sofern `EFI_CONSOLE_CONTROL_PROTOCOL` vorhanden ist) in den Grafikmodus.
+///
+/// Auf Apple-EFI-Geräten stellt dies sicher, dass Text-Cursor und `con_out`-Layer
+/// nicht über den GOP-Framebuffer zeichnen.
+///
+/// # Safety
+/// `boot_services` muss null oder ein gültiger Zeiger auf die aktive
+/// `EFI_BOOT_SERVICES`-Tabelle (vor `ExitBootServices`) sein.
+pub unsafe fn ensure_graphics_console(boot_services: *mut BootServices) -> bool {
+    let Some(bs) = (unsafe { boot_services.as_ref() }) else {
+        return false;
+    };
+    if (bs.hdr.header_size as usize) < core::mem::size_of::<BootServices>() {
+        return false;
+    }
+
+    let mut interface: *mut c_void = core::ptr::null_mut();
+    let status = (bs.locate_protocol)(
+        &CONSOLE_CONTROL_PROTOCOL_GUID,
+        core::ptr::null_mut(),
+        &mut interface,
+    );
+    if status != EFI_SUCCESS || interface.is_null() {
+        return false;
+    }
+    let cc = unsafe { &mut *(interface as *mut ConsoleControlProtocol) };
+    (cc.set_mode)(cc, ConsoleControlScreenMode::Graphics) == EFI_SUCCESS
+}
+
+/// Sucht den aktiven linearen GOP-Framebuffer (`EFI_GRAPHICS_OUTPUT_PROTOCOL`).
+///
+/// # Safety
+/// `boot_services` muss null oder ein gültiger Zeiger auf die aktive
+/// `EFI_BOOT_SERVICES`-Tabelle (vor `ExitBootServices`) sein.
+pub unsafe fn locate_gop(boot_services: *mut BootServices) -> Option<GopFramebuffer> {
+    let bs = unsafe { boot_services.as_ref() }?;
+    if (bs.hdr.header_size as usize) < core::mem::size_of::<BootServices>() {
+        return None;
+    }
+
+    let mut interface: *mut c_void = core::ptr::null_mut();
+    let status = (bs.locate_protocol)(
+        &GRAPHICS_OUTPUT_PROTOCOL_GUID,
+        core::ptr::null_mut(),
+        &mut interface,
+    );
+    if status != EFI_SUCCESS || interface.is_null() {
+        return None;
+    }
+
+    let gop = unsafe { &*(interface as *const GraphicsOutputProtocol) };
+    let mode = unsafe { gop.mode.as_ref() }?;
+    let info = unsafe { mode.info.as_ref() }?;
+
+    let width = info.horizontal_resolution as usize;
+    let height = info.vertical_resolution as usize;
+    let stride = info.pixels_per_scan_line as usize;
+    if mode.frame_buffer_base == 0 || width == 0 || height == 0 || stride < width {
+        return None;
+    }
+
+    let min_bytes = height.checked_mul(stride)?.checked_mul(4)?;
+    if mode.frame_buffer_size < min_bytes {
+        return None;
+    }
+
+    let format = match info.pixel_format {
+        0 => PixelFormat::Rgb,
+        1 => PixelFormat::Bgr,
+        2 => PixelFormat::Bitmask,
+        // `PixelBltOnly` (3) oder unbekannt liefert keinen linearen Framebuffer.
+        _ => return None,
+    };
+
+    Some(GopFramebuffer {
+        info: FramebufferInfo {
+            base: mode.frame_buffer_base,
+            size: mode.frame_buffer_size,
+            width,
+            height,
+            stride,
+            format,
+            red_mask: info.pixel_information.red_mask,
+            green_mask: info.pixel_information.green_mask,
+            blue_mask: info.pixel_information.blue_mask,
+        },
+        red_mask: info.pixel_information.red_mask,
+        green_mask: info.pixel_information.green_mask,
+        blue_mask: info.pixel_information.blue_mask,
+    })
+}
+
+/// UEFI-Scancode für die `Esc`-Taste (`SCAN_ESC`).
+pub const SCAN_ESC: u16 = 0x0017;
+
+/// Prüft nicht-blockierend, ob `Esc` gedrückt wurde (PS/2-Scancode `0x17` oder ASCII `0x1B`).
+///
+/// # Safety
+/// `con_in` muss null oder ein gültiger Zeiger auf `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` sein.
+pub unsafe fn poll_esc_pressed(con_in: *mut SimpleTextInputProtocol) -> bool {
+    let Some(input) = (unsafe { con_in.as_mut() }) else {
+        return false;
+    };
+    let mut key = InputKey::default();
+    let mut found = false;
+    for _ in 0..32 {
+        if (input.read_key_stroke)(input, &mut key) != EFI_SUCCESS {
+            break;
+        }
+        if key.scan_code == SCAN_ESC || key.unicode_char == 0x001B {
+            found = true;
+        }
+    }
+    found
+}
+
+/// Wartet blockierend, bis der Benutzer eine beliebige Taste drückt.
+///
+/// # Safety
+/// `boot_services` und `con_in` müssen gültige Zeiger aus der aktiven
+/// `EFI_SYSTEM_TABLE` (vor `ExitBootServices`) sein.
+#[allow(dead_code)]
+pub unsafe fn wait_for_keypress(
+    boot_services: *mut BootServices,
+    con_in: *mut SimpleTextInputProtocol,
+) -> Option<InputKey> {
+    let input = unsafe { con_in.as_mut() }?;
+    let mut key = InputKey::default();
+
+    // Bereits gepufferte Tasten (z. B. Option-/Enter-Taste vom Bootmenü) verwerfen.
+    while (input.read_key_stroke)(input, &mut key) == EFI_SUCCESS {}
+
+    let bs = unsafe { boot_services.as_ref() };
+    let can_wait_event =
+        !input.wait_for_key.is_null() && bs.is_some_and(|b| (b.hdr.header_size as usize) >= 104);
+
+    loop {
+        if can_wait_event {
+            if let Some(b) = bs {
+                let mut index: usize = 0;
+                let events = [input.wait_for_key];
+                let wait_status = (b.wait_for_event)(1, events.as_ptr(), &mut index);
+                if wait_status == EFI_SUCCESS
+                    && (input.read_key_stroke)(input, &mut key) == EFI_SUCCESS
+                {
+                    return Some(key);
+                }
+            }
+        } else {
+            let status = (input.read_key_stroke)(input, &mut key);
+            if status == EFI_SUCCESS {
+                return Some(key);
+            }
+            if status != EFI_NOT_READY {
+                return None;
+            }
+            unsafe { stall_us(boot_services, 20_000) };
+        }
+    }
+}
+
+/// Liest die zuletzt persistierte Bootdauer (`ferrum_boot_duration`) aus dem UEFI-NVRAM.
+///
+/// Beim allerersten Start (kein Eintrag vorhanden) wird `10_000` ms (10 Sekunden) zurückgegeben.
+///
+/// # Safety
+/// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
+pub unsafe fn read_boot_duration_ms(
+    runtime_services: *mut RuntimeServices,
+) -> (u64, BootDurationSource) {
+    let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
+        return (DEFAULT_BOOT_DURATION_MS, BootDurationSource::Fallback);
+    };
+    if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
+        return (DEFAULT_BOOT_DURATION_MS, BootDurationSource::Fallback);
+    }
+
+    let mut data = [0u8; 8];
+    let mut data_size: usize = data.len();
+    let mut attrs: u32 = 0;
+    let status = (rt.get_variable)(
+        BOOT_DURATION_VAR_NAME.as_ptr(),
+        &FERRUM_NVRAM_GUID,
+        &mut attrs,
+        &mut data_size,
+        data.as_mut_ptr() as *mut c_void,
+    );
+
+    if status == EFI_NOT_FOUND {
+        return (
+            DEFAULT_BOOT_DURATION_MS,
+            BootDurationSource::DefaultFirstBoot,
+        );
+    }
+    if status != EFI_SUCCESS || data_size != 8 {
+        return (DEFAULT_BOOT_DURATION_MS, BootDurationSource::Fallback);
+    }
+
+    let val = u64::from_le_bytes(data);
+    if (MIN_BOOT_DURATION_MS..=MAX_BOOT_DURATION_MS).contains(&val) {
+        (val, BootDurationSource::Nvram)
+    } else {
+        (DEFAULT_BOOT_DURATION_MS, BootDurationSource::Fallback)
+    }
+}
+
+/// Persistiert die gemessene Bootdauer (`ferrum_boot_duration`) als Little-Endian `u64` (ms)
+/// im UEFI-NVRAM.
+///
+/// # Safety
+/// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
+pub unsafe fn write_boot_duration_ms(
+    runtime_services: *mut RuntimeServices,
+    duration_ms: u64,
+) -> Status {
+    let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
+        return EFI_NOT_FOUND;
+    };
+    if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
+        return EFI_NOT_FOUND;
+    }
+
+    let clamped = duration_ms.clamp(MIN_BOOT_DURATION_MS, MAX_BOOT_DURATION_MS);
+    let data = clamped.to_le_bytes();
+    let attrs =
+        EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
+    (rt.set_variable)(
+        BOOT_DURATION_VAR_NAME.as_ptr(),
+        &FERRUM_NVRAM_GUID,
+        attrs,
+        data.len(),
+        data.as_ptr() as *const c_void,
+    )
+}
+
+/// Liest die aktuelle Firmware-Uhrzeit (`EFI_RUNTIME_SERVICES::GetTime`).
+///
+/// # Safety
+/// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
+pub unsafe fn read_efi_time(runtime_services: *mut RuntimeServices) -> Option<EfiTime> {
+    let rt = unsafe { runtime_services.as_ref() }?;
+    if (rt.hdr.header_size as usize) < 32 {
+        return None;
+    }
+    let mut time = EfiTime::default();
+    if (rt.get_time)(&mut time, core::ptr::null_mut()) == EFI_SUCCESS && time.year >= 2000 {
+        Some(time)
+    } else {
+        None
+    }
+}
+
+/// Schreibt eine Log-Datei auf das Boot-Volume (`loaded_image.device_handle`).
+///
+/// Schreibt ausschließlich auf das Volume, von dem `ferrum-boot.efi` gestartet wurde
+/// (z. B. QEMU-Image oder FerrumOS-USB-Stick).
+///
+/// # Safety
+/// `image_handle`, `boot_services` müssen vor `ExitBootServices` gültig sein und
+/// `filename_utf16` muss nullterminiertes UTF-16 sein.
+pub unsafe fn write_boot_log(
+    image_handle: Handle,
+    boot_services: *mut BootServices,
+    filename_utf16: *const u16,
+    content: &[u8],
+) -> BootLogStatus {
+    let Some(bs) = (unsafe { boot_services.as_ref() }) else {
+        return BootLogStatus::Unavailable;
+    };
+    if image_handle.is_null()
+        || filename_utf16.is_null()
+        || (bs.hdr.header_size as usize) < core::mem::size_of::<BootServices>()
+    {
+        return BootLogStatus::Unavailable;
+    }
+
+    let mut li_ptr: *mut c_void = core::ptr::null_mut();
+    let status = (bs.handle_protocol)(image_handle, &LOADED_IMAGE_PROTOCOL_GUID, &mut li_ptr);
+    if status != EFI_SUCCESS || li_ptr.is_null() {
+        return BootLogStatus::LoadedImageFailed(status);
+    }
+    let li = unsafe { &*(li_ptr as *const LoadedImageProtocol) };
+    if li.device_handle.is_null() {
+        return BootLogStatus::FileSystemFailed(EFI_NOT_FOUND);
+    }
+
+    let mut fs_ptr: *mut c_void = core::ptr::null_mut();
+    let status = (bs.handle_protocol)(
+        li.device_handle,
+        &SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+        &mut fs_ptr,
+    );
+    if status != EFI_SUCCESS || fs_ptr.is_null() {
+        return BootLogStatus::FileSystemFailed(status);
+    }
+    let fs = unsafe { &mut *(fs_ptr as *mut SimpleFileSystemProtocol) };
+
+    let mut root: *mut FileProtocol = core::ptr::null_mut();
+    let status = (fs.open_volume)(fs, &mut root);
+    if status != EFI_SUCCESS || root.is_null() {
+        return BootLogStatus::OpenVolumeFailed(status);
+    }
+    let root_ref = unsafe { &mut *root };
+
+    let mut file: *mut FileProtocol = core::ptr::null_mut();
+    let status = (root_ref.open)(
+        root_ref,
+        &mut file,
+        filename_utf16,
+        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+        0,
+    );
+    if status != EFI_SUCCESS || file.is_null() {
+        let _ = (root_ref.close)(root_ref);
+        return BootLogStatus::OpenFileFailed(status);
+    }
+
+    let file_ref = unsafe { &mut *file };
+    let mut write_len = content.len();
+    let w_status = (file_ref.write)(file_ref, &mut write_len, content.as_ptr() as *const c_void);
+    let _ = (file_ref.flush)(file_ref);
+    let _ = (file_ref.close)(file_ref);
+    let _ = (root_ref.close)(root_ref);
+
+    if w_status == EFI_SUCCESS {
+        BootLogStatus::Written
+    } else {
+        BootLogStatus::WriteFailed(w_status)
+    }
+}
+
+/// Alloziert `pages` 4-KiB-Seiten an beliebiger freier Adresse (z. B. für RAM-Backbuffer).
+///
+/// # Safety
+/// `boot_services` muss ein gültiger Zeiger auf die aktive
+/// `EFI_BOOT_SERVICES`-Tabelle (vor `ExitBootServices`) sein.
+pub unsafe fn allocate_pages_any(boot_services: *mut BootServices, pages: usize) -> Option<u64> {
+    let bs = unsafe { boot_services.as_ref() }?;
+    if pages == 0 || (bs.hdr.header_size as usize) < 56 {
+        return None;
+    }
+    let mut addr: u64 = 0;
+    if (bs.allocate_pages)(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, &mut addr) != EFI_SUCCESS
+        || addr == 0
+    {
+        return None;
+    }
+    Some(addr)
 }
 
 /// Liest die UEFI-Memory-Map über `GetMemoryMap` (mit temporärem Pool-Puffer)
