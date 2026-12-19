@@ -1,0 +1,221 @@
+# Rust-OS für das MacBook Pro A1278 – Projektplan
+
+**Zielgerät:** A1278 (bevorzugt 2011/2012: MacBookPro8,1 / 9,2, Intel HD 3000/4000, 64-Bit-EFI)
+**Sprache / Target:** Rust nightly, `no_std`, `x86_64-unknown-uefi`
+**Sprintlänge:** 3 Wochen · **Umfang:** 14 Sprints ≈ 42 Wochen (ca. 10 Monate bei Teilzeit)
+
+## Projektziel (Version 1.0)
+
+Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt Tastatureingaben entgegen, liest und schreibt eine FAT-Partition und startet einen eigenen Terminalemulator mit Nerd Font und einer kleinen Shell (Befehle orientiert an den Rust-Coreutils `uutils`).
+
+**Nicht im Umfang von 1.0:** WLAN, 3D-Beschleunigung, Sway/Wayland, Linux-Syscall-Kompatibilität, echte `uutils`-Binaries, andere Dateisysteme als FAT.
+
+## Meilensteine im Überblick
+
+| Meilenstein | Beschreibung | Ende Sprint |
+|---|---|---|
+| **M1** | UEFI-„Hello World“ läuft in QEMU und auf dem A1278 | 1 |
+| **M2** | PNG-Splash erscheint auf dem A1278 | 2 |
+| **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` | 3 |
+| **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) | 4 |
+| **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen | 5 |
+| **M6** | PCI-Geräteliste wird auf dem Bildschirm angezeigt | 6 |
+| **M7** | Tippen auf der Tastatur, Zeichen erscheinen | 7 |
+| **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt | 8 |
+| **M9** | Verzeichnisinhalt einer FAT-Partition wird angezeigt | 9 |
+| **M10** | Sinuston über Intel HDA hörbar | 10 |
+| **M11** | Boot-Sound (WAV) beim Start | 11 |
+| **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
+| **M13** | Nerd-Font-Terminal mit Farben und Shell-Prompt | 13 |
+| **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
+
+---
+
+## Sprint 1 – Setup und Hello UEFI (Woche 1–3)
+
+**Ziel:** Entwicklungsumgebung steht, eigener Code startet auf echter Hardware.
+
+- [ ] Rust nightly, `rust-src`, Target `x86_64-unknown-uefi` einrichten
+- [ ] Cargo-Workspace anlegen (Bootloader, Kernel, gemeinsame Crates)
+- [ ] QEMU mit OVMF aufsetzen, Build- und Start-Skript (`make run`)
+- [ ] USB-Stick mit FAT32 und `EFI/BOOT/BOOTX64.EFI` vorbereiten
+- [ ] Textausgabe über UEFI-Console
+- [ ] Start am A1278 mit gedrückter Option-Taste testen
+- [ ] Modell am Gerät prüfen (MacBookPro8,1 / 9,2)
+
+**Milestone M1:** „Hello World“ erscheint in QEMU und auf dem A1278.
+**Risiko:** Apple-EFI bootet den Stick nicht. Gegenmaßnahme: Partitionierung (GPT) und Dateipfad prüfen.
+
+## Sprint 2 – Framebuffer und PNG-Splash (Woche 4–6)
+
+**Ziel:** Grafikausgabe funktioniert, Boot-Bild wird angezeigt.
+
+- [ ] GOP-Framebuffer holen (Auflösung, Pixelformat, Stride)
+- [ ] Pixel setzen, Rechtecke füllen, Bildschirm löschen
+- [ ] PNG-Decoder einbinden (`minipng` oder `zune-png`)
+- [ ] PNG per `include_bytes!` einbetten und zentriert zeichnen
+- [ ] Speicherkarte (Memory Map) auslesen und ausgeben
+
+**Milestone M2:** Splash-Bild erscheint auf dem A1278.
+**Risiko:** Pixelformat (BGR/RGB) und Stride falsch behandelt.
+
+## Sprint 3 – Kernel-Grundlagen I (Woche 7–9)
+
+**Ziel:** Kontrolle über die Maschine, Fehler sind sichtbar.
+
+- [ ] `ExitBootServices` aufrufen, Framebuffer und Memory Map übergeben
+- [ ] Einfache Bitmap-Schrift und Textausgabe (Kernel-Logger)
+- [ ] GDT und IDT einrichten
+- [ ] Exception-Handler (Page Fault, Double Fault, General Protection)
+- [ ] Panic-Handler mit Bildschirmausgabe
+
+**Milestone M3:** Absichtlicher Fehler zeigt Exception-Text auf dem Bildschirm.
+**Risiko:** Triple Fault ohne Ausgabe. Gegenmaßnahme: in QEMU mit `-d int` debuggen.
+
+## Sprint 4 – Speicherverwaltung (Woche 10–12)
+
+**Ziel:** Dynamischer Speicher steht zur Verfügung.
+
+- [ ] Physischen Frame-Allocator bauen (aus der Memory Map)
+- [ ] Paging: eigene Seitentabellen, Mapping des Kernels und des Framebuffers
+- [ ] Heap-Allocator (`linked_list_allocator` oder eigener)
+- [ ] `alloc`-Crate nutzbar machen
+
+**Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel.
+
+## Sprint 5 – Interrupts, Timer, ACPI (Woche 13–15)
+
+**Ziel:** Zeitgeber und Hardware-Beschreibung verfügbar.
+
+- [ ] ACPI-Tabellen finden und parsen (RSDP, MADT, FADT; Crate `acpi`)
+- [ ] Local APIC und I/O-APIC initialisieren, altes PIC abschalten
+- [ ] Timer-Interrupt (APIC-Timer oder HPET), Uptime-Zähler
+- [ ] Optional: einfacher kooperativer Scheduler
+
+**Milestone M5:** Sichtbarer Sekundenzähler auf dem Bildschirm läuft.
+
+## Sprint 6 – PCI und USB-Grundlagen (Woche 16–18)
+
+**Ziel:** Geräte sind auffindbar, USB-Controller initialisiert.
+
+- [ ] PCI-Enumeration (Bus, Gerät, Funktion, BARs)
+- [ ] Geräteliste mit Vendor-/Device-ID auf dem Bildschirm
+- [ ] Interrupt-Routing (MSI oder Legacy über ACPI)
+- [ ] EHCI-Controller initialisieren (A1278 2011/2012), Ports erkennen
+- [ ] Gerät am Port erkennen (Enumeration bis zur Geräteadresse)
+
+**Milestone M6:** PCI-Liste und erkannte USB-Geräte werden angezeigt.
+**Risiko:** USB ist aufwendig. Plane Puffer ein.
+
+## Sprint 7 – USB-Tastatur (Woche 19–21)
+
+**Ziel:** Eingabe funktioniert.
+
+- [ ] USB-Hub-Unterstützung (interne Tastatur hängt intern an USB)
+- [ ] HID-Boot-Protokoll für Tastaturen
+- [ ] Keycode-Übersetzung, deutsches Layout, Shift/Alt, Key-Repeat
+- [ ] Event-Queue für Eingaben
+- [ ] Zum Testen zuerst externe USB-Tastatur, dann die interne
+
+**Milestone M7:** Tippen auf der Tastatur lässt Zeichen auf dem Bildschirm erscheinen.
+
+## Sprint 8 – Massenspeicher (Woche 22–24)
+
+**Ziel:** Sektoren lesen und schreiben.
+
+- [ ] AHCI-Controller (SATA) initialisieren
+- [ ] Sektoren lesen (DMA), danach schreiben
+- [ ] GPT-Partitionstabelle parsen, Partitionen auflisten
+- [ ] Block-Device-Schnittstelle (Trait) für das Dateisystem
+
+**Milestone M8:** Partitionen der Platte werden erkannt und angezeigt.
+**Wichtig:** Zum Testen nur eine eigene Testpartition oder einen USB-Stick beschreiben, nie das produktive macOS-Volume.
+
+## Sprint 9 – FAT-Dateisystem (Woche 25–27)
+
+**Ziel:** Dateien lesen und schreiben.
+
+- [ ] FAT32 anbinden (Crate `fatfs` oder Eigenbau)
+- [ ] Verzeichnisse lesen, Dateien lesen
+- [ ] Dateien anlegen, schreiben, löschen, Verzeichnisse anlegen
+- [ ] Pfad-Auflösung (absolut und relativ), aktuelles Verzeichnis
+- [ ] Nerd-Font-Datei und WAV-Datei auf die Partition legen
+
+**Milestone M9:** Verzeichnisliste der FAT-Partition erscheint auf dem Bildschirm.
+
+## Sprint 10 – Audio I: Intel HDA (Woche 28–30)
+
+**Ziel:** Es kommt Ton aus dem Gerät.
+
+- [ ] HDA-Controller per PCI finden, BARs mappen, Reset
+- [ ] CORB/RIRB (Befehls- und Antwortringe) einrichten
+- [ ] Codec erkennen, Widgets und Ausgabepfad auslesen
+- [ ] Ausgabe-Stream mit Buffer Descriptor List und DMA-Puffer starten
+- [ ] Sinuston erzeugen (PCM, 16 Bit, 48 kHz)
+
+**Milestone M10:** Ein Sinuston ist über Lautsprecher oder Kopfhörer hörbar.
+**Risiko:** Codec-spezifische Verstärker- und Pin-Einstellungen. Gegenmaßnahme: Linux-Treiber `snd-hda-intel` als Referenz lesen.
+
+## Sprint 11 – Audio II: WAV-Boot-Sound (Woche 31–33)
+
+**Ziel:** Boot-Sound beim Start.
+
+- [ ] WAV-Parser (PCM 16 Bit)
+- [ ] Datei von FAT laden oder im Binary einbetten
+- [ ] Streaming in den DMA-Puffer, Lautstärke, sauberes Stoppen
+- [ ] Sound automatisch nach dem Splash im Bootablauf starten
+
+**Milestone M11:** Beim Start erscheint das Bild und danach ertönt der Boot-Sound.
+
+## Sprint 12 – Font-Rendering und Terminal I (Woche 34–36)
+
+**Ziel:** Text im Zellraster wird sauber dargestellt.
+
+- [ ] TTF laden (`fontdue` oder `ab_glyph`), Glyphen rastern und cachen
+- [ ] Monospace-Zellraster, Cursor, Scrolling
+- [ ] Escape-Sequenzen mit der Crate `vte` (Cursor-Bewegung, Löschen)
+- [ ] Eingabe von Tastatur ins Terminal
+- [ ] Performance: nur geänderte Zellen neu zeichnen
+
+**Milestone M12:** Terminal mit Fließtext und Cursor läuft flüssig.
+
+## Sprint 13 – Terminal II und Shell-Gerüst (Woche 37–39)
+
+**Ziel:** Nerd Font, Farben, Prompt.
+
+- [ ] Nerd Font laden, Icons im Private-Use-Bereich testen
+- [ ] Doppelt breite Zeichen, Font-Fallback
+- [ ] 16/256-Farben und Truecolor, Textattribute (fett, invertiert)
+- [ ] Scrollback-Puffer
+- [ ] Shell-Schleife: Prompt, Zeileneingabe, Historie, Befehlsparser
+
+**Milestone M13:** Nerd-Font-Prompt mit Farben und Icons wird korrekt dargestellt.
+
+## Sprint 14 – Basis-Befehle und Release v1.0 (Woche 40–42)
+
+**Ziel:** Nutzbare Shell, stabile Version.
+
+- [ ] Eingebaute Befehle nach `uutils`-Vorbild (Optionen und Ausgabeformat): `ls`, `cat`, `cd`, `pwd`, `echo`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `clear`
+- [ ] Zusatz: `help`, `reboot`, `poweroff` (über ACPI)
+- [ ] Fehlerbehandlung und Stresstests (viele Dateien, lange Ausgaben)
+- [ ] Dokumentation: Bauen, Booten, Hardware-Hinweise
+- [ ] Pufferzeit für liegen gebliebene Aufgaben
+
+**Milestone M14:** Release **v1.0** – Boot mit Bild und Sound, Terminal, Shell, FAT.
+
+---
+
+## Ausblick nach v1.0
+
+1. Linux-Syscall-Kompatibilität oder eigene `std`-Portierung, damit echte `uutils` und Yazi laufen
+2. Eigener Tiling-Window-Manager mit mehreren Terminal-Fenstern (Sway-Gefühl)
+3. USB-WLAN oder Ethernet, danach interner WLAN-Chip
+4. Intel-HD-Grafik: Mode-Setting, später optional Beschleunigung
+
+## Arbeitsregeln
+
+- Immer erst in QEMU entwickeln, dann auf der echten Hardware testen.
+- Früh Logging einbauen, auf echter Hardware sieht man sonst bei Abstürzen nichts.
+- Jeder Sprint endet mit einem lauffähigen Stand, der in Git getaggt wird.
+- Nur auf Test-Medien schreiben, das Haupt-System des Macs bleibt unangetastet (Backup vorher).
+- Zeitpuffer: Treiber (USB, HDA) dauern oft länger als geplant. Einen Sprint zu verschieben ist normal.

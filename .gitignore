@@ -1,0 +1,40 @@
+# Rust / Cargo build outputs
+/target/
+/dist/
+*.rlib
+*.rmeta
+
+# Compiled binaries & object files
+*.efi
+*.elf
+*.bin
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.pdb
+*.exe
+
+# Disk, VM & firmware images
+*.img
+*.iso
+*.raw
+*.qcow2
+*.fd
+*.rom
+esp/
+
+# Release & debug outputs
+SHA256SUMS.txt
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

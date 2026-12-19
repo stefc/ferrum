@@ -1,0 +1,12 @@
+[package]
+name = "ferrum-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bare-metal no_std kernel for FerrumOS"
+
+[dependencies]
+ferrum-common = { path = "../common" }
+
+[lints]
+workspace = true

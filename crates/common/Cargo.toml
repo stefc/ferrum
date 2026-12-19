@@ -1,0 +1,9 @@
+[package]
+name = "ferrum-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared no_std types and boot handoff contracts for FerrumOS"
+
+[lints]
+workspace = true

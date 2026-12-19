@@ -1,0 +1,14 @@
+* text=auto
+
+# Binaries / media assets
+*.gif binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.wav binary
+*.ttf binary
+*.otf binary
+*.efi binary
+*.img binary
+*.iso binary

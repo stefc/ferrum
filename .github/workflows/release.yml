@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build USB Image (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: a1278
+            rust_target: x86_64-unknown-uefi
+          # Zukünftige Targets (erst aktivieren, sobald im Bootloader/Kernel unterstützt):
+          # - target: a1425
+          #   rust_target: x86_64-unknown-uefi
+          # - target: a1502
+          #   rust_target: x86_64-unknown-uefi
+          # - target: a1708
+          #   rust_target: x86_64-unknown-uefi
+          # - target: a1181
+          #   rust_target: i686-unknown-uefi # bzw. passendes 32-Bit-EFI-Target
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install image build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dosfstools mtools parted
+
+      - name: Build UEFI bootloader (release)
+        run: cargo build -p ferrum-boot --target ${{ matrix.rust_target }} --release
+
+      - name: Package EFI binary and bootable USB image
+        run: |
+          mkdir -p dist
+          EFI_SRC="target/${{ matrix.rust_target }}/release/ferrum-boot.efi"
+          EFI_OUT="dist/ferrum-boot-${{ matrix.target }}.efi"
+          IMG_OUT="dist/ferrumos-${{ matrix.target }}.img"
+          cp "${EFI_SRC}" "${EFI_OUT}"
+          ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" "${{ matrix.target }}"
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferrumos-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all target artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate release metadata and checksums
+        id: meta
+        run: |
+          VERSION="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="v${VERSION}-dev.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          (cd dist && sha256sum *.efi *.img > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: FerrumOS ${{ steps.meta.outputs.tag }}
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            Automatischer Build aus `main` (`${{ github.sha }}`).
+
+            ### Enthaltene Dateien
+            - `ferrum-boot-<target>.efi`: UEFI-Bootloader-Binary (`EFI/BOOT/BOOTX64.EFI`)
+            - `ferrumos-<target>.img`: Bootfähiges 64-MiB-GPT/FAT32-USB-Image
+            - `SHA256SUMS.txt`: SHA-256-Prüfsummen
+
+            ### Auf USB-Stick schreiben (Linux)
+            > **Achtung:** Alle Daten auf dem gewählten USB-Stick (`/dev/sdX`) werden überschrieben! Gerät vorher z. B. mit `lsblk` prüfen.
+
+            ```bash
+            sudo dd if=ferrumos-a1278.img of=/dev/sdX bs=4M status=progress conv=fsync
+            ```
+
+            Danach den Stick in das Zielgerät einstecken und beim Einschalten die **Option**-Taste (`Alt`) gedrückt halten.
+          files: dist/*
