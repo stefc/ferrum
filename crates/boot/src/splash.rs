@@ -2044,7 +2044,7 @@ pub struct BootScreenRenderer<'a> {
     format: PixelFormat,
     masks: ColorMasks,
     hero_rect: Rect,
-    /// Harte Schutz-Zone um `ϜerrumΩΣ`, Subtitel & `v0.2.0` (keine Funken/Pulse darin!).
+    /// Harte Schutz-Zone um `ϜerrumΩΣ`, Subtitel & Versionsnummer (keine Funken/Pulse darin!).
     hero_guard: Rect,
     bar_rect: Rect,
     text_rect: Rect,
@@ -2060,7 +2060,7 @@ pub struct BootScreenRenderer<'a> {
     last_line2: [u8; 80],
     last_line2_len: usize,
     status_drawn: bool,
-    /// Zone 3 (`ϜerrumΩΣ` + Logo-Überlapp) und Zone 4 (statischer Subtitel + `v0.2.0`).
+    /// Zone 3 (`ϜerrumΩΣ` + Logo-Überlapp) und Zone 4 (statischer Subtitel + Versionsnummer).
     title_rect: Rect,
     sub_ver_rect: Rect,
     /// Optionaler Cache für den statischen Glow aller 8 Titel-Glyphen (`0x00RRGGBB`, additiv).
@@ -2863,7 +2863,7 @@ impl<'a> BootScreenRenderer<'a> {
             w: width,
             h: vy1.saturating_sub(ty0),
         };
-        // Zone 3 (dynamisch): nur `ϜerrumΩΣ` + Logo-Überlapp; Zone 4 (Subtitel + `v0.2.0`): statisch!
+        // Zone 3 (dynamisch): nur `ϜerrumΩΣ` + Logo-Überlapp; Zone 4 (Subtitel + Versionsnummer): statisch!
         let sub_cap_h = (height as i32 / 54).max(9);
         let sub_cy = (half_h + 0.422 * half_h) as i32;
         let sub_top = (sub_cy - sub_cap_h / 2 - 4).max(ty0 as i32).min(vy1 as i32) as usize;
@@ -3377,7 +3377,7 @@ impl<'a> BootScreenRenderer<'a> {
     }
 
     /// Rendert im Live-Loop ausschließlich **Zone 3** (`title_rect`: Logo-Überlapp + `ϜerrumΩΣ`)
-    /// und lässt die statische Zone 4 (Subtitel + `v0.2.0`) komplett unberührt.
+    /// und lässt die statische Zone 4 (Subtitel + Versionsnummer) komplett unberührt.
     unsafe fn draw_animated_title_zone(
         &mut self,
         fb_ptr: *mut u32,
@@ -3685,7 +3685,7 @@ impl<'a> BootScreenRenderer<'a> {
             );
         }
 
-        // 3. Versionsnummer (`v0.2.0`) mit statischem Rost-Glow.
+        // 3. Versionsnummer (aus `CARGO_PKG_VERSION`) mit statischem Rost-Glow.
         if self.version_len > 0 {
             let ver = core::str::from_utf8(&self.version_buf[..self.version_len]).unwrap_or("");
             let ver_cap_h = (self.height as i32 / 60).max(8);

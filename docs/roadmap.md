@@ -65,7 +65,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 **Milestone M2:** ✅ **Erreicht** – prozeduraler GOP-Bootscreen mit Parallax-Logo, AVX, Zone-3-Caching, Retina-2×2-Upscaling, `Esc`-Konsolenboot, NVRAM-Bootdauer und `<timestamp>-boot.log` auf A1278, A1425 und A1502 bestätigt (Abschlussbericht: [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)).
 **Offene Follow-ups (nach M2):** Tonausgabe auf A1502 (`CS4208` Pin-/Vendor-Init), etwas dezentere Audio-Lautstärke, Bereinigung der `ferrum_boot_duration`-Messung bei Endlos-Splash.
 
-## Sprint 3 – Kernel-Grundlagen I (Woche 7–9)
+## Sprint 3 – Kernel-Grundlagen I (Woche 7–9, `v0.3` auf `dev`)
 
 **Ziel:** Kontrolle über die Maschine, Fehler sind sichtbar.
 
