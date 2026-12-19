@@ -51,10 +51,14 @@ mmd -i "${PART_IMG}" ::/EFI
 mmd -i "${PART_IMG}" ::/EFI/BOOT
 mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/EFI/BOOT/BOOTX64.EFI
 
-# Optional kleine Kennungsdatei mit Target-Namen ablegen
+# Optional kleine Kennungsdatei mit Version und Target-Namen ablegen
+VERSION="unbekannt"
+if [[ -f "${SCRIPT_DIR}/../Cargo.toml" ]]; then
+  VERSION="$(awk -F'"' '/^version = /{print $2; exit}' "${SCRIPT_DIR}/../Cargo.toml")"
+fi
 INFO_FILE="$(mktemp --tmpdir ferrum-info-XXXXXX.txt)"
 trap 'rm -f "${PART_IMG}" "${INFO_FILE}"' EXIT
-printf "FerrumOS Target: %s\nEFI: /EFI/BOOT/BOOTX64.EFI\n" "${TARGET}" > "${INFO_FILE}"
+printf "FerrumOS Version: %s\nFerrumOS Target: %s\nEFI: /EFI/BOOT/BOOTX64.EFI\n" "${VERSION}" "${TARGET}" > "${INFO_FILE}"
 mcopy -i "${PART_IMG}" "${INFO_FILE}" ::/FERRUM.TXT
 
 # Apple-EFI-Startup-Manager-Icon (.VolumeIcon.icns) generieren und ins Root der ESP kopieren

@@ -58,7 +58,7 @@ pub unsafe extern "efiapi" fn efi_main(
 
         console.set_attribute(color::attribute(color::LIGHT_CYAN, color::BG_BLACK));
         let _ = writeln!(console, "========================================");
-        let _ = writeln!(console, "  Hello FerrumOS!");
+        let _ = writeln!(console, "  Hello FerrumOS v{}!", env!("CARGO_PKG_VERSION"));
         let _ = writeln!(console, "========================================");
 
         console.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));

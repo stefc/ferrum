@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 env:
   CARGO_TERM_COLOR: always
@@ -36,3 +36,6 @@ jobs:
 
       - name: Clippy (UEFI bootloader)
         run: cargo clippy -p ferrum-boot --target x86_64-unknown-uefi -- -D warnings
+
+      - name: Build UEFI bootloader (release)
+        run: cargo build -p ferrum-boot --target x86_64-unknown-uefi --release

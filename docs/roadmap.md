@@ -47,7 +47,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 **Milestone M1:** ✅ **Erreicht** – „Hello FerrumOS!“ läuft in QEMU/OVMF sowie auf echter Hardware (**A1278**, **A1425**, **A1502**).
 **Risiko:** Apple-EFI bootet den Stick nicht. Gegenmaßnahme: Partitionierung (GPT) und Dateipfad prüfen.
 
-## Sprint 2 – Framebuffer und PNG-Splash (Woche 4–6)
+## Sprint 2 – Framebuffer und PNG-Splash (Woche 4–6, `v0.2` auf `dev`)
 
 **Ziel:** Grafikausgabe funktioniert, Boot-Bild wird angezeigt.
 
