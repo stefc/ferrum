@@ -48,7 +48,7 @@ jobs:
       - name: Install image build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dosfstools mtools parted
+          sudo apt-get install -y --no-install-recommends dosfstools mtools parted imagemagick python3
 
       - name: Build UEFI bootloader (release)
         run: cargo build -p ferrum-boot --target ${{ matrix.rust_target }} --release
@@ -80,6 +80,25 @@ jobs:
 
           TMP_DIR="$(mktemp -d)"
           trap 'rm -rf "${TMP_DIR}"' EXIT
+
+          mcopy -i "${IMG_OUT}@@${PART_OFFSET}" ::/.VolumeIcon.icns "${TMP_DIR}/VolumeIcon.icns"
+          python3 - "${TMP_DIR}/VolumeIcon.icns" <<'PY'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          assert data[:4] == b"icns", "Ungültiger ICNS-Header"
+          total = struct.unpack(">I", data[4:8])[0]
+          assert total == len(data), "ICNS-Längenmismatch"
+          chunks = set()
+          pos = 8
+          while pos < len(data):
+              ostype, length = struct.unpack(">4sI", data[pos:pos+8])
+              chunks.add(ostype)
+              pos += length
+          assert pos == len(data), "ICNS-Chunk-Grenze fehlerhaft"
+          for required in (b"it32", b"t8mk", b"ic07", b"ic08"):
+              assert required in chunks, f"Fehlender ICNS-Chunk: {required!r}"
+          print("VolumeIcon.icns geprüft:", sorted(c.decode("ascii") for c in chunks))
+          PY
 
           mcopy -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/BOOT/BOOTX64.EFI "${TMP_DIR}/BOOTX64.EFI"
           cmp -s "${EFI_OUT}" "${TMP_DIR}/BOOTX64.EFI"
@@ -163,7 +182,7 @@ jobs:
             Komplettes, geprüftes FerrumOS-Release aus ${{ steps.meta.outputs.source_desc }}.
 
             ### Enthaltene Dateien
-            - `ferrumos-<target>.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-USB-Image** (inkl. `EFI/BOOT/BOOTX64.EFI` und `FERRUM.TXT`)
+            - `ferrumos-<target>.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-USB-Image** (inkl. `EFI/BOOT/BOOTX64.EFI`, `.VolumeIcon.icns` und `FERRUM.TXT`)
             - `ferrum-boot-<target>.efi`: Einzelnes UEFI-Bootloader-Binary (`EFI/BOOT/BOOTX64.EFI`)
             - `SHA256SUMS.txt`: SHA-256-Prüfsummen
 

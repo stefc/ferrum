@@ -4,6 +4,11 @@ set -euo pipefail
 # Erzeugt ein bootfähiges GPT + FAT32 (ESP) USB-Disk-Image ohne Root/Loop-Mount.
 # Aufruf: ./scripts/make-usb-img.sh <pfad-zur-efi-datei> <ausgabe-img> [target]
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ICON_SRC="${SCRIPT_DIR}/../assets/ferrum.png"
+VOLUME_ICON="${SCRIPT_DIR}/../assets/VolumeIcon.icns"
+ICON_SCRIPT="${SCRIPT_DIR}/make-volume-icon.sh"
+
 EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
 TARGET="${3:-a1278}"
@@ -51,6 +56,22 @@ INFO_FILE="$(mktemp --tmpdir ferrum-info-XXXXXX.txt)"
 trap 'rm -f "${PART_IMG}" "${INFO_FILE}"' EXIT
 printf "FerrumOS Target: %s\nEFI: /EFI/BOOT/BOOTX64.EFI\n" "${TARGET}" > "${INFO_FILE}"
 mcopy -i "${PART_IMG}" "${INFO_FILE}" ::/FERRUM.TXT
+
+# Apple-EFI-Startup-Manager-Icon (.VolumeIcon.icns) generieren und ins Root der ESP kopieren
+GEN_ICON=""
+trap 'rm -f "${PART_IMG}" "${INFO_FILE}" ${GEN_ICON:+"${GEN_ICON}"}' EXIT
+
+if [[ -f "${ICON_SRC}" && -x "${ICON_SCRIPT}" ]] && \
+   (command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1) && \
+   command -v python3 >/dev/null 2>&1; then
+  GEN_ICON="$(mktemp --tmpdir ferrum-volume-icon-XXXXXX.icns)"
+  "${ICON_SCRIPT}" "${ICON_SRC}" "${GEN_ICON}"
+  mcopy -i "${PART_IMG}" "${GEN_ICON}" ::/.VolumeIcon.icns
+elif [[ -f "${VOLUME_ICON}" ]]; then
+  mcopy -i "${PART_IMG}" "${VOLUME_ICON}" ::/.VolumeIcon.icns
+else
+  echo "Hinweis: Kein Volume-Icon eingebunden (benötigt assets/ferrum.png + ImageMagick + python3)." >&2
+fi
 
 # 2. GPT-Gesamtimage erzeugen und ESP-Partition an Sektor 2048 einfügen
 rm -f "${OUT_IMG}"

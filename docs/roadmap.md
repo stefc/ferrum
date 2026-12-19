@@ -14,7 +14,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 
 | Meilenstein | Beschreibung | Ende Sprint |
 |---|---|---|
-| **M1** | UEFI-„Hello World“ läuft in QEMU und auf dem A1278 | 1 |
+| **M1** | UEFI-„Hello World“ läuft in QEMU und auf dem A1278 *(zusätzlich A1425, A1502)* | 1 ✅ |
 | **M2** | PNG-Splash erscheint auf dem A1278 | 2 |
 | **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` | 3 |
 | **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) | 4 |
@@ -31,19 +31,20 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 
 ---
 
-## Sprint 1 – Setup und Hello UEFI (Woche 1–3)
+## Sprint 1 – Setup und Hello UEFI (Woche 1–3) ✅
 
 **Ziel:** Entwicklungsumgebung steht, eigener Code startet auf echter Hardware.
 
-- [ ] Rust nightly, `rust-src`, Target `x86_64-unknown-uefi` einrichten
-- [ ] Cargo-Workspace anlegen (Bootloader, Kernel, gemeinsame Crates)
-- [ ] QEMU mit OVMF aufsetzen, Build- und Start-Skript (`make run`)
-- [ ] USB-Stick mit FAT32 und `EFI/BOOT/BOOTX64.EFI` vorbereiten
-- [ ] Textausgabe über UEFI-Console
-- [ ] Start am A1278 mit gedrückter Option-Taste testen
-- [ ] Modell am Gerät prüfen (MacBookPro8,1 / 9,2)
+- [x] Rust nightly, `rust-src`, Target `x86_64-unknown-uefi` einrichten
+- [x] Cargo-Workspace anlegen (Bootloader, Kernel, gemeinsame Crates)
+- [x] QEMU mit OVMF aufsetzen, Build- und Start-Skript (`make run`)
+- [x] USB-Stick mit FAT32 und `EFI/BOOT/BOOTX64.EFI` vorbereiten (inkl. GPT-ESP und `.VolumeIcon.icns`)
+- [x] Textausgabe über UEFI-Console (inkl. `EFI_CONSOLE_CONTROL_PROTOCOL` für Apple EFI)
+- [x] Start am A1278 mit gedrückter Option-Taste testen *(auch auf A1425 und A1502 bestätigt)*
+- [x] Modell am Gerät prüfen (SMBIOS/CPUID/UEFI-Memory-Map)
+- [x] Bonus: früher PCI/Intel-HDA-Startup-Chime (F#-Akkord) auf `8086:1E20` / CS4206 über Lautsprecher & Kopfhörer bestätigt; CS4208-GPIO0-Fixup für A1502 (`8086:9C20`/`8C20`/`9CA0`) eingebaut *(Hardware-Hörtest auf A1425/A1502 noch offen)*
 
-**Milestone M1:** „Hello World“ erscheint in QEMU und auf dem A1278.
+**Milestone M1:** ✅ **Erreicht** – „Hello FerrumOS!“ läuft in QEMU/OVMF sowie auf echter Hardware (**A1278**, **A1425**, **A1502**).
 **Risiko:** Apple-EFI bootet den Stick nicht. Gegenmaßnahme: Partitionierung (GPT) und Dateipfad prüfen.
 
 ## Sprint 2 – Framebuffer und PNG-Splash (Woche 4–6)

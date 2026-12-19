@@ -30,6 +30,10 @@ esp/
 SHA256SUMS.txt
 *.log
 
+# Generierte Icon-Artefakte
+assets/Ferrum.iconset/
+*.icns
+
 # OS / Editor
 .DS_Store
 Thumbs.db
