@@ -146,7 +146,9 @@ pub struct AudioDiagReport {
     pub dbg_ic_vid: u32,
     pub dbg_sts_before_ic: u16,
     pub dma_pci_io: bool,
+    pub ctrl_cpu_addr: u64,
     pub ctrl_dma_addr: u64,
+    pub pcm_cpu_addr: u64,
     pub pcm_dma_addr: u64,
     pub dbg_sd_ctl: u32,
     pub dbg_sd_sts: u8,
@@ -194,7 +196,9 @@ impl AudioDiagReport {
             dbg_ic_vid: 0,
             dbg_sts_before_ic: 0,
             dma_pci_io: false,
+            ctrl_cpu_addr: 0,
             ctrl_dma_addr: 0,
+            pcm_cpu_addr: 0,
             pcm_dma_addr: 0,
             dbg_sd_ctl: 0,
             dbg_sd_sts: 0,
@@ -239,6 +243,10 @@ struct BdlEntry {
 pub struct AudioOutput {
     sd_base: usize,
     pcm_phys: u64,
+    pci_bar0: u64,
+    pci_bus: u8,
+    pci_dev: u8,
+    pci_func: u8,
     write_block: usize,
     write_slice: usize,
     primed_blocks: usize,
@@ -323,7 +331,9 @@ impl AudioOutput {
             return (report, None);
         };
         report.dma_pci_io = used_pci_io && platform.dma_used_pci_io();
+        report.ctrl_cpu_addr = ctrl_cpu;
         report.ctrl_dma_addr = ctrl_dma;
+        report.pcm_cpu_addr = pcm_cpu;
         report.pcm_dma_addr = pcm_dma;
 
         let bar0 = dev.bar0 as usize;
@@ -572,6 +582,10 @@ impl AudioOutput {
             Some(Self {
                 sd_base,
                 pcm_phys: pcm_cpu,
+                pci_bar0: dev.bar0,
+                pci_bus: dev.bus,
+                pci_dev: dev.dev,
+                pci_func: dev.func,
                 write_block: 1,
                 write_slice: 0,
                 primed_blocks: 1,
@@ -597,6 +611,10 @@ impl AudioOutput {
         Some(Self {
             sd_base: state.sd_base as usize,
             pcm_phys: state.pcm_phys,
+            pci_bar0: state.pci_bar0,
+            pci_bus: state.pci_bus,
+            pci_dev: state.pci_dev,
+            pci_func: state.pci_func,
             write_block: (state.write_block as usize) % RING_BLOCKS,
             write_slice: (state.write_slice as usize) % SUB_SLICES_PER_BLOCK,
             primed_blocks: (state.primed_blocks as usize).min(RING_BLOCKS),
@@ -618,6 +636,8 @@ impl AudioOutput {
         AudioHandoffState {
             sd_base: self.sd_base as u64,
             pcm_phys: self.pcm_phys,
+            song_addr: 0,
+            pci_bar0: self.pci_bar0,
             ring_total_bytes: RING_TOTAL_BYTES,
             ring_blocks: RING_BLOCKS as u32,
             write_block: self.write_block as u32,
@@ -626,6 +646,9 @@ impl AudioOutput {
             refill_count: self.refill_count,
             tsc_hz: self.tsc_hz,
             strategy: self.strategy,
+            pci_bus: self.pci_bus,
+            pci_dev: self.pci_dev,
+            pci_func: self.pci_func,
             active: self.active,
         }
     }
@@ -736,6 +759,121 @@ impl AudioOutput {
             return 0;
         }
         unsafe { mmio_read_u32(self.sd_base, SD_LPIB) }
+    }
+
+    /// Aktueller 24-Bit-Wert von `SD_CTL` (z. B. `0x140002` wenn `RUN` aktiv ist).
+    pub fn sd_ctl(&self) -> u32 {
+        if !self.active {
+            return 0;
+        }
+        unsafe { sd_read_ctl(self.sd_base) }
+    }
+
+    /// Stellt sicher, dass `PCI COMMAND` (`MSE | BME`), `BAR0`, `TCSEL` und
+    /// `SD_CTL.RUN` nach `ExitBootServices()` aktiv sind (behebt `0xFFFFFFFF`-MMIO-Reads
+    /// auf MacBook Pro A1278).
+    ///
+    /// Gibt `true` zurück, wenn der Controller reaktiviert werden musste.
+    pub fn ensure_pci_mmio_ready(
+        &self,
+        pci: &mut dyn PciConfigBus,
+        platform: &mut dyn HalPlatform,
+    ) -> bool {
+        if !self.active || self.pci_bar0 == 0 {
+            return false;
+        }
+        let mut fixed = false;
+        let cmd_dw = pci.read_u32(self.pci_bus, self.pci_dev, self.pci_func, 0x04);
+        let cmd = (cmd_dw & 0xFFFF) as u16;
+        if cmd != 0xFFFF && (cmd & 0x0006) != 0x0006 {
+            let new_cmd = (cmd_dw & !0xFFFF) | ((cmd | 0x0006) as u32);
+            pci.write_u32(self.pci_bus, self.pci_dev, self.pci_func, 0x04, new_cmd);
+            fixed = true;
+        }
+
+        // Prüfen, ob BAR0 gelöscht oder verändert wurde.
+        let bar_lo = pci.read_u32(self.pci_bus, self.pci_dev, self.pci_func, 0x10);
+        let bar_hi = pci.read_u32(self.pci_bus, self.pci_dev, self.pci_func, 0x14);
+        let cur_bar = (((bar_hi as u64) << 32) | (bar_lo as u64)) & !0xFu64;
+        if bar_lo != 0xFFFF_FFFF && cur_bar != self.pci_bar0 {
+            let flags = bar_lo & 0xF;
+            pci.write_u32(
+                self.pci_bus,
+                self.pci_dev,
+                self.pci_func,
+                0x10,
+                (self.pci_bar0 as u32 & !0xF) | flags,
+            );
+            pci.write_u32(
+                self.pci_bus,
+                self.pci_dev,
+                self.pci_func,
+                0x14,
+                (self.pci_bar0 >> 32) as u32,
+            );
+            fixed = true;
+        }
+
+        // Falls MMIO weiterhin 0xFFFFFFFF liefert, Power-Management prüfen (D3hot -> D0).
+        if self.lpib() == u32::MAX {
+            let mut cap_ptr =
+                (pci.read_u32(self.pci_bus, self.pci_dev, self.pci_func, 0x34) & 0xFC) as u8;
+            for _ in 0..16 {
+                if cap_ptr < 0x40 {
+                    break;
+                }
+                let cap_hdr = pci.read_u32(self.pci_bus, self.pci_dev, self.pci_func, cap_ptr);
+                let cap_id = (cap_hdr & 0xFF) as u8;
+                if cap_id == 0x01 {
+                    let pmcsr =
+                        pci.read_u32(self.pci_bus, self.pci_dev, self.pci_func, cap_ptr + 4);
+                    if (pmcsr & 0x03) != 0 {
+                        pci.write_u32(
+                            self.pci_bus,
+                            self.pci_dev,
+                            self.pci_func,
+                            cap_ptr + 4,
+                            pmcsr & !0x03,
+                        );
+                        platform.stall_us(10_000);
+                        fixed = true;
+                    }
+                    break;
+                }
+                cap_ptr = ((cap_hdr >> 8) & 0xFC) as u8;
+            }
+        }
+
+        // TCSEL (Reg 0x44) wieder auf TC0 stellen.
+        let tc = pci.read_u32(self.pci_bus, self.pci_dev, self.pci_func, 0x44);
+        if tc != 0xFFFF_FFFF && (tc & 0x07) != 0 {
+            pci.write_u32(self.pci_bus, self.pci_dev, self.pci_func, 0x44, tc & !0x07);
+            fixed = true;
+        }
+
+        if self.ensure_stream_running() {
+            fixed = true;
+        }
+        fixed
+    }
+
+    /// Stellt sicher, dass `SD_CTL.RUN` (Bit 1) nach `ExitBootServices()` noch gesetzt ist.
+    /// Gibt `true` zurück, wenn der Stream reaktiviert werden musste.
+    pub fn ensure_stream_running(&self) -> bool {
+        if !self.active {
+            return false;
+        }
+        let ctl = unsafe { sd_read_ctl(self.sd_base) };
+        if (ctl & 0x02) == 0 {
+            let target = if (ctl & 0x00F0_0000) != 0 {
+                ctl | 0x02
+            } else {
+                (HDA_STREAM_TAG << 20) | 0x02
+            };
+            unsafe { sd_write_ctl(self.sd_base, target) };
+            return true;
+        }
+        false
     }
 
     /// Anzahl der bereits nachgefüllten 500-ms-Blöcke.
@@ -1404,6 +1542,8 @@ mod tests {
         let state = AudioHandoffState {
             sd_base: 0xDEAD_0000,
             pcm_phys: 0xBEEF_0000,
+            song_addr: 0,
+            pci_bar0: 0,
             ring_total_bytes: RING_TOTAL_BYTES,
             ring_blocks: RING_BLOCKS as u32,
             write_block: 2,
@@ -1412,6 +1552,9 @@ mod tests {
             refill_count: 7,
             tsc_hz: 2_000_000_000,
             strategy: AudioStrategyKind::IntelHda,
+            pci_bus: 0,
+            pci_dev: 0x1B,
+            pci_func: 0,
             active: true,
         };
         let out = AudioOutput::resume_from_handoff(&state, 123).unwrap();

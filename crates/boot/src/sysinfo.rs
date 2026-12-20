@@ -3,6 +3,8 @@
 //! Bewusst `no_std` und ohne Heap-Allokation, damit die Ausgabe auf echten
 //! MacBooks (z. B. A1278, A1425, A1502) bereits in Milestone M1 zuverlässig läuft.
 
+use ferrum_common::HardwareTarget;
+
 use crate::uefi::{ConfigurationTable, SMBIOS3_TABLE_GUID, SMBIOS_TABLE_GUID};
 
 /// Fester ASCII-Puffer ohne Heap-Allokation.
@@ -292,4 +294,32 @@ fn smbios_string(strings: &[u8], index: u8) -> &[u8] {
         start = end + 1;
     }
     b""
+}
+
+/// Bestimmt das [`HardwareTarget`] anhand des SMBIOS-Produktnamens.
+///
+/// Für QEMU und unbekannte Modelle wird auf [`HardwareTarget::A1278`]
+/// (AVX 1.0 + Intel HDA) zurückgefallen.
+pub fn detect_hardware_target(smbios: Option<&SmbiosInfo>) -> HardwareTarget {
+    let Some(info) = smbios else {
+        return HardwareTarget::A1278;
+    };
+    match info.product_name.as_str() {
+        "MacBookPro8,1" | "MacBookPro9,2" => HardwareTarget::A1278,
+        "MacBookPro10,2" => HardwareTarget::A1425,
+        "MacBookPro11,1" | "MacBookPro12,1" => HardwareTarget::A1502,
+        "MacBookPro14,1" | "MacBookPro14,2" => HardwareTarget::A1708,
+        _ => HardwareTarget::A1278,
+    }
+}
+
+/// Liefert den Dateinamen des modellspezifischen ELF64-Kernels im ESP-Dateisystem.
+pub fn kernel_filename(target: HardwareTarget) -> &'static str {
+    match target {
+        HardwareTarget::A1278 => "a1278-kernel.img",
+        HardwareTarget::A1425 => "a1425-kernel.img",
+        HardwareTarget::A1502 => "a1502-kernel.img",
+        HardwareTarget::A1708 => "a1708-kernel.img",
+        HardwareTarget::A1181 => "a1278-kernel.img",
+    }
 }

@@ -9,6 +9,9 @@
 //!   128-Bit-SSE2 (`paddusb`, `pavgb`) sowie 256-Bit-AVX-1.0-Streaming
 //!   (`_mm256_stream_si256` / `vmovntdq`).
 
+pub mod font;
+pub mod splash;
+
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{
     __m128i, _mm_adds_epu8, _mm_avg_epu8, _mm_loadu_si128, _mm_sfence, _mm_storeu_si128,

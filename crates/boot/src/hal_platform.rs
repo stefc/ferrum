@@ -17,6 +17,7 @@ pub struct UefiHalPlatform {
     boot_services: *mut BootServices,
     pci_io: *mut PciIoProtocol,
     mappings: [Option<PciDmaBuffer>; MAX_DMA_MAPPINGS],
+    prefer_direct_dma: bool,
     last_used_pci_io: bool,
     pub pci_io_found: bool,
     pub last_alloc_status: usize,
@@ -27,15 +28,20 @@ pub struct UefiHalPlatform {
 impl UefiHalPlatform {
     /// Erzeugt eine neue Plattform-Instanz vor `ExitBootServices()`.
     ///
+    /// Bei `prefer_direct_dma == true` (Ivy Bridge: A1278/A1425) wird direktes
+    /// `< 4 GiB` `EfiLoaderData`-DMA bevorzugt (`cpu_addr == dma_addr`, geschützt
+    /// vor `EfiBootServicesData`-Teardown/Bounce-Buffers beim `ExitBootServices()`).
+    ///
     /// # Safety
     /// `boot_services` muss ein gültiger Zeiger auf die aktive
     /// `EFI_BOOT_SERVICES`-Tabelle sein.
     #[inline]
-    pub const unsafe fn new(boot_services: *mut BootServices) -> Self {
+    pub const unsafe fn new(boot_services: *mut BootServices, prefer_direct_dma: bool) -> Self {
         Self {
             boot_services,
             pci_io: core::ptr::null_mut(),
             mappings: [None; MAX_DMA_MAPPINGS],
+            prefer_direct_dma,
             last_used_pci_io: false,
             pci_io_found: false,
             last_alloc_status: 0,
@@ -73,7 +79,7 @@ impl HalPlatform for UefiHalPlatform {
     }
 
     fn alloc_dma_buffer(&mut self, pages: usize) -> Option<(u64, u64)> {
-        if !self.pci_io.is_null() {
+        if !self.prefer_direct_dma && !self.pci_io.is_null() {
             if let Some(slot) = self.mappings.iter_mut().find(|m| m.is_none()) {
                 match unsafe { allocate_pci_dma_buffer(self.pci_io, pages) } {
                     Ok(buf) => {

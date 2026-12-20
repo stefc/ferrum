@@ -44,6 +44,9 @@ pub const EFI_ALLOCATE_ANY_PAGES: u32 = 0;
 /// UEFI-Allokationstyp `AllocateMaxAddress` (für 32-Bit-DMA-Puffer unter 4 GiB).
 pub const EFI_ALLOCATE_MAX_ADDRESS: u32 = 1;
 
+/// UEFI-Allokationstyp `AllocateAddress` (feste physische Wunschadresse).
+pub const EFI_ALLOCATE_ADDRESS: u32 = 2;
+
 /// UEFI-Variablenattribut: über Reboots hinweg persistent im NVRAM.
 pub const EFI_VARIABLE_NON_VOLATILE: u32 = 0x0000_0001;
 /// UEFI-Variablenattribut: zugreifbar während Boot Services.
@@ -149,6 +152,14 @@ pub const LOADED_IMAGE_PROTOCOL_GUID: Guid = Guid {
 pub const SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: Guid = Guid {
     data1: 0x964E_5B22,
     data2: 0x6459,
+    data3: 0x11D2,
+    data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
+};
+
+/// GUID von `EFI_FILE_INFO` (`09576E92-6D3F-11D2-8E39-00A0C969723B`).
+pub const FILE_INFO_GUID: Guid = Guid {
+    data1: 0x0957_6E92,
+    data2: 0x6D3F,
     data3: 0x11D2,
     data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
 };
@@ -280,7 +291,9 @@ pub struct BootServices {
         protocol: *const Guid,
         interface: *mut *mut c_void,
     ) -> Status,
-    _reserved_after_handle_to_stall: [usize; 11],
+    _reserved_after_handle_to_ebs: [usize; 9],
+    pub exit_boot_services: extern "efiapi" fn(image_handle: Handle, map_key: usize) -> Status,
+    _reserved_after_ebs_to_stall: [usize; 1],
     pub stall: extern "efiapi" fn(microseconds: usize) -> Status,
     _reserved_after_stall: [usize; 7],
     pub locate_handle_buffer: extern "efiapi" fn(
@@ -413,7 +426,8 @@ pub struct FileProtocol {
     ) -> Status,
     pub close: extern "efiapi" fn(this: *mut Self) -> Status,
     pub delete: *const c_void,
-    pub read: *const c_void,
+    pub read:
+        extern "efiapi" fn(this: *mut Self, buffer_size: *mut usize, buffer: *mut c_void) -> Status,
     pub write: extern "efiapi" fn(
         this: *mut Self,
         buffer_size: *mut usize,
@@ -421,9 +435,27 @@ pub struct FileProtocol {
     ) -> Status,
     pub get_position: *const c_void,
     pub set_position: *const c_void,
-    pub get_info: *const c_void,
+    pub get_info: extern "efiapi" fn(
+        this: *mut Self,
+        information_type: *const Guid,
+        buffer_size: *mut usize,
+        buffer: *mut c_void,
+    ) -> Status,
     pub set_info: *const c_void,
     pub flush: extern "efiapi" fn(this: *mut Self) -> Status,
+}
+
+/// Fester Header von `EFI_FILE_INFO` (80 Bytes vor dem UTF-16-Dateinamen).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FileInfoHeader {
+    pub size: u64,
+    pub file_size: u64,
+    pub physical_size: u64,
+    pub create_time: EfiTime,
+    pub last_access_time: EfiTime,
+    pub modification_time: EfiTime,
+    pub attribute: u64,
 }
 
 /// Ergebnis des Schreibens von `<timestamp>-boot.log` auf das Boot-Volume.
@@ -922,6 +954,55 @@ pub unsafe fn write_boot_duration_ms(
     )
 }
 
+/// Liest die gespeicherte Bootloader-Quote (`f32`, `0.02..=0.95`) aus der NVRAM-Variable
+/// `"ferrum_boot_ratio"`.
+///
+/// # Safety
+/// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
+pub unsafe fn read_boot_ratio(runtime_services: *mut RuntimeServices) -> (f32, BootDurationSource) {
+    let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
+        return (
+            ferrum_common::DEFAULT_BOOT_RATIO,
+            BootDurationSource::Fallback,
+        );
+    };
+    if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
+        return (
+            ferrum_common::DEFAULT_BOOT_RATIO,
+            BootDurationSource::Fallback,
+        );
+    }
+
+    let mut value: f32 = 0.0;
+    let mut size: usize = core::mem::size_of::<f32>();
+    let mut attrs: u32 = 0;
+    let status = (rt.get_variable)(
+        ferrum_common::FERRUM_BOOT_RATIO_VAR_UTF16.as_ptr(),
+        &FERRUM_NVRAM_GUID,
+        &mut attrs,
+        &mut size,
+        (&mut value as *mut f32) as *mut c_void,
+    );
+
+    if status == EFI_SUCCESS
+        && size == core::mem::size_of::<f32>()
+        && value.is_finite()
+        && (0.02..=0.95).contains(&value)
+    {
+        (value, BootDurationSource::Nvram)
+    } else if status == EFI_NOT_FOUND {
+        (
+            ferrum_common::DEFAULT_BOOT_RATIO,
+            BootDurationSource::DefaultFirstBoot,
+        )
+    } else {
+        (
+            ferrum_common::DEFAULT_BOOT_RATIO,
+            BootDurationSource::Fallback,
+        )
+    }
+}
+
 /// Liest die aktuelle Firmware-Uhrzeit (`EFI_RUNTIME_SERVICES::GetTime`).
 ///
 /// # Safety
@@ -1395,5 +1476,178 @@ impl fmt::Write for Console<'_> {
 
         self.flush_buf(&mut buf, &mut len);
         Ok(())
+    }
+}
+
+// Compile-Time-Prüfung der kritischen UEFI-Spec-Offsets (x86_64).
+const _: () = {
+    assert!(offset_of!(BootServices, exit_boot_services) == 0xE8);
+    assert!(offset_of!(BootServices, stall) == 0xF8);
+    assert!(offset_of!(FileProtocol, read) == 0x20);
+    assert!(offset_of!(FileProtocol, get_info) == 0x40);
+};
+
+/// Alloziert `pages` 4-KiB-Seiten an einer festen physischen Wunschadresse.
+///
+/// # Safety
+/// `boot_services` muss vor `ExitBootServices` gültig sein.
+pub unsafe fn allocate_pages_at(
+    boot_services: *mut BootServices,
+    phys_addr: u64,
+    pages: usize,
+) -> Option<u64> {
+    let bs = unsafe { boot_services.as_ref()? };
+    if pages == 0 {
+        return None;
+    }
+    let mut addr = phys_addr;
+    let status = (bs.allocate_pages)(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA, pages, &mut addr);
+    if status == EFI_SUCCESS {
+        Some(addr)
+    } else {
+        None
+    }
+}
+
+/// Liest eine Datei vom Boot-Volume (FAT32-ESP) in frisch allozierte `EfiLoaderData`-Seiten.
+///
+/// Ruft während des Lesens in 64-KiB-Blöcken `on_pump()` auf, damit das
+/// Hintergrund-Audio (`Ring-DMA`) beim Laden des Kernels nicht leerläuft.
+///
+/// # Safety
+/// `image_handle` und `boot_services` müssen vor `ExitBootServices` gültig sein,
+/// `path_utf16` muss eine nullterminierte UTF-16LE-Pfadangabe sein.
+pub unsafe fn read_boot_file_to_pages(
+    image_handle: Handle,
+    boot_services: *mut BootServices,
+    path_utf16: *const u16,
+    mut on_pump: impl FnMut(),
+) -> Result<(u64, usize, usize), Status> {
+    let Some(bs) = (unsafe { boot_services.as_ref() }) else {
+        return Err(EFI_NOT_FOUND);
+    };
+    if image_handle.is_null() || path_utf16.is_null() {
+        return Err(EFI_NOT_FOUND);
+    }
+
+    let mut li_ptr: *mut c_void = core::ptr::null_mut();
+    let status = (bs.handle_protocol)(image_handle, &LOADED_IMAGE_PROTOCOL_GUID, &mut li_ptr);
+    if status != EFI_SUCCESS || li_ptr.is_null() {
+        return Err(status);
+    }
+    let li = unsafe { &*(li_ptr as *const LoadedImageProtocol) };
+    if li.device_handle.is_null() {
+        return Err(EFI_NOT_FOUND);
+    }
+
+    let mut fs_ptr: *mut c_void = core::ptr::null_mut();
+    let status = (bs.handle_protocol)(
+        li.device_handle,
+        &SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+        &mut fs_ptr,
+    );
+    if status != EFI_SUCCESS || fs_ptr.is_null() {
+        return Err(status);
+    }
+    let fs = unsafe { &mut *(fs_ptr as *mut SimpleFileSystemProtocol) };
+
+    let mut root: *mut FileProtocol = core::ptr::null_mut();
+    let status = (fs.open_volume)(fs, &mut root);
+    if status != EFI_SUCCESS || root.is_null() {
+        return Err(status);
+    }
+    let root_ref = unsafe { &mut *root };
+
+    let mut file: *mut FileProtocol = core::ptr::null_mut();
+    let status = (root_ref.open)(root_ref, &mut file, path_utf16, EFI_FILE_MODE_READ, 0);
+    if status != EFI_SUCCESS || file.is_null() {
+        let _ = (root_ref.close)(root_ref);
+        return Err(status);
+    }
+    let file_ref = unsafe { &mut *file };
+
+    let mut info_buf = [0u8; 512];
+    let mut info_len = info_buf.len();
+    let gi_status = (file_ref.get_info)(
+        file_ref,
+        &FILE_INFO_GUID,
+        &mut info_len,
+        info_buf.as_mut_ptr() as *mut c_void,
+    );
+    if gi_status != EFI_SUCCESS || info_len < core::mem::size_of::<FileInfoHeader>() {
+        let _ = (file_ref.close)(file_ref);
+        let _ = (root_ref.close)(root_ref);
+        return Err(gi_status);
+    }
+    let info = unsafe { &*(info_buf.as_ptr() as *const FileInfoHeader) };
+    let file_size = info.file_size as usize;
+    if file_size == 0 {
+        let _ = (file_ref.close)(file_ref);
+        let _ = (root_ref.close)(root_ref);
+        return Err(EFI_NOT_FOUND);
+    }
+
+    let pages = file_size.div_ceil(4096);
+    let Some(buf_addr) = (unsafe { allocate_pages_any(boot_services, pages) }) else {
+        let _ = (file_ref.close)(file_ref);
+        let _ = (root_ref.close)(root_ref);
+        return Err(EFI_BUFFER_TOO_SMALL);
+    };
+
+    let mut total_read = 0usize;
+    const CHUNK: usize = 64 * 1024;
+    while total_read < file_size {
+        on_pump();
+        let remaining = file_size - total_read;
+        let mut req = remaining.min(CHUNK);
+        let dst = (buf_addr as *mut u8).wrapping_add(total_read) as *mut c_void;
+        let r_status = (file_ref.read)(file_ref, &mut req, dst);
+        if r_status != EFI_SUCCESS {
+            let _ = (bs.free_pages)(buf_addr, pages);
+            let _ = (file_ref.close)(file_ref);
+            let _ = (root_ref.close)(root_ref);
+            return Err(r_status);
+        }
+        if req == 0 {
+            break;
+        }
+        total_read += req;
+    }
+
+    let _ = (file_ref.close)(file_ref);
+    let _ = (root_ref.close)(root_ref);
+    Ok((buf_addr, total_read, pages))
+}
+
+/// Liest die aktuelle UEFI-Memory-Map in einen vorallozierten Puffer.
+///
+/// Liefert `(map_len, map_key, desc_size, desc_version)`.
+///
+/// # Safety
+/// `boot_services` muss vor `ExitBootServices` gültig sein; `buf_ptr` muss auf
+/// mindestens `buf_cap` Bytes beschreibbaren Speicher zeigen.
+pub unsafe fn get_memory_map_raw(
+    boot_services: *mut BootServices,
+    buf_ptr: *mut u8,
+    buf_cap: usize,
+) -> Result<(usize, usize, usize, u32), Status> {
+    let Some(bs) = (unsafe { boot_services.as_ref() }) else {
+        return Err(EFI_NOT_FOUND);
+    };
+    let mut map_size = buf_cap;
+    let mut map_key = 0usize;
+    let mut desc_size = 0usize;
+    let mut desc_version = 0u32;
+    let status = (bs.get_memory_map)(
+        &mut map_size,
+        buf_ptr as *mut MemoryDescriptor,
+        &mut map_key,
+        &mut desc_size,
+        &mut desc_version,
+    );
+    if status == EFI_SUCCESS {
+        Ok((map_size, map_key, desc_size, desc_version))
+    } else {
+        Err(status)
     }
 }

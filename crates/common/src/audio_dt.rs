@@ -891,6 +891,12 @@ impl Song {
     }
 
     /// Setzt die Startposition für den Boot-Einstieg: 105 ms (4 ms vor dem ersten Schlag bei 109 ms).
+    /// Aktuelle Abspielposition in Samples-Frames innerhalb des Songs.
+    #[inline]
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
     pub fn seek_initial_hit(&mut self) {
         self.rewind();
         self.pos = BOOT_START_FRAME;

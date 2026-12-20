@@ -14,6 +14,7 @@ bench = false
 [dependencies]
 ferrum-common = { path = "../common" }
 ferrum-hal = { path = "../hal", features = ["hw-all"] }
+xmas-elf = "0.10.0"
 
 [lints]
 workspace = true

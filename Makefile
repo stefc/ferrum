@@ -1,50 +1,70 @@
-# Build & Entwicklungs-Workflows für FerrumOS (vgl. docs/roadmap.md, Sprint 1)
+# Build & Entwicklungs-Workflows für FerrumOS
 
-UEFI_TARGET      := targets/x86_64-unknown-uefi-avx.json
-UEFI_TARGET_NAME := x86_64-unknown-uefi-avx
-RUST_SRC_VENDOR  := $(shell rustc --print sysroot)/lib/rustlib/src/rust/library/vendor
-UEFI_BUILD_STD   := -Z json-target-spec -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem --offline --config 'source.crates-io.replace-with="vendored-sources"' --config 'source.vendored-sources.directory="$(RUST_SRC_VENDOR)"'
-TARGET_NAME      ?= a1278
-PROFILE          ?= debug
-CARGO_FLAGS      := $(if $(filter release,$(PROFILE)),--release,)
-ESP_DIR          := target/esp
-EFI_BIN          := target/$(UEFI_TARGET_NAME)/$(PROFILE)/ferrum-boot.efi
-EFI_DEST         := $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI
-IMG_OUT          := target/ferrumos-$(TARGET_NAME).img
+UEFI_TARGET       := targets/x86_64-unknown-uefi-avx.json
+UEFI_TARGET_NAME  := x86_64-unknown-uefi-avx
+KERNEL_IVY_TARGET := targets/x86_64-unknown-none-ivy.json
+KERNEL_IVY_NAME   := x86_64-unknown-none-ivy
+KERNEL_BDW_TARGET := targets/x86_64-unknown-none-broadwell.json
+KERNEL_BDW_NAME   := x86_64-unknown-none-broadwell
+BUILD_STD         := -Z json-target-spec -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem
+PROFILE           ?= debug
+CARGO_FLAGS       := $(if $(filter release,$(PROFILE)),--release,)
+ESP_DIR           := target/esp
+KERNELS_DIR       := target/kernels
+EFI_BIN           := target/$(UEFI_TARGET_NAME)/$(PROFILE)/ferrum-boot.efi
+EFI_NAMED         := target/ferrumOs.efi64
+EFI_DEST          := $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI
+IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release esp esp-release image image-release run run-debug test check fmt clippy clean
+.PHONY: help build release kernels kernels-release esp esp-release image image-release run run-debug test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
-	@echo "  make build         - Baut ferrum-boot ($(PROFILE)) für $(UEFI_TARGET)"
-	@echo "  make release       - Baut ferrum-boot im Release-Profil"
-	@echo "  make esp           - Erstellt target/esp/EFI/BOOT/BOOTX64.EFI ($(PROFILE))"
-	@echo "  make esp-release   - Erstellt target/esp/EFI/BOOT/BOOTX64.EFI (release)"
-	@echo "  make image         - Erstellt bootfähiges GPT/FAT32-Image ($(IMG_OUT))"
-	@echo "  make image-release - Erstellt bootfähiges GPT/FAT32-Image (release)"
-	@echo "  make run           - Baut (release) und startet FerrumOS in QEMU mit OVMF & NVRAM"
-	@echo "  make run-debug     - Baut (debug) und startet FerrumOS in QEMU mit OVMF & NVRAM"
-	@echo "  make test          - Führt Host-Unit-Tests aus"
-	@echo "  make check         - Prüft Formatierung und Workspace-Builds"
-	@echo "  make fmt           - Formatiert den Code mit rustfmt"
-	@echo "  make clippy        - Startet Clippy für Host- und UEFI-Crates"
-	@echo "  make clean         - Entfernt Build-Artefakte"
+	@echo "  make build           - Baut ferrumOs.efi64 ($(PROFILE)) für $(UEFI_TARGET)"
+	@echo "  make release         - Baut ferrumOs.efi64 im Release-Profil"
+	@echo "  make kernels         - Baut alle ELF64-Kernel ($(PROFILE)) nach $(KERNELS_DIR)/"
+	@echo "  make kernels-release - Baut alle ELF64-Kernel im Release-Profil"
+	@echo "  make esp             - Erstellt $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI + *-kernel.img"
+	@echo "  make esp-release     - Wie esp, im Release-Profil"
+	@echo "  make image           - Erstellt bootfähiges GPT/FAT32-Image ($(IMG_OUT))"
+	@echo "  make image-release   - Erstellt bootfähiges GPT/FAT32-Image (release)"
+	@echo "  make run             - Baut (release) und startet FerrumOS in QEMU mit OVMF & NVRAM"
+	@echo "  make run-debug       - Baut (debug) und startet FerrumOS in QEMU mit OVMF & NVRAM"
+	@echo "  make test            - Führt Host-Unit-Tests aus"
+	@echo "  make check           - Prüft Formatierung und Workspace-Builds"
+	@echo "  make fmt             - Formatiert den Code mit rustfmt"
+	@echo "  make clippy          - Startet Clippy für Host-, Kernel- und UEFI-Crates"
+	@echo "  make clean           - Entfernt Build-Artefakte"
 
 build:
-	cargo build -p ferrum-boot --target $(UEFI_TARGET) $(UEFI_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) $(CARGO_FLAGS)
+	cp $(EFI_BIN) $(EFI_NAMED)
 
 release:
 	$(MAKE) PROFILE=release build
 
-esp: build
+kernels:
+	mkdir -p $(KERNELS_DIR)
+	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 $(CARGO_FLAGS)
+	cp target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1278-kernel.img
+	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
+	cp target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1425-kernel.img
+	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 $(CARGO_FLAGS)
+	cp target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1502-kernel.img
+
+kernels-release:
+	$(MAKE) PROFILE=release kernels
+
+esp: build kernels
 	mkdir -p $(ESP_DIR)/EFI/BOOT
-	cp $(EFI_BIN) $(EFI_DEST)
+	cp $(EFI_NAMED) $(EFI_DEST)
+	cp $(KERNELS_DIR)/*-kernel.img $(ESP_DIR)/EFI/BOOT/
 
 esp-release:
 	$(MAKE) PROFILE=release esp
 
-image: build
-	./scripts/make-usb-img.sh $(EFI_BIN) $(IMG_OUT) $(TARGET_NAME)
+image: build kernels
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR)
 
 image-release:
 	$(MAKE) PROFILE=release image
@@ -56,37 +76,40 @@ run-debug: esp
 	./scripts/run-qemu.sh $(ESP_DIR)
 
 test:
-	cargo test -p ferrum-common -p ferrum-hal -p ferrum-kernel
+	cargo test -p ferrum-common -p ferrum-hal
+	cargo test -p ferrum-kernel --lib
 	cargo test -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo test -p ferrum-hal-audio --no-default-features --features cirrus
 	cargo test -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus"
-	cargo test -p ferrum-kernel --no-default-features --features target-a1278
-	cargo test -p ferrum-kernel --no-default-features --features target-a1425
-	cargo test -p ferrum-kernel --no-default-features --features target-a1502
+	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1278
+	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
+	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1502
 
 check:
 	cargo fmt --all -- --check
-	cargo check -p ferrum-common -p ferrum-hal -p ferrum-kernel
+	cargo check -p ferrum-common -p ferrum-hal
+	cargo check -p ferrum-kernel --lib
 	cargo check -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo check -p ferrum-hal-audio --no-default-features --features cirrus
 	cargo check -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus"
-	cargo check -p ferrum-kernel --no-default-features --features target-a1278
-	cargo check -p ferrum-kernel --no-default-features --features target-a1425
-	cargo check -p ferrum-kernel --no-default-features --features target-a1502
-	cargo check -p ferrum-boot --target $(UEFI_TARGET) $(UEFI_BUILD_STD)
+	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278
+	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425
+	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502
+	cargo check -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD)
 
 fmt:
 	cargo fmt --all
 
 clippy:
-	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-kernel -- -D warnings
+	cargo clippy -p ferrum-common -p ferrum-hal -- -D warnings
+	cargo clippy -p ferrum-kernel --lib -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features intel-hda -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features cirrus -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus" -- -D warnings
-	cargo clippy -p ferrum-kernel --no-default-features --features target-a1278 -- -D warnings
-	cargo clippy -p ferrum-kernel --no-default-features --features target-a1425 -- -D warnings
-	cargo clippy -p ferrum-kernel --no-default-features --features target-a1502 -- -D warnings
-	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(UEFI_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 -- -D warnings
+	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 -- -D warnings
+	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 -- -D warnings
+	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) -- -D warnings
 
 clean:
 	cargo clean

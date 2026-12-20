@@ -12,14 +12,14 @@
 
 #![allow(dead_code)]
 
-use crate::font::{
+use super::font::{
     dist_sq_seg_fast, fast_isqrt_u32, lookup_char, measure_glyphs_px, measure_text_px, sin_lut,
     tessellate_glyph, Glyph, SegI32, TITLE_GREEK_GLYPHS, TITLE_IS_GREEK,
 };
-use ferrum_common::{BootAnimState, FramebufferInfo, PixelFormat};
-use ferrum_hal::video::{
+use super::{
     add_glow_pixel_swar, blend_alpha_row_swar, blend_half_row_sse2, blit_span_nt, flush_wc,
 };
+use ferrum_common::{BootAnimState, FramebufferInfo, PixelFormat};
 
 // ---------------------------------------------------------------------------
 // Farb- und Pixelformat-Unterstützung
@@ -2737,9 +2737,11 @@ impl<'a> BootScreenRenderer<'a> {
         masks: ColorMasks,
         version: &str,
         stage_msgs: &[(&str, &str); 5],
+        boot_ratio: f32,
         mut on_step: impl FnMut(),
         mut on_pump: impl FnMut(),
     ) -> Self {
+        let ratio = boot_ratio.clamp(0.02, 0.95);
         let mut renderer = Self::new_layout(
             backbuffer,
             hero_scratch,
@@ -2793,7 +2795,7 @@ impl<'a> BootScreenRenderer<'a> {
                 prev_buffer,
                 fb_ptr,
                 stride,
-                0.20,
+                0.25 * ratio,
                 &mut on_step,
                 &mut on_pump,
             )
@@ -2818,7 +2820,7 @@ impl<'a> BootScreenRenderer<'a> {
                 prev_buffer,
                 fb_ptr,
                 stride,
-                0.36,
+                0.50 * ratio,
                 &mut on_step,
                 &mut on_pump,
             )
@@ -2862,7 +2864,7 @@ impl<'a> BootScreenRenderer<'a> {
                 prev_buffer,
                 fb_ptr,
                 stride,
-                0.72,
+                0.90 * ratio,
                 &mut on_step,
                 &mut on_pump,
             )
@@ -3484,6 +3486,292 @@ impl<'a> BootScreenRenderer<'a> {
             self.tick_max_cycles = tick_dt;
         }
         state.last_t = t_now;
+    }
+
+    /// Aktualisiert Funken & Swirl-Pulse und blendet gleichzeitig den gesamten
+    /// Vordergrund (zentrales Logo, `ϜerrumΩΣ`, Subtitel/Version, Ladebalken und
+    /// Statuszeilen) mit `fg_alpha` (`255` = voll sichtbar, `0` = ausgeblendet)
+    /// sanft gegen den RAM-Backbuffer aus.
+    ///
+    /// # Safety
+    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
+    /// `height * stride` `u32`-Pixeln zeigen.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn tick_fade_out(
+        &mut self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        state: &mut BootAnimState,
+        now_tsc: u64,
+        fg_alpha: u8,
+        line1: &str,
+        line2: &str,
+    ) {
+        if !state.active || fb_ptr.is_null() || stride < self.width {
+            return;
+        }
+        let t_now = state.elapsed_s(now_tsc);
+        if state.has_prev_frame() && (t_now - state.last_t) < MIN_FRAME_DT_S {
+            return;
+        }
+
+        // 1. Hintergrund-Funken & Swirl-Pulse unverändert weiterlaufen lassen.
+        unsafe { self.step_ambient_particles(fb_ptr, stride, state, t_now) };
+
+        // 2. Vordergrund-Ebenen per Alpha gegen den RAM-Backbuffer ausblenden.
+        let alpha = fg_alpha as u32;
+        let logo_offsets = logo_parallax_offsets(self.height, t_now);
+        let hero_phase = (t_now * HERO_PHASE_HZ) as u32;
+        self.logo_alpha = alpha;
+        if alpha == 0 {
+            unsafe {
+                self.restore_rect(fb_ptr, stride, self.logo_union_rect);
+                self.restore_rect(fb_ptr, stride, self.hero_rect);
+                self.restore_rect(fb_ptr, stride, self.bar_rect);
+                self.restore_rect(fb_ptr, stride, self.text_rect);
+            }
+            self.status_drawn = false;
+        } else {
+            unsafe {
+                self.blit_logo_upper(fb_ptr, stride, logo_offsets, None);
+                self.draw_hero_foreground_fade(fb_ptr, stride, hero_phase, logo_offsets, alpha);
+                self.draw_status_text_fade(fb_ptr, stride, line1, line2, alpha);
+                if alpha <= 16 {
+                    self.restore_rect(fb_ptr, stride, self.bar_rect);
+                } else {
+                    self.draw_progress_bar(fb_ptr, stride, 1.0, t_now * 2.0);
+                    self.fade_rect_over_backbuffer(fb_ptr, stride, self.bar_rect, alpha);
+                }
+            }
+        }
+
+        flush_wc();
+        state.last_t = t_now;
+    }
+
+    /// Reiner Hintergrund-Modus nach dem Ausblenden des Vordergrunds:
+    /// Stellt alle Vordergrund-Zonen einmalig aus dem Backbuffer her und animiert
+    /// anschließend nur noch die Funken und Energie-Swirls endlos weiter.
+    ///
+    /// # Safety
+    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
+    /// `height * stride` `u32`-Pixeln zeigen.
+    pub unsafe fn tick_background_only(
+        &mut self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        state: &mut BootAnimState,
+        now_tsc: u64,
+    ) {
+        if !state.active || fb_ptr.is_null() || stride < self.width {
+            return;
+        }
+        let t_now = state.elapsed_s(now_tsc);
+        if state.has_prev_frame() && (t_now - state.last_t) < MIN_FRAME_DT_S {
+            return;
+        }
+
+        if self.logo_alpha != 0 || self.status_drawn {
+            self.logo_alpha = 0;
+            self.status_drawn = false;
+            unsafe {
+                self.restore_rect(fb_ptr, stride, self.logo_union_rect);
+                self.restore_rect(fb_ptr, stride, self.hero_rect);
+                self.restore_rect(fb_ptr, stride, self.bar_rect);
+                self.restore_rect(fb_ptr, stride, self.text_rect);
+            }
+        }
+
+        unsafe { self.step_ambient_particles(fb_ptr, stride, state, t_now) };
+        flush_wc();
+        state.last_t = t_now;
+    }
+
+    /// Restauriert und zeichnet alle deterministischen Funken und Swirl-Pulse.
+    unsafe fn step_ambient_particles(
+        &mut self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        state: &BootAnimState,
+        t_now: f32,
+    ) {
+        if state.has_prev_frame() {
+            let t_prev = state.last_t;
+            for i in 0..36usize {
+                if let Some(sp) = self.spark_sample(i, t_prev) {
+                    unsafe { self.restore_rect(fb_ptr, stride, sp.rect) };
+                }
+            }
+            for ci in 0..self.swirl_curves.len() {
+                for pi in 0..2usize {
+                    for tail in 0..3usize {
+                        if let Some(ps) = self.pulse_sample(ci, pi, tail, t_prev) {
+                            unsafe { self.restore_rect(fb_ptr, stride, ps.rect) };
+                        }
+                    }
+                }
+            }
+        }
+
+        let pulse_col = Rgb::new(1.0, 0.68, 0.28);
+        let mut patch_buf = [0u32; 48 * 48];
+        for ci in 0..self.swirl_curves.len() {
+            for pi in 0..2usize {
+                for tail in 0..3usize {
+                    let Some(ps) = self.pulse_sample(ci, pi, tail, t_now) else {
+                        continue;
+                    };
+                    unsafe {
+                        self.draw_glow_patch_nt(
+                            fb_ptr,
+                            stride,
+                            &mut patch_buf,
+                            ps.rect,
+                            ps.px,
+                            ps.py,
+                            ps.rad,
+                            pulse_col,
+                            ps.env,
+                        );
+                    }
+                }
+            }
+        }
+        for i in 0..36usize {
+            let Some(sp) = self.spark_sample(i, t_now) else {
+                continue;
+            };
+            let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
+            unsafe {
+                self.draw_glow_patch_nt(
+                    fb_ptr,
+                    stride,
+                    &mut patch_buf,
+                    sp.rect,
+                    sp.px,
+                    sp.py,
+                    sp.rad,
+                    col,
+                    sp.twinkle * 0.78,
+                );
+            }
+        }
+    }
+
+    /// Rendert `hero_rect` (Logo-Überlapp + `ϜerrumΩΣ` + Subtitel/Version) in den
+    /// `hero_scratch` und blendet ihn per `fg_alpha` gegen den sauberen RAM-Backbuffer.
+    unsafe fn draw_hero_foreground_fade(
+        &mut self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        style_phase: u32,
+        logo_offsets: (i32, i32, i32, i32),
+        fg_alpha: u32,
+    ) {
+        let hr = self.hero_rect;
+        let band_px = hr.w.saturating_mul(hr.h);
+        if band_px == 0 || self.hero_scratch.len() < band_px {
+            return;
+        }
+        let src_start = hr.y * self.width;
+        self.hero_scratch[..band_px]
+            .copy_from_slice(&self.backbuffer[src_start..src_start + band_px]);
+        unsafe { self.compose_hero_into_scratch(style_phase, logo_offsets) };
+        if fg_alpha < 255 {
+            for i in 0..band_px {
+                self.hero_scratch[i] = blend_two_packed(
+                    self.backbuffer[src_start + i],
+                    self.hero_scratch[i],
+                    fg_alpha,
+                    self.format,
+                    self.masks,
+                );
+            }
+        }
+        unsafe { self.blit_hero_scratch(fb_ptr, stride) };
+    }
+
+    /// Überblendet `text_rect` (Statuszeilen) per `fg_alpha` gegen den RAM-Backbuffer.
+    unsafe fn draw_status_text_fade(
+        &mut self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        line1: &str,
+        line2: &str,
+        fg_alpha: u32,
+    ) {
+        let tr = self.text_rect;
+        let band_px = tr.w.saturating_mul(tr.h);
+        if band_px == 0 || self.hero_scratch.len() < band_px {
+            return;
+        }
+        let src_start = tr.y * self.width;
+        self.hero_scratch[..band_px]
+            .copy_from_slice(&self.backbuffer[src_start..src_start + band_px]);
+        unsafe { self.compose_and_blit_status(fb_ptr, stride, line1, line2) };
+        if fg_alpha < 255 {
+            for i in 0..band_px {
+                self.hero_scratch[i] = blend_two_packed(
+                    self.backbuffer[src_start + i],
+                    self.hero_scratch[i],
+                    fg_alpha,
+                    self.format,
+                    self.masks,
+                );
+            }
+            if stride == tr.w && tr.x == 0 {
+                unsafe {
+                    blit_span_nt(
+                        fb_ptr.add(tr.y * stride),
+                        self.hero_scratch.as_ptr(),
+                        band_px,
+                    );
+                }
+            } else {
+                for row in 0..tr.h {
+                    unsafe {
+                        blit_span_nt(
+                            fb_ptr.add((tr.y + row) * stride + tr.x),
+                            self.hero_scratch.as_ptr().add(row * tr.w),
+                            tr.w,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Dimmt ein rechteckiges Band nach dem Zeichnen per `fg_alpha` weich in den Backbuffer.
+    unsafe fn fade_rect_over_backbuffer(
+        &mut self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        r: Rect,
+        fg_alpha: u32,
+    ) {
+        if r.w == 0 || r.h == 0 || self.hero_scratch.len() < r.w {
+            return;
+        }
+        for row in 0..r.h {
+            let y = r.y + row;
+            let bb_row = y * self.width + r.x;
+            let alpha_inv = 255u32.saturating_sub(fg_alpha);
+            for col in 0..r.w {
+                let bg = self.backbuffer[bb_row + col];
+                // Lineare Gewichtung des dunklen Backbuffer-Hintergrunds für weiches Verschwinden.
+                let px = blend_two_packed(bg, bg, alpha_inv, self.format, self.masks);
+                self.hero_scratch[col] = px;
+            }
+            if alpha_inv > 200 {
+                unsafe {
+                    blit_span_nt(
+                        fb_ptr.add(y * stride + r.x),
+                        self.hero_scratch.as_ptr(),
+                        r.w,
+                    );
+                }
+            }
+        }
     }
 
     /// Rendert einen einzelnen Funken- oder Swirl-Puls über einen kompakten RAM-Patch
@@ -4297,5 +4585,204 @@ impl<'a> BootScreenRenderer<'a> {
                 }
             }
         }
+    }
+}
+
+/// Packt `(r, g, b)` passend zum GOP-[`PixelFormat`] in ein 32-Bit-Pixel.
+#[inline]
+fn pack_rgb_for_fb(fb: &FramebufferInfo, r: u8, g: u8, b: u8) -> u32 {
+    let masks = ColorMasks {
+        red: fb.red_mask,
+        green: fb.green_mask,
+        blue: fb.blue_mask,
+    };
+    pack_pixel(r, g, b, fb.format, masks)
+}
+
+/// Zeichnet die FerrumOS-Krabbe als kompakten Erfolgs-Indikator oben links (`x = 16, y = 16`).
+///
+/// Nutzt bevorzugt das vom Bootloader vorgerenderte RGBA-Sprite aus
+/// `anim.logo_crab_addr` (`48×48 px`, auf Retina `height >= 1200` `96×96 px`) mit
+/// Alpha-Blending gegen den RAM-Backbuffer (niemals VRAM-Reads). Ohne Sprite wird
+/// ein kleines, prozedurales Integer-Krabben-Emblem gerendert.
+///
+/// # Safety
+/// `fb.base` muss auf einen gültigen, beschreibbaren GOP-Framebuffer mit
+/// `fb.stride * fb.height * 4 <= fb.size` zeigen. Falls `anim.logo_crab_addr != 0`,
+/// muss sie auf ein gültiges `u32`-Sprite der Größe `logo_sprite_w * logo_sprite_h`
+/// zeigen.
+pub unsafe fn draw_crab_sprite_top_left(fb: &FramebufferInfo, anim: &BootAnimState) {
+    if fb.base == 0 || fb.width < 64 || fb.height < 64 || fb.stride < fb.width {
+        return;
+    }
+    let scale = if fb.height >= 1200 { 2usize } else { 1usize };
+    let size = 48 * scale;
+    let ox = 16usize;
+    let oy = 16usize;
+    if ox + size > fb.width || oy + size > fb.height {
+        return;
+    }
+
+    let fb_ptr = fb.base as *mut u32;
+    let bb_ptr = if anim.backbuffer_addr != 0
+        && anim.backbuffer_bytes >= fb.width.saturating_mul(fb.height).saturating_mul(4)
+    {
+        anim.backbuffer_addr as *const u32
+    } else {
+        core::ptr::null()
+    };
+
+    let sw = anim.logo_sprite_w as usize;
+    let sh = anim.logo_sprite_h as usize;
+    if anim.logo_crab_addr != 0 && sw > 0 && sh > 0 {
+        let crab_ptr = anim.logo_crab_addr as *const u32;
+        for dy in 0..size {
+            let sy = (dy * sh) / size;
+            let dst_y = oy + dy;
+            for dx in 0..size {
+                let sx = (dx * sw) / size;
+                // SAFETY: `sy < sh` und `sx < sw`.
+                let sp = unsafe { *crab_ptr.add(sy * sw + sx) };
+                let a = (sp >> 24) & 0xFF;
+                if a == 0 {
+                    continue;
+                }
+                let dst_x = ox + dx;
+                let sr = (sp >> 16) & 0xFF;
+                let sg = (sp >> 8) & 0xFF;
+                let sb = sp & 0xFF;
+                let out_px = if a >= 250 || bb_ptr.is_null() {
+                    pack_rgb_for_fb(fb, sr as u8, sg as u8, sb as u8)
+                } else {
+                    // Hintergrundpixel ausschließlich aus dem RAM-Backbuffer lesen.
+                    let bg = unsafe { *bb_ptr.add(dst_y * fb.width + dst_x) };
+                    let (br, bg_g, bb) = match fb.format {
+                        PixelFormat::Rgb => (bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF),
+                        _ => ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF),
+                    };
+                    let inv = 255 - a;
+                    let r = ((sr * a + br * inv) / 255) as u8;
+                    let g = ((sg * a + bg_g * inv) / 255) as u8;
+                    let b = ((sb * a + bb * inv) / 255) as u8;
+                    pack_rgb_for_fb(fb, r, g, b)
+                };
+                // SAFETY: `dst_y < fb.height` und `dst_x < fb.width <= fb.stride`.
+                unsafe { core::ptr::write_volatile(fb_ptr.add(dst_y * fb.stride + dst_x), out_px) };
+            }
+        }
+        flush_wc();
+        return;
+    }
+
+    // Kompakter Integer-Fallback (12×9 Pixel-Krabbe, skaliert), falls kein Sprite übergeben wurde.
+    const CRAB_BITS: [u16; 9] = [
+        0b0010_0000_0100, // Scheren oben
+        0b0110_0000_0110,
+        0b0101_1111_1010,
+        0b0011_0110_1100, // Augen
+        0b1111_1111_1111, // Körper
+        0b1011_1111_1101,
+        0b1010_0000_0101, // Beine
+        0b0001_0000_1000,
+        0b0000_0000_0000,
+    ];
+    let cell = 4 * scale;
+    let body_px = pack_rgb_for_fb(fb, 0xE8, 0x6A, 0x2C);
+    let highlight_px = pack_rgb_for_fb(fb, 0xFF, 0xB8, 0x4D);
+    for (row, &bits) in CRAB_BITS.iter().enumerate() {
+        for col in 0..12 {
+            if (bits & (1u16 << (11 - col))) == 0 {
+                continue;
+            }
+            let px = if row <= 1 { highlight_px } else { body_px };
+            for sy in 0..cell {
+                let dst_y = oy + row * cell + sy;
+                if dst_y >= fb.height {
+                    continue;
+                }
+                for sx in 0..cell {
+                    let dst_x = ox + col * cell + sx;
+                    if dst_x < fb.width {
+                        unsafe {
+                            core::ptr::write_volatile(fb_ptr.add(dst_y * fb.stride + dst_x), px);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    flush_wc();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draw_crab_fallback_writes_top_left_only() {
+        let w = 160usize;
+        let h = 120usize;
+        let mut buf = vec![0u32; w * h];
+        let fb = FramebufferInfo {
+            base: buf.as_mut_ptr() as u64,
+            size: buf.len() * 4,
+            width: w,
+            height: h,
+            stride: w,
+            format: PixelFormat::Bgr,
+            red_mask: 0x00FF_0000,
+            green_mask: 0x0000_FF00,
+            blue_mask: 0x0000_00FF,
+        };
+        let anim = BootAnimState::empty();
+        unsafe { draw_crab_sprite_top_left(&fb, &anim) };
+
+        let mut inside = 0usize;
+        let mut outside = 0usize;
+        for y in 0..h {
+            for x in 0..w {
+                if buf[y * w + x] != 0 {
+                    if (16..64).contains(&x) && (16..64).contains(&y) {
+                        inside += 1;
+                    } else {
+                        outside += 1;
+                    }
+                }
+            }
+        }
+        assert!(inside > 0);
+        assert_eq!(outside, 0);
+    }
+
+    #[test]
+    fn draw_crab_sprite_blends_into_top_left() {
+        let w = 160usize;
+        let h = 120usize;
+        let mut buf = vec![0u32; w * h];
+        let mut bb = vec![0x0010_2030u32; w * h];
+        let mut sprite = vec![0x80FF_8020u32; 16 * 16];
+        sprite[0] = 0x0000_0000; // transparent
+        let fb = FramebufferInfo {
+            base: buf.as_mut_ptr() as u64,
+            size: buf.len() * 4,
+            width: w,
+            height: h,
+            stride: w,
+            format: PixelFormat::Bgr,
+            red_mask: 0x00FF_0000,
+            green_mask: 0x0000_FF00,
+            blue_mask: 0x0000_00FF,
+        };
+        let mut anim = BootAnimState::empty();
+        anim.backbuffer_addr = bb.as_mut_ptr() as u64;
+        anim.backbuffer_bytes = bb.len() * 4;
+        anim.logo_crab_addr = sprite.as_mut_ptr() as u64;
+        anim.logo_sprite_w = 16;
+        anim.logo_sprite_h = 16;
+
+        unsafe { draw_crab_sprite_top_left(&fb, &anim) };
+        assert_eq!(buf[16 * w + 16], 0); // transparent pixel skipped
+        assert_ne!(buf[20 * w + 20], 0); // blended pixel written
+        assert_eq!(buf[100 * w + 100], 0); // outside quadrant untouched
     }
 }
