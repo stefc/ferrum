@@ -6,6 +6,9 @@
 
 #![cfg_attr(not(test), no_std)]
 
+#[rustfmt::skip]
+pub mod audio_dt;
+
 /// Pixelformat eines linearen Framebuffers (UEFI GOP).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

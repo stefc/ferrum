@@ -7,6 +7,8 @@
 pub const SAMPLE_RATE: usize = 48_000;
 pub const CHANNELS: usize = 2;
 pub const SONG_FRAMES: usize = 173_898 * 48;
+/// Startposition für den Boot-Einstieg: 105 ms (4 ms vor dem ersten Schlag bei 109 ms).
+pub const BOOT_START_FRAME: usize = 105 * 48;
 pub const TRACKS: usize = 9;
 
 // Die beiden alten Konstanten beschreiben weiterhin einen Dreisekundenpuffer.
@@ -53,6 +55,62 @@ const TUNING: [[f32; 5]; 3] = [
     [0.9988, 0.9997, 0.9981, 1.0012, 1.0],
 ];
 const WEIGHTS: [f32; 5] = [1.0, 0.84, 0.75, 0.59, 0.45];
+const WEIGHTS8: [f32; 8] = [1.0, 0.84, 0.75, 0.59, 0.45, 0.0, 0.0, 0.0];
+const BASS_MUL8: [f32; 8] = [1.0, 2.001, 3.006, 4.012, 5.025, 0.0, 0.0, 0.0];
+
+// Vorberechnete Saitenverhältnisse (FRETS * TUNING) für AVX-Vektorisierung.
+const fn build_guitar_freq_mul() -> [[[f32; 8]; 7]; 3] {
+    let mut out = [[[0.0; 8]; 7]; 3];
+    let mut m = 0;
+    while m < 3 {
+        let mut s = 0;
+        while s < 7 {
+            let mut j = 0;
+            while j < 5 {
+                out[m][s][j] = FRETS[s][j] * TUNING[m][j];
+                j += 1;
+            }
+            s += 1;
+        }
+        m += 1;
+    }
+    out
+}
+
+const fn build_guitar_lag() -> [[f32; 8]; 3] {
+    let spreads = [91.0_f32, 117.0_f32, 72.0_f32];
+    let mut out = [[0.0; 8]; 3];
+    let mut m = 0;
+    while m < 3 {
+        let mut j = 0;
+        while j < 5 {
+            out[m][j] = j as f32 * spreads[m];
+            j += 1;
+        }
+        m += 1;
+    }
+    out
+}
+
+const GUITAR_FREQ_MUL: [[[f32; 8]; 7]; 3] = build_guitar_freq_mul();
+const GUITAR_LAG: [[f32; 8]; 3] = build_guitar_lag();
+
+// Feste Song-Abschnittsgrenzen für verzweigungsfreies Chunking in `Song::render`.
+const SEC_BOOST_1_START: usize = 46_400 * 48;
+const SEC_BOOST_1_END: usize = 66_150 * 48;
+const SEC_BOOST_2_START: usize = 74_600 * 48;
+const SEC_BOOST_2_END: usize = 94_430 * 48;
+const SEC_MUFFLED_START: usize = 118_000 * 48;
+const SEC_FADE_START: usize = 138_850 * 48;
+const SECTION_BOUNDS: [usize; 6] = [
+    SEC_BOOST_1_START,
+    SEC_BOOST_1_END,
+    SEC_BOOST_2_START,
+    SEC_BOOST_2_END,
+    SEC_MUFFLED_START,
+    SEC_FADE_START,
+];
+const CHUNK_FRAMES: usize = 64;
 
 // Pro Box sechs Biquads mit b0, b1, b2, a1 und a2 bei 48 kHz.
 // Hochpass, Mittenabsenkung, zwei Präsenzbänder und zwei Tiefpässe.
@@ -135,6 +193,10 @@ fn low(state: &mut f32, x: f32, k: f32) -> f32 {
 }
 
 #[derive(Clone, Copy)]
+#[repr(C, align(32))]
+struct Phase8([f32; 8]);
+
+#[derive(Clone, Copy)]
 struct Voice {
     age: usize,
     left: usize,
@@ -147,7 +209,7 @@ struct Voice {
     edge: f32,
     bend: f32,
     vibrato: f32,
-    phase: [f32; 8],
+    phase: Phase8,
     filter: [f32; 10],
     eq: [[f32; 2]; 6],
     last: f32,
@@ -158,7 +220,7 @@ struct Voice {
 const SILENT: Voice = Voice {
     age: 0, left: 0, shape: ONE, freq: 0.0, delta: 0.0,
     velocity: 0.0, env: 0.0, attack: 0.0, edge: 0.0, bend: 0.0,
-    vibrato: 0.0, phase: [0.0; 8], filter: [0.0; 10], eq: [[0.0; 2]; 6],
+    vibrato: 0.0, phase: Phase8([0.0; 8]), filter: [0.0; 10], eq: [[0.0; 2]; 6],
     last: 0.0, carry: 0.0, seed: 31943,
 };
 
@@ -181,9 +243,7 @@ fn trigger(v: &mut Voice, e: Event) {
     v.edge = 1.0;
     v.bend = 1.0;
     v.seed = (e.at as u32 ^ ((e.lane as u32 + 13) << 19)) | 1;
-    for i in 0..8 {
-        v.phase[i] = 0.0;
-    }
+    v.phase.0 = [0.0; 8];
 }
 
 #[inline(always)]
@@ -198,8 +258,90 @@ fn noise(v: &mut Voice) -> f32 {
 
 #[inline(always)]
 fn osc(v: &mut Voice, i: usize, hz: f32) -> f32 {
-    v.phase[i] = advance(v.phase[i], hz);
-    sine(v.phase[i])
+    v.phase.0[i] = advance(v.phase.0[i], hz);
+    sine(v.phase.0[i])
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[inline(always)]
+unsafe fn abs_avx(x: core::arch::x86_64::__m256) -> core::arch::x86_64::__m256 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        _mm256_and_ps(x, mask)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[inline(always)]
+unsafe fn sine_avx(phase: core::arch::x86_64::__m256) -> core::arch::x86_64::__m256 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let half = _mm256_set1_ps(0.5);
+        let c16 = _mm256_set1_ps(16.0);
+        let c0225 = _mm256_set1_ps(0.225);
+        let t = _mm256_sub_ps(half, phase);
+        let y = _mm256_mul_ps(_mm256_mul_ps(c16, t), _mm256_sub_ps(half, abs_avx(t)));
+        let y_abs = abs_avx(y);
+        _mm256_add_ps(y, _mm256_mul_ps(c0225, _mm256_sub_ps(_mm256_mul_ps(y, y_abs), y)))
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[inline(always)]
+unsafe fn advance_avx(
+    p: core::arch::x86_64::__m256,
+    hz: core::arch::x86_64::__m256,
+) -> core::arch::x86_64::__m256 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let inv_sr = _mm256_set1_ps(1.0 / 48000.0);
+        let one = _mm256_set1_ps(1.0);
+        let z = _mm256_add_ps(p, _mm256_mul_ps(hz, inv_sr));
+        let mask = _mm256_cmp_ps(z, one, _CMP_GE_OQ);
+        _mm256_sub_ps(z, _mm256_and_ps(mask, one))
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[inline(always)]
+unsafe fn abs_sse(x: core::arch::x86_64::__m128) -> core::arch::x86_64::__m128 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mask = _mm_set1_ps(f32::from_bits(0x7FFF_FFFF));
+        _mm_and_ps(x, mask)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[inline(always)]
+unsafe fn sine_sse(phase: core::arch::x86_64::__m128) -> core::arch::x86_64::__m128 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let half = _mm_set1_ps(0.5);
+        let c16 = _mm_set1_ps(16.0);
+        let c0225 = _mm_set1_ps(0.225);
+        let t = _mm_sub_ps(half, phase);
+        let y = _mm_mul_ps(_mm_mul_ps(c16, t), _mm_sub_ps(half, abs_sse(t)));
+        let y_abs = abs_sse(y);
+        _mm_add_ps(y, _mm_mul_ps(c0225, _mm_sub_ps(_mm_mul_ps(y, y_abs), y)))
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+#[inline(always)]
+unsafe fn advance_sse(
+    p: core::arch::x86_64::__m128,
+    hz: core::arch::x86_64::__m128,
+) -> core::arch::x86_64::__m128 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let inv_sr = _mm_set1_ps(1.0 / 48000.0);
+        let one = _mm_set1_ps(1.0);
+        let z = _mm_add_ps(p, _mm_mul_ps(hz, inv_sr));
+        let mask = _mm_cmpge_ps(z, one);
+        _mm_sub_ps(z, _mm_and_ps(mask, one))
+    }
 }
 
 #[inline(always)]
@@ -223,14 +365,21 @@ fn guitar(v: &mut Voice, lane: usize, n: f32) -> f32 {
     let mut speed = 5.2;
     let mut depth = 0.0015;
     let mut drive = 2.95;
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
     let mut spread: usize = 91;
     if lane == RIGHT {
-        spread = 117;
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
+        {
+            spread = 117;
+        }
         speed = 4.65;
         drive = 3.16;
     }
     if lane == LEAD {
-        spread = 72;
+        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
+        {
+            spread = 72;
+        }
         speed = 6.1;
         drive = 3.63;
     }
@@ -241,35 +390,104 @@ fn guitar(v: &mut Voice, lane: usize, n: f32) -> f32 {
     v.vibrato = advance(v.vibrato, speed);
     let wobble = depth * (1.0 - v.bend) * sine(v.vibrato);
     let pitch = v.freq * (1.0 + 0.0105 * v.edge + wobble);
-    let mut sum = 0.0;
-    for j in 0..5 {
-        let ratio = FRETS[v.shape][j];
-        if ratio == 0.0 {
-            break;
+    let sum;
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        use core::arch::x86_64::*;
+        unsafe {
+            let zero = _mm256_setzero_ps();
+            let one = _mm256_set1_ps(1.0);
+            let ratio_v = _mm256_loadu_ps(GUITAR_FREQ_MUL[model][v.shape].as_ptr());
+            let lag_v = _mm256_loadu_ps(GUITAR_LAG[model].as_ptr());
+            let age_v = _mm256_set1_ps(v.age as f32);
+            let active_mask = _mm256_and_ps(
+                _mm256_cmp_ps(age_v, lag_v, _CMP_GE_OQ),
+                _mm256_cmp_ps(ratio_v, zero, _CMP_GT_OQ),
+            );
+            let p_cur = _mm256_load_ps(v.phase.0.as_ptr());
+            let f_v = _mm256_mul_ps(_mm256_set1_ps(pitch), ratio_v);
+            let p_next = advance_avx(p_cur, f_v);
+            let p = _mm256_blendv_ps(p_cur, p_next, active_mask);
+            _mm256_store_ps(v.phase.0.as_mut_ptr(), p);
+
+            let p2_raw = _mm256_add_ps(p, p);
+            let p2 = _mm256_sub_ps(p2_raw, _mm256_and_ps(_mm256_cmp_ps(p2_raw, one, _CMP_GE_OQ), one));
+            let p3_raw = _mm256_add_ps(p2, p);
+            let p3 = _mm256_sub_ps(p3_raw, _mm256_and_ps(_mm256_cmp_ps(p3_raw, one, _CMP_GE_OQ), one));
+
+            let ramp = _mm256_min_ps(
+                _mm256_mul_ps(_mm256_sub_ps(age_v, lag_v), _mm256_set1_ps(0.009)),
+                one,
+            );
+            let bright = _mm256_set1_ps(0.37 + 0.45 * v.attack);
+            let tri = _mm256_sub_ps(
+                one,
+                _mm256_mul_ps(_mm256_set1_ps(4.0), abs_avx(_mm256_sub_ps(p, _mm256_set1_ps(0.5)))),
+            );
+            let spike = _mm256_max_ps(
+                _mm256_sub_ps(
+                    one,
+                    _mm256_mul_ps(_mm256_set1_ps(20.0), abs_avx(_mm256_sub_ps(p, _mm256_set1_ps(0.23)))),
+                ),
+                zero,
+            );
+            let s1 = sine_avx(p);
+            let s2 = sine_avx(p2);
+            let s3 = sine_avx(p3);
+            let high = _mm256_add_ps(
+                _mm256_add_ps(
+                    _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(0.95), s2), _mm256_mul_ps(_mm256_set1_ps(0.68), spike)),
+                    _mm256_mul_ps(_mm256_set1_ps(0.65), s3),
+                ),
+                _mm256_mul_ps(_mm256_set1_ps(0.5), tri),
+            );
+            let string = _mm256_add_ps(
+                _mm256_mul_ps(_mm256_set1_ps(0.68), s1),
+                _mm256_mul_ps(bright, high),
+            );
+            let weights_v = _mm256_loadu_ps(WEIGHTS8.as_ptr());
+            let contrib = _mm256_and_ps(
+                active_mask,
+                _mm256_mul_ps(_mm256_mul_ps(weights_v, ramp), string),
+            );
+            let mut tmp = [0.0_f32; 8];
+            _mm256_storeu_ps(tmp.as_mut_ptr(), contrib);
+            sum = (((tmp[0] + tmp[1]) + tmp[2]) + tmp[3]) + tmp[4];
         }
-        let lag = j * spread;
-        if v.age < lag {
-            continue;
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
+    {
+        let mut s = 0.0;
+        for j in 0..5 {
+            let ratio = FRETS[v.shape][j];
+            if ratio == 0.0 {
+                break;
+            }
+            let lag = j * spread;
+            if v.age < lag {
+                continue;
+            }
+            let f = pitch * ratio * TUNING[model][j];
+            let p = advance(v.phase.0[j], f);
+            v.phase.0[j] = p;
+            let mut p2 = p + p;
+            if p2 >= 1.0 {
+                p2 -= 1.0;
+            }
+            let mut p3 = p2 + p;
+            if p3 >= 1.0 {
+                p3 -= 1.0;
+            }
+            let ramp = ((v.age - lag) as f32 * 0.009).min(1.0);
+            let bright = 0.37 + 0.45 * v.attack;
+            let tri = 1.0 - 4.0 * mag(p - 0.5);
+            // Ein kurzer, abgerundeter Knick liefert die hohen Saitenobertöne.
+            let spike = (1.0 - 20.0 * mag(p - 0.23)).max(0.0);
+            let string = 0.68 * sine(p) + bright * (0.95 * sine(p2) + 0.68 * spike
+                + 0.65 * sine(p3) + 0.5 * tri);
+            s += WEIGHTS[j] * ramp * string;
         }
-        let f = pitch * ratio * TUNING[model][j];
-        let p = advance(v.phase[j], f);
-        v.phase[j] = p;
-        let mut p2 = p + p;
-        if p2 >= 1.0 {
-            p2 -= 1.0;
-        }
-        let mut p3 = p2 + p;
-        if p3 >= 1.0 {
-            p3 -= 1.0;
-        }
-        let ramp = ((v.age - lag) as f32 * 0.009).min(1.0);
-        let bright = 0.37 + 0.45 * v.attack;
-        let tri = 1.0 - 4.0 * mag(p - 0.5);
-        // Ein kurzer, abgerundeter Knick liefert die hohen Saitenobertöne.
-        let spike = (1.0 - 20.0 * mag(p - 0.23)).max(0.0);
-        let string = 0.68 * sine(p) + bright * (0.95 * sine(p2) + 0.68 * spike
-            + 0.65 * sine(p3) + 0.5 * tri);
-        sum += WEIGHTS[j] * ramp * string;
+        sum = s;
     }
     let pick = n - low(&mut v.filter[0], n, 0.14);
     let pre = sum + 0.37 * pick * v.edge;
@@ -295,11 +513,33 @@ fn guitar(v: &mut Voice, lane: usize, n: f32) -> f32 {
 
 fn bass(v: &mut Voice, n: f32) -> f32 {
     let f = v.freq * (1.0 + 0.014 * v.edge);
-    let a = osc(v, 0, f);
-    let b = osc(v, 1, f * 2.001);
-    let c = osc(v, 2, f * 3.006);
-    let d = osc(v, 3, f * 4.012);
-    let e = osc(v, 4, f * 5.025);
+    let (a, b, c, d, e);
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        use core::arch::x86_64::*;
+        unsafe {
+            let mul = _mm256_loadu_ps(BASS_MUL8.as_ptr());
+            let p_cur = _mm256_load_ps(v.phase.0.as_ptr());
+            let p_next = advance_avx(p_cur, _mm256_mul_ps(_mm256_set1_ps(f), mul));
+            _mm256_store_ps(v.phase.0.as_mut_ptr(), p_next);
+            let s = sine_avx(p_next);
+            let mut tmp = [0.0_f32; 8];
+            _mm256_storeu_ps(tmp.as_mut_ptr(), s);
+            a = tmp[0];
+            b = tmp[1];
+            c = tmp[2];
+            d = tmp[3];
+            e = tmp[4];
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
+    {
+        a = osc(v, 0, f);
+        b = osc(v, 1, f * 2.001);
+        c = osc(v, 2, f * 3.006);
+        d = osc(v, 3, f * 4.012);
+        e = osc(v, 4, f * 5.025);
+    }
     let mut sub = 0.37;
     if v.shape == PEDAL {
         sub = 0.076;
@@ -314,6 +554,28 @@ fn bass(v: &mut Voice, n: f32) -> f32 {
     (0.58 * clean + 0.39 * body + 0.32 * bite) * v.env * v.velocity * 0.243
 }
 
+#[inline(always)]
+fn drum_osc4(v: &mut Voice, f0: f32, f1: f32, f2: f32, f3: f32) -> (f32, f32, f32, f32) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        use core::arch::x86_64::*;
+        unsafe {
+            let p_cur = _mm_loadu_ps(v.phase.0.as_ptr());
+            let freqs = _mm_set_ps(f3, f2, f1, f0);
+            let p_next = advance_sse(p_cur, freqs);
+            _mm_storeu_ps(v.phase.0.as_mut_ptr(), p_next);
+            let s = sine_sse(p_next);
+            let mut tmp = [0.0_f32; 4];
+            _mm_storeu_ps(tmp.as_mut_ptr(), s);
+            (tmp[0], tmp[1], tmp[2], tmp[3])
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
+    {
+        (osc(v, 0, f0), osc(v, 1, f1), osc(v, 2, f2), osc(v, 3, f3))
+    }
+}
+
 // Membranen mit kurzem Tonhöhenabfall, Resonanzen und Anschlaggeräusch.
 fn drum(v: &mut Voice, lane: usize, n: f32) -> f32 {
     let low_noise = low(&mut v.filter[0], n, 0.16);
@@ -321,9 +583,7 @@ fn drum(v: &mut Voice, lane: usize, n: f32) -> f32 {
     let mut sound;
     if lane == KICK {
         let f = v.freq + 39.0 * v.bend + 108.0 * v.edge;
-        let a = osc(v, 0, f);
-        let b = osc(v, 1, f * 1.42);
-        let c = osc(v, 2, 106.0 + 29.0 * v.edge);
+        let (a, b, c, _) = drum_osc4(v, f, f * 1.42, 106.0 + 29.0 * v.edge, 0.0);
         let body = 0.83 * a + 0.43 * b + 0.29 * c * v.attack;
         sound = 0.724 * sat(1.42 * body) * v.env;
         sound += (0.93 * wire + 0.48 * low_noise) * v.edge;
@@ -333,10 +593,7 @@ fn drum(v: &mut Voice, lane: usize, n: f32) -> f32 {
         v.env *= 0.99975;
     } else if lane == SNARE {
         let f = v.freq + 34.0 * v.bend + 107.0 * v.edge;
-        let a = osc(v, 0, f);
-        let b = osc(v, 1, 1.49 * f);
-        let c = osc(v, 2, 2.25 * f);
-        let d = osc(v, 3, 2.76 * f);
+        let (a, b, c, d) = drum_osc4(v, f, 1.49 * f, 2.25 * f, 2.76 * f);
         let shell = a + 0.40 * b + 0.33 * c + 0.25 * d;
         let buzz = 1.53 * wire + 0.25 * (n - low_noise);
         sound = 0.361 * shell * v.attack + 0.49 * buzz * v.env;
@@ -347,9 +604,7 @@ fn drum(v: &mut Voice, lane: usize, n: f32) -> f32 {
         v.env *= 0.999817;
     } else if lane == TOMS {
         let f = v.freq * (1.0 + 0.28 * v.bend + 0.67 * v.edge);
-        let a = osc(v, 0, f);
-        let b = osc(v, 1, 1.55 * f);
-        let c = osc(v, 2, 2.11 * f);
+        let (a, b, c, _) = drum_osc4(v, f, 1.55 * f, 2.11 * f, 0.0);
         sound = (0.39 * a + 0.19 * b + 0.074 * c) * v.env;
         sound += 0.57 * n * v.edge + 0.14 * wire * v.attack;
         v.edge *= 0.9977;
@@ -363,10 +618,13 @@ fn drum(v: &mut Voice, lane: usize, n: f32) -> f32 {
         if lane == CRASH {
             ratio = 0.67;
         }
-        let a = osc(v, 0, 3711.0 * ratio);
-        let b = osc(v, 1, 5323.0 * ratio);
-        let c = osc(v, 2, 8099.0 * ratio);
-        let d = osc(v, 3, 11513.0 * ratio);
+        let (a, b, c, d) = drum_osc4(
+            v,
+            3711.0 * ratio,
+            5323.0 * ratio,
+            8099.0 * ratio,
+            11513.0 * ratio,
+        );
         let metal = a * c + 0.66 * b * d + 0.29 * a;
         if lane == HAT {
             sound = (0.286 * high + 0.068 * wire + 0.014 * metal) * v.env;
@@ -449,21 +707,44 @@ struct Room {
     wet_r: f32,
     goal_l: f32,
     goal_r: f32,
+    zero_run: u16,
+    active: bool,
 }
 
 const DRY: Room = Room {
     delay: [0; DELAY], sum: 0.0, lp: 0.0, hp: 0.0,
     wet_l: 0.0, wet_r: 0.0, goal_l: 0.0, goal_r: 0.0,
+    zero_run: 0, active: false,
 };
 
-fn spatial(r: &mut Room, lane: usize, pos: usize, mut x: f32, volume: f32) -> [f32; 2] {
+#[inline(always)]
+fn wrap_delay_idx(idx: usize) -> usize {
+    if idx >= DELAY { idx - DELAY } else { idx }
+}
+
+#[inline(always)]
+fn spatial_step(
+    r: &mut Room,
+    lane: usize,
+    tick_delay: bool,
+    delay_idx: usize,
+    boost_lr: bool,
+    muffled: bool,
+    mut x: f32,
+    volume: f32,
+) -> [f32; 2] {
+    if !r.active {
+        if x == 0.0 {
+            return [0.0, 0.0];
+        }
+        r.active = true;
+        r.zero_run = 0;
+    }
     // In den langen Akkordteilen tragen die beiden Rhythmusgitarren die Melodie.
-    if (lane == LEFT || lane == RIGHT)
-        && ((pos >= 46400 * 48 && pos < 66150 * 48)
-        || (pos >= 74600 * 48 && pos < 94430 * 48)) {
+    if boost_lr && (lane == LEFT || lane == RIGHT) {
         x *= 1.41;
     }
-    if pos >= 118000 * 48 && lane != HAT {
+    if muffled && lane != HAT {
         // Gedämpfter Nachsatz. Ab dem letzten Solo öffnet sich die Klangfarbe.
         let mut cut = 0.29;
         let mut gain = 0.36;
@@ -478,17 +759,38 @@ fn spatial(r: &mut Room, lane: usize, pos: usize, mut x: f32, volume: f32) -> [f
         x = low(&mut r.hp, a, cut) * gain;
     }
     r.sum += x;
-    if pos % 4 == 3 {
-        let i = (pos / 4) % DELAY;
+    if tick_delay {
+        let i = delay_idx;
         let a = r.delay[i] as f32 * (1.0 / 32768.0);
-        let b = r.delay[(i + 184) % DELAY] as f32 * (1.0 / 32768.0);
-        let c = r.delay[(i + 326) % DELAY] as f32 * (1.0 / 32768.0);
-        let d = r.delay[(i + 109) % DELAY] as f32 * (1.0 / 32768.0);
+        let b = r.delay[wrap_delay_idx(i + 184)] as f32 * (1.0 / 32768.0);
+        let c = r.delay[wrap_delay_idx(i + 326)] as f32 * (1.0 / 32768.0);
+        let d = r.delay[wrap_delay_idx(i + 109)] as f32 * (1.0 / 32768.0);
         let write = r.sum * 0.25 + 0.38 * a - 0.24 * b + 0.196 * c;
-        r.delay[i] = (write * 32768.0).clamp(-32767.0, 32767.0) as i16;
+        let q = (write * 32768.0).clamp(-32767.0, 32767.0) as i16;
+        r.delay[i] = q;
         r.sum = 0.0;
         r.goal_l = c + 0.57 * d - 0.36 * a;
         r.goal_r = b - 0.51 * c + 0.42 * a;
+        if q == 0 && x == 0.0 {
+            r.zero_run = r.zero_run.saturating_add(1);
+            if (r.zero_run as usize) >= DELAY
+                && mag(r.wet_l) + mag(r.wet_r) < 1e-7
+                && mag(r.goal_l) + mag(r.goal_r) < 1e-7
+            {
+                r.sum = 0.0;
+                r.lp = 0.0;
+                r.hp = 0.0;
+                r.wet_l = 0.0;
+                r.wet_r = 0.0;
+                r.goal_l = 0.0;
+                r.goal_r = 0.0;
+                r.zero_run = 0;
+                r.active = false;
+                return [0.0, 0.0];
+            }
+        } else {
+            r.zero_run = 0;
+        }
     }
     let wl = low(&mut r.wet_l, r.goal_l, 0.39);
     let wr = low(&mut r.wet_r, r.goal_r, 0.39);
@@ -527,6 +829,7 @@ pub fn pcm(x: f32) -> i16 {
 pub struct Song {
     pos: usize,
     next: usize,
+    delay_idx: u16,
     voices: [Voice; TRACKS],
     rooms: [Room; TRACKS],
     /// 0.0 schaltet die jeweilige Spur stumm. 1.0 ist der Standardpegel.
@@ -544,6 +847,7 @@ impl Song {
         Self {
             pos: 0,
             next: 0,
+            delay_idx: 0,
             voices: [SILENT; TRACKS],
             rooms: [DRY; TRACKS],
             gains: [1.0; TRACKS],
@@ -578,8 +882,21 @@ impl Song {
     pub fn rewind(&mut self) {
         self.pos = 0;
         self.next = 0;
+        self.delay_idx = 0;
         self.voices.fill(SILENT);
         self.rooms.fill(DRY);
+    }
+
+    /// Setzt die Startposition für den Boot-Einstieg: 105 ms (4 ms vor dem ersten Schlag bei 109 ms).
+    pub fn seek_initial_hit(&mut self) {
+        self.rewind();
+        self.pos = BOOT_START_FRAME;
+        self.delay_idx = ((BOOT_START_FRAME / 4) % DELAY) as u16;
+    }
+
+    #[inline(always)]
+    fn advance_delay_idx(idx: usize) -> usize {
+        if idx + 1 == DELAY { 0 } else { idx + 1 }
     }
 
     /// Liefert einen gemeinsamen Stereo-Frame aller Instrumente vor dem Master.
@@ -590,12 +907,29 @@ impl Song {
             trigger(&mut self.voices[e.lane], e);
             self.next += 1;
         }
-        let fade = fade_out(self.pos);
+        let pos = self.pos;
+        let boost_lr = (pos >= SEC_BOOST_1_START && pos < SEC_BOOST_1_END)
+            || (pos >= SEC_BOOST_2_START && pos < SEC_BOOST_2_END);
+        let muffled = pos >= SEC_MUFFLED_START;
+        let tick_delay = (pos & 3) == 3;
+        let delay_idx = self.delay_idx as usize;
+        let fade = fade_out(pos);
         let mut stems = [[0.0; 2]; TRACKS];
         for lane in 0..TRACKS {
             let x = voice_frame(&mut self.voices[lane], lane);
-            stems[lane] = spatial(&mut self.rooms[lane], lane, self.pos, x,
-                                  fade * self.gains[lane]);
+            stems[lane] = spatial_step(
+                &mut self.rooms[lane],
+                lane,
+                tick_delay,
+                delay_idx,
+                boost_lr,
+                muffled,
+                x,
+                fade * self.gains[lane],
+            );
+        }
+        if tick_delay {
+            self.delay_idx = Self::advance_delay_idx(delay_idx) as u16;
         }
         self.pos += 1;
         if self.pos == SONG_FRAMES {
@@ -607,18 +941,89 @@ impl Song {
     /// Beliebig viele vollständige Stereo-Frames erzeugen. Bei ungerader
     /// Pufferlänge wird das letzte einzelne Element auf null gesetzt.
     pub fn render(&mut self, buffer: &mut [i16]) {
-        let mut pairs = buffer.chunks_exact_mut(CHANNELS);
-        for pair in pairs.by_ref() {
-            let mut l = 0.0;
-            let mut r = 0.0;
-            for stem in self.next_stems() {
-                l += stem[0];
-                r += stem[1];
+        let mut frames_left = buffer.len() / CHANNELS;
+        let mut out_off = 0usize;
+
+        while frames_left > 0 {
+            while self.next < SCORE.len() && SCORE[self.next].at <= self.pos {
+                let e = SCORE[self.next];
+                trigger(&mut self.voices[e.lane], e);
+                self.next += 1;
             }
-            pair[0] = pcm(l);
-            pair[1] = pcm(r);
+
+            let start_pos = self.pos;
+            let mut limit = start_pos + frames_left.min(CHUNK_FRAMES);
+            if limit > SONG_FRAMES {
+                limit = SONG_FRAMES;
+            }
+            if self.next < SCORE.len() && SCORE[self.next].at < limit {
+                limit = SCORE[self.next].at;
+            }
+            for &b in &SECTION_BOUNDS {
+                if b > start_pos && b < limit {
+                    limit = b;
+                    break;
+                }
+            }
+            let n = limit - start_pos;
+            let boost_lr = (start_pos >= SEC_BOOST_1_START && start_pos < SEC_BOOST_1_END)
+                || (start_pos >= SEC_BOOST_2_START && start_pos < SEC_BOOST_2_END);
+            let muffled = start_pos >= SEC_MUFFLED_START;
+            let has_fade = start_pos >= SEC_FADE_START;
+
+            let mut fades = [1.0_f32; CHUNK_FRAMES];
+            if has_fade {
+                for i in 0..n {
+                    fades[i] = fade_out(start_pos + i);
+                }
+            }
+
+            let mut mix = [[0.0_f32; 2]; CHUNK_FRAMES];
+            let base_delay_idx = self.delay_idx as usize;
+
+            for lane in 0..TRACKS {
+                if self.voices[lane].env < 0.00006 && !self.rooms[lane].active {
+                    self.voices[lane].last = 0.0;
+                    continue;
+                }
+                let gain = self.gains[lane];
+                let v = &mut self.voices[lane];
+                let r = &mut self.rooms[lane];
+                let mut d_idx = base_delay_idx;
+                for i in 0..n {
+                    let p = start_pos + i;
+                    let tick_delay = (p & 3) == 3;
+                    let x = voice_frame(v, lane);
+                    let vol = if has_fade { fades[i] * gain } else { gain };
+                    let stem = spatial_step(r, lane, tick_delay, d_idx, boost_lr, muffled, x, vol);
+                    mix[i][0] += stem[0];
+                    mix[i][1] += stem[1];
+                    if tick_delay {
+                        d_idx = Self::advance_delay_idx(d_idx);
+                    }
+                }
+            }
+
+            let mut d_idx = base_delay_idx;
+            for i in 0..n {
+                if ((start_pos + i) & 3) == 3 {
+                    d_idx = Self::advance_delay_idx(d_idx);
+                }
+                buffer[out_off] = pcm(mix[i][0]);
+                buffer[out_off + 1] = pcm(mix[i][1]);
+                out_off += 2;
+            }
+            self.delay_idx = d_idx as u16;
+            self.pos += n;
+            frames_left -= n;
+            if self.pos == SONG_FRAMES {
+                self.rewind();
+            }
         }
-        pairs.into_remainder().fill(0);
+
+        if buffer.len() % CHANNELS != 0 {
+            buffer[buffer.len() - 1] = 0;
+        }
     }
 }
 
@@ -2042,5 +2447,75 @@ mod tests {
         }
         assert_eq!(song.position_frames(), 0);
         assert!(peaks.iter().all(|&x| x > 0.001));
+    }
+
+    #[test]
+    fn seek_initial_hit_starts_before_first_hit() {
+        let mut song = Song::new();
+        song.seek_initial_hit();
+        assert_eq!(song.position_frames(), BOOT_START_FRAME);
+        assert_eq!(song.delay_idx as usize, (BOOT_START_FRAME / 4) % DELAY);
+
+        // Die ersten 4 ms (192 Frames = 384 i16-Samples) vor hit(109, CRASH) sind still.
+        let mut buf = [0i16; 192 * 2];
+        song.render(&mut buf);
+        assert!(buf.iter().all(|&s| s == 0));
+
+        // Direkt danach setzt der erste Schlag ein.
+        let mut hit_buf = [0i16; 256 * 2];
+        song.render(&mut hit_buf);
+        assert!(hit_buf.iter().any(|&s| s != 0));
+    }
+
+    #[test]
+    fn render_matches_next_stems_and_silence_gate() {
+        let mut via_render = Song::new();
+        let mut via_stems = Song::new();
+        // Ab ~19,1 s sind viele Spuren gleichzeitig aktiv (Gitarren + Bass + Drums).
+        let start = 19_100 * 48;
+        via_render.pos = start;
+        via_render.delay_idx = ((start / 4) % DELAY) as u16;
+        via_stems.pos = start;
+        via_stems.delay_idx = ((start / 4) % DELAY) as u16;
+        while via_render.next < SCORE.len() && SCORE[via_render.next].at < start {
+            via_render.next += 1;
+            via_stems.next += 1;
+        }
+
+        let mut buf = [0i16; 2 * 4096];
+        let mut max_diff = 0i32;
+        for _ in 0..8 {
+            via_render.render(&mut buf);
+            for i in 0..4096 {
+                let mut l = 0.0_f32;
+                let mut r = 0.0_f32;
+                for stem in via_stems.next_stems() {
+                    l += stem[0];
+                    r += stem[1];
+                }
+                let ref_l = pcm(l);
+                let ref_r = pcm(r);
+                max_diff = max_diff.max((buf[i * 2] as i32 - ref_l as i32).abs());
+                max_diff = max_diff.max((buf[i * 2 + 1] as i32 - ref_r as i32).abs());
+            }
+        }
+        assert!(max_diff <= 1, "max_diff={max_diff}");
+    }
+
+    #[test]
+    fn bench_two_seconds_audio() {
+        let mut song = Song::new();
+        song.seek_initial_hit();
+        let mut buf = vec![0i16; SAMPLE_RATE * CHANNELS * 2];
+        let t0 = std::time::Instant::now();
+        song.render(&mut buf);
+        let elapsed = t0.elapsed();
+        let peak = buf.iter().map(|&s| (s as i32).abs()).max().unwrap_or(0);
+        println!(
+            "audio_dt 2000ms render: {:.3} ms (peak={})",
+            elapsed.as_secs_f64() * 1000.0,
+            peak
+        );
+        assert!(peak > 100);
     }
 }

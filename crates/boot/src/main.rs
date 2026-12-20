@@ -15,8 +15,6 @@
 #![no_main]
 
 mod audio;
-#[rustfmt::skip]
-mod audio_dt;
 mod font;
 mod hda;
 mod splash;
@@ -209,17 +207,17 @@ fn read_tsc() -> u64 {
     }
 }
 
-/// Kalibriert die TSC-Frequenz (`Hz`) einmalig über `BootServices::Stall(50_000)` (50 ms).
+/// Kalibriert die TSC-Frequenz (`Hz`) als Fallback über `BootServices::Stall(10_000)` (10 ms).
 ///
 /// # Safety
 /// `boot_services` muss vor `ExitBootServices` gültig sein.
 unsafe fn calibrate_tsc_hz(boot_services: *mut uefi::BootServices) -> u64 {
     let t0 = read_tsc();
-    unsafe { stall_us(boot_services, 50_000) };
+    unsafe { stall_us(boot_services, 10_000) };
     let t1 = read_tsc();
     let delta = t1.wrapping_sub(t0);
-    if delta >= 50_000 {
-        delta.saturating_mul(20)
+    if delta >= 10_000 {
+        delta.saturating_mul(100)
     } else {
         0
     }
@@ -438,8 +436,8 @@ unsafe fn run_gop_bootscreen(
                 done_msg.len = 0;
                 let _ = write!(
                     done_msg,
-                    "Boot {}ms / Audio r={}ms gap={}ms ur={}",
-                    now_ms, player.max_render_ms, player.max_gap_ms, player.underrun_count
+                    "Boot {}ms / Audio r={}us gap={}ms ur={}",
+                    now_ms, player.max_render_us, player.max_gap_ms, player.underrun_count
                 );
             }
             ("6. Continuing with memory map in kernel", done_msg.as_str())
@@ -474,29 +472,48 @@ pub unsafe extern "efiapi" fn efi_main(
     // Früh prüfen, ob der Benutzer `Esc` gedrückt hat (Konsolen-Bootvorgang).
     let mut console_mode = unsafe { poll_esc_pressed(st.con_in) };
 
+    // Sofortiger Start von Intel HDA (Early-DMA + überlappte TSC-Kalibrierung im 10-ms-AFG-Wait).
+    // SAFETY: `st.boot_services` ist vor `ExitBootServices` gültig.
+    let (chime, mut bg_audio) = unsafe { BackgroundAudio::start(st.boot_services, 0) };
+    let mut tsc_hz = chime.calibrated_tsc_hz;
+    if tsc_hz == 0 {
+        tsc_hz = unsafe { calibrate_tsc_hz(st.boot_services) };
+    }
+
     // SAFETY: `st.boot_services` stammt aus dem aktiven `EFI_SYSTEM_TABLE` vor `ExitBootServices`.
     let mem_stats = unsafe { query_memory_stats(st.boot_services) };
+    if let Some(ref mut player) = bg_audio {
+        player.pump();
+    }
     let cpu = read_cpu_info();
     // SAFETY: `st.configuration_table` und `st.number_of_table_entries` stammen aus dem aktiven `EFI_SYSTEM_TABLE`.
     let smbios = unsafe { read_smbios_info(st.configuration_table, st.number_of_table_entries) };
+    if let Some(ref mut player) = bg_audio {
+        player.pump();
+    }
     let gop = unsafe { locate_gop(st.boot_services) };
+    if let Some(ref mut player) = bg_audio {
+        player.pump();
+    }
     let (expected_duration_ms, duration_source) =
         unsafe { read_boot_duration_ms(st.runtime_services) };
-    let tsc_hz = unsafe { calibrate_tsc_hz(st.boot_services) };
 
-    // Kurzes Erkennungsfenster (150 ms) für `Esc`, ohne den Start spürbar zu verzögern.
+    // Kooperatives Erkennungsfenster (5 × 25 ms = 125 ms) für `Esc`; parallel dazu füllt
+    // `bg_audio.pump()` die Ringblöcke 1..3 auf volle 2.000 ms Pufferreserve auf.
     for _ in 0..5 {
+        if let Some(ref mut player) = bg_audio {
+            player.pump();
+        }
         if console_mode {
             break;
         }
-        unsafe { stall_us(st.boot_services, 30_000) };
+        unsafe { stall_us(st.boot_services, 25_000) };
         if unsafe { poll_esc_pressed(st.con_in) } {
             console_mode = true;
         }
     }
 
     let mut boot_log = StackBuf::<2048>::new();
-    let mut bg_audio: Option<BackgroundAudio>;
     let (log_name, log_name_utf16) = format_log_filename(st.runtime_services);
 
     // SAFETY: `st.con_out` stammt aus dem aktiven `EFI_SYSTEM_TABLE` vor `ExitBootServices`.
@@ -660,9 +677,6 @@ pub unsafe extern "efiapi" fn efi_main(
         let _ = writeln!(out, "--- Audio (Intel HDA) ---");
         out.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
 
-        // SAFETY: `st.boot_services` ist vor `ExitBootServices` gültig.
-        let (chime, started_audio) = unsafe { BackgroundAudio::start(st.boot_services, tsc_hz) };
-        bg_audio = started_audio;
         if chime.pci_count > 1 {
             let _ = writeln!(out, "HDA-Scan ({} Controller):", chime.pci_count);
             for dev in chime.all_pci.iter().take(chime.pci_count).flatten() {
@@ -760,10 +774,13 @@ pub unsafe extern "efiapi" fn efi_main(
                 "F#-Akkord abgespielt ({} ms, LPIB={})",
                 elapsed_ms, lpib_end
             ),
-            ChimeStatus::Streaming { prerender_ms } => writeln!(
+            ChimeStatus::Streaming {
+                init_us,
+                first_block_us,
+            } => writeln!(
                 out,
-                "D.T. Ring-DMA 4x500ms aktiv (Pre-Render {} ms / 2000 ms Audio)",
-                prerender_ms
+                "D.T. Ring-DMA 4x500ms aktiv (Init {} us, Block0 {} us / 500 ms Audio)",
+                init_us, first_block_us
             ),
         };
     }

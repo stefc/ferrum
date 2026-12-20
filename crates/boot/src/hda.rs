@@ -10,8 +10,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
 use crate::audio::{generate_startup_chime, TOTAL_SAMPLES};
-use crate::audio_dt::{Song, CHANNELS, SAMPLE_RATE};
 use crate::uefi::{allocate_dma_pages, allocate_pages_any, free_dma_pages, stall_us, BootServices};
+use ferrum_common::audio_dt::{Song, CHANNELS, SAMPLE_RATE};
 
 /// 4-Block-Ringpuffer: je 500 ms bei 48 kHz Stereo 16-Bit (= 96.000 Bytes), gesamt 2.000 ms.
 /// Dadurch bleibt beim Nachfüllen stets mindestens 1.000 ms Sicherheitsabstand zu `LPIB`.
@@ -20,6 +20,16 @@ const RING_BLOCK_FRAMES: usize = SAMPLE_RATE / 2;
 const RING_BLOCK_SAMPLES: usize = RING_BLOCK_FRAMES * CHANNELS;
 const RING_BLOCK_BYTES: usize = RING_BLOCK_SAMPLES * 2;
 const RING_TOTAL_BYTES: usize = RING_BLOCK_BYTES * RING_BLOCKS;
+
+/// Feingranulares Software-Pumping in 8 Teilscheiben pro 500-ms-Block
+/// (3.000 Stereo-Frames = 62,5 ms = 12.000 Bytes).
+const SUB_SLICES_PER_BLOCK: usize = 8;
+const SUB_SLICE_FRAMES: usize = RING_BLOCK_FRAMES / SUB_SLICES_PER_BLOCK;
+const SUB_SLICE_SAMPLES: usize = SUB_SLICE_FRAMES * CHANNELS;
+const SUB_SLICE_BYTES: usize = SUB_SLICE_SAMPLES * 2;
+const SUB_SLICES_PER_PUMP: usize = 2;
+/// MMIO-Drosselintervall für `SD_LPIB`-Abfragen, wenn kein freier Block vorliegt (5 ms).
+const LPIB_POLL_INTERVAL_US: u64 = 5_000;
 
 /// Maximale Anzahl gespeicherter PCI-HDA-Controller für Diagnose und Auswahl.
 pub const MAX_HDA_DEVICES: usize = 4;
@@ -144,6 +154,7 @@ pub struct ChimeReport {
     pub used_immediate: bool,
     pub dac_count: u8,
     pub pin_count: u8,
+    pub calibrated_tsc_hz: u64,
     pub status: ChimeStatus,
 }
 
@@ -159,7 +170,7 @@ pub enum ChimeStatus {
     NoDacConfigured,
     StreamResetFailed,
     Played { elapsed_ms: u32, lpib_end: u32 },
-    Streaming { prerender_ms: u64 },
+    Streaming { init_us: u64, first_block_us: u64 },
 }
 
 /// Nicht-blockierender Intel-HDA-Ring-DMA-Hintergrundplayer für den prozeduralen
@@ -167,19 +178,22 @@ pub enum ChimeStatus {
 ///
 /// Da UEFI keine präemptiven Threads bereitstellt, spielt der HDA-Controller den
 /// zyklischen 4×500-ms-PCM-Ringpuffer autonom per DMA ab, während die CPU über
-/// `pump()` die jeweils verlassenen Blöcke mit großem Sicherheitsabstand nachfüttert.
+/// `pump()` die jeweils verlassenen Blöcke in 62,5-ms-Teilscheiben nachfüttert.
 pub struct BackgroundAudio {
     sd_base: usize,
     pcm_phys: u64,
     song: *mut Song,
     write_block: usize,
+    write_slice: usize,
+    primed_blocks: usize,
     refill_count: u64,
     active: bool,
-    pub last_render_ms: u64,
-    pub max_render_ms: u64,
+    pub last_render_us: u64,
+    pub max_render_us: u64,
     pub max_gap_ms: u64,
     pub underrun_count: u64,
     last_pump_tsc: u64,
+    next_lpib_poll_tsc: u64,
     tsc_hz: u64,
 }
 
@@ -205,15 +219,32 @@ impl BackgroundAudio {
         ((ticks as u128).saturating_mul(1000) / self.tsc_hz as u128) as u64
     }
 
-    /// Initialisiert Intel HDA, rendert die ersten 1.000 ms von `audio_dt::Song`
-    /// in beide Hälften des DMA-Ringpuffers und startet die zyklische Wiedergabe.
+    #[inline]
+    fn ticks_to_us(ticks: u64, tsc_hz: u64) -> u64 {
+        if tsc_hz == 0 {
+            return 0;
+        }
+        ((ticks as u128).saturating_mul(1_000_000) / tsc_hz as u128) as u64
+    }
+
+    /// Kalibrierte TSC-Frequenz in Hz (`0`, falls nicht verfügbar).
+    #[inline]
+    #[allow(dead_code)]
+    pub fn tsc_hz(&self) -> u64 {
+        self.tsc_hz
+    }
+
+    /// Initialisiert Intel HDA, kalibriert optional `tsc_hz` überlappt während des
+    /// `AFG -> D0`-Waits (`10 ms`), rendert initial nur Block `0` (`500 ms` ab
+    /// `seek_initial_hit()`) und startet sofort die zyklische DMA-Wiedergabe.
     ///
     /// # Safety
     /// `boot_services` muss vor `ExitBootServices` gültig sein.
     pub unsafe fn start(
         boot_services: *mut BootServices,
-        tsc_hz: u64,
+        mut tsc_hz: u64,
     ) -> (ChimeReport, Option<Self>) {
+        let init_start_tsc = Self::rdtsc();
         let mut report = ChimeReport {
             pci: None,
             all_pci: [None; MAX_HDA_DEVICES],
@@ -239,6 +270,7 @@ impl BackgroundAudio {
             used_immediate: false,
             dac_count: 0,
             pin_count: 0,
+            calibrated_tsc_hz: tsc_hz,
             status: ChimeStatus::ControllerNotFound,
         };
 
@@ -386,8 +418,12 @@ impl BackgroundAudio {
         report.codec_addr = Some(cad);
         report.codec_vendor_id = vendor_id;
 
-        let (afg_nid, w_start, w_count, dac_count, pin_count) =
-            configure_codec(boot_services, &mut ring, cad, vendor_id);
+        let (afg_nid, w_start, w_count, dac_count, pin_count, measured_tsc_hz) =
+            configure_codec(boot_services, &mut ring, cad, vendor_id, tsc_hz);
+        if tsc_hz == 0 && measured_tsc_hz > 0 {
+            tsc_hz = measured_tsc_hz;
+        }
+        report.calibrated_tsc_hz = tsc_hz;
         report.afg_nid = afg_nid;
         report.w_start = w_start;
         report.w_count = w_count;
@@ -419,19 +455,23 @@ impl BackgroundAudio {
         }
         let sd_base = bar0 + 0x80 + iss * 0x20;
 
-        // Erste volle 2.000 ms (alle 4 × 500-ms-Blöcke) vorab rendern und Zeit messen.
+        // Early-DMA-Start: Einstieg bei 105 ms (4 ms vor erstem Schlag), initial nur Block 0
+        // (500 ms) rendern und Blöcke 1..3 nullen, damit `DMA RUN` sofort anlaufen kann.
         let t0 = Self::rdtsc();
-        let pcm_all = unsafe {
-            core::slice::from_raw_parts_mut(pcm_phys as *mut i16, RING_BLOCK_SAMPLES * RING_BLOCKS)
-        };
-        unsafe { (*song_ptr).render(pcm_all) };
-        unsafe { flush_cache_range(pcm_phys as *const u8, RING_TOTAL_BYTES) };
+        unsafe { (*song_ptr).seek_initial_hit() };
+        let pcm_block0 =
+            unsafe { core::slice::from_raw_parts_mut(pcm_phys as *mut i16, RING_BLOCK_SAMPLES) };
+        unsafe { (*song_ptr).render(pcm_block0) };
+        unsafe {
+            core::ptr::write_bytes(
+                (pcm_phys + RING_BLOCK_BYTES as u64) as *mut u8,
+                0,
+                RING_BLOCK_BYTES * (RING_BLOCKS - 1),
+            );
+            flush_cache_range(pcm_phys as *const u8, RING_TOTAL_BYTES);
+        }
         fence(Ordering::SeqCst);
-        let prerender_ms = if tsc_hz > 0 {
-            ((Self::rdtsc().wrapping_sub(t0) as u128).saturating_mul(1000) / tsc_hz as u128) as u64
-        } else {
-            0
-        };
+        let first_block_us = Self::ticks_to_us(Self::rdtsc().wrapping_sub(t0), tsc_hz);
 
         // Stream stoppen & zurücksetzen, dann zyklischen 4-Block-BDL starten.
         unsafe {
@@ -444,7 +484,7 @@ impl BackgroundAudio {
                 ok = true;
                 break;
             }
-            unsafe { stall_us(boot_services, 50) };
+            unsafe { stall_us(boot_services, 10) };
         }
         if !ok {
             report.status = ChimeStatus::StreamResetFailed;
@@ -457,7 +497,7 @@ impl BackgroundAudio {
                 ok = true;
                 break;
             }
-            unsafe { stall_us(boot_services, 50) };
+            unsafe { stall_us(boot_services, 10) };
         }
         if !ok {
             report.status = ChimeStatus::StreamResetFailed;
@@ -493,29 +533,35 @@ impl BackgroundAudio {
         }
 
         let start_tsc = Self::rdtsc();
-        report.status = ChimeStatus::Streaming { prerender_ms };
+        let init_us = Self::ticks_to_us(start_tsc.wrapping_sub(init_start_tsc), tsc_hz);
+        report.status = ChimeStatus::Streaming {
+            init_us,
+            first_block_us,
+        };
         (
             report,
             Some(Self {
                 sd_base,
                 pcm_phys,
                 song: song_ptr,
-                write_block: 0,
-                refill_count: 0,
+                write_block: 1,
+                write_slice: 0,
+                primed_blocks: 1,
+                refill_count: 1,
                 active: true,
-                last_render_ms: prerender_ms / RING_BLOCKS as u64,
-                max_render_ms: prerender_ms / RING_BLOCKS as u64,
+                last_render_us: first_block_us,
+                max_render_us: first_block_us / SUB_SLICES_PER_BLOCK as u64,
                 max_gap_ms: 0,
                 underrun_count: 0,
                 last_pump_tsc: start_tsc,
+                next_lpib_poll_tsc: start_tsc,
                 tsc_hz,
             }),
         )
     }
 
-    /// Kooperatives Nachfüttern des 4×500-ms-DMA-Ringpuffers mit Sicherheitsabstand:
-    /// es werden nur Blöcke neu beschrieben, die weder aktuell abgespielt werden
-    /// noch unmittelbar als nächstes folgen.
+    /// Kooperatives Nachfüttern des 4×500-ms-DMA-Ringpuffers in 62,5-ms-Teilscheiben
+    /// (`3.000` Stereo-Frames = `12.000` Bytes) mit MMIO-Drossel (`~5 ms`).
     pub fn pump(&mut self) {
         if !self.active {
             return;
@@ -528,37 +574,81 @@ impl BackgroundAudio {
         if gap_ms >= 1000 {
             self.underrun_count = self.underrun_count.saturating_add(1);
         }
-        self.last_pump_tsc = now;
+
+        // MMIO-Drossel: Wenn zuletzt kein freier Block vorlag, `SD_LPIB` höchstens alle ~5 ms pollen.
+        if self.tsc_hz > 0 && now < self.next_lpib_poll_tsc {
+            return;
+        }
 
         let lpib = unsafe { mmio_read_u32(self.sd_base, SD_LPIB) } as usize;
         let playing_block = (lpib / RING_BLOCK_BYTES) % RING_BLOCKS;
         let next_block = (playing_block + 1) % RING_BLOCKS;
 
-        for _ in 0..RING_BLOCKS {
-            if self.write_block == playing_block || self.write_block == next_block {
+        let is_blocked = |write_block: usize, primed_blocks: usize| {
+            if primed_blocks < RING_BLOCKS {
+                write_block == playing_block
+            } else {
+                write_block == playing_block || write_block == next_block
+            }
+        };
+
+        if is_blocked(self.write_block, self.primed_blocks) {
+            if self.tsc_hz > 0 {
+                let interval_ticks = self
+                    .tsc_hz
+                    .saturating_mul(LPIB_POLL_INTERVAL_US)
+                    .wrapping_div(1_000_000);
+                self.next_lpib_poll_tsc = now.wrapping_add(interval_ticks);
+            }
+            self.last_pump_tsc = now;
+            return;
+        }
+
+        // Bei >= 2 freien Blöcken (oder beim initialen Priming) automatisches Catch-up erlauben.
+        let free_blocks = if self.primed_blocks < RING_BLOCKS {
+            RING_BLOCKS - self.primed_blocks
+        } else {
+            (playing_block + RING_BLOCKS - self.write_block) % RING_BLOCKS
+        };
+        let budget_slices = if free_blocks >= 2 {
+            SUB_SLICES_PER_BLOCK
+        } else {
+            SUB_SLICES_PER_PUMP
+        };
+
+        for _ in 0..budget_slices {
+            if is_blocked(self.write_block, self.primed_blocks) {
                 break;
             }
-            let byte_off = self.write_block * RING_BLOCK_BYTES;
+            let byte_off = self.write_block * RING_BLOCK_BYTES + self.write_slice * SUB_SLICE_BYTES;
             let dst_ptr = (self.pcm_phys + byte_off as u64) as *mut i16;
-            let dst = unsafe { core::slice::from_raw_parts_mut(dst_ptr, RING_BLOCK_SAMPLES) };
+            let dst = unsafe { core::slice::from_raw_parts_mut(dst_ptr, SUB_SLICE_SAMPLES) };
 
             let t0 = Self::rdtsc();
             unsafe { (*self.song).render(dst) };
-            unsafe { flush_cache_range(dst_ptr as *const u8, RING_BLOCK_BYTES) };
+            unsafe { flush_cache_range(dst_ptr as *const u8, SUB_SLICE_BYTES) };
             fence(Ordering::SeqCst);
-            let dt_ms = self.ticks_to_ms(Self::rdtsc().wrapping_sub(t0));
-            self.last_render_ms = dt_ms;
-            if dt_ms > self.max_render_ms {
-                self.max_render_ms = dt_ms;
+            let dt_us = Self::ticks_to_us(Self::rdtsc().wrapping_sub(t0), self.tsc_hz);
+            self.last_render_us = dt_us;
+            if dt_us > self.max_render_us {
+                self.max_render_us = dt_us;
             }
-            if dt_ms >= 500 {
+            if dt_us >= 62_500 {
                 self.underrun_count = self.underrun_count.saturating_add(1);
             }
 
-            self.write_block = (self.write_block + 1) % RING_BLOCKS;
-            self.refill_count = self.refill_count.saturating_add(1);
+            self.write_slice += 1;
+            if self.write_slice == SUB_SLICES_PER_BLOCK {
+                self.write_slice = 0;
+                self.write_block = (self.write_block + 1) % RING_BLOCKS;
+                if self.primed_blocks < RING_BLOCKS {
+                    self.primed_blocks += 1;
+                }
+                self.refill_count = self.refill_count.saturating_add(1);
+            }
         }
-        self.last_pump_tsc = Self::rdtsc();
+        self.next_lpib_poll_tsc = Self::rdtsc();
+        self.last_pump_tsc = self.next_lpib_poll_tsc;
     }
 
     /// Aktuelle Hardware-Position `SD_LPIB` im Ringpuffer.
@@ -630,6 +720,7 @@ pub unsafe fn detect_and_play_chime(boot_services: *mut BootServices) -> ChimeRe
         used_immediate: false,
         dac_count: 0,
         pin_count: 0,
+        calibrated_tsc_hz: 0,
         status: ChimeStatus::ControllerNotFound,
     };
 
@@ -765,8 +856,8 @@ pub unsafe fn detect_and_play_chime(boot_services: *mut BootServices) -> ChimeRe
     report.codec_addr = Some(cad);
     report.codec_vendor_id = vendor_id;
 
-    let (afg_nid, w_start, w_count, dac_count, pin_count) =
-        configure_codec(boot_services, &mut ring, cad, vendor_id);
+    let (afg_nid, w_start, w_count, dac_count, pin_count, _) =
+        configure_codec(boot_services, &mut ring, cad, vendor_id, 1);
     report.afg_nid = afg_nid;
     report.w_start = w_start;
     report.w_count = w_count;
@@ -821,9 +912,10 @@ fn configure_codec(
     ring: &mut CorbRirb,
     cad: u8,
     vendor_id: u32,
-) -> (u8, u8, u8, u8, u8) {
+    tsc_hz: u64,
+) -> (u8, u8, u8, u8, u8, u64) {
     let Some(root_sub) = ring.send_verb(boot_services, cad, 0, 0xF00, 0x04) else {
-        return (0xFE, 0, 0, 0, 0);
+        return (0xFE, 0, 0, 0, 0, tsc_hz);
     };
     let fg_start = ((root_sub >> 16) & 0xFF) as u8;
     let fg_count = (root_sub & 0xFF) as u8;
@@ -839,30 +931,49 @@ fn configure_codec(
         }
     }
     let Some(afg_nid) = afg else {
-        return (0xFD, fg_start, fg_count, 0, 0);
+        return (0xFD, fg_start, fg_count, 0, 0, tsc_hz);
     };
 
-    // Audio Function Group in D0 (aktiv) versetzen
+    // Audio Function Group in D0 (aktiv) versetzen und den 10-ms-Power-Up-Wait
+    // überlappt für die TSC-Kalibrierung nutzen (falls noch nicht kalibriert).
     let _ = ring.send_verb(boot_services, cad, afg_nid, 0x705, 0x00);
-    unsafe { stall_us(boot_services, 10_000) };
+    let measured_tsc_hz = if tsc_hz == 0 {
+        let t0 = BackgroundAudio::rdtsc();
+        unsafe { stall_us(boot_services, 10_000) };
+        let delta = BackgroundAudio::rdtsc().wrapping_sub(t0);
+        if delta >= 10_000 {
+            delta.saturating_mul(100)
+        } else {
+            0
+        }
+    } else {
+        unsafe { stall_us(boot_services, 10_000) };
+        tsc_hz
+    };
 
     // MacBook Pro A1278 / A1425 (Cirrus Logic CS4206/CS4207):
     // Interne Lautsprecher- und Kopfhörer-Endstufen hängen an GPIO1 (0x02), GPIO2 (0x04) & GPIO3 (0x08).
     // (MBP8,1/9,2 nutzt i. d. R. 0x0A, manche Varianten 0x0C; 0x0E deckt beide ab.)
     if matches!(vendor_id, CODEC_CS4206 | CODEC_CS4207) {
-        let _ = ring.send_verb(boot_services, cad, afg_nid, 0x716, 0x0E); // GPIO Enable Mask
-        let _ = ring.send_verb(boot_services, cad, afg_nid, 0x717, 0x0E); // GPIO Direction (Out)
-        let _ = ring.send_verb(boot_services, cad, afg_nid, 0x715, 0x0E); // GPIO Data (High)
+        let verbs = [
+            (afg_nid, 0x716, 0x0E), // GPIO Enable Mask
+            (afg_nid, 0x717, 0x0E), // GPIO Direction (Out)
+            (afg_nid, 0x715, 0x0E), // GPIO Data (High)
+        ];
+        ring.send_verbs_batch(boot_services, cad, &verbs);
     } else if vendor_id == CODEC_CS4208 {
         // MacBook Pro A1502 (Cirrus Logic CS4208, MBP11,1 / MBP12,1):
         // Lautsprecher-Endstufe hängt laut ALSA `mbp11`/`gpio0`-Fixup an GPIO0 (0x01).
-        let _ = ring.send_verb(boot_services, cad, afg_nid, 0x716, 0x01); // GPIO Enable Mask
-        let _ = ring.send_verb(boot_services, cad, afg_nid, 0x717, 0x01); // GPIO Direction (Out)
-        let _ = ring.send_verb(boot_services, cad, afg_nid, 0x715, 0x01); // GPIO Data (High)
+        let verbs = [
+            (afg_nid, 0x716, 0x01), // GPIO Enable Mask
+            (afg_nid, 0x717, 0x01), // GPIO Direction (Out)
+            (afg_nid, 0x715, 0x01), // GPIO Data (High)
+        ];
+        ring.send_verbs_batch(boot_services, cad, &verbs);
     }
 
     let Some(sub_nodes) = ring.send_verb(boot_services, cad, afg_nid, 0xF00, 0x04) else {
-        return (afg_nid, 0xFF, 0, 0, 0);
+        return (afg_nid, 0xFF, 0, 0, 0, measured_tsc_hz);
     };
     let w_start = ((sub_nodes >> 16) & 0xFF) as u8;
     let w_count = (sub_nodes & 0xFF) as u8;
@@ -888,11 +999,12 @@ fn configure_codec(
         match wtype {
             // Audio Output (DAC)
             0 if !is_digital => {
-                // Stream-Tag 1, Kanal 0
-                let _ =
-                    ring.send_verb(boot_services, cad, nid, 0x706, (HDA_STREAM_TAG << 4) as u16);
-                // Format: 48 kHz, 16-Bit, Stereo
-                let _ = ring.send_verb(boot_services, cad, nid, 0x200, HDA_FMT_48K_16BIT_STEREO);
+                // Stream-Tag 1, Kanal 0 + Format 48 kHz, 16-Bit, Stereo gebündelt senden
+                let verbs = [
+                    (nid, 0x706, (HDA_STREAM_TAG << 4) as u16),
+                    (nid, 0x200, HDA_FMT_48K_16BIT_STEREO),
+                ];
+                ring.send_verbs_batch(boot_services, cad, &verbs);
                 if has_out_amp {
                     unmute_out_amp(boot_services, ring, cad, nid);
                 }
@@ -928,19 +1040,25 @@ fn configure_codec(
                 if def_dev == 2 && (pin_caps & (1 << 3)) != 0 {
                     pin_ctl |= 0x80; // HP_EN
                 }
-                let _ = ring.send_verb(boot_services, cad, nid, 0x707, pin_ctl);
+                let mut batch = [(0u8, 0u16, 0u16); 3];
+                let mut b_len = 0usize;
+                batch[b_len] = (nid, 0x707, pin_ctl);
+                b_len += 1;
 
                 // Verbindung auf ersten gültigen Eingang (Index 0) sicherstellen, falls MUX vorhanden.
                 if let Some(conn_len) = ring.send_verb(boot_services, cad, nid, 0xF00, 0x0E) {
                     if (conn_len & 0x7F) > 1 {
-                        let _ = ring.send_verb(boot_services, cad, nid, 0x701, 0x00);
+                        batch[b_len] = (nid, 0x701, 0x00);
+                        b_len += 1;
                     }
                 }
 
                 // EAPD aktivieren, falls vorhanden
                 if (pin_caps & (1 << 16)) != 0 {
-                    let _ = ring.send_verb(boot_services, cad, nid, 0x70C, 0x02);
+                    batch[b_len] = (nid, 0x70C, 0x02);
+                    b_len += 1;
                 }
+                ring.send_verbs_batch(boot_services, cad, &batch[..b_len]);
                 if has_out_amp {
                     unmute_out_amp(boot_services, ring, cad, nid);
                 }
@@ -950,7 +1068,14 @@ fn configure_codec(
         }
     }
 
-    (afg_nid, w_start, w_count, dac_count, pin_count)
+    (
+        afg_nid,
+        w_start,
+        w_count,
+        dac_count,
+        pin_count,
+        measured_tsc_hz,
+    )
 }
 
 fn unmute_out_amp(boot_services: *mut BootServices, ring: &mut CorbRirb, cad: u8, nid: u8) {
@@ -1098,12 +1223,12 @@ unsafe fn reset_controller(boot_services: *mut BootServices, bar0: usize) -> boo
         mmio_write_u32(bar0, REG_GCTL, 0);
     }
     let mut down = false;
-    for _ in 0..1000 {
+    for _ in 0..5000 {
         if (unsafe { mmio_read_u32(bar0, REG_GCTL) } & 0x01) == 0 {
             down = true;
             break;
         }
-        unsafe { stall_us(boot_services, 50) };
+        unsafe { stall_us(boot_services, 10) };
     }
     if !down {
         return false;
@@ -1111,19 +1236,27 @@ unsafe fn reset_controller(boot_services: *mut BootServices, bar0: usize) -> boo
 
     unsafe { mmio_write_u32(bar0, REG_GCTL, 0x01) };
     let mut up = false;
-    for _ in 0..1000 {
+    for _ in 0..5000 {
         if (unsafe { mmio_read_u32(bar0, REG_GCTL) } & 0x01) != 0 {
             up = true;
             break;
         }
-        unsafe { stall_us(boot_services, 50) };
+        unsafe { stall_us(boot_services, 10) };
     }
     if !up {
         return false;
     }
 
-    // Wartezeit für Codec-Enumeration (HDA Spec: mind. 521 µs, sicherheitshalber 10 ms)
-    unsafe { stall_us(boot_services, 10_000) };
+    // Wartezeit für Codec-Enumeration (HDA Spec: mind. 521 µs), dann aktiv auf STATESTS pollen.
+    unsafe { stall_us(boot_services, 600) };
+    for _ in 0..50 {
+        if unsafe { mmio_read_u16(bar0, REG_STATESTS) } != 0 {
+            // Kurzer Settle für eventuelle Zweit-Codecs.
+            unsafe { stall_us(boot_services, 200) };
+            break;
+        }
+        unsafe { stall_us(boot_services, 200) };
+    }
     true
 }
 
@@ -1342,8 +1475,8 @@ impl CorbRirb {
         }
         self.corb_wp = next_wp;
 
-        // Auf RIRB-Antwort warten (max. 25 ms)
-        for _ in 0..500 {
+        // Auf RIRB-Antwort warten (max. 25 ms, feines 5-µs-Polling)
+        for _ in 0..5000 {
             let wp = (unsafe { mmio_read_u16(self.bar0, REG_RIRBWP) } as usize) % self.rirb_entries;
             if wp != self.rirb_rp {
                 let next_rp = (self.rirb_rp + 1) % self.rirb_entries;
@@ -1354,9 +1487,63 @@ impl CorbRirb {
                 unsafe { mmio_write_u8(self.bar0, REG_RIRBSTS, 0x05) };
                 return Some(entry as u32);
             }
-            unsafe { stall_us(boot_services, 50) };
+            unsafe { stall_us(boot_services, 5) };
         }
         None
+    }
+
+    /// Sendet mehrere reine Set-Verben gebündelt über den CORB-Ring und wartet gemeinsam
+    /// auf die zugehörigen RIRB-Antworten.
+    fn send_verbs_batch(
+        &mut self,
+        boot_services: *mut BootServices,
+        cad: u8,
+        verbs: &[(u8, u16, u16)],
+    ) {
+        if verbs.is_empty() {
+            return;
+        }
+        if self.use_immediate {
+            for &(nid, verb, param) in verbs {
+                let _ = immediate_verb(boot_services, self.bar0, cad, nid, verb, param);
+            }
+            return;
+        }
+        let mut wp = self.corb_wp;
+        for &(nid, verb, param) in verbs {
+            let cmd = ((cad as u32 & 0x0F) << 28)
+                | ((nid as u32 & 0x7F) << 20)
+                | ((verb as u32 & 0xFFF) << 8)
+                | (param as u32 & 0xFFFF);
+            wp = (wp + 1) % self.corb_entries;
+            unsafe {
+                write_volatile(self.corb.add(wp), cmd);
+                flush_cache_range(self.corb.add(wp) as *const u8, 4);
+            }
+        }
+        unsafe {
+            fence(Ordering::SeqCst);
+            mmio_write_u16(self.bar0, REG_CORBWP, wp as u16);
+        }
+        self.corb_wp = wp;
+
+        let mut drained = 0usize;
+        for _ in 0..5000 {
+            let rirb_wp =
+                (unsafe { mmio_read_u16(self.bar0, REG_RIRBWP) } as usize) % self.rirb_entries;
+            while self.rirb_rp != rirb_wp && drained < verbs.len() {
+                let next_rp = (self.rirb_rp + 1) % self.rirb_entries;
+                unsafe { flush_cache_range(self.rirb.add(next_rp) as *const u8, 8) };
+                let _ = unsafe { read_volatile(self.rirb.add(next_rp)) };
+                self.rirb_rp = next_rp;
+                drained += 1;
+            }
+            if drained >= verbs.len() {
+                break;
+            }
+            unsafe { stall_us(boot_services, 5) };
+        }
+        unsafe { mmio_write_u8(self.bar0, REG_RIRBSTS, 0x05) };
     }
 
     unsafe fn stop(&self) {
@@ -1381,9 +1568,12 @@ fn choose_ring_size(reg: u8) -> Option<(u8, usize)> {
 }
 
 /// Durchsucht den PCI-Bus nach allen Intel-HDA-Audiocontrollern (Klasse `0x04`, Unterklasse `0x03`).
+/// Fastpath: Wird bereits auf Bus `0` ein bekannter MacBook-PCH-Controller oder ein analoger
+/// Nicht-HDMI-Controller gefunden, entfällt der Scan über Bus `1..=255`.
 pub fn find_all_hda_controllers() -> ([Option<HdaPciDevice>; MAX_HDA_DEVICES], usize) {
     let mut found = [None; MAX_HDA_DEVICES];
     let mut count = 0usize;
+    let mut bus0_has_analog = false;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
             let id0 = pci_read_u32(bus, dev, 0, 0x00);
@@ -1410,19 +1600,26 @@ pub fn find_all_hda_controllers() -> ([Option<HdaPciDevice>; MAX_HDA_DEVICES], u
                         let bar0_high = pci_read_u32(bus, dev, func, 0x14);
                         bar0 |= (bar0_high as u64) << 32;
                     }
+                    let hda_dev = HdaPciDevice {
+                        bus,
+                        dev,
+                        func,
+                        vendor_id,
+                        device_id,
+                        bar0,
+                    };
+                    if bus == 0 && (hda_dev.is_known_macbook() || !hda_dev.is_hdmi_audio()) {
+                        bus0_has_analog = true;
+                    }
                     if count < MAX_HDA_DEVICES {
-                        found[count] = Some(HdaPciDevice {
-                            bus,
-                            dev,
-                            func,
-                            vendor_id,
-                            device_id,
-                            bar0,
-                        });
+                        found[count] = Some(hda_dev);
                         count += 1;
                     }
                 }
             }
+        }
+        if bus == 0 && bus0_has_analog {
+            break;
         }
     }
     (found, count)
