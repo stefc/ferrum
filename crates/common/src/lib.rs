@@ -27,6 +27,28 @@ pub trait HalPlatform {
     /// Gibt zuvor allozierte 4-KiB-Seiten wieder frei.
     fn free_pages(&mut self, phys: u64, pages: usize);
 
+    /// Optionaler PCI-Geräte-Kontext für IOMMU-/Bus-Master-konformes DMA-Mapping
+    /// (z. B. über UEFI `EFI_PCI_IO_PROTOCOL`).
+    fn set_dma_device(&mut self, _seg: u16, _bus: u8, _dev: u8, _func: u8) {}
+
+    /// Alloziert einen DMA-Puffer und liefert `(cpu_addr, device_dma_addr)`.
+    /// Standardmäßig wird auf `alloc_dma_pages` mit identischer Adresse zurückgefallen.
+    fn alloc_dma_buffer(&mut self, pages: usize) -> Option<(u64, u64)> {
+        let phys = self.alloc_dma_pages(pages)?;
+        Some((phys, phys))
+    }
+
+    /// Gibt einen über [`HalPlatform::alloc_dma_buffer`] bezogenen Puffer frei.
+    fn free_dma_buffer(&mut self, cpu_addr: u64, _dma_addr: u64, pages: usize) {
+        self.free_pages(cpu_addr, pages);
+    }
+
+    /// Gibt `true` zurück, wenn die letzte DMA-Allokation über ein explizites
+    /// PCI-Bus-Master-Mapping (z. B. `EFI_PCI_IO_PROTOCOL`) erfolgte.
+    fn dma_used_pci_io(&self) -> bool {
+        false
+    }
+
     /// Liest den aktuellen `RDTSC`-Zähler (oder `0`, falls nicht verfügbar).
     fn read_tsc(&self) -> u64;
 }

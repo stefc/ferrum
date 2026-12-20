@@ -267,20 +267,43 @@ fn progress_messages(progress: f32) -> (&'static str, &'static str) {
     BOOT_STAGES[idx]
 }
 
-/// Formatiert `<YYYYMMDD-HHMMSS>-boot.log` in ASCII- und UTF-16LE-Puffer.
-fn format_log_filename(runtime_services: *mut uefi::RuntimeServices) -> (StackBuf<32>, [u16; 32]) {
-    let mut ascii = StackBuf::<32>::new();
+/// Leitet ein kurzes, FAT32-freundliches Modell-Präfix für `<MODELL>-<YYYYMMDD-HHMMSS>-boot.log` ab.
+fn model_log_prefix(smbios: Option<&sysinfo::SmbiosInfo>) -> &'static str {
+    let Some(smbios) = smbios else {
+        return "HOST";
+    };
+    let prod = smbios.product_name.as_str();
+    match prod {
+        "MacBookPro8,1" | "MacBookPro9,2" => "A1278",
+        "MacBookPro10,2" => "A1425",
+        "MacBookPro11,1" | "MacBookPro12,1" => "A1502",
+        "MacBookPro14,1" | "MacBookPro14,2" => "A1708",
+        _ if smbios.manufacturer.as_str().contains("QEMU") => "QEMU",
+        _ if prod.starts_with("MacBookPro") => "MBP",
+        _ if prod.starts_with("MacBookAir") => "MBA",
+        _ if prod.starts_with("MacBook") => "MB",
+        _ => "HOST",
+    }
+}
+
+/// Formatiert `<MODELL>-<YYYYMMDD-HHMMSS>-boot.log` in ASCII- und UTF-16LE-Puffer.
+fn format_log_filename(
+    runtime_services: *mut uefi::RuntimeServices,
+    smbios: Option<&sysinfo::SmbiosInfo>,
+) -> (StackBuf<48>, [u16; 48]) {
+    let prefix = model_log_prefix(smbios);
+    let mut ascii = StackBuf::<48>::new();
     if let Some(t) = unsafe { read_efi_time(runtime_services) } {
         let _ = write!(
             ascii,
-            "{:04}{:02}{:02}-{:02}{:02}{:02}-boot.log",
-            t.year, t.month, t.day, t.hour, t.minute, t.second
+            "{}-{:04}{:02}{:02}-{:02}{:02}{:02}-boot.log",
+            prefix, t.year, t.month, t.day, t.hour, t.minute, t.second
         );
     } else {
-        let _ = write!(ascii, "00000000-000000-boot.log");
+        let _ = write!(ascii, "{}-00000000-000000-boot.log", prefix);
     }
 
-    let mut utf16 = [0u16; 32];
+    let mut utf16 = [0u16; 48];
     for (i, &b) in ascii.as_bytes().iter().enumerate() {
         if i + 1 >= utf16.len() {
             break;
@@ -327,14 +350,18 @@ impl BackgroundAudio {
 unsafe fn start_background_audio(
     boot_services: *mut uefi::BootServices,
     tsc_hz: u64,
-) -> (ferrum_hal::audio::AudioDiagReport, Option<BackgroundAudio>) {
+) -> (
+    ferrum_hal::audio::AudioDiagReport,
+    Option<BackgroundAudio>,
+    (bool, usize, usize, u8),
+) {
     let mut platform = unsafe { UefiHalPlatform::new(boot_services) };
     let mut pci = X86PortPciBus;
     let song_pages = core::mem::size_of::<Song>().div_ceil(4096);
     let Some(song_addr) = platform.alloc_pages(song_pages) else {
         let mut rep = ferrum_hal::audio::AudioDiagReport::empty(tsc_hz);
         rep.status = AudioStatus::DmaAllocFailed;
-        return (rep, None);
+        return (rep, None, (false, 0, 0, 0));
     };
     let song_ptr = song_addr as *mut Song;
     unsafe {
@@ -343,6 +370,12 @@ unsafe fn start_background_audio(
     }
     let song_ref = unsafe { &mut *song_ptr };
     let (report, maybe_out) = AudioOutput::start(&mut platform, &mut pci, song_ref, tsc_hz);
+    let pci_io_diag = (
+        platform.pci_io_found,
+        platform.last_alloc_status,
+        platform.last_map_status,
+        platform.pci_io_ok_count,
+    );
     let player = maybe_out.map(|output| BackgroundAudio {
         output,
         song: song_ptr,
@@ -351,15 +384,19 @@ unsafe fn start_background_audio(
     if player.is_none() {
         platform.free_pages(song_addr, song_pages);
     }
-    (report, player)
+    (report, player, pci_io_diag)
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn run_gop_bootscreen(
+    image_handle: Handle,
     st: &SystemTable,
     gop: GopFramebuffer,
     expected_duration_ms: u64,
     tsc_hz: u64,
     bg_audio: &mut Option<BackgroundAudio>,
+    log_name_utf16: &[u16; 48],
+    boot_log: &mut StackBuf<2048>,
 ) -> Option<()> {
     let width = gop.info.width;
     let height = gop.info.height;
@@ -388,6 +425,7 @@ unsafe fn run_gop_bootscreen(
 
     // Referenzzeitpunkt `t = 0.0` für die gemeinsame `RDTSC`-Zeitbasis.
     let boot_start_tsc = read_tsc();
+    let splash_init_t0 = boot_start_tsc;
     let mut fallback_ms: u64 = 0;
 
     // Apple EFI: in den Grafikmodus wechseln, damit kein Text-Cursor den Framebuffer übermalt.
@@ -439,6 +477,34 @@ unsafe fn run_gop_bootscreen(
         )
     };
 
+    // `prev_buffer` wird nur während `init_layered` benötigt -> sofort wieder freigeben
+    // (gibt auf Retina-Displays `2560×1600×4` ≈ `16,38 MiB` RAM frei).
+    unsafe {
+        if !st.boot_services.is_null() {
+            let _ = ((*st.boot_services).free_pages)(prev_addr, bb_pages);
+        }
+    }
+    let splash_init_ms = if tsc_hz > 0 {
+        ((read_tsc().wrapping_sub(splash_init_t0) as u128 * 1_000) / tsc_hz as u128) as u64
+    } else {
+        0
+    };
+    let prev_freed_kib = (bb_pages.saturating_mul(4096)) / 1024;
+    let _ = writeln!(boot_log, "--- Grafik-Perf ---");
+    let _ = writeln!(
+        boot_log,
+        "splash_init_ms: {} ms (prev_buffer {} KiB freigegeben)",
+        splash_init_ms, prev_freed_kib
+    );
+    let _ = unsafe {
+        write_boot_log(
+            image_handle,
+            st.boot_services,
+            log_name_utf16.as_ptr(),
+            boot_log.as_bytes(),
+        )
+    };
+
     // Optionaler Zone-3-Cache (statischer Glow + statische `errum`-Fills) für schnellen Live-Loop.
     let title_cache_px = BootScreenRenderer::title_cache_pixels(width, height);
     if title_cache_px > 0 {
@@ -467,6 +533,7 @@ unsafe fn run_gop_bootscreen(
     let denom_ms = expected_duration_ms.max(1);
     let frame_step_us: usize = 16_000;
     let mut saved_nvram = false;
+    let mut logged_ticks = false;
     let mut done_msg = StackBuf::<64>::new();
 
     // Phase 2: Endlose deterministische `RDTSC`-Animation (Funken, Swirl-Pulse,
@@ -494,15 +561,25 @@ unsafe fn run_gop_bootscreen(
         }
 
         let (line1, line2) = if saved_nvram {
+            done_msg.len = 0;
+            let avg_us = renderer.avg_tick_us(tsc_hz);
+            let max_us = renderer.max_tick_us(tsc_hz);
             if let Some(ref player) = bg_audio {
-                done_msg.len = 0;
                 let _ = write!(
                     done_msg,
-                    "Boot {}ms / Audio r={}us gap={}ms ur={}",
-                    now_ms,
+                    "Init {}ms tick {}/{}us | Audio r={}us gap={}ms ur={}",
+                    splash_init_ms,
+                    avg_us,
+                    max_us,
                     player.max_render_us(),
                     player.max_gap_ms(),
                     player.underrun_count()
+                );
+            } else {
+                let _ = write!(
+                    done_msg,
+                    "Boot {}ms | Init {}ms tick {}/{}us",
+                    now_ms, splash_init_ms, avg_us, max_us
                 );
             }
             ("6. Continuing with memory map in kernel", done_msg.as_str())
@@ -512,6 +589,32 @@ unsafe fn run_gop_bootscreen(
 
         // SAFETY: Framebuffer-Größe wurde durch `locate_gop` validiert.
         unsafe { renderer.tick(fb_ptr, stride, &mut anim_state, now_tsc, line1, line2) };
+        if !logged_ticks && renderer.tick_count() >= 60 {
+            let avg_us = renderer.avg_tick_us(tsc_hz);
+            let max_us = renderer.max_tick_us(tsc_hz);
+            if let Some(ref player) = bg_audio {
+                let _ = writeln!(
+                    boot_log,
+                    "tick_60: avg={} us max={} us | Audio r={} us gap={} ms ur={}",
+                    avg_us,
+                    max_us,
+                    player.max_render_us(),
+                    player.max_gap_ms(),
+                    player.underrun_count()
+                );
+            } else {
+                let _ = writeln!(boot_log, "tick_60: avg={} us max={} us", avg_us, max_us);
+            }
+            let _ = unsafe {
+                write_boot_log(
+                    image_handle,
+                    st.boot_services,
+                    log_name_utf16.as_ptr(),
+                    boot_log.as_bytes(),
+                )
+            };
+            logged_ticks = true;
+        }
         unsafe { stall_us(st.boot_services, frame_step_us) };
         fallback_ms = fallback_ms.saturating_add(16);
     }
@@ -539,7 +642,7 @@ pub unsafe extern "efiapi" fn efi_main(
 
     // Sofortiger Start von Intel HDA (Early-DMA + überlappte TSC-Kalibrierung im 10-ms-AFG-Wait).
     // SAFETY: `st.boot_services` ist vor `ExitBootServices` gültig.
-    let (chime, mut bg_audio) = unsafe { start_background_audio(st.boot_services, 0) };
+    let (chime, mut bg_audio, pci_io_diag) = unsafe { start_background_audio(st.boot_services, 0) };
     let mut tsc_hz = chime.calibrated_tsc_hz;
     if tsc_hz == 0 {
         tsc_hz = unsafe { calibrate_tsc_hz(st.boot_services) };
@@ -579,7 +682,7 @@ pub unsafe extern "efiapi" fn efi_main(
     }
 
     let mut boot_log = StackBuf::<2048>::new();
-    let (log_name, log_name_utf16) = format_log_filename(st.runtime_services);
+    let (log_name, log_name_utf16) = format_log_filename(st.runtime_services, smbios.as_ref());
 
     // SAFETY: `st.con_out` stammt aus dem aktiven `EFI_SYSTEM_TABLE` vor `ExitBootServices`.
     let mut maybe_console = unsafe { Console::from_raw(st.con_out) };
@@ -700,6 +803,26 @@ pub unsafe extern "efiapi" fn efi_main(
                 pixel_format_name(fb.info.format),
                 fb.info.base
             );
+            let fb_size = (fb.info.stride as u64)
+                .saturating_mul(fb.info.height as u64)
+                .saturating_mul(4);
+            if let Some(cache) =
+                ferrum_hal::video::inspect_framebuffer_caching(fb.info.base, fb_size)
+            {
+                let _ = writeln!(
+                    out,
+                    "GOP-Cache (MTRR): {} | mtrr={} vcnt={} match={} def={} base=0x{:X} mask=0x{:X}",
+                    cache.fb_type.as_str(),
+                    if cache.mtrr_enabled { "an" } else { "aus" },
+                    cache.vcnt,
+                    if cache.matched_var_range { "ja" } else { "nein" },
+                    cache.default_type.as_str(),
+                    cache.range_base,
+                    cache.range_mask
+                );
+            } else {
+                let _ = writeln!(out, "GOP-Cache (MTRR): n/v");
+            }
         } else {
             let _ = writeln!(out, "GOP:    nicht verfuegbar");
         }
@@ -785,14 +908,31 @@ pub unsafe extern "efiapi" fn efi_main(
             );
             let _ = writeln!(
                 out,
-                "Strategie: {} | SSID={:04X}:{:04X} | CGCTL=0x{:X} DEVC=0x{:X} GPIO=0x{:X} LPIB_2ms={}",
+                "Strategie: {} | SSID={:04X}:{:04X} | CGCTL=0x{:X}->0x{:X} DEVC(cap 0x{:X})=0x{:X}->0x{:X} GPIO=0x{:X} LPIB_2ms={}",
                 chime.strategy_name,
                 (chime.codec_subsystem_id >> 16) & 0xFFFF,
                 chime.codec_subsystem_id & 0xFFFF,
+                chime.dbg_cgctl_before,
                 chime.dbg_cgctl,
+                chime.dbg_pcie_cap,
+                chime.dbg_devc_before,
                 chime.dbg_devc,
                 chime.dbg_gpio_data,
                 chime.initial_lpib_2ms
+            );
+            let _ = writeln!(
+                out,
+                "DMA:    pci_io={} (found={} ok={} alloc=0x{:X} map=0x{:X}) CTRL=0x{:X} PCM=0x{:X} SD_CTL=0x{:X} SD_STS=0x{:X} STS_preIC=0x{:X}",
+                if chime.dma_pci_io { "ja" } else { "nein" },
+                if pci_io_diag.0 { "ja" } else { "nein" },
+                pci_io_diag.3,
+                pci_io_diag.1,
+                pci_io_diag.2,
+                chime.ctrl_dma_addr,
+                chime.pcm_dma_addr,
+                chime.dbg_sd_ctl,
+                chime.dbg_sd_sts,
+                chime.dbg_sts_before_ic
             );
             let _ = writeln!(
                 out,
@@ -906,8 +1046,18 @@ pub unsafe extern "efiapi" fn efi_main(
     }
 
     if let Some(fb) = gop {
-        let result =
-            unsafe { run_gop_bootscreen(st, fb, expected_duration_ms, tsc_hz, &mut bg_audio) };
+        let result = unsafe {
+            run_gop_bootscreen(
+                image_handle,
+                st,
+                fb,
+                expected_duration_ms,
+                tsc_hz,
+                &mut bg_audio,
+                &log_name_utf16,
+                &mut boot_log,
+            )
+        };
         if result.is_none() {
             let _ = unsafe { ensure_text_console(st.boot_services) };
             if let Some(ref mut con) = maybe_console {

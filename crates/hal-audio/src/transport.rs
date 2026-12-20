@@ -133,7 +133,10 @@ pub struct AudioDiagReport {
     pub dbg_pci_cmd: u16,
     pub dbg_pmcsr: u16,
     pub dbg_cgctl: u32,
+    pub dbg_cgctl_before: u32,
     pub dbg_devc: u16,
+    pub dbg_devc_before: u16,
+    pub dbg_pcie_cap: u8,
     pub dbg_gpio_data: u8,
     pub dbg_gctl: u32,
     pub dbg_corbctl: u8,
@@ -141,6 +144,12 @@ pub struct AudioDiagReport {
     pub dbg_corbsize: u8,
     pub dbg_rirbsize: u8,
     pub dbg_ic_vid: u32,
+    pub dbg_sts_before_ic: u16,
+    pub dma_pci_io: bool,
+    pub ctrl_dma_addr: u64,
+    pub pcm_dma_addr: u64,
+    pub dbg_sd_ctl: u32,
+    pub dbg_sd_sts: u8,
     pub initial_lpib_2ms: u32,
     pub used_immediate: bool,
     pub dac_count: u8,
@@ -172,7 +181,10 @@ impl AudioDiagReport {
             dbg_pci_cmd: 0,
             dbg_pmcsr: 0,
             dbg_cgctl: 0,
+            dbg_cgctl_before: 0,
             dbg_devc: 0,
+            dbg_devc_before: 0,
+            dbg_pcie_cap: 0,
             dbg_gpio_data: 0,
             dbg_gctl: 0,
             dbg_corbctl: 0,
@@ -180,6 +192,12 @@ impl AudioDiagReport {
             dbg_corbsize: 0,
             dbg_rirbsize: 0,
             dbg_ic_vid: 0,
+            dbg_sts_before_ic: 0,
+            dma_pci_io: false,
+            ctrl_dma_addr: 0,
+            pcm_dma_addr: 0,
+            dbg_sd_ctl: 0,
+            dbg_sd_sts: 0,
             initial_lpib_2ms: 0,
             used_immediate: false,
             dac_count: 0,
@@ -290,24 +308,30 @@ impl AudioOutput {
 
         ctrl_strategy.prepare_controller(platform, pci, &dev, &mut report);
 
-        let Some(ctrl_page) = platform.alloc_dma_pages(1) else {
+        platform.set_dma_device(0, dev.bus, dev.dev, dev.func);
+
+        let Some((ctrl_cpu, ctrl_dma)) = platform.alloc_dma_buffer(1) else {
             report.status = AudioStatus::DmaAllocFailed;
             return (report, None);
         };
+        let used_pci_io = platform.dma_used_pci_io();
 
         let pcm_pages = RING_TOTAL_BYTES.div_ceil(4096);
-        let Some(pcm_phys) = platform.alloc_dma_pages(pcm_pages) else {
-            platform.free_pages(ctrl_page, 1);
+        let Some((pcm_cpu, pcm_dma)) = platform.alloc_dma_buffer(pcm_pages) else {
+            platform.free_dma_buffer(ctrl_cpu, ctrl_dma, 1);
             report.status = AudioStatus::DmaAllocFailed;
             return (report, None);
         };
+        report.dma_pci_io = used_pci_io && platform.dma_used_pci_io();
+        report.ctrl_dma_addr = ctrl_dma;
+        report.pcm_dma_addr = pcm_dma;
 
         let bar0 = dev.bar0 as usize;
         if !(unsafe { reset_controller(platform, bar0) }) {
             unsafe { capture_hda_debug(bar0, &mut report) };
             report.status = AudioStatus::ResetFailed;
-            platform.free_pages(pcm_phys, pcm_pages);
-            platform.free_pages(ctrl_page, 1);
+            platform.free_dma_buffer(pcm_cpu, pcm_dma, pcm_pages);
+            platform.free_dma_buffer(ctrl_cpu, ctrl_dma, 1);
             return (report, None);
         }
 
@@ -316,22 +340,26 @@ impl AudioOutput {
         if statests == 0 {
             unsafe { capture_hda_debug(bar0, &mut report) };
             report.status = AudioStatus::NoCodecFound;
-            platform.free_pages(pcm_phys, pcm_pages);
-            platform.free_pages(ctrl_page, 1);
+            platform.free_dma_buffer(pcm_cpu, pcm_dma, pcm_pages);
+            platform.free_dma_buffer(ctrl_cpu, ctrl_dma, 1);
             return (report, None);
         }
 
-        let corb_phys = ctrl_page;
-        let rirb_phys = ctrl_page + 1024;
-        let bdl_phys = ctrl_page + 3072;
-        unsafe { flush_cache_range(ctrl_page as *const u8, 4096) };
+        let corb_cpu = ctrl_cpu;
+        let corb_dma = ctrl_dma;
+        let rirb_cpu = ctrl_cpu + 1024;
+        let rirb_dma = ctrl_dma + 1024;
+        let bdl_cpu = ctrl_cpu + 3072;
+        let bdl_dma = ctrl_dma + 3072;
+        unsafe { flush_cache_range(ctrl_cpu as *const u8, 4096) };
 
-        let Some(mut ring) = (unsafe { CorbRirb::init(platform, bar0, corb_phys, rirb_phys) })
+        let Some(mut ring) =
+            (unsafe { CorbRirb::init(platform, bar0, corb_cpu, corb_dma, rirb_cpu, rirb_dma) })
         else {
             unsafe { capture_hda_debug(bar0, &mut report) };
             report.status = AudioStatus::CorbRirbFailed;
-            platform.free_pages(pcm_phys, pcm_pages);
-            platform.free_pages(ctrl_page, 1);
+            platform.free_dma_buffer(pcm_cpu, pcm_dma, pcm_pages);
+            platform.free_dma_buffer(ctrl_cpu, ctrl_dma, 1);
             return (report, None);
         };
 
@@ -346,10 +374,21 @@ impl AudioOutput {
             }
             let mut vid = ring.send_verb(platform, cad, 0, 0xF00, 0x00).unwrap_or(0);
             if vid == 0 {
+                // Status (z. B. CMEI = Bit 0 in CORBSTS) vor dem Abschalten festhalten.
+                report.dbg_sts_before_ic = ((unsafe { mmio_read_u8(bar0, REG_CORBSTS) } as u16)
+                    << 8)
+                    | (unsafe { mmio_read_u8(bar0, REG_RIRBSTS) } as u16);
                 if let Some(ic_vid) = immediate_verb(platform, bar0, cad, 0, 0xF00, 0x00) {
                     report.dbg_ic_vid = ic_vid;
                     if ic_vid != 0 {
                         vid = ic_vid;
+                        // HDA-Spec Kap. 3.4: CORB/RIRB müssen im Immediate-Command-Modus
+                        // gestoppt sein, sonst konkurrieren RIRB-Writes und CMEI bleibt aktiv.
+                        unsafe {
+                            ring.stop_and_wait(platform);
+                            mmio_write_u8(bar0, REG_CORBSTS, 0x01);
+                            mmio_write_u8(bar0, REG_RIRBSTS, 0x05);
+                        }
                         ring.use_immediate = true;
                         report.used_immediate = true;
                     }
@@ -371,8 +410,8 @@ impl AudioOutput {
                 capture_hda_debug(bar0, &mut report);
                 ring.stop();
             }
-            platform.free_pages(pcm_phys, pcm_pages);
-            platform.free_pages(ctrl_page, 1);
+            platform.free_dma_buffer(pcm_cpu, pcm_dma, pcm_pages);
+            platform.free_dma_buffer(ctrl_cpu, ctrl_dma, 1);
             report.status = AudioStatus::NoCodecFound;
             return (report, None);
         };
@@ -381,7 +420,9 @@ impl AudioOutput {
         } else {
             fallback_vendor
         };
-        let subsystem_id = ring.send_verb(platform, cad, 0, 0xF00, 0x01).unwrap_or(0);
+        // HDA-Spec Kap. 7.3.3.31: GET_SUBSYSTEM_ID ist Verb 0xF20 (Param 0x00)
+        // auf der Audio Function Group (typ. NID 0x01), nicht GET_PARAMETERS(0xF00, 0x01).
+        let subsystem_id = ring.send_verb(platform, cad, 1, 0xF20, 0x00).unwrap_or(0);
         report.codec_addr = Some(cad);
         report.codec_vendor_id = vendor_id;
         report.codec_subsystem_id = subsystem_id;
@@ -414,8 +455,8 @@ impl AudioOutput {
 
         if cfg.dac_count == 0 {
             unsafe { ring.stop() };
-            platform.free_pages(pcm_phys, pcm_pages);
-            platform.free_pages(ctrl_page, 1);
+            platform.free_dma_buffer(pcm_cpu, pcm_dma, pcm_pages);
+            platform.free_dma_buffer(ctrl_cpu, ctrl_dma, 1);
             report.status = AudioStatus::NoDacConfigured;
             return (report, None);
         }
@@ -425,8 +466,8 @@ impl AudioOutput {
         let oss = ((gcap >> 12) & 0x0F) as usize;
         if oss == 0 {
             unsafe { ring.stop() };
-            platform.free_pages(pcm_phys, pcm_pages);
-            platform.free_pages(ctrl_page, 1);
+            platform.free_dma_buffer(pcm_cpu, pcm_dma, pcm_pages);
+            platform.free_dma_buffer(ctrl_cpu, ctrl_dma, 1);
             report.status = AudioStatus::NoOutputStream;
             return (report, None);
         }
@@ -435,27 +476,27 @@ impl AudioOutput {
         // Early-DMA-Start: Block 0 (500 ms) rendern, Blöcke 1..3 nullen.
         let t0 = platform.read_tsc();
         let pcm_block0 =
-            unsafe { core::slice::from_raw_parts_mut(pcm_phys as *mut i16, RING_BLOCK_SAMPLES) };
+            unsafe { core::slice::from_raw_parts_mut(pcm_cpu as *mut i16, RING_BLOCK_SAMPLES) };
         source.render_i16(pcm_block0);
         unsafe {
             core::ptr::write_bytes(
-                (pcm_phys + RING_BLOCK_BYTES as u64) as *mut u8,
+                (pcm_cpu + RING_BLOCK_BYTES as u64) as *mut u8,
                 0,
                 RING_BLOCK_BYTES * (RING_BLOCKS - 1),
             );
-            flush_cache_range(pcm_phys as *const u8, RING_TOTAL_BYTES);
+            flush_cache_range(pcm_cpu as *const u8, RING_TOTAL_BYTES);
         }
         fence(Ordering::SeqCst);
         let first_block_us = Self::ticks_to_us(platform.read_tsc().wrapping_sub(t0), tsc_hz);
 
-        // Stream stoppen & zurücksetzen.
+        // Stream stoppen & zurücksetzen (24-Bit-SD_CTL ohne SD_STS zu berühren).
         unsafe {
-            mmio_write_u32(sd_base, SD_CTL, 0);
-            mmio_write_u32(sd_base, SD_CTL, 0x01);
+            sd_write_ctl(sd_base, 0);
+            sd_write_ctl(sd_base, 0x01);
         }
         let mut ok = false;
         for _ in 0..500 {
-            if (unsafe { mmio_read_u32(sd_base, SD_CTL) } & 0x01) != 0 {
+            if (unsafe { sd_read_ctl(sd_base) } & 0x01) != 0 {
                 ok = true;
                 break;
             }
@@ -465,10 +506,10 @@ impl AudioOutput {
             report.status = AudioStatus::StreamResetFailed;
             return (report, None);
         }
-        unsafe { mmio_write_u32(sd_base, SD_CTL, 0x00) };
+        unsafe { sd_write_ctl(sd_base, 0x00) };
         ok = false;
         for _ in 0..500 {
-            if (unsafe { mmio_read_u32(sd_base, SD_CTL) } & 0x01) == 0 {
+            if (unsafe { sd_read_ctl(sd_base) } & 0x01) == 0 {
                 ok = true;
                 break;
             }
@@ -480,30 +521,30 @@ impl AudioOutput {
         }
 
         unsafe { mmio_write_u8(sd_base, SD_STS, 0x1C) };
-        let bdl = bdl_phys as *mut BdlEntry;
+        let bdl = bdl_cpu as *mut BdlEntry;
         unsafe {
             for b in 0..RING_BLOCKS {
                 write_volatile(
                     bdl.add(b),
                     BdlEntry {
-                        addr: pcm_phys + (b * RING_BLOCK_BYTES) as u64,
+                        addr: pcm_dma + (b * RING_BLOCK_BYTES) as u64,
                         len: RING_BLOCK_BYTES as u32,
                         ioc: 0,
                     },
                 );
             }
-            flush_cache_range(bdl_phys as *const u8, RING_BLOCKS * 16);
+            flush_cache_range(bdl_cpu as *const u8, RING_BLOCKS * 16);
         }
         fence(Ordering::SeqCst);
 
         unsafe {
-            mmio_write_u32(sd_base, SD_BDPL, bdl_phys as u32);
-            mmio_write_u32(sd_base, SD_BDPU, (bdl_phys >> 32) as u32);
+            mmio_write_u32(sd_base, SD_BDPL, bdl_dma as u32);
+            mmio_write_u32(sd_base, SD_BDPU, (bdl_dma >> 32) as u32);
             mmio_write_u32(sd_base, SD_CBL, RING_TOTAL_BYTES as u32);
             mmio_write_u16(sd_base, SD_LVI, (RING_BLOCKS - 1) as u16);
             mmio_write_u16(sd_base, SD_FMT, HDA_FMT_48K_16BIT_STEREO);
             fence(Ordering::SeqCst);
-            mmio_write_u32(sd_base, SD_CTL, (HDA_STREAM_TAG << 20) | 0x02);
+            sd_write_ctl(sd_base, (HDA_STREAM_TAG << 20) | 0x02);
         }
 
         // Bis zu 2 ms prüfen, ob SD_LPIB > 0 tatsächlich anläuft.
@@ -516,6 +557,8 @@ impl AudioOutput {
             }
         }
         report.initial_lpib_2ms = lpib_probe;
+        report.dbg_sd_ctl = unsafe { sd_read_ctl(sd_base) };
+        report.dbg_sd_sts = unsafe { mmio_read_u8(sd_base, SD_STS) };
 
         let start_tsc = platform.read_tsc();
         let init_us = Self::ticks_to_us(start_tsc.wrapping_sub(init_start_tsc), tsc_hz);
@@ -528,7 +571,7 @@ impl AudioOutput {
             report,
             Some(Self {
                 sd_base,
-                pcm_phys,
+                pcm_phys: pcm_cpu,
                 write_block: 1,
                 write_slice: 0,
                 primed_blocks: 1,
@@ -681,7 +724,7 @@ impl AudioOutput {
             return;
         }
         unsafe {
-            mmio_write_u32(self.sd_base, SD_CTL, 0);
+            sd_write_ctl(self.sd_base, 0);
             mmio_write_u8(self.sd_base, SD_STS, 0x1C);
         }
         self.active = false;
@@ -882,8 +925,10 @@ impl CorbRirb {
     unsafe fn init(
         platform: &mut dyn HalPlatform,
         bar0: usize,
-        corb_phys: u64,
-        rirb_phys: u64,
+        corb_cpu: u64,
+        corb_dma: u64,
+        rirb_cpu: u64,
+        rirb_dma: u64,
     ) -> Option<Self> {
         unsafe {
             mmio_write_u8(bar0, REG_CORBCTL, 0);
@@ -909,8 +954,8 @@ impl CorbRirb {
 
         unsafe {
             mmio_write_u8(bar0, REG_CORBSIZE, corb_sel);
-            mmio_write_u32(bar0, REG_CORBLBASE, corb_phys as u32);
-            mmio_write_u32(bar0, REG_CORBUBASE, (corb_phys >> 32) as u32);
+            mmio_write_u32(bar0, REG_CORBLBASE, corb_dma as u32);
+            mmio_write_u32(bar0, REG_CORBUBASE, (corb_dma >> 32) as u32);
             mmio_write_u16(bar0, REG_CORBRP, 0x8000);
         }
         let mut set = false;
@@ -940,8 +985,8 @@ impl CorbRirb {
         unsafe {
             mmio_write_u16(bar0, REG_CORBWP, 0);
             mmio_write_u8(bar0, REG_RIRBSIZE, rirb_sel);
-            mmio_write_u32(bar0, REG_RIRBLBASE, rirb_phys as u32);
-            mmio_write_u32(bar0, REG_RIRBUBASE, (rirb_phys >> 32) as u32);
+            mmio_write_u32(bar0, REG_RIRBLBASE, rirb_dma as u32);
+            mmio_write_u32(bar0, REG_RIRBUBASE, (rirb_dma >> 32) as u32);
             mmio_write_u16(bar0, REG_RIRBWP, 0x8000);
             mmio_write_u16(bar0, REG_RINTCNT, 0x00FF);
             fence(Ordering::SeqCst);
@@ -952,8 +997,8 @@ impl CorbRirb {
 
         Some(Self {
             bar0,
-            corb: corb_phys as *mut u32,
-            rirb: rirb_phys as *const u64,
+            corb: corb_cpu as *mut u32,
+            rirb: rirb_cpu as *const u64,
             corb_entries,
             rirb_entries,
             corb_wp: 0,
@@ -966,6 +1011,18 @@ impl CorbRirb {
         unsafe {
             mmio_write_u8(self.bar0, REG_CORBCTL, 0);
             mmio_write_u8(self.bar0, REG_RIRBCTL, 0);
+        }
+    }
+
+    unsafe fn stop_and_wait(&self, platform: &mut dyn HalPlatform) {
+        unsafe { self.stop() };
+        for _ in 0..500 {
+            let c = unsafe { mmio_read_u8(self.bar0, REG_CORBCTL) };
+            let r = unsafe { mmio_read_u8(self.bar0, REG_RIRBCTL) };
+            if (c & 0x02) == 0 && (r & 0x02) == 0 {
+                break;
+            }
+            platform.stall_us(20);
         }
     }
 }
@@ -1107,6 +1164,22 @@ unsafe fn mmio_write_u32(base: usize, offset: usize, value: u32) {
     unsafe { write_volatile((base + offset) as *mut u32, value) };
 }
 
+/// Liest das 24-Bit-Register `SD_CTL` (`0x00..=0x02`), ohne `SD_STS` (`0x03`) zu berühren.
+#[inline]
+unsafe fn sd_read_ctl(sd_base: usize) -> u32 {
+    let lo = unsafe { mmio_read_u16(sd_base, SD_CTL) } as u32;
+    let hi = unsafe { mmio_read_u8(sd_base, SD_CTL + 2) } as u32;
+    lo | (hi << 16)
+}
+
+/// Schreibt das 24-Bit-Register `SD_CTL` (`0x00..=0x02`) als einzelnen 32-Bit-MMIO-Write.
+/// Byte `0x03` (`SD_STS`) ist laut HDA-Spec RW1C/RO – eine `0` im obersten Byte lässt
+/// Statusbits unberührt und vermeidet Probleme in Emulatoren (z. B. QEMU `ich9-intel-hda`).
+#[inline]
+unsafe fn sd_write_ctl(sd_base: usize, value: u32) {
+    unsafe { mmio_write_u32(sd_base, SD_CTL, value & 0x00FF_FFFF) };
+}
+
 #[inline]
 unsafe fn flush_cache_range(ptr: *const u8, len: usize) {
     #[cfg(target_arch = "x86_64")]
@@ -1242,20 +1315,18 @@ mod tests {
     fn cirrus_prepare_and_configure_sequence() {
         use crate::strategy::cirrus::{
             CIRRUS_STRATEGY, CS4208_COEF_INIT, CS4208_VENDOR_NID, INTEL_HDA_CGCTL,
-            INTEL_HDA_CGCTL_MISCBDCGE, INTEL_SCH_HDA_DEVC, INTEL_SCH_HDA_DEVC_NOSNOOP, PIN_SPDIF,
+            INTEL_HDA_CGCTL_MISCBDCGE, INTEL_SCH_HDA_DEVC_NOSNOOP, PIN_SPDIF,
         };
         use crate::strategy::AudioChipStrategy;
 
         let mut plat = MockPlatform { stalled_us: 0 };
         let mut pci = MockPciBus::new();
         pci.write_u32(0, 0x1B, 0, INTEL_HDA_CGCTL, INTEL_HDA_CGCTL_MISCBDCGE);
-        pci.write_u32(
-            0,
-            0x1B,
-            0,
-            INTEL_SCH_HDA_DEVC,
-            INTEL_SCH_HDA_DEVC_NOSNOOP as u32,
-        );
+        // PCI Status CapList-Bit (0x06 Bit 4) & Cap-Pointer (0x34 -> 0x60 = PCIe Cap 0x10)
+        pci.write_u32(0, 0x1B, 0, 0x04, (1 << 4) << 16);
+        pci.write_u32(0, 0x1B, 0, 0x34, 0x60);
+        pci.write_u32(0, 0x1B, 0, 0x60, 0x10);
+        pci.write_u32(0, 0x1B, 0, 0x68, INTEL_SCH_HDA_DEVC_NOSNOOP as u32);
 
         let dev = HdaPciDevice {
             bus: 0,
@@ -1271,8 +1342,9 @@ mod tests {
             pci.read_u32(0, 0x1B, 0, INTEL_HDA_CGCTL) & INTEL_HDA_CGCTL_MISCBDCGE,
             0
         );
+        assert_eq!(diag.dbg_pcie_cap, 0x60);
         assert_eq!(
-            pci.read_u32(0, 0x1B, 0, INTEL_SCH_HDA_DEVC) & INTEL_SCH_HDA_DEVC_NOSNOOP as u32,
+            pci.read_u32(0, 0x1B, 0, 0x68) & INTEL_SCH_HDA_DEVC_NOSNOOP as u32,
             0
         );
 

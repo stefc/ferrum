@@ -99,7 +99,7 @@ pub fn generate_startup_chime(buffer: &mut [i16]) {
             }
         }
 
-        let out = (sample_f32 * envelope * 26_000.0).clamp(-32_767.0, 32_767.0) as i16;
+        let out = (sample_f32 * envelope * (26_000.0 / 3.0)).clamp(-32_767.0, 32_767.0) as i16;
         let idx = i * CHANNELS;
         buffer[idx] = out;
         buffer[idx + 1] = out;

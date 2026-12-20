@@ -272,15 +272,16 @@ pub(crate) fn pci_write_u16(
     );
 }
 
-/// Weckt einen PCI-HDA-Controller über die PM-Capability (`0x01`) aus `D3hot` nach `D0`.
-pub(crate) fn ensure_pci_power_d0(
-    platform: &mut dyn HalPlatform,
-    pci: &mut dyn PciConfigBus,
+/// Sucht eine PCI-Capability nach `target_cap_id` (z. B. `0x01` = PM, `0x10` = PCIe)
+/// und liefert deren Offset im PCI-Konfigurationsraum zurück.
+pub(crate) fn find_pci_capability(
+    pci: &dyn PciConfigBus,
     dev: &HdaPciDevice,
-) -> u16 {
+    target_cap_id: u8,
+) -> Option<u8> {
     let status = pci_read_u16(pci, dev.bus, dev.dev, dev.func, 0x06);
     if (status & (1 << 4)) == 0 {
-        return 0xFFFF;
+        return None;
     }
     let mut ptr = pci_read_u8(pci, dev.bus, dev.dev, dev.func, 0x34) & 0xFC;
     for _ in 0..48 {
@@ -288,23 +289,35 @@ pub(crate) fn ensure_pci_power_d0(
             break;
         }
         let cap_id = pci_read_u8(pci, dev.bus, dev.dev, dev.func, ptr);
-        if cap_id == 0x01 {
-            let pmcsr = pci_read_u16(pci, dev.bus, dev.dev, dev.func, ptr.wrapping_add(4));
-            if (pmcsr & 0x03) != 0 {
-                pci_write_u16(
-                    pci,
-                    dev.bus,
-                    dev.dev,
-                    dev.func,
-                    ptr.wrapping_add(4),
-                    pmcsr & !0x03,
-                );
-                platform.stall_us(10_000);
-                return pci_read_u16(pci, dev.bus, dev.dev, dev.func, ptr.wrapping_add(4));
-            }
-            return pmcsr;
+        if cap_id == target_cap_id {
+            return Some(ptr);
         }
         ptr = pci_read_u8(pci, dev.bus, dev.dev, dev.func, ptr.wrapping_add(1)) & 0xFC;
     }
-    0xFFFF
+    None
+}
+
+/// Weckt einen PCI-HDA-Controller über die PM-Capability (`0x01`) aus `D3hot` nach `D0`.
+pub(crate) fn ensure_pci_power_d0(
+    platform: &mut dyn HalPlatform,
+    pci: &mut dyn PciConfigBus,
+    dev: &HdaPciDevice,
+) -> u16 {
+    let Some(ptr) = find_pci_capability(pci, dev, 0x01) else {
+        return 0xFFFF;
+    };
+    let pmcsr = pci_read_u16(pci, dev.bus, dev.dev, dev.func, ptr.wrapping_add(4));
+    if (pmcsr & 0x03) != 0 {
+        pci_write_u16(
+            pci,
+            dev.bus,
+            dev.dev,
+            dev.func,
+            ptr.wrapping_add(4),
+            pmcsr & !0x03,
+        );
+        platform.stall_us(10_000);
+        return pci_read_u16(pci, dev.bus, dev.dev, dev.func, ptr.wrapping_add(4));
+    }
+    pmcsr
 }

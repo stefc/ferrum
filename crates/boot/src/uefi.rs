@@ -35,6 +35,9 @@ pub const EFI_NOT_FOUND: Status = EFI_ERROR_BIT | 14;
 /// UEFI-Speichertyp `EfiLoaderData` (für temporäre Bootloader-Puffer).
 pub const EFI_LOADER_DATA: u32 = 2;
 
+/// UEFI-Speichertyp `EfiBootServicesData` (erforderlich für `EFI_PCI_IO_PROTOCOL::AllocateBuffer`).
+pub const EFI_BOOT_SERVICES_DATA: u32 = 4;
+
 /// UEFI-Allokationstyp `AllocateAnyPages` (beliebige freie physische Adresse).
 pub const EFI_ALLOCATE_ANY_PAGES: u32 = 0;
 
@@ -149,6 +152,20 @@ pub const SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: Guid = Guid {
     data3: 0x11D2,
     data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
 };
+
+/// GUID des `EFI_PCI_IO_PROTOCOL` (`4CF5B200-68B8-4CA5-9EEC-B23E3F50029A`).
+pub const PCI_IO_PROTOCOL_GUID: Guid = Guid {
+    data1: 0x4CF5_B200,
+    data2: 0x68B8,
+    data3: 0x4CA5,
+    data4: [0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A],
+};
+
+/// Suchtyp `ByProtocol` für `EFI_BOOT_SERVICES::LocateHandleBuffer`.
+pub const EFI_LOCATE_BY_PROTOCOL: u32 = 2;
+
+/// DMA-Mapping-Operation `EfiPciIoOperationBusMasterCommonBuffer`.
+pub const EFI_PCI_IO_OP_BUS_MASTER_COMMON_BUFFER: u32 = 2;
 
 /// Datei-Öffnungsmodi für `EFI_FILE_PROTOCOL::Open`.
 pub const EFI_FILE_MODE_READ: u64 = 0x0000_0000_0000_0001;
@@ -265,12 +282,65 @@ pub struct BootServices {
     ) -> Status,
     _reserved_after_handle_to_stall: [usize; 11],
     pub stall: extern "efiapi" fn(microseconds: usize) -> Status,
-    _reserved_after_stall: [usize; 8],
+    _reserved_after_stall: [usize; 7],
+    pub locate_handle_buffer: extern "efiapi" fn(
+        search_type: u32,
+        protocol: *const Guid,
+        search_key: *mut c_void,
+        no_handles: *mut usize,
+        buffer: *mut *mut Handle,
+    ) -> Status,
     pub locate_protocol: extern "efiapi" fn(
         protocol: *const Guid,
         registration: *mut c_void,
         interface: *mut *mut c_void,
     ) -> Status,
+}
+
+/// Minimales `EFI_PCI_IO_PROTOCOL`-Layout bis inkl. `GetLocation` (Offset `0x70`).
+#[repr(C)]
+pub struct PciIoProtocol {
+    _reserved_ops: [usize; 9],
+    pub map: extern "efiapi" fn(
+        this: *mut PciIoProtocol,
+        operation: u32,
+        host_address: *mut c_void,
+        number_of_bytes: *mut usize,
+        device_address: *mut u64,
+        mapping: *mut *mut c_void,
+    ) -> Status,
+    pub unmap: extern "efiapi" fn(this: *mut PciIoProtocol, mapping: *mut c_void) -> Status,
+    pub allocate_buffer: extern "efiapi" fn(
+        this: *mut PciIoProtocol,
+        alloc_type: u32,
+        memory_type: u32,
+        pages: usize,
+        host_address: *mut *mut c_void,
+        attributes: u64,
+    ) -> Status,
+    pub free_buffer: extern "efiapi" fn(
+        this: *mut PciIoProtocol,
+        pages: usize,
+        host_address: *mut c_void,
+    ) -> Status,
+    pub flush: extern "efiapi" fn(this: *mut PciIoProtocol) -> Status,
+    pub get_location: extern "efiapi" fn(
+        this: *mut PciIoProtocol,
+        segment_number: *mut usize,
+        bus_number: *mut usize,
+        device_number: *mut usize,
+        function_number: *mut usize,
+    ) -> Status,
+}
+
+/// Ergebnis eines über `EFI_PCI_IO_PROTOCOL` allozierten und gemappten DMA-Puffers.
+#[derive(Clone, Copy)]
+pub struct PciDmaBuffer {
+    pub pci_io: *mut PciIoProtocol,
+    pub cpu_addr: u64,
+    pub dma_addr: u64,
+    pub pages: usize,
+    pub mapping: *mut c_void,
 }
 
 /// UEFI-Zeitstruktur (`EFI_TIME`, 16 Bytes) für `<timestamp>-boot.log`.
@@ -506,8 +576,14 @@ const _: () = {
     assert!(offset_of!(BootServices, wait_for_event) == 96);
     assert!(offset_of!(BootServices, handle_protocol) == 152);
     assert!(offset_of!(BootServices, stall) == 248);
+    assert!(offset_of!(BootServices, locate_handle_buffer) == 312);
     assert!(offset_of!(BootServices, locate_protocol) == 320);
     assert!(core::mem::size_of::<BootServices>() == 328);
+    assert!(offset_of!(PciIoProtocol, map) == 72);
+    assert!(offset_of!(PciIoProtocol, unmap) == 80);
+    assert!(offset_of!(PciIoProtocol, allocate_buffer) == 88);
+    assert!(offset_of!(PciIoProtocol, free_buffer) == 96);
+    assert!(offset_of!(PciIoProtocol, get_location) == 112);
 
     assert!(core::mem::size_of::<EfiTime>() == 16);
     assert!(offset_of!(RuntimeServices, get_time) == 24);
@@ -1074,6 +1150,137 @@ pub unsafe fn allocate_dma_pages(boot_services: *mut BootServices, pages: usize)
         core::ptr::write_bytes(addr as *mut u8, 0, pages.saturating_mul(4096));
     }
     Some(addr)
+}
+
+/// Sucht das `EFI_PCI_IO_PROTOCOL` für eine bestimmte PCI-Adresse (`seg:bus:dev.func`).
+///
+/// # Safety
+/// `boot_services` muss vor `ExitBootServices` gültig sein.
+pub unsafe fn locate_pci_io_for_bdf(
+    boot_services: *mut BootServices,
+    seg: u16,
+    bus: u8,
+    dev: u8,
+    func: u8,
+) -> Option<*mut PciIoProtocol> {
+    // SAFETY: Aufrufer garantiert Gültigkeit vor `ExitBootServices`.
+    let bs = unsafe { boot_services.as_ref() }?;
+    if (bs.hdr.header_size as usize) < core::mem::size_of::<BootServices>() {
+        return None;
+    }
+    let mut count: usize = 0;
+    let mut handles: *mut Handle = core::ptr::null_mut();
+    let status = (bs.locate_handle_buffer)(
+        EFI_LOCATE_BY_PROTOCOL,
+        &PCI_IO_PROTOCOL_GUID,
+        core::ptr::null_mut(),
+        &mut count,
+        &mut handles,
+    );
+    if status != EFI_SUCCESS || handles.is_null() || count == 0 {
+        return None;
+    }
+
+    let mut found: Option<*mut PciIoProtocol> = None;
+    for i in 0..count {
+        // SAFETY: `handles` enthält `count` gültige UEFI-Handles.
+        let handle = unsafe { *handles.add(i) };
+        let mut iface: *mut c_void = core::ptr::null_mut();
+        if (bs.handle_protocol)(handle, &PCI_IO_PROTOCOL_GUID, &mut iface) != EFI_SUCCESS
+            || iface.is_null()
+        {
+            continue;
+        }
+        let pci_io = iface as *mut PciIoProtocol;
+        let (mut s, mut b, mut d, mut f) = (0usize, 0usize, 0usize, 0usize);
+        // SAFETY: `pci_io` ist ein gültiges `EFI_PCI_IO_PROTOCOL`.
+        if unsafe { ((*pci_io).get_location)(pci_io, &mut s, &mut b, &mut d, &mut f) }
+            == EFI_SUCCESS
+            && s == seg as usize
+            && b == bus as usize
+            && d == dev as usize
+            && f == func as usize
+        {
+            found = Some(pci_io);
+            break;
+        }
+    }
+    let _ = (bs.free_pool)(handles as *mut c_void);
+    found
+}
+
+/// Alloziert einen kohärenten Bus-Master-DMA-Puffer über `EFI_PCI_IO_PROTOCOL`
+/// (`AllocateBuffer` + `Map(CommonBuffer)`), damit auch bei aktivem Apple-EFI-VT-d
+/// (IOMMU) eine gültige Geräte-DMA-Adresse vorliegt.
+///
+/// # Safety
+/// `pci_io` muss ein gültiges `EFI_PCI_IO_PROTOCOL` vor `ExitBootServices` sein.
+pub unsafe fn allocate_pci_dma_buffer(
+    pci_io: *mut PciIoProtocol,
+    pages: usize,
+) -> Result<PciDmaBuffer, (usize, usize)> {
+    if pci_io.is_null() || pages == 0 {
+        return Err((EFI_NOT_FOUND, 0));
+    }
+    let mut host_addr: *mut c_void = core::ptr::null_mut();
+    let status = unsafe {
+        ((*pci_io).allocate_buffer)(
+            pci_io,
+            EFI_ALLOCATE_ANY_PAGES,
+            EFI_BOOT_SERVICES_DATA,
+            pages,
+            &mut host_addr,
+            0,
+        )
+    };
+    if status != EFI_SUCCESS || host_addr.is_null() {
+        return Err((status, 0));
+    }
+    let total_bytes = pages.saturating_mul(4096);
+    // SAFETY: Der frisch allozierte Puffer gehört exklusiv dem Aufrufer.
+    unsafe { core::ptr::write_bytes(host_addr as *mut u8, 0, total_bytes) };
+
+    let mut mapped_bytes = total_bytes;
+    let mut dma_addr: u64 = 0;
+    let mut mapping: *mut c_void = core::ptr::null_mut();
+    let map_status = unsafe {
+        ((*pci_io).map)(
+            pci_io,
+            EFI_PCI_IO_OP_BUS_MASTER_COMMON_BUFFER,
+            host_addr,
+            &mut mapped_bytes,
+            &mut dma_addr,
+            &mut mapping,
+        )
+    };
+    if map_status != EFI_SUCCESS || mapped_bytes < total_bytes || dma_addr == 0 {
+        unsafe { ((*pci_io).free_buffer)(pci_io, pages, host_addr) };
+        return Err((status, map_status));
+    }
+
+    Ok(PciDmaBuffer {
+        pci_io,
+        cpu_addr: host_addr as u64,
+        dma_addr,
+        pages,
+        mapping,
+    })
+}
+
+/// Hebt ein `EFI_PCI_IO_PROTOCOL`-DMA-Mapping auf und gibt den Puffer frei.
+///
+/// # Safety
+/// `buf` muss von [`allocate_pci_dma_buffer`] stammen und darf nicht mehr per DMA genutzt werden.
+pub unsafe fn free_pci_dma_buffer(buf: PciDmaBuffer) {
+    if buf.pci_io.is_null() {
+        return;
+    }
+    if !buf.mapping.is_null() {
+        unsafe { ((*buf.pci_io).unmap)(buf.pci_io, buf.mapping) };
+    }
+    if buf.cpu_addr != 0 && buf.pages > 0 {
+        unsafe { ((*buf.pci_io).free_buffer)(buf.pci_io, buf.pages, buf.cpu_addr as *mut c_void) };
+    }
 }
 
 /// Gibt zuvor per `allocate_dma_pages` belegte Seiten wieder frei.

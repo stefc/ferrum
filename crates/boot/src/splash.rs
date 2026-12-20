@@ -13,10 +13,13 @@
 #![allow(dead_code)]
 
 use crate::font::{
-    dist_sq_seg_i32, isqrt_u32, lookup_char, measure_glyphs_px, measure_text_px, sin_lut,
+    dist_sq_seg_fast, fast_isqrt_u32, lookup_char, measure_glyphs_px, measure_text_px, sin_lut,
     tessellate_glyph, Glyph, SegI32, TITLE_GREEK_GLYPHS, TITLE_IS_GREEK,
 };
 use ferrum_common::{BootAnimState, FramebufferInfo, PixelFormat};
+use ferrum_hal::video::{
+    add_glow_pixel_swar, blend_alpha_row_swar, blend_half_row_sse2, blit_span_nt, flush_wc,
+};
 
 // ---------------------------------------------------------------------------
 // Farb- und Pixelformat-Unterstützung
@@ -326,9 +329,11 @@ fn sd_capsule(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f
 fn sd_rounded_box(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
     let qx = abs_f(px) - (hw - r);
     let qy = abs_f(py) - (hh - r);
-    let ox = max_f(qx, 0.0);
-    let oy = max_f(qy, 0.0);
-    sqrt_f(ox * ox + oy * oy) + min_f(max_f(qx, qy), 0.0) - r
+    // `sqrt_f`-freier Schnellpfad auf der geraden Mittelstrecke (> 95 % der Balkenbreite).
+    if qx <= 0.0 || qy <= 0.0 {
+        return max_f(qx, qy) - r;
+    }
+    sqrt_f(qx * qx + qy * qy) - r
 }
 
 /// Exaktes signiertes Dreieck-SDF (für scharfe Krabbenscheren & Mecha-Kanten).
@@ -667,6 +672,18 @@ fn shade_logo_layer_rgba(u: f32, v: f32, is_crab: bool) -> u32 {
     let scale = 1.0 / 1.12;
     let lx = u * scale;
     let ly = (v - LOGO_CY) * scale;
+    // Früher `r²`- / AABB-Ausstieg vermeidet `atan2_f` und 14 SDF-Primitive samt
+    // 4 Nachbar-Samples im leeren Innenring des Zahnrads und außerhalb der Krabbe.
+    if is_crab {
+        if abs_f(lx) > 0.30 || ly < -0.28 || ly > 0.28 {
+            return 0;
+        }
+    } else {
+        let r2 = lx * lx + ly * ly;
+        if r2 < 0.185 * 0.185 || r2 > 0.56 * 0.56 {
+            return 0;
+        }
+    }
     let d = if is_crab {
         sd_crab(lx, ly)
     } else {
@@ -1200,9 +1217,34 @@ unsafe fn draw_one_spline_glyph(
 
     let ok_color = [255u8, 184u8, 72u8];
     let hw = anim.shimmer_half_w_px.max(1) as u32;
+    let mut row_segs = [SegI32::default(); 64];
 
     for y in gy0..gy1 {
         let py_q4 = y as i32 * 16 + 8;
+        // Scanline-Y-Pruning: nur Segmente testen, deren Y-Intervall die Zeile berührt.
+        let mut n_row_segs = 0usize;
+        let mut row_min_x = i32::MAX;
+        let mut row_max_x = i32::MIN;
+        for seg in &segs[..n_segs] {
+            if py_q4 >= seg.min_y - max_reach_q4 && py_q4 <= seg.max_y + max_reach_q4 {
+                row_segs[n_row_segs] = *seg;
+                n_row_segs += 1;
+                if seg.min_x < row_min_x {
+                    row_min_x = seg.min_x;
+                }
+                if seg.max_x > row_max_x {
+                    row_max_x = seg.max_x;
+                }
+            }
+        }
+        if n_row_segs == 0 {
+            continue;
+        }
+        let rx0 = ((row_min_x - max_reach_q4) / 16 - 1).max(gx0 as i32) as usize;
+        let rx1 = ((row_max_x + max_reach_q4) / 16 + 2)
+            .min(gx1 as i32)
+            .max(rx0 as i32) as usize;
+
         let gt = ((y as i32 - top_y).clamp(0, box_h_px) as u32 * 255) / box_h_px.max(1) as u32;
         let base_fill = if is_ok {
             ok_color
@@ -1214,11 +1256,11 @@ unsafe fn draw_one_spline_glyph(
             ]
         };
 
-        for x in gx0..gx1 {
+        for x in rx0..rx1 {
             let px_q4 = x as i32 * 16 + 8;
             let mut min_d2 = u32::MAX;
-            for seg in &segs[..n_segs] {
-                let d2 = dist_sq_seg_i32(px_q4, py_q4, *seg);
+            for seg in &row_segs[..n_row_segs] {
+                let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
                 if d2 < min_d2 {
                     min_d2 = d2;
                 }
@@ -1248,7 +1290,7 @@ unsafe fn draw_one_spline_glyph(
 
             // Statischer Outer-Glow (läuft exakt gegen 0 bei `glow_r_q4` -> keine Box-Kante).
             if glow_r_q4 > 0 && min_d2 > inner_sq {
-                let d = isqrt_u32(min_d2) as i32;
+                let d = fast_isqrt_u32(min_d2) as i32;
                 let glow_d = (d - stroke_r_q4).max(0);
                 if glow_d < glow_r_q4 {
                     let rem = (glow_r_q4 - glow_d) as u32;
@@ -1260,7 +1302,7 @@ unsafe fn draw_one_spline_glyph(
             }
 
             if draw_fill && min_d2 <= outer_sq {
-                let d = isqrt_u32(min_d2) as i32;
+                let d = fast_isqrt_u32(min_d2) as i32;
                 let alpha = if d <= inner_edge_q4 {
                     255
                 } else {
@@ -1621,6 +1663,7 @@ impl<'a> Canvas<'a> {
         let inv_diag = 1.0 / sqrt_f(self.aspect * self.aspect + 1.0);
         let step = if self.height >= 1200 { 2 } else { 1 };
 
+        let half_x_limit = self.width.div_ceil(2);
         let mut y = 0;
         while y < self.height {
             if y % 64 == 0 {
@@ -1632,7 +1675,8 @@ impl<'a> Canvas<'a> {
             let has_y1 = step == 2 && y + 1 < self.height;
             let row_off1 = (y + 1) * self.width;
             let mut x = 0;
-            while x < self.width {
+            // Nutzt die `u²`-Achsensymmetrie (`col(-u, v) == col(+u, v)`) -> halbiert Rechenzeit!
+            while x < half_x_limit {
                 let u = (x as f32 - self.half_w) * self.inv_half_h;
                 let u2 = u * u;
                 let r = sqrt_f(u2 * 0.62 + v2) * inv_diag * 1.42;
@@ -1648,16 +1692,22 @@ impl<'a> Canvas<'a> {
                     self.format,
                     self.masks,
                 );
+                let mx = self.width.saturating_sub(1).saturating_sub(x);
                 self.buf[row_off + x] = px;
+                self.buf[row_off + mx] = px;
                 if step == 2 {
                     let has_x1 = x + 1 < self.width;
+                    let mx1 = self.width.saturating_sub(1).saturating_sub(x + 1);
                     if has_x1 {
                         self.buf[row_off + x + 1] = px;
+                        self.buf[row_off + mx1] = px;
                     }
                     if has_y1 {
                         self.buf[row_off1 + x] = px;
+                        self.buf[row_off1 + mx] = px;
                         if has_x1 {
                             self.buf[row_off1 + x + 1] = px;
+                            self.buf[row_off1 + mx1] = px;
                         }
                     }
                 }
@@ -2071,6 +2121,61 @@ pub struct BootScreenRenderer<'a> {
     swirl_curves: [SwirlCurveAnim; 4],
     last_hero_phase: Option<u32>,
     last_logo_offsets: Option<(i32, i32, i32, i32)>,
+    /// Performance-Diagnose für `tick()` (TSC-Zyklen).
+    tick_count: u64,
+    tick_total_cycles: u64,
+    tick_max_cycles: u64,
+}
+
+/// Berechnet die 8-Pixel-ausgerichtete, X-gecroppte Zone 3 (`ϜerrumΩΣ` + Logo-Überlapp).
+fn compute_title_rect(width: usize, height: usize) -> Rect {
+    let half_w = width as f32 * 0.5;
+    let half_h = height as f32 * 0.5;
+    let (logo_sprite_w, logo_sprite_h) = compute_logo_sprite_dims(height);
+    let logo_origin_x = (half_w - LOGO_HALF_U * half_h) as i32;
+    let logo_origin_y = (half_h + (LOGO_CY - LOGO_HALF_V) * half_h) as i32;
+    let pad_x = ((height / 60).max(7)) as i32 + 2;
+    let pad_y = ((height / 110).max(4)) as i32 + 2;
+    let ux0 = (logo_origin_x - pad_x).max(0) as usize;
+    let ux1 = (logo_origin_x + logo_sprite_w as i32 + pad_x)
+        .min(width as i32)
+        .max(ux0 as i32) as usize;
+    let uy1 = (logo_origin_y + logo_sprite_h as i32 + pad_y)
+        .min(height as i32)
+        .max(0) as usize;
+
+    let title_cap_h = (height as i32 * 100) / 1000;
+    let title_cy = (half_h + 0.205 * half_h) as i32;
+    let title_pad = (title_cap_h * 52) / 100 + 16;
+    let ty0 = (title_cy - (title_cap_h * 6) / 14 - title_pad).max(0) as usize;
+    let ver_cap_h = (height as i32 / 60).max(8);
+    let ver_cy = (half_h + 0.480 * half_h) as i32;
+    let ver_pad = ver_cap_h / 2 + 8;
+    let vy1 = (ver_cy + (ver_cap_h * 10) / 14 + ver_pad)
+        .min(height as i32)
+        .max(ty0 as i32) as usize;
+    let sub_cap_h = (height as i32 / 54).max(9);
+    let sub_cy = (half_h + 0.422 * half_h) as i32;
+    let sub_top = (sub_cy - sub_cap_h / 2 - 4).max(ty0 as i32).min(vy1 as i32) as usize;
+    let title_y1 = sub_top.max(uy1.min(vy1));
+
+    // Horizontale Vereinigung aus Titel-Box (inkl. Glow & Slant) und `logo_union_rect`,
+    // symmetrisch um die Bildmitte und auf 8 Pixel ausgerichtet (optimal für `vmovntdq`).
+    let total_w = measure_glyphs_px(TITLE_GREEK_GLYPHS, title_cap_h, 2);
+    let title_half_span = total_w / 2 + title_pad + (title_cap_h / 4) + 16;
+    let logo_half_span =
+        ((width as i32 / 2 - ux0 as i32).max(ux1 as i32 - width as i32 / 2)).max(0);
+    let half_span = title_half_span.max(logo_half_span);
+    let center = width as i32 / 2;
+    let tx0 = ((center - half_span).max(0) as usize) & !7;
+    let tx1 = (((center + half_span + 7).min(width as i32).max(tx0 as i32)) as usize) & !7;
+    let tx1 = tx1.max(tx0).min(width);
+    Rect {
+        x: tx0,
+        y: ty0,
+        w: tx1.saturating_sub(tx0),
+        h: title_y1.saturating_sub(ty0),
+    }
 }
 
 impl<'a> BootScreenRenderer<'a> {
@@ -2082,28 +2187,30 @@ impl<'a> BootScreenRenderer<'a> {
 
     /// Liefert die benötigte Pixelanzahl für die Zone-3-Caches (`title_glow` & `title_static`).
     pub fn title_cache_pixels(width: usize, height: usize) -> usize {
-        let half_h = height as f32 * 0.5;
-        let (_, logo_sprite_h) = compute_logo_sprite_dims(height);
-        let logo_origin_y = (half_h + (LOGO_CY - LOGO_HALF_V) * half_h) as i32;
-        let pad_y = ((height / 110).max(4)) as i32 + 2;
-        let uy1 = (logo_origin_y + logo_sprite_h as i32 + pad_y)
-            .min(height as i32)
-            .max(0) as usize;
-        let title_cap_h = (height as i32 * 100) / 1000;
-        let title_cy = (half_h + 0.205 * half_h) as i32;
-        let title_pad = (title_cap_h * 52) / 100 + 16;
-        let ty0 = (title_cy - (title_cap_h * 6) / 14 - title_pad).max(0) as usize;
-        let ver_cap_h = (height as i32 / 60).max(8);
-        let ver_cy = (half_h + 0.480 * half_h) as i32;
-        let ver_pad = ver_cap_h / 2 + 8;
-        let vy1 = (ver_cy + (ver_cap_h * 10) / 14 + ver_pad)
-            .min(height as i32)
-            .max(ty0 as i32) as usize;
-        let sub_cap_h = (height as i32 / 54).max(9);
-        let sub_cy = (half_h + 0.422 * half_h) as i32;
-        let sub_top = (sub_cy - sub_cap_h / 2 - 4).max(ty0 as i32).min(vy1 as i32) as usize;
-        let title_y1 = sub_top.max(uy1.min(vy1));
-        width.saturating_mul(title_y1.saturating_sub(ty0))
+        let tr = compute_title_rect(width, height);
+        tr.w.saturating_mul(tr.h)
+    }
+
+    /// Anzahl der bisher gemessenen `tick()`-Aufrufe.
+    pub fn tick_count(&self) -> u64 {
+        self.tick_count
+    }
+
+    /// Durchschnittliche Framezeit (`us`) aller bisherigen `tick()`-Aufrufe.
+    pub fn avg_tick_us(&self, tsc_hz: u64) -> u64 {
+        if self.tick_count == 0 || tsc_hz == 0 {
+            return 0;
+        }
+        let avg_cycles = self.tick_total_cycles / self.tick_count;
+        ((avg_cycles as u128 * 1_000_000) / tsc_hz as u128) as u64
+    }
+
+    /// Maximale Framezeit (`us`) aller bisherigen `tick()`-Aufrufe.
+    pub fn max_tick_us(&self, tsc_hz: u64) -> u64 {
+        if tsc_hz == 0 {
+            return 0;
+        }
+        ((self.tick_max_cycles as u128 * 1_000_000) / tsc_hz as u128) as u64
     }
 
     /// Befüllt die Zone-3-Caches einmalig mit dem statischen Glow aller 8 Glyphen (`ϜerrumΩΣ`)
@@ -2231,13 +2338,13 @@ impl<'a> BootScreenRenderer<'a> {
                             let px_q4 = x as i32 * 16 + 8;
                             let mut min_d2 = u32::MAX;
                             for seg in &segs[..n_segs] {
-                                let d2 = dist_sq_seg_i32(px_q4, py_q4, *seg);
+                                let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
                                 if d2 < min_d2 {
                                     min_d2 = d2;
                                 }
                             }
                             if min_d2 <= outer_sq {
-                                let d = isqrt_u32(min_d2) as i32;
+                                let d = fast_isqrt_u32(min_d2) as i32;
                                 let alpha = if d <= inner_edge_q4 {
                                     255u32
                                 } else {
@@ -2511,27 +2618,25 @@ impl<'a> BootScreenRenderer<'a> {
         if len == 0 || len > self.hero_scratch.len() {
             return;
         }
-        let row_off = y * self.width;
-        let mut changed = false;
-        for i in 0..len {
-            let a = prev[row_off + x0 + i];
-            let b = self.backbuffer[row_off + x0 + i];
-            if a != b {
-                changed = true;
-                self.hero_scratch[i] = blend_two_packed(a, b, alpha, self.format, self.masks);
-            } else {
-                self.hero_scratch[i] = a;
-            }
-        }
-        if changed {
+        let row_off = y * self.width + x0;
+        let dst_ptr = unsafe { fb_ptr.add(y * stride + x0) };
+        // Direktes Non-Temporal-Streaming bei voller Deckkraft (`alpha == 255`).
+        if alpha >= 255 {
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    self.hero_scratch.as_ptr(),
-                    fb_ptr.add(y * stride + x0),
-                    len,
-                );
+                blit_span_nt(dst_ptr, self.backbuffer.as_ptr().add(row_off), len);
             }
+            return;
         }
+        // Schneller SSE2-/SWAR-Blend-Pfad im RAM (`hero_scratch`) -> danach `vmovntdq`-Burst.
+        let bg_ptr = unsafe { prev.as_ptr().add(row_off) };
+        let fg_ptr = unsafe { self.backbuffer.as_ptr().add(row_off) };
+        let out_ptr = self.hero_scratch.as_mut_ptr();
+        if alpha == 128 {
+            unsafe { blend_half_row_sse2(out_ptr, bg_ptr, fg_ptr, len) };
+        } else {
+            unsafe { blend_alpha_row_swar(out_ptr, bg_ptr, fg_ptr, len, alpha) };
+        }
+        unsafe { blit_span_nt(dst_ptr, out_ptr, len) };
     }
 
     #[inline]
@@ -2863,17 +2968,8 @@ impl<'a> BootScreenRenderer<'a> {
             w: width,
             h: vy1.saturating_sub(ty0),
         };
-        // Zone 3 (dynamisch): nur `ϜerrumΩΣ` + Logo-Überlapp; Zone 4 (Subtitel + Versionsnummer): statisch!
-        let sub_cap_h = (height as i32 / 54).max(9);
-        let sub_cy = (half_h + 0.422 * half_h) as i32;
-        let sub_top = (sub_cy - sub_cap_h / 2 - 4).max(ty0 as i32).min(vy1 as i32) as usize;
-        let title_y1 = sub_top.max(uy1.min(vy1));
-        let title_rect = Rect {
-            x: 0,
-            y: ty0,
-            w: width,
-            h: title_y1.saturating_sub(ty0),
-        };
+        let title_rect = compute_title_rect(width, height);
+        let title_y1 = title_rect.y + title_rect.h;
         let sub_ver_rect = Rect {
             x: 0,
             y: title_y1,
@@ -3002,6 +3098,9 @@ impl<'a> BootScreenRenderer<'a> {
             swirl_curves,
             last_hero_phase: None,
             last_logo_offsets: None,
+            tick_count: 0,
+            tick_total_cycles: 0,
+            tick_max_cycles: 0,
         }
     }
 
@@ -3257,6 +3356,10 @@ impl<'a> BootScreenRenderer<'a> {
             return;
         }
         let p = clamp01(state.progress);
+        #[cfg(target_arch = "x86_64")]
+        let tick_t0 = unsafe { core::arch::x86_64::_rdtsc() };
+        #[cfg(not(target_arch = "x86_64"))]
+        let tick_t0 = 0u64;
 
         // 2. Alte Rechtecke aus `state.last_t` deterministisch rekonstruieren und restaurieren.
         if state.has_prev_frame() {
@@ -3277,53 +3380,50 @@ impl<'a> BootScreenRenderer<'a> {
             }
         }
 
-        // 3a. Neue Swirl-Energie-Pulse für `t_now` zeichnen.
+        // 3a. Neue Swirl-Energie-Pulse für `t_now` über RAM-Patch-Bursts zeichnen (0 Einzelpixel-VRAM-Writes).
         let pulse_col = Rgb::new(1.0, 0.68, 0.28);
+        let mut patch_buf = [0u32; 48 * 48];
         for ci in 0..self.swirl_curves.len() {
             for pi in 0..2usize {
                 for tail in 0..3usize {
                     let Some(ps) = self.pulse_sample(ci, pi, tail, t_now) else {
                         continue;
                     };
-                    let inv_r2 = 1.0 / (ps.rad as f32 * ps.rad as f32).max(1.0);
-                    for y in ps.rect.y..ps.rect.y + ps.rect.h {
-                        let dy = (y as i32 - ps.py) as f32;
-                        for x in ps.rect.x..ps.rect.x + ps.rect.w {
-                            let dx = (x as i32 - ps.px) as f32;
-                            let d2 = (dx * dx + dy * dy) * inv_r2;
-                            if d2 < 1.0 {
-                                let glow = (1.0 - d2) * (1.0 - d2) * ps.env;
-                                let bb_px = self.backbuffer[y * self.width + x];
-                                let blended = self.add_packed(bb_px, pulse_col.scale(glow));
-                                unsafe { *fb_ptr.add(y * stride + x) = blended };
-                            }
-                        }
+                    unsafe {
+                        self.draw_glow_patch_nt(
+                            fb_ptr,
+                            stride,
+                            &mut patch_buf,
+                            ps.rect,
+                            ps.px,
+                            ps.py,
+                            ps.rad,
+                            pulse_col,
+                            ps.env,
+                        );
                     }
                 }
             }
         }
 
-        // 3b. Neue Funken für `t_now` zeichnen.
+        // 3b. Neue Funken für `t_now` über RAM-Patch-Bursts zeichnen.
         for i in 0..36usize {
             let Some(sp) = self.spark_sample(i, t_now) else {
                 continue;
             };
             let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
-            let inv_r2 = 1.0 / (sp.rad as f32 * sp.rad as f32).max(1.0);
-            for y in sp.rect.y..sp.rect.y + sp.rect.h {
-                let dy = (y as i32 - sp.py) as f32;
-                for x in sp.rect.x..sp.rect.x + sp.rect.w {
-                    let dx = (x as i32 - sp.px) as f32;
-                    let d2 = (dx * dx + dy * dy) * inv_r2;
-                    if d2 < 1.0 {
-                        let glow = (1.0 - d2) * (1.0 - d2) * sp.twinkle * 0.78;
-                        let bb_px = self.backbuffer[y * self.width + x];
-                        let blended = self.add_packed(bb_px, col.scale(glow));
-                        unsafe {
-                            *fb_ptr.add(y * stride + x) = blended;
-                        }
-                    }
-                }
+            unsafe {
+                self.draw_glow_patch_nt(
+                    fb_ptr,
+                    stride,
+                    &mut patch_buf,
+                    sp.rect,
+                    sp.px,
+                    sp.py,
+                    sp.rad,
+                    col,
+                    sp.twinkle * 0.78,
+                );
             }
         }
 
@@ -3372,8 +3472,113 @@ impl<'a> BootScreenRenderer<'a> {
             unsafe { self.draw_status_text_cached(fb_ptr, stride, line1, line2) };
         }
 
-        // 7. Shared State fortschreiben.
+        // 7. Write-Combining-Stores sichtbar abschließen & Shared State fortschreiben.
+        flush_wc();
+        #[cfg(target_arch = "x86_64")]
+        let tick_dt = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(tick_t0);
+        #[cfg(not(target_arch = "x86_64"))]
+        let tick_dt = 0u64;
+        self.tick_count = self.tick_count.saturating_add(1);
+        self.tick_total_cycles = self.tick_total_cycles.saturating_add(tick_dt);
+        if tick_dt > self.tick_max_cycles {
+            self.tick_max_cycles = tick_dt;
+        }
         state.last_t = t_now;
+    }
+
+    /// Rendert einen einzelnen Funken- oder Swirl-Puls über einen kompakten RAM-Patch
+    /// mit reinem Integer-Glow (`add_glow_pixel_swar`) und streamt ihn zeilenweise
+    /// per `blit_span_nt` ins VRAM (0 Einzelpixel-VRAM-Writes).
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    unsafe fn draw_glow_patch_nt(
+        &self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        patch_buf: &mut [u32; 48 * 48],
+        r: Rect,
+        cx: i32,
+        cy: i32,
+        rad: i32,
+        color: Rgb,
+        intensity: f32,
+    ) {
+        if r.w == 0 || r.h == 0 {
+            return;
+        }
+        let inv_r2 = 1.0 / (rad as f32 * rad as f32).max(1.0);
+        let fits_patch = r.w <= 48 && r.h <= 48;
+        if fits_patch {
+            for row in 0..r.h {
+                let y = r.y + row;
+                let dy = (y as i32 - cy) as f32;
+                let bb_row = y * self.width + r.x;
+                let dst_row = row * r.w;
+                for col_i in 0..r.w {
+                    let x = r.x + col_i;
+                    let dx = (x as i32 - cx) as f32;
+                    let d2 = (dx * dx + dy * dy) * inv_r2;
+                    let bb_px = self.backbuffer[bb_row + col_i];
+                    patch_buf[dst_row + col_i] = if d2 < 1.0 {
+                        let glow = (1.0 - d2) * (1.0 - d2) * intensity;
+                        let add_px = pack_pixel(
+                            f32_to_u8(color.r * glow),
+                            f32_to_u8(color.g * glow),
+                            f32_to_u8(color.b * glow),
+                            self.format,
+                            self.masks,
+                        );
+                        add_glow_pixel_swar(bb_px, add_px)
+                    } else {
+                        bb_px
+                    };
+                }
+                unsafe {
+                    blit_span_nt(
+                        fb_ptr.add(y * stride + r.x),
+                        patch_buf.as_ptr().add(dst_row),
+                        r.w,
+                    );
+                }
+            }
+        } else {
+            for row in 0..r.h {
+                let y = r.y + row;
+                let dy = (y as i32 - cy) as f32;
+                let bb_row = y * self.width + r.x;
+                let mut x_off = 0usize;
+                while x_off < r.w {
+                    let chunk = (r.w - x_off).min(patch_buf.len());
+                    for col_i in 0..chunk {
+                        let x = r.x + x_off + col_i;
+                        let dx = (x as i32 - cx) as f32;
+                        let d2 = (dx * dx + dy * dy) * inv_r2;
+                        let bb_px = self.backbuffer[bb_row + x_off + col_i];
+                        patch_buf[col_i] = if d2 < 1.0 {
+                            let glow = (1.0 - d2) * (1.0 - d2) * intensity;
+                            let add_px = pack_pixel(
+                                f32_to_u8(color.r * glow),
+                                f32_to_u8(color.g * glow),
+                                f32_to_u8(color.b * glow),
+                                self.format,
+                                self.masks,
+                            );
+                            add_glow_pixel_swar(bb_px, add_px)
+                        } else {
+                            bb_px
+                        };
+                    }
+                    unsafe {
+                        blit_span_nt(
+                            fb_ptr.add(y * stride + r.x + x_off),
+                            patch_buf.as_ptr(),
+                            chunk,
+                        );
+                    }
+                    x_off += chunk;
+                }
+            }
+        }
     }
 
     /// Rendert im Live-Loop ausschließlich **Zone 3** (`title_rect`: Logo-Überlapp + `ϜerrumΩΣ`)
@@ -3390,20 +3595,33 @@ impl<'a> BootScreenRenderer<'a> {
         if band_px == 0 || self.hero_scratch.len() < band_px {
             return;
         }
-        let src_start = tr.y * self.width;
-        self.hero_scratch[..band_px]
-            .copy_from_slice(&self.backbuffer[src_start..src_start + band_px]);
+        // Zeilenweise aus dem Backbuffer kopieren (unterstützt X-gecroppte Zone 3).
+        if tr.x == 0 && tr.w == self.width {
+            let src_start = tr.y * self.width;
+            self.hero_scratch[..band_px]
+                .copy_from_slice(&self.backbuffer[src_start..src_start + band_px]);
+        } else {
+            for row in 0..tr.h {
+                let src_off = (tr.y + row) * self.width + tr.x;
+                let dst_off = row * tr.w;
+                self.hero_scratch[dst_off..dst_off + tr.w]
+                    .copy_from_slice(&self.backbuffer[src_off..src_off + tr.w]);
+            }
+        }
 
         // Logo-Überlapp direkt hinter `ϜerrumΩΣ` einmischen.
         if self.logo_alpha > 0 {
             let lr = self.logo_union_rect;
             let oy0 = tr.y.max(lr.y);
             let oy1 = (tr.y + tr.h).min(lr.y + lr.h);
+            let ox0 = tr.x.max(lr.x);
+            let ox1 = (tr.x + tr.w).min(lr.x + lr.w);
             for y in oy0..oy1 {
                 let row_off = (y - tr.y) * tr.w;
-                for x in lr.x..lr.x + lr.w {
-                    let bg = self.hero_scratch[row_off + x];
-                    self.hero_scratch[row_off + x] = self.composite_logo_at(bg, x, y, logo_offsets);
+                for x in ox0..ox1 {
+                    let idx = row_off + (x - tr.x);
+                    let bg = self.hero_scratch[idx];
+                    self.hero_scratch[idx] = self.composite_logo_at(bg, x, y, logo_offsets);
                 }
             }
         }
@@ -3521,20 +3739,20 @@ impl<'a> BootScreenRenderer<'a> {
             }
         }
 
-        if stride == tr.w {
+        if stride == tr.w && tr.x == 0 {
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    self.hero_scratch.as_ptr(),
+                blit_span_nt(
                     fb_ptr.add(tr.y * stride),
+                    self.hero_scratch.as_ptr(),
                     band_px,
                 );
             }
         } else {
             for row in 0..tr.h {
                 unsafe {
-                    core::ptr::copy_nonoverlapping(
+                    blit_span_nt(
+                        fb_ptr.add((tr.y + row) * stride + tr.x),
                         self.hero_scratch.as_ptr().add(row * tr.w),
-                        fb_ptr.add((tr.y + row) * stride),
                         tr.w,
                     );
                 }
@@ -3723,18 +3941,18 @@ impl<'a> BootScreenRenderer<'a> {
         let band_px = hr.w.saturating_mul(hr.h);
         if stride == hr.w {
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    self.hero_scratch.as_ptr(),
+                blit_span_nt(
                     fb_ptr.add(hr.y * stride),
+                    self.hero_scratch.as_ptr(),
                     band_px,
                 );
             }
         } else {
             for row in 0..hr.h {
                 unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        self.hero_scratch.as_ptr().add(row * hr.w),
+                    blit_span_nt(
                         fb_ptr.add((hr.y + row) * stride),
+                        self.hero_scratch.as_ptr().add(row * hr.w),
                         hr.w,
                     );
                 }
@@ -3752,7 +3970,7 @@ impl<'a> BootScreenRenderer<'a> {
             unsafe {
                 let src = self.backbuffer.as_ptr().add(y * self.width + r.x);
                 let dst = fb_ptr.add(y * stride + r.x);
-                core::ptr::copy_nonoverlapping(src, dst, r.w);
+                blit_span_nt(dst, src, r.w);
             }
         }
     }
@@ -3927,9 +4145,9 @@ impl<'a> BootScreenRenderer<'a> {
             }
             if r.w <= self.hero_scratch.len() {
                 unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        self.hero_scratch.as_ptr(),
+                    blit_span_nt(
                         fb_ptr.add(y * stride + r.x),
+                        self.hero_scratch.as_ptr(),
                         r.w,
                     );
                 }
@@ -4060,20 +4278,20 @@ impl<'a> BootScreenRenderer<'a> {
             );
         }
 
-        if stride == tr.w {
+        if stride == tr.w && tr.x == 0 {
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    self.hero_scratch.as_ptr(),
+                blit_span_nt(
                     fb_ptr.add(tr.y * stride),
+                    self.hero_scratch.as_ptr(),
                     band_px,
                 );
             }
         } else {
             for row in 0..tr.h {
                 unsafe {
-                    core::ptr::copy_nonoverlapping(
+                    blit_span_nt(
+                        fb_ptr.add((tr.y + row) * stride + tr.x),
                         self.hero_scratch.as_ptr().add(row * tr.w),
-                        fb_ptr.add((tr.y + row) * stride),
                         tr.w,
                     );
                 }

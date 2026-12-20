@@ -810,6 +810,9 @@ fn fade_out(pos: usize) -> f32 {
     a * b * b
 }
 
+/// Globale Ausgangslautstärke (1/3 des bisherigen Maximalpegels, ca. -9,5 dB).
+const MASTER_VOLUME: f32 = 1.0 / 3.0;
+
 #[inline]
 pub fn pcm(x: f32) -> i16 {
     // Sanft abfangen, falls mehrere maximal laute Anschläge zusammenfallen.
@@ -822,7 +825,7 @@ pub fn pcm(x: f32) -> i16 {
             y = -y;
         }
     }
-    (y * 32767.0) as i16
+    (y * (32767.0 * MASTER_VOLUME)) as i16
 }
 
 /// Alle Spuren benutzen dieselbe Uhr. Ein Frame enthält links und rechts.
