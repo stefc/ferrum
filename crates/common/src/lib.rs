@@ -8,6 +8,110 @@
 
 #[rustfmt::skip]
 pub mod audio_dt;
+pub mod synth;
+
+/// Plattform-Abstraktion für den Hardware Abstraction Layer (`ferrum-hal`).
+///
+/// Ermöglicht denselben Treibercode im UEFI-Bootloader (`UefiHalPlatform`)
+/// und im späteren Bare-Metal-Kernel (`KernelHalPlatform`).
+pub trait HalPlatform {
+    /// Blockiert mindestens `us` Mikrosekunden.
+    fn stall_us(&mut self, us: u64);
+
+    /// Alloziert `pages` 4-KiB-Seiten unterhalb von 4 GiB (geeignet für 32-Bit-DMA).
+    fn alloc_dma_pages(&mut self, pages: usize) -> Option<u64>;
+
+    /// Alloziert `pages` beliebige 4-KiB-Seiten.
+    fn alloc_pages(&mut self, pages: usize) -> Option<u64>;
+
+    /// Gibt zuvor allozierte 4-KiB-Seiten wieder frei.
+    fn free_pages(&mut self, phys: u64, pages: usize);
+
+    /// Liest den aktuellen `RDTSC`-Zähler (oder `0`, falls nicht verfügbar).
+    fn read_tsc(&self) -> u64;
+}
+
+/// Abstrakter Zugriff auf den PCI-Konfigurationsraum (z. B. x86-Ports `0xCF8`/`0xCFC`
+/// oder `MockPciBus` in Host-Unit-Tests).
+pub trait PciConfigBus {
+    /// Liest ein 4-Byte-aligned 32-Bit-Register aus dem PCI-Konfigurationsraum.
+    fn read_u32(&self, bus: u8, dev: u8, func: u8, offset: u8) -> u32;
+
+    /// Schreibt ein 4-Byte-aligned 32-Bit-Register in den PCI-Konfigurationsraum.
+    fn write_u32(&mut self, bus: u8, dev: u8, func: u8, offset: u8, val: u32);
+}
+
+/// Minimale Audio-Quelle für den HAL-Ausgabestream (16-Bit signed PCM, interleaved).
+pub trait PcmSource {
+    /// Abtastrate in Hertz (z. B. `48_000`).
+    fn sample_rate(&self) -> u32;
+
+    /// Kanalzahl (z. B. `2` für Stereo).
+    fn channels(&self) -> u16;
+
+    /// Füllt `out` mit den nächsten interleaved 16-Bit-PCM-Samples.
+    fn render_i16(&mut self, out: &mut [i16]);
+}
+
+/// Ausgewählte Audio-HAL-Strategie (ABI-stabil ohne Rust-`Option`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioStrategyKind {
+    /// Keine passende Audio-Strategie aktiv.
+    None = 0,
+    /// Standard-Intel-HDA-Pfad (A1278, A1425, QEMU).
+    IntelHda = 1,
+    /// Spezialisierter Cirrus-Logic-Pfad (A1502 `CS4208` + LP-PCH-Quirks).
+    Cirrus = 2,
+}
+
+/// ABI-stabiler Handoff-Zustand eines laufenden Audio-Ring-DMA-Streams
+/// für die Übergabe zwischen Bootloader und Kernel über `ExitBootServices()`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioHandoffState {
+    /// Physische Basisadresse des Stream-Descriptors (`BAR0 + 0x80 + iss * 0x20`).
+    pub sd_base: u64,
+    /// Physische Basisadresse des zyklischen PCM-Ringpuffers.
+    pub pcm_phys: u64,
+    /// Größe des gesamten PCM-Ringpuffers in Bytes.
+    pub ring_total_bytes: usize,
+    /// Anzahl der Blöcke im Ringpuffer (typ. `4`).
+    pub ring_blocks: u32,
+    /// Nächster zu beschreibender Block-Index.
+    pub write_block: u32,
+    /// Nächster zu beschreibender Teilscheiben-Index innerhalb von `write_block`.
+    pub write_slice: u32,
+    /// Anzahl bereits vollständig initialisierter Blöcke.
+    pub primed_blocks: u32,
+    /// Anzahl bisher abgeschlossener Block-Nachfüllungen.
+    pub refill_count: u64,
+    /// Kalibrierte TSC-Frequenz in Hertz (`0` = unbekannt).
+    pub tsc_hz: u64,
+    /// Aktive Audio-HAL-Strategie.
+    pub strategy: AudioStrategyKind,
+    /// `true`, wenn der DMA-Stream beim Handoff aktiv läuft.
+    pub active: bool,
+}
+
+impl AudioHandoffState {
+    /// Leerer, inaktiver Handoff-Zustand.
+    pub const fn empty() -> Self {
+        Self {
+            sd_base: 0,
+            pcm_phys: 0,
+            ring_total_bytes: 0,
+            ring_blocks: 0,
+            write_block: 0,
+            write_slice: 0,
+            primed_blocks: 0,
+            refill_count: 0,
+            tsc_hz: 0,
+            strategy: AudioStrategyKind::None,
+            active: false,
+        }
+    }
+}
 
 /// Pixelformat eines linearen Framebuffers (UEFI GOP).
 #[repr(C)]

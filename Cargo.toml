@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/common",
+    "crates/hal",
+    "crates/hal-audio",
     "crates/boot",
     "crates/kernel",
 ]

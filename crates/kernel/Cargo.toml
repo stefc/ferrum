@@ -5,8 +5,15 @@ edition.workspace = true
 license.workspace = true
 description = "Bare-metal no_std kernel for FerrumOS"
 
+[features]
+default = []
+target-a1278 = ["dep:ferrum-hal", "ferrum-hal/hw-a1278"]
+target-a1425 = ["dep:ferrum-hal", "ferrum-hal/hw-a1425"]
+target-a1502 = ["dep:ferrum-hal", "ferrum-hal/hw-a1502"]
+
 [dependencies]
 ferrum-common = { path = "../common" }
+ferrum-hal = { path = "../hal", optional = true }
 
 [lints]
 workspace = true

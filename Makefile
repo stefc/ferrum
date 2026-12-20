@@ -56,18 +56,36 @@ run-debug: esp
 	./scripts/run-qemu.sh $(ESP_DIR)
 
 test:
-	cargo test -p ferrum-common -p ferrum-kernel
+	cargo test -p ferrum-common -p ferrum-hal -p ferrum-kernel
+	cargo test -p ferrum-hal-audio --no-default-features --features intel-hda
+	cargo test -p ferrum-hal-audio --no-default-features --features cirrus
+	cargo test -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus"
+	cargo test -p ferrum-kernel --no-default-features --features target-a1278
+	cargo test -p ferrum-kernel --no-default-features --features target-a1425
+	cargo test -p ferrum-kernel --no-default-features --features target-a1502
 
 check:
 	cargo fmt --all -- --check
-	cargo check -p ferrum-common -p ferrum-kernel
+	cargo check -p ferrum-common -p ferrum-hal -p ferrum-kernel
+	cargo check -p ferrum-hal-audio --no-default-features --features intel-hda
+	cargo check -p ferrum-hal-audio --no-default-features --features cirrus
+	cargo check -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus"
+	cargo check -p ferrum-kernel --no-default-features --features target-a1278
+	cargo check -p ferrum-kernel --no-default-features --features target-a1425
+	cargo check -p ferrum-kernel --no-default-features --features target-a1502
 	cargo check -p ferrum-boot --target $(UEFI_TARGET) $(UEFI_BUILD_STD)
 
 fmt:
 	cargo fmt --all
 
 clippy:
-	cargo clippy -p ferrum-common -p ferrum-kernel -- -D warnings
+	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-kernel -- -D warnings
+	cargo clippy -p ferrum-hal-audio --no-default-features --features intel-hda -- -D warnings
+	cargo clippy -p ferrum-hal-audio --no-default-features --features cirrus -- -D warnings
+	cargo clippy -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus" -- -D warnings
+	cargo clippy -p ferrum-kernel --no-default-features --features target-a1278 -- -D warnings
+	cargo clippy -p ferrum-kernel --no-default-features --features target-a1425 -- -D warnings
+	cargo clippy -p ferrum-kernel --no-default-features --features target-a1502 -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(UEFI_BUILD_STD) -- -D warnings
 
 clean:

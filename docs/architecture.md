@@ -5,14 +5,22 @@ Dieses Dokument beschreibt den geplanten Gesamtaufbau von **FerrumOS** über den
 ## Workspace-Aufbau
 
 ```text
-ferrum-boot (UEFI) ──► ferrum-common (no_std Typen / BootInfo) ◄── ferrum-kernel (no_std)
+ferrum-boot (UEFI, hw-all) ──► ferrum-hal ──► ferrum-hal-audio (intel-hda | cirrus)
+                                   │                    │
+                                   ▼                    ▼
+                          ferrum-common (no_std Typen, Traits, Synth)
+                                   ▲
+                                   │
+ferrum-kernel (no_std, target-a1278 | target-a1425 | target-a1502)
 ```
 
 | Crate | Verantwortung | Ziel-Platform |
 |---|---|---|
-| `crates/common` | Gemeinsame Datenstrukturen (`BootInfo`, `FramebufferInfo`, `PixelFormat`, `HardwareTarget`) ohne Plattformabhängigkeit | Host & Bare-Metal |
-| `crates/boot` | UEFI-Bootloader (`EFI/BOOT/BOOTX64.EFI`): GOP-Framebuffer, Bootscreen, Memory Map, ACPI-RSDP, `ExitBootServices`, Kernel-Start | `x86_64-unknown-uefi` |
-| `crates/kernel` | Eigenständiger Bare-Metal-Kernel mit klar getrennten Subsystemen | `x86_64` (Bare-Metal) |
+| `crates/common` | Gemeinsame Datenstrukturen (`BootInfo`, `FramebufferInfo`, `PixelFormat`, `HardwareTarget`, `AudioHandoffState`, `AudioStrategyKind`), HAL-Basis-Traits (`HalPlatform`, `PciConfigBus`, `PcmSource`) und hardwarefreie Synthese (`audio_dt`, `synth`) | Host & Bare-Metal |
+| `crates/hal` | Hardware Abstraction Layer (Dach-Crate): plattformneutrale Bus-/MMIO-Primitiven (`PciConfigBus`, `MmioRegion`, `flush_cache_range`) und Modell-Feature-Profile (`hw-a1278`, `hw-a1425`, `hw-a1502`, `hw-all`) | Host & Bare-Metal |
+| `crates/hal-audio` | Erste HAL-Komponente: Audio-Ausgabe (`AudioOutput`) mit heapfreiem Strategy Pattern (`AudioChipStrategy`) und Feature-Trennung (`intel-hda` für A1278/A1425/QEMU, `cirrus` für A1502 `CS4208` + LP-PCH-Quirks) | Host & Bare-Metal |
+| `crates/boot` | UEFI-Bootloader (`EFI/BOOT/BOOTX64.EFI`): `UefiHalPlatform`, GOP-Framebuffer, Bootscreen, Memory Map, ACPI-RSDP, `ExitBootServices`, Kernel-Start (`hw-all`) | `x86_64-unknown-uefi` |
+| `crates/kernel` | Eigenständiger Bare-Metal-Kernel mit klar getrennten Subsystemen und modellspezifischen Feature-Profilen (`target-a1278`, `target-a1425`, `target-a1502`) | `x86_64` (Bare-Metal) |
 
 ## Boot-Ablauf (Zielbild v1.0)
 

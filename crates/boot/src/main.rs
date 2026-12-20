@@ -14,9 +14,8 @@
 #![no_std]
 #![no_main]
 
-mod audio;
 mod font;
-mod hda;
+mod hal_platform;
 mod splash;
 mod sysinfo;
 mod uefi;
@@ -24,8 +23,12 @@ mod uefi;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
+use ferrum_common::audio_dt::Song;
 use ferrum_common::{HardwareTarget, PixelFormat};
-use hda::{codec_description, BackgroundAudio, ChimeStatus};
+use ferrum_hal::audio::{codec_description, AudioOutput, AudioStatus};
+use ferrum_hal::bus::pci::X86PortPciBus;
+use ferrum_hal::HalPlatform;
+use hal_platform::UefiHalPlatform;
 use splash::{BootScreenRenderer, ColorMasks};
 use sysinfo::{read_cpu_info, read_smbios_info};
 use uefi::{
@@ -292,6 +295,65 @@ fn format_log_filename(runtime_services: *mut uefi::RuntimeServices) -> (StackBu
 ///
 /// # Safety
 /// `st` muss eine gültige `EFI_SYSTEM_TABLE` vor `ExitBootServices` sein.
+struct BackgroundAudio {
+    output: AudioOutput,
+    song: *mut Song,
+    platform: UefiHalPlatform,
+}
+
+impl BackgroundAudio {
+    fn pump(&mut self) {
+        // SAFETY: `self.song` wurde in `allocate_pages_any` initialisiert und bleibt leben.
+        let song = unsafe { &mut *self.song };
+        self.output.pump(song, &self.platform);
+    }
+
+    #[inline]
+    fn max_render_us(&self) -> u64 {
+        self.output.max_render_us
+    }
+
+    #[inline]
+    fn max_gap_ms(&self) -> u64 {
+        self.output.max_gap_ms
+    }
+
+    #[inline]
+    fn underrun_count(&self) -> u64 {
+        self.output.underrun_count
+    }
+}
+
+unsafe fn start_background_audio(
+    boot_services: *mut uefi::BootServices,
+    tsc_hz: u64,
+) -> (ferrum_hal::audio::AudioDiagReport, Option<BackgroundAudio>) {
+    let mut platform = unsafe { UefiHalPlatform::new(boot_services) };
+    let mut pci = X86PortPciBus;
+    let song_pages = core::mem::size_of::<Song>().div_ceil(4096);
+    let Some(song_addr) = platform.alloc_pages(song_pages) else {
+        let mut rep = ferrum_hal::audio::AudioDiagReport::empty(tsc_hz);
+        rep.status = AudioStatus::DmaAllocFailed;
+        return (rep, None);
+    };
+    let song_ptr = song_addr as *mut Song;
+    unsafe {
+        Song::init_in_place(song_ptr);
+        (*song_ptr).seek_initial_hit();
+    }
+    let song_ref = unsafe { &mut *song_ptr };
+    let (report, maybe_out) = AudioOutput::start(&mut platform, &mut pci, song_ref, tsc_hz);
+    let player = maybe_out.map(|output| BackgroundAudio {
+        output,
+        song: song_ptr,
+        platform,
+    });
+    if player.is_none() {
+        platform.free_pages(song_addr, song_pages);
+    }
+    (report, player)
+}
+
 unsafe fn run_gop_bootscreen(
     st: &SystemTable,
     gop: GopFramebuffer,
@@ -437,7 +499,10 @@ unsafe fn run_gop_bootscreen(
                 let _ = write!(
                     done_msg,
                     "Boot {}ms / Audio r={}us gap={}ms ur={}",
-                    now_ms, player.max_render_us, player.max_gap_ms, player.underrun_count
+                    now_ms,
+                    player.max_render_us(),
+                    player.max_gap_ms(),
+                    player.underrun_count()
                 );
             }
             ("6. Continuing with memory map in kernel", done_msg.as_str())
@@ -474,7 +539,7 @@ pub unsafe extern "efiapi" fn efi_main(
 
     // Sofortiger Start von Intel HDA (Early-DMA + überlappte TSC-Kalibrierung im 10-ms-AFG-Wait).
     // SAFETY: `st.boot_services` ist vor `ExitBootServices` gültig.
-    let (chime, mut bg_audio) = unsafe { BackgroundAudio::start(st.boot_services, 0) };
+    let (chime, mut bg_audio) = unsafe { start_background_audio(st.boot_services, 0) };
     let mut tsc_hz = chime.calibrated_tsc_hz;
     if tsc_hz == 0 {
         tsc_hz = unsafe { calibrate_tsc_hz(st.boot_services) };
@@ -720,6 +785,17 @@ pub unsafe extern "efiapi" fn efi_main(
             );
             let _ = writeln!(
                 out,
+                "Strategie: {} | SSID={:04X}:{:04X} | CGCTL=0x{:X} DEVC=0x{:X} GPIO=0x{:X} LPIB_2ms={}",
+                chime.strategy_name,
+                (chime.codec_subsystem_id >> 16) & 0xFFFF,
+                chime.codec_subsystem_id & 0xFFFF,
+                chime.dbg_cgctl,
+                chime.dbg_devc,
+                chime.dbg_gpio_data,
+                chime.initial_lpib_2ms
+            );
+            let _ = writeln!(
+                out,
                 "Routing: AFG={} DAC={} Pin={} STATESTS=0x{:X}{}",
                 chime.afg_nid,
                 chime.dac_count,
@@ -757,24 +833,16 @@ pub unsafe extern "efiapi" fn efi_main(
         }
         let _ = write!(out, "Chime:  ");
         let _ = match chime.status {
-            ChimeStatus::ControllerNotFound => writeln!(out, "uebersprungen (kein HDA)"),
-            ChimeStatus::InvalidBar => writeln!(out, "Fehler (ungueltige BAR0)"),
-            ChimeStatus::DmaAllocFailed => writeln!(out, "Fehler (DMA-Allokation)"),
-            ChimeStatus::ResetFailed => writeln!(out, "Fehler (Controller-Reset)"),
-            ChimeStatus::NoCodecFound => writeln!(out, "Fehler (kein Codec in STATESTS)"),
-            ChimeStatus::CorbRirbFailed => writeln!(out, "Fehler (CORB/RIRB-Init)"),
-            ChimeStatus::NoOutputStream => writeln!(out, "Fehler (kein Output-Stream)"),
-            ChimeStatus::NoDacConfigured => writeln!(out, "Fehler (kein analoger DAC)"),
-            ChimeStatus::StreamResetFailed => writeln!(out, "Fehler (Stream-Reset)"),
-            ChimeStatus::Played {
-                elapsed_ms,
-                lpib_end,
-            } => writeln!(
-                out,
-                "F#-Akkord abgespielt ({} ms, LPIB={})",
-                elapsed_ms, lpib_end
-            ),
-            ChimeStatus::Streaming {
+            AudioStatus::ControllerNotFound => writeln!(out, "uebersprungen (kein HDA)"),
+            AudioStatus::InvalidBar => writeln!(out, "Fehler (ungueltige BAR0)"),
+            AudioStatus::DmaAllocFailed => writeln!(out, "Fehler (DMA-Allokation)"),
+            AudioStatus::ResetFailed => writeln!(out, "Fehler (Controller-Reset)"),
+            AudioStatus::NoCodecFound => writeln!(out, "Fehler (kein Codec in STATESTS)"),
+            AudioStatus::CorbRirbFailed => writeln!(out, "Fehler (CORB/RIRB-Init)"),
+            AudioStatus::NoOutputStream => writeln!(out, "Fehler (kein Output-Stream)"),
+            AudioStatus::NoDacConfigured => writeln!(out, "Fehler (kein analoger DAC)"),
+            AudioStatus::StreamResetFailed => writeln!(out, "Fehler (Stream-Reset)"),
+            AudioStatus::Streaming {
                 init_us,
                 first_block_us,
             } => writeln!(
