@@ -91,7 +91,27 @@ pub enum AudioStrategyKind {
 pub const FERRUM_BOOT_MAGIC: u64 = 0x534F_4D55_5252_4546;
 
 /// Aktuelle ABI-Version von [`BootInfo`].
-pub const FERRUM_BOOT_ABI_VERSION: u32 = 3;
+///
+/// **Regel:** Bei jeder Layout-Änderung an einem `#[repr(C)]`-Handoff-Struct
+/// in `ferrum-common` diese Konstante erhöhen und die `offset_of!`/`size_of`-Tests
+/// unten aktualisieren.
+pub const FERRUM_BOOT_ABI_VERSION: u32 = 4;
+
+/// Vom Bootloader übergebener Start- bzw. Fault-Test-Modus.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootMode {
+    /// Regulärer grafischer Bootscreen (Standard).
+    Graphics = 0,
+    /// UEFI-Textkonsolen-Boot (`Esc`).
+    Console = 1,
+    /// Fault-Test: Breakpoint `#BP` (`F8` → blaue Krabbe).
+    FaultTestBp = 2,
+    /// Fault-Test: Rust `panic!` (`F9` → gelbe Krabbe).
+    FaultTestPanic = 3,
+    /// Fault-Test: Page Fault `#PF` (`Del`/`⌫` → rote Krabbe).
+    FaultTestPf = 4,
+}
 
 /// Vendor-GUID für FerrumOS-NVRAM-Variablen (`ferrum_boot_duration`) als Roh-Felder
 /// `(data1, data2, data3, data4)`, damit Bootloader und Kernel denselben Schlüssel nutzen.
@@ -381,10 +401,22 @@ pub struct BootInfo {
     pub memory_map_desc_version: u32,
     /// Physische Adresse der ACPI-RSDP-Tabelle (`0` = nicht vorhanden, Sprint 5).
     pub rsdp_addr: u64,
+    /// Physische Adresse der SMBIOS-2.x/3.x-Tabelle (`0` = nicht vorhanden).
+    pub smbios_addr: u64,
+    /// Niedrigste physische Ladeadresse des Kernels (inkl., 4-KiB-aligned, für M4 & `RIP`-Check).
+    pub kernel_load_start: u64,
+    /// Höchste physische Ladeadresse des Kernels (exkl., 4-KiB-aligned).
+    pub kernel_load_end: u64,
+    /// Physische Adresse von `EFI_RUNTIME_SERVICES` (`0` = nicht verfügbar, z. B. `ResetSystem`).
+    pub runtime_services_addr: u64,
     /// Funktionszeiger auf `EFI_RUNTIME_SERVICES::SetVariable` (`0` = nicht verfügbar).
     pub set_variable_addr: u64,
     /// Erkanntes oder konfiguriertes Zielgerät.
     pub target: HardwareTarget,
+    /// Vom Bootloader ermittelter Start- bzw. Fault-Test-Modus.
+    pub boot_mode: BootMode,
+    /// Reservierte Felder für künftige additive Erweiterungen ohne sofortigen Layout-Bruch.
+    pub reserved: [u64; 4],
 }
 
 impl BootInfo {
@@ -466,10 +498,20 @@ mod tests {
             memory_map_desc_size: 0,
             memory_map_desc_version: 0,
             rsdp_addr: 0,
+            smbios_addr: 0,
+            kernel_load_start: 0,
+            kernel_load_end: 0,
+            runtime_services_addr: 0,
             set_variable_addr: 0,
             target: HardwareTarget::A1278,
+            boot_mode: BootMode::Graphics,
+            reserved: [0; 4],
         };
         assert!(info.is_valid());
+        assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
+        assert_eq!(core::mem::offset_of!(BootInfo, abi_version), 8);
+        assert_eq!(core::mem::offset_of!(BootInfo, struct_size), 12);
+        assert_eq!(info.struct_size as usize, core::mem::size_of::<BootInfo>());
         info.magic ^= 1;
         assert!(!info.is_valid());
         info.magic = FERRUM_BOOT_MAGIC;

@@ -24,7 +24,7 @@ use core::panic::PanicInfo;
 
 use ferrum_common::audio_dt::Song;
 use ferrum_common::{
-    AudioHandoffState, BootInfo, HardwareTarget, PixelFormat, FERRUM_BOOT_ABI_VERSION,
+    AudioHandoffState, BootInfo, BootMode, HardwareTarget, PixelFormat, FERRUM_BOOT_ABI_VERSION,
     FERRUM_BOOT_MAGIC,
 };
 use ferrum_hal::audio::{codec_description, AudioOutput, AudioStatus};
@@ -35,10 +35,11 @@ use hal_platform::UefiHalPlatform;
 use sysinfo::{detect_hardware_target, kernel_filename, read_cpu_info, read_smbios_info};
 use uefi::{
     allocate_pages_any, allocate_pages_at, color, ensure_graphics_console, ensure_text_console,
-    get_memory_map_raw, locate_gop, poll_esc_pressed, query_memory_stats, read_boot_duration_ms,
-    read_boot_file_to_pages, read_boot_ratio, read_efi_time, stall_us, write_boot_duration_ms,
-    write_boot_log, BootDurationSource, BootLogStatus, Console, ConsoleControlResult,
-    GopFramebuffer, Handle, Status, SystemTable, EFI_SUCCESS,
+    find_acpi_rsdp, find_smbios_table, get_memory_map_raw, locate_gop, poll_boot_key,
+    query_memory_stats, read_boot_duration_ms, read_boot_file_to_pages, read_boot_ratio,
+    read_efi_time, stall_us, write_boot_duration_ms, write_boot_log, BootDurationSource,
+    BootKeyEvent, BootLogStatus, Console, ConsoleControlResult, GopFramebuffer, Handle, Status,
+    SystemTable, EFI_SUCCESS,
 };
 
 /// Kleiner Stack-Textpuffer für `no_std`-Formatierung ohne Heap.
@@ -425,6 +426,7 @@ unsafe fn try_load_and_jump_kernel(
     image_handle: Handle,
     st: &SystemTable,
     target: HardwareTarget,
+    boot_mode: BootMode,
     gop: &GopFramebuffer,
     anim_state: &ferrum_common::BootAnimState,
     bg_audio: &mut Option<BackgroundAudio>,
@@ -570,11 +572,20 @@ unsafe fn try_load_and_jump_kernel(
         .map(|a| a.handoff_state())
         .unwrap_or_else(AudioHandoffState::empty);
 
+    let rsdp_addr = unsafe { find_acpi_rsdp(st) };
+    let smbios_addr = unsafe { find_smbios_table(st) };
+    let runtime_services_addr = st.runtime_services as usize as u64;
     let set_variable_addr = if !st.runtime_services.is_null() {
         unsafe { (*st.runtime_services).set_variable as usize as u64 }
     } else {
         0
     };
+
+    let _ = writeln!(
+        boot_log,
+        "handoff: rsdp=0x{:X} smbios=0x{:X} mode={:?}",
+        rsdp_addr, smbios_addr, boot_mode
+    );
 
     let boot_info_ptr = bi_addr as *mut BootInfo;
     unsafe {
@@ -590,9 +601,15 @@ unsafe fn try_load_and_jump_kernel(
             memory_map_len: 0,
             memory_map_desc_size: 0,
             memory_map_desc_version: 0,
-            rsdp_addr: 0,
+            rsdp_addr,
+            smbios_addr,
+            kernel_load_start: loaded.load_start,
+            kernel_load_end: loaded.load_end,
+            runtime_services_addr,
             set_variable_addr,
             target,
+            boot_mode,
+            reserved: [0; 4],
         });
     }
 
@@ -630,6 +647,7 @@ unsafe fn run_gop_bootscreen(
     image_handle: Handle,
     st: &SystemTable,
     target: HardwareTarget,
+    boot_mode: BootMode,
     gop: GopFramebuffer,
     expected_duration_ms: u64,
     boot_ratio: f32,
@@ -777,6 +795,17 @@ unsafe fn run_gop_bootscreen(
     let mut logged_ticks = false;
     let mut done_msg = StackBuf::<64>::new();
 
+    // Späte Boot-Tastenabfrage nach dem Splash-Init (gibt dem Nutzer mehr Zeit für `F8`/`F9`/`Del`).
+    let mut final_boot_mode = boot_mode;
+    if final_boot_mode == BootMode::Graphics {
+        final_boot_mode = match unsafe { poll_boot_key(st.con_in) } {
+            BootKeyEvent::FaultBp => BootMode::FaultTestBp,
+            BootKeyEvent::FaultPanic => BootMode::FaultTestPanic,
+            BootKeyEvent::FaultPf => BootMode::FaultTestPf,
+            BootKeyEvent::Esc | BootKeyEvent::None => final_boot_mode,
+        };
+    }
+
     // Einmaliger Versuch: modellspezifischen ELF64-Kernel laden, ExitBootServices ausführen
     // und in den Kernel springen (Krabbe oben links + Animation + Audio laufen weiter).
     let kernel_err = unsafe {
@@ -784,6 +813,7 @@ unsafe fn run_gop_bootscreen(
             image_handle,
             st,
             target,
+            final_boot_mode,
             &gop,
             &anim_state,
             bg_audio,
@@ -902,8 +932,9 @@ pub unsafe extern "efiapi" fn efi_main(
     // SAFETY: Die UEFI-Firmware übergibt einen gültigen `EFI_SYSTEM_TABLE`-Pointer.
     let st = unsafe { &*system_table };
 
-    // Früh prüfen, ob der Benutzer `Esc` gedrückt hat (Konsolen-Bootvorgang).
-    let mut console_mode = unsafe { poll_esc_pressed(st.con_in) };
+    // Früh prüfen, ob der Benutzer eine Boot-Taste gedrückt hat (`Esc`, `F8`, `F9`, `Del`/`⌫`).
+    let mut boot_key = unsafe { poll_boot_key(st.con_in) };
+    let mut console_mode = boot_key == BootKeyEvent::Esc;
 
     // SMBIOS vor Audio-Start lesen, damit Ivy Bridge (A1278/A1425) direktes <4-GiB-DMA
     // in `EfiLoaderData` nutzt (kein Bounce-Buffer / kein `EfiBootServicesData`-Teardown).
@@ -938,18 +969,22 @@ pub unsafe extern "efiapi" fn efi_main(
         unsafe { read_boot_duration_ms(st.runtime_services) };
     let (boot_ratio, ratio_source) = unsafe { read_boot_ratio(st.runtime_services) };
 
-    // Kooperatives Erkennungsfenster (5 × 25 ms = 125 ms) für `Esc`; parallel dazu füllt
-    // `bg_audio.pump()` die Ringblöcke 1..3 auf volle 2.000 ms Pufferreserve auf.
+    // Kooperatives Erkennungsfenster (5 × 25 ms = 125 ms) für Boot-Tasten (`Esc`/`F8`/`F9`/`Del`);
+    // parallel dazu füllt `bg_audio.pump()` die Ringblöcke 1..3 auf volle 2.000 ms Pufferreserve auf.
     for _ in 0..5 {
         if let Some(ref mut player) = bg_audio {
             player.pump();
         }
-        if console_mode {
+        if boot_key != BootKeyEvent::None {
             break;
         }
         unsafe { stall_us(st.boot_services, 25_000) };
-        if unsafe { poll_esc_pressed(st.con_in) } {
-            console_mode = true;
+        let k = unsafe { poll_boot_key(st.con_in) };
+        if k != BootKeyEvent::None {
+            boot_key = k;
+            if k == BootKeyEvent::Esc {
+                console_mode = true;
+            }
         }
     }
 
@@ -1293,15 +1328,21 @@ pub unsafe extern "efiapi" fn efi_main(
         player.pump();
     }
 
-    // Letzte Chance auf `Esc` direkt vor dem Wechsel in den Grafikmodus.
-    if !console_mode && unsafe { poll_esc_pressed(st.con_in) } {
-        console_mode = true;
-        if let Some(ref mut con) = maybe_console {
-            con.reset(false);
-            con.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
-            con.clear();
-            con.enable_cursor(true);
-            let _ = con.write_str(boot_log.as_str());
+    // Letzte Chance auf Boot-Tasten direkt vor dem Wechsel in den Grafikmodus.
+    if !console_mode {
+        let k = unsafe { poll_boot_key(st.con_in) };
+        if k == BootKeyEvent::Esc {
+            boot_key = k;
+            console_mode = true;
+            if let Some(ref mut con) = maybe_console {
+                con.reset(false);
+                con.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
+                con.clear();
+                con.enable_cursor(true);
+                let _ = con.write_str(boot_log.as_str());
+            }
+        } else if k != BootKeyEvent::None {
+            boot_key = k;
         }
     }
 
@@ -1332,12 +1373,21 @@ pub unsafe extern "efiapi" fn efi_main(
         con.enable_cursor(false);
     }
 
+    let boot_mode = match boot_key {
+        BootKeyEvent::Esc => BootMode::Console,
+        BootKeyEvent::FaultBp => BootMode::FaultTestBp,
+        BootKeyEvent::FaultPanic => BootMode::FaultTestPanic,
+        BootKeyEvent::FaultPf => BootMode::FaultTestPf,
+        BootKeyEvent::None => BootMode::Graphics,
+    };
+
     if let Some(fb) = gop {
         let result = unsafe {
             run_gop_bootscreen(
                 image_handle,
                 st,
                 target,
+                boot_mode,
                 fb,
                 expected_duration_ms,
                 boot_ratio,

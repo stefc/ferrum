@@ -69,13 +69,13 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 
 **Ziel:** Kontrolle über die Maschine, Fehler sind sichtbar.
 
-- [ ] `ExitBootServices` aufrufen, Framebuffer und Memory Map übergeben
-- [ ] Einfache Bitmap-Schrift und Textausgabe (Kernel-Logger)
-- [ ] GDT und IDT einrichten
-- [ ] Exception-Handler (Page Fault, Double Fault, General Protection)
-- [ ] Panic-Handler mit Bildschirmausgabe
+- [x] `ExitBootServices` aufrufen, Framebuffer und Memory Map übergeben *(inkl. modellspezifischer ELF64-Kernel `a1278`/`a1425`/`a1502`, Audio-/Grafik-Handoff & `COM1`-Sofort-Byte)*
+- [ ] Einfache Bitmap-Schrift und Textausgabe (Kernel-Logger) *(Crash-Banner nutzt bereits die prozedurale Spline-Font; Terminal-Konsole / Kernel-Logger noch offen)*
+- [x] GDT, TSS (`IST1` 32 KiB) und IDT (`256` Einträge) einrichten
+- [x] Exception-Handler (`0..=31` inkl. `#PF`/`CR2`, `#DF` auf `IST1`, `#GP`, `#BP`, `#UD`, …)
+- [x] Panic-Handler mit Bildschirmausgabe *(zentrale Krabbe per Luminanz-Tint: rost = OK, blau = leicht, gelb = Warnung/`panic!`, lila = kritisch + großer Spline-Banner + HDA-Stop)*
 
-**Milestone M3:** Absichtlicher Fehler zeigt Exception-Text auf dem Bildschirm.
+**Milestone M3:** In QEMU/OVMF-KVM vollständig bestätigt (`make test`, `make clippy`, Normalboot mit `GDTR`/`IDTR`/`TR`, `F8` blau / `F9` gelb / `Del` lila). **Offen:** Hardware-Test (Normalboot + `⌫`) auf **A1278**, **A1425** und **A1502**.
 **Risiko:** Triple Fault ohne Ausgabe. Gegenmaßnahme: in QEMU mit `-d int` debuggen.
 
 ## Sprint 4 – Speicherverwaltung (Woche 10–12)

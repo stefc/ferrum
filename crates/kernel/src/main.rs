@@ -9,6 +9,8 @@
 #![no_std]
 #![no_main]
 
+mod arch;
+mod panic;
 mod platform;
 
 use core::ffi::c_void;
@@ -22,7 +24,7 @@ use core::panic::PanicInfo;
 ))]
 use ferrum_common::audio_dt::Song;
 use ferrum_common::{
-    BootInfo, HalPlatform, HardwareTarget, FERRUM_BOOT_DURATION_VAR_UTF16,
+    BootInfo, BootMode, HalPlatform, HardwareTarget, FERRUM_BOOT_DURATION_VAR_UTF16,
     FERRUM_BOOT_RATIO_VAR_UTF16, FERRUM_NVRAM_GUID_RAW,
 };
 use ferrum_hal::video::splash::BootScreenRenderer;
@@ -228,7 +230,38 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         halt_forever();
     }
 
-    // BootInfo ist geprüft; Audio- und Grafik-Handoff starten unmittelbar danach.
+    // BootInfo ist geprüft: Crash-Kontext registrieren und GDT/TSS(IST1)/IDT aktivieren.
+    unsafe {
+        panic::register_context(boot_info);
+        arch::init_protection(panic::handle_exception);
+    }
+    serial_write_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv\n");
+
+    // Option-A-Fault-Tests (F8 -> #BP blau, F9 -> panic! gelb, Del/Backspace -> #PF/#GP lila).
+    match boot_info.boot_mode {
+        BootMode::FaultTestBp => {
+            serial_write_str("[FAULT-TEST] F8 -> loese #BP (blaue Krabbe) aus\n");
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                core::arch::asm!("int3", options(nomem, nostack));
+            }
+        }
+        BootMode::FaultTestPanic => {
+            serial_write_str("[FAULT-TEST] F9 -> loese panic! (gelbe Krabbe) aus\n");
+            panic!("Manueller F9 Fault-Test (gelbe Krabbe)");
+        }
+        BootMode::FaultTestPf => {
+            serial_write_str("[FAULT-TEST] Del -> loese #GP (lila Krabbe) aus\n");
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                let bad_ptr = 0xDEAD_BEEF_0000_0000u64 as *const u64;
+                let _ = core::ptr::read_volatile(bad_ptr);
+            }
+        }
+        BootMode::Graphics | BootMode::Console => {}
+    }
+
+    // Audio- und Grafik-Handoff starten unmittelbar danach.
 
     serial_write_str(" FerrumOS Kernel aktiv: ");
     serial_write_str(kernel_profile_name());
@@ -529,11 +562,6 @@ fn halt_forever() -> ! {
 }
 
 #[panic_handler]
-fn panic(info: &PanicInfo) -> ! {
-    serial_write_str("\n[KERNEL PANIC] ");
-    let mut msg = StackBuf::<160>::new();
-    let _ = write!(msg, "{}", info.message());
-    serial_write_str(msg.as_str());
-    serial_write_str("\n");
-    halt_forever()
+fn panic_handler(info: &PanicInfo) -> ! {
+    panic::handle_panic(info)
 }

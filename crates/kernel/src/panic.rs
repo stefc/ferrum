@@ -1,0 +1,588 @@
+//! Zentraler Exception- und Panic-Handler (ohne Heap, mit prozeduraler Spline-Font).
+//!
+//! Bei einer CPU-Exception oder einem Rust-`panic!` wird:
+//! 1. Die **zentrale Krabbe** (`logo_crab`-Sprite aus `BootAnimState`) per
+//!    helligkeitserhaltendem Tint umgefärbt (**blau** = leicht/diagnostisch,
+//!    **gelb** = Warnung/`panic!`, **lila** = kritisch/fatal wie `#PF`/`#GP`/`#DF`).
+//! 2. Im unteren Bildschirmbereich ein großer, scharfer Exception-/Panic-Text
+//!    über die vorhandene prozedurale Spline-Font (`ferrum_hal::video::font`) gerendert.
+//! 3. Ein vollständiger Diagnose-Dump auf `COM1` (`0x3F8`) ausgegeben.
+//! 4. Ein laufender Intel-HDA-Stream (`SDCTL.RUN = 0`) sauber gestoppt.
+//! 5. Die CPU dauerhaft angehalten (`cli; hlt`).
+
+use core::fmt::Write;
+use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use ferrum_common::{BootInfo, FramebufferInfo, PixelFormat};
+use ferrum_hal::video::font::{
+    dist_sq_seg_fast, fast_isqrt_u32, lookup_glyph, measure_text_px, tessellate_glyph, SegI32,
+};
+
+use crate::arch::exceptions::{exception_name, exception_severity, ErrorSeverity, ExceptionFrame};
+use crate::platform::{read_tsc, serial_write_str};
+
+/// Logische Sprite-Position passend zu `crates/hal/src/video/splash.rs`.
+const LOGO_CY: f32 = -0.23;
+const LOGO_HALF_U: f32 = 0.42;
+const LOGO_HALF_V: f32 = 0.41;
+
+/// Globaler, heap-freier Crash-Kontext (einmalig in `kernel_entry` registriert).
+#[derive(Clone, Copy)]
+struct CrashContext {
+    framebuffer: FramebufferInfo,
+    has_framebuffer: bool,
+    logo_crab_addr: u64,
+    logo_sprite_w: usize,
+    logo_sprite_h: usize,
+    kernel_load_start: u64,
+    kernel_load_end: u64,
+    boot_start_tsc: u64,
+    tsc_hz: u64,
+    audio_sd_base: u64,
+}
+
+impl CrashContext {
+    const fn empty() -> Self {
+        Self {
+            framebuffer: FramebufferInfo {
+                base: 0,
+                size: 0,
+                width: 0,
+                height: 0,
+                stride: 0,
+                format: PixelFormat::Bgr,
+                red_mask: 0,
+                green_mask: 0,
+                blue_mask: 0,
+            },
+            has_framebuffer: false,
+            logo_crab_addr: 0,
+            logo_sprite_w: 0,
+            logo_sprite_h: 0,
+            kernel_load_start: 0,
+            kernel_load_end: 0,
+            boot_start_tsc: 0,
+            tsc_hz: 0,
+            audio_sd_base: 0,
+        }
+    }
+}
+
+static mut CRASH_CTX: CrashContext = CrashContext::empty();
+static IN_PANIC: AtomicBool = AtomicBool::new(false);
+
+/// Registriert den globalen Crash-Kontext aus dem geprüften [`BootInfo`].
+///
+/// # Safety
+/// Darf nur einmalig beim frühen Kernel-Start vor Auftreten von Exceptions/Panics
+/// aufgerufen werden.
+pub unsafe fn register_context(boot_info: &BootInfo) {
+    let tsc_hz = if boot_info.anim.tsc_hz != 0 {
+        boot_info.anim.tsc_hz
+    } else {
+        boot_info.audio.tsc_hz
+    };
+    unsafe {
+        CRASH_CTX = CrashContext {
+            framebuffer: boot_info.framebuffer,
+            has_framebuffer: boot_info.has_framebuffer,
+            logo_crab_addr: boot_info.anim.logo_crab_addr,
+            logo_sprite_w: boot_info.anim.logo_sprite_w as usize,
+            logo_sprite_h: boot_info.anim.logo_sprite_h as usize,
+            kernel_load_start: boot_info.kernel_load_start,
+            kernel_load_end: boot_info.kernel_load_end,
+            boot_start_tsc: boot_info.anim.boot_start_tsc,
+            tsc_hz,
+            audio_sd_base: if boot_info.audio.active {
+                boot_info.audio.sd_base
+            } else {
+                0
+            },
+        };
+    }
+}
+
+/// Kleiner Stack-Textpuffer für `no_std`-Formatierung.
+struct StackBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackBuf<N> {
+    const fn new() -> Self {
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Write for StackBuf<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        let avail = N.saturating_sub(self.len);
+        let n = bytes.len().min(avail);
+        self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+#[inline]
+fn pack_channel(val: u8, mask: u32) -> u32 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let max_val = mask >> shift;
+    (((val as u32) * max_val) / 255) << shift
+}
+
+#[inline]
+fn pack_rgb(fb: &FramebufferInfo, r: u8, g: u8, b: u8) -> u32 {
+    match fb.format {
+        PixelFormat::Rgb => ((b as u32) << 16) | ((g as u32) << 8) | (r as u32),
+        PixelFormat::Bgr => ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
+        PixelFormat::Bitmask => {
+            pack_channel(r, fb.red_mask)
+                | pack_channel(g, fb.green_mask)
+                | pack_channel(b, fb.blue_mask)
+        }
+    }
+}
+
+/// Füllt ein dunkles Banner-Band im unteren Bildschirmbereich als lesbaren Hintergrund
+/// für den großen Spline-Fehlertext (überdeckt den alten Titel-/Statusbereich).
+fn clear_banner_band(fb: &FramebufferInfo, y0: usize, y1: usize, bg_rgb: (u8, u8, u8)) {
+    if fb.base == 0 || y0 >= fb.height {
+        return;
+    }
+    let ye = y1.min(fb.height);
+    let color = pack_rgb(fb, bg_rgb.0, bg_rgb.1, bg_rgb.2);
+    let ptr = fb.base as *mut u32;
+    for py in y0..ye {
+        let row = py * fb.stride;
+        for px in 0..fb.width {
+            unsafe { *ptr.add(row + px) = color };
+        }
+    }
+}
+
+/// Zeichnet eine horizontal zentrierte Textzeile mit der prozeduralen Spline-Font
+/// (anti-aliased, frei skalierbar, ohne Heap).
+#[allow(clippy::too_many_arguments)]
+fn draw_spline_line_centered(
+    fb: &FramebufferInfo,
+    text: &str,
+    center_y: i32,
+    cap_h_px: i32,
+    stroke_r_q4: i32,
+    tracking_units: i32,
+    fg_rgb: (u8, u8, u8),
+    bg_rgb: (u8, u8, u8),
+) {
+    if fb.base == 0 || text.is_empty() || cap_h_px <= 0 {
+        return;
+    }
+    let total_w = measure_text_px(text, cap_h_px, tracking_units);
+    let cap_h_q4 = cap_h_px << 4;
+    let origin_y_q4 = (center_y - cap_h_px / 2) << 4;
+    let mut pen_x_q4 = ((fb.width as i32 - total_w) / 2) << 4;
+    let aa_q4 = 14i32;
+    let outer_q4 = stroke_r_q4 + aa_q4;
+    let outer_sq = (outer_q4 as u32) * (outer_q4 as u32);
+    let pad_px = (outer_q4 >> 4) + 2;
+    let ptr = fb.base as *mut u32;
+    let mut segs: [SegI32; 64] = core::array::from_fn(|_| SegI32::default());
+
+    for &b in text.as_bytes() {
+        let glyph = lookup_glyph(b);
+        let n_segs = tessellate_glyph(
+            glyph,
+            pen_x_q4,
+            origin_y_q4,
+            cap_h_q4,
+            4,
+            0,
+            0,
+            0,
+            &mut segs,
+        );
+        if n_segs > 0 {
+            let mut min_x = i32::MAX;
+            let mut max_x = i32::MIN;
+            let mut min_y = i32::MAX;
+            let mut max_y = i32::MIN;
+            for seg in &segs[..n_segs] {
+                min_x = min_x.min(seg.ax.min(seg.bx));
+                max_x = max_x.max(seg.ax.max(seg.bx));
+                min_y = min_y.min(seg.ay.min(seg.by));
+                max_y = max_y.max(seg.ay.max(seg.by));
+            }
+            let x0 = ((min_x >> 4) - pad_px).max(0);
+            let x1 = ((max_x >> 4) + pad_px).min(fb.width as i32 - 1);
+            let y0 = ((min_y >> 4) - pad_px).max(0);
+            let y1 = ((max_y >> 4) + pad_px).min(fb.height as i32 - 1);
+            for py in y0..=y1 {
+                let py_q4 = (py << 4) + 8;
+                let row = py as usize * fb.stride;
+                for px in x0..=x1 {
+                    let px_q4 = (px << 4) + 8;
+                    let mut best = u32::MAX;
+                    for seg in &segs[..n_segs] {
+                        let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
+                        if d2 < best {
+                            best = d2;
+                        }
+                    }
+                    if best > outer_sq {
+                        continue;
+                    }
+                    let d = fast_isqrt_u32(best) as i32;
+                    let alpha = if d <= stroke_r_q4 {
+                        255u32
+                    } else {
+                        let rem = outer_q4 - d;
+                        ((rem.max(0) as u32) * 255 / aa_q4 as u32).min(255)
+                    };
+                    if alpha == 0 {
+                        continue;
+                    }
+                    let inv = 255 - alpha;
+                    let r = ((fg_rgb.0 as u32 * alpha + bg_rgb.0 as u32 * inv) / 255) as u8;
+                    let g = ((fg_rgb.1 as u32 * alpha + bg_rgb.1 as u32 * inv) / 255) as u8;
+                    let bl = ((fg_rgb.2 as u32 * alpha + bg_rgb.2 as u32 * inv) / 255) as u8;
+                    unsafe { *ptr.add(row + px as usize) = pack_rgb(fb, r, g, bl) };
+                }
+            }
+        }
+        pen_x_q4 += ((glyph.advance as i32 + tracking_units) * cap_h_q4) / 14;
+    }
+}
+
+/// Färbt die zentrale Krabbe im GOP-Framebuffer entsprechend `severity` ein.
+fn tint_central_crab(ctx: &CrashContext, severity: ErrorSeverity) {
+    if !ctx.has_framebuffer
+        || ctx.framebuffer.base == 0
+        || ctx.logo_crab_addr == 0
+        || ctx.logo_sprite_w == 0
+        || ctx.logo_sprite_h == 0
+    {
+        return;
+    }
+    let fb = &ctx.framebuffer;
+    let half_w = fb.width as f32 * 0.5;
+    let half_h = fb.height as f32 * 0.5;
+    let dst_x0 = (half_w - LOGO_HALF_U * half_h) as isize;
+    let dst_y0 = (half_h + (LOGO_CY - LOGO_HALF_V) * half_h) as isize;
+
+    let (tr, tg, tb) = severity.tint_rgb();
+    let dst = fb.base as *mut u32;
+    let src = ctx.logo_crab_addr as *const u32;
+
+    for sy in 0..ctx.logo_sprite_h {
+        let py = dst_y0 + sy as isize;
+        if py < 0 || py as usize >= fb.height {
+            continue;
+        }
+        let srow = sy * ctx.logo_sprite_w;
+        let drow = py as usize * fb.stride;
+        for sx in 0..ctx.logo_sprite_w {
+            let px = dst_x0 + sx as isize;
+            if px < 0 || px as usize >= fb.width {
+                continue;
+            }
+            // SAFETY: Alle Grenzen gegen `fb.width`/`fb.height` und Sprite-Dimensionen geprüft.
+            let sp = unsafe { *src.add(srow + sx) };
+            let a = (sp >> 24) & 0xFF;
+            if a == 0 {
+                continue;
+            }
+            let sr = (sp >> 16) & 0xFF;
+            let sg = (sp >> 8) & 0xFF;
+            let sb = sp & 0xFF;
+            let lum = (sr * 77 + sg * 150 + sb * 29) >> 8;
+            let boost = (lum + 64).min(255);
+            let nr = ((tr as u32 * boost) / 255).min(255) as u8;
+            let ng = ((tg as u32 * boost) / 255).min(255) as u8;
+            let nb = ((tb as u32 * boost) / 255).min(255) as u8;
+            if a >= 250 {
+                unsafe { *dst.add(drow + px as usize) = pack_rgb(fb, nr, ng, nb) };
+            } else {
+                let br = ((nr as u32 * a) / 255) as u8;
+                let bg = ((ng as u32 * a) / 255) as u8;
+                let bb = ((nb as u32 * a) / 255) as u8;
+                unsafe { *dst.add(drow + px as usize) = pack_rgb(fb, br, bg, bb) };
+            }
+        }
+    }
+}
+
+/// Zeichnet den großen Exception-/Panic-Banner unterhalb der eingefärbten Krabbe.
+fn render_crash_banner(
+    ctx: &CrashContext,
+    severity: ErrorSeverity,
+    headline: &str,
+    line2: &str,
+    line3: &str,
+) {
+    if !ctx.has_framebuffer || ctx.framebuffer.base == 0 {
+        return;
+    }
+    let fb = &ctx.framebuffer;
+    let h = fb.height;
+    let bg = (0x08, 0x09, 0x0E);
+    let accent = severity.tint_rgb();
+    let band_y0 = h * 56 / 100;
+    clear_banner_band(fb, band_y0, h, bg);
+
+    // Feine farbige Trennlinie am oberen Rand des Fehler-Banners.
+    let bar_h = (h / 200).max(2);
+    let bar_color = pack_rgb(fb, accent.0, accent.1, accent.2);
+    let ptr = fb.base as *mut u32;
+    for py in band_y0..(band_y0 + bar_h).min(h) {
+        let row = py * fb.stride;
+        for px in 0..fb.width {
+            unsafe { *ptr.add(row + px) = bar_color };
+        }
+    }
+
+    let head_h = (h as i32 * 10 / 100).max(28);
+    let head_stroke = (head_h * 16 * 6 / 100).max(32);
+    let mid_h = (h as i32 * 36 / 1000).max(14);
+    let mid_stroke = (mid_h * 16 * 6 / 100).max(18);
+    let sub_h = (h as i32 * 24 / 1000).max(12);
+    let sub_stroke = (sub_h * 16 * 5 / 100).max(14);
+
+    let y_head = (h * 68 / 100) as i32;
+    let y_mid = (h * 81 / 100) as i32;
+    let y_sub = (h * 90 / 100) as i32;
+
+    draw_spline_line_centered(fb, headline, y_head, head_h, head_stroke, 2, accent, bg);
+    if !line2.is_empty() {
+        draw_spline_line_centered(
+            fb,
+            line2,
+            y_mid,
+            mid_h,
+            mid_stroke,
+            1,
+            (0xEE, 0xF1, 0xF6),
+            bg,
+        );
+    }
+    if !line3.is_empty() {
+        draw_spline_line_centered(
+            fb,
+            line3,
+            y_sub,
+            sub_h,
+            sub_stroke,
+            1,
+            (0xA6, 0xAF, 0xBD),
+            bg,
+        );
+    }
+}
+
+/// Kurze, markante Überschrift für den großen Exception-Banner.
+const fn short_exception_title(vector: u64) -> &'static str {
+    match vector {
+        0 => "DE DIVIDE ERROR",
+        1 => "DB DEBUG",
+        2 => "NMI INTERRUPT",
+        3 => "BP BREAKPOINT",
+        4 => "OF OVERFLOW",
+        5 => "BR BOUND RANGE",
+        6 => "UD INVALID OPCODE",
+        7 => "NM NO FPU",
+        8 => "DF DOUBLE FAULT",
+        10 => "TS INVALID TSS",
+        11 => "NP NOT PRESENT",
+        12 => "SS STACK FAULT",
+        13 => "GP FAULT",
+        14 => "PF PAGE FAULT",
+        16 => "MF X87 FAULT",
+        17 => "AC ALIGNMENT",
+        18 => "MC MACHINE CHECK",
+        19 => "XM SIMD FAULT",
+        _ => "CPU EXCEPTION",
+    }
+}
+
+/// Stoppt einen laufenden Intel-HDA-Stream (`SDCTL.RUN = 0`), damit bei einem Absturz
+/// kein Endlos-Sound stehen bleibt.
+fn stop_hda_stream(ctx: &CrashContext) {
+    if ctx.audio_sd_base == 0 {
+        return;
+    }
+    let sd_ctl = ctx.audio_sd_base as *mut u32;
+    unsafe {
+        let cur = core::ptr::read_volatile(sd_ctl);
+        core::ptr::write_volatile(sd_ctl, cur & !0x02);
+    }
+}
+
+fn uptime_ms(ctx: &CrashContext) -> u64 {
+    if ctx.tsc_hz == 0 {
+        return 0;
+    }
+    let delta = read_tsc().wrapping_sub(ctx.boot_start_tsc);
+    ((delta as u128).saturating_mul(1_000) / ctx.tsc_hz as u128) as u64
+}
+
+fn halt_forever() -> ! {
+    loop {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags));
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        core::hint::spin_loop();
+    }
+}
+
+/// Behandelt jede CPU-Exception (`0..=31`): Krabbe einfärben, großer Spline-Text,
+/// Serial-Dump, HDA-Stop, Halt.
+pub fn handle_exception(frame: &ExceptionFrame, cr2: u64) -> ! {
+    let ctx = unsafe { CRASH_CTX };
+    let severity = exception_severity(frame.vector);
+    stop_hda_stream(&ctx);
+    tint_central_crab(&ctx, severity);
+
+    let mut line2 = StackBuf::<80>::new();
+    let _ = write!(
+        line2,
+        "RIP 0x{:X}  ERR 0x{:X}  VEC {}",
+        frame.rip, frame.error_code, frame.vector
+    );
+    let mut line3 = StackBuf::<80>::new();
+    if frame.vector == 14 {
+        let _ = write!(line3, "CR2 0x{:X} - System halted", cr2);
+    } else {
+        let _ = write!(line3, "System halted (COM1 dump complete)");
+    }
+    render_crash_banner(
+        &ctx,
+        severity,
+        short_exception_title(frame.vector),
+        line2.as_str(),
+        line3.as_str(),
+    );
+
+    let in_kernel = frame.rip >= ctx.kernel_load_start
+        && ctx.kernel_load_end > ctx.kernel_load_start
+        && frame.rip < ctx.kernel_load_end;
+
+    let mut out = StackBuf::<1024>::new();
+    let _ = writeln!(out, "\n========================================");
+    let _ = writeln!(
+        out,
+        "[KERNEL EXCEPTION] {} (vec={}, err=0x{:X}, {})",
+        exception_name(frame.vector),
+        frame.vector,
+        frame.error_code,
+        severity.label()
+    );
+    let _ = writeln!(
+        out,
+        "RIP=0x{:016X} (in_kernel={}) CS=0x{:X} RFLAGS=0x{:X}",
+        frame.rip, in_kernel, frame.cs, frame.rflags
+    );
+    let _ = writeln!(
+        out,
+        "RSP=0x{:016X} SS=0x{:X} uptime={} ms",
+        frame.rsp,
+        frame.ss,
+        uptime_ms(&ctx)
+    );
+    if frame.vector == 14 {
+        let e = frame.error_code;
+        let _ = writeln!(
+            out,
+            "CR2=0x{:016X} [P={} W/R={} U/S={} RSVD={} I/D={}]",
+            cr2,
+            e & 1,
+            (e >> 1) & 1,
+            (e >> 2) & 1,
+            (e >> 3) & 1,
+            (e >> 4) & 1
+        );
+    }
+    let _ = writeln!(
+        out,
+        "RAX={:016X} RBX={:016X} RCX={:016X} RDX={:016X}",
+        frame.rax, frame.rbx, frame.rcx, frame.rdx
+    );
+    let _ = writeln!(
+        out,
+        "RSI={:016X} RDI={:016X} RBP={:016X} R8 ={:016X}",
+        frame.rsi, frame.rdi, frame.rbp, frame.r8
+    );
+    let _ = writeln!(
+        out,
+        "R9 ={:016X} R10={:016X} R11={:016X} R12={:016X}",
+        frame.r9, frame.r10, frame.r11, frame.r12
+    );
+    let _ = writeln!(
+        out,
+        "R13={:016X} R14={:016X} R15={:016X}",
+        frame.r13, frame.r14, frame.r15
+    );
+    let _ = writeln!(
+        out,
+        "System halted.\n========================================"
+    );
+    serial_write_str(out.as_str());
+    halt_forever()
+}
+
+/// Behandelt Rust-`panic!` (gelbe Krabbe, großer Spline-Text, Serial-Dump, HDA-Stop, Halt).
+pub fn handle_panic(info: &PanicInfo) -> ! {
+    if IN_PANIC.swap(true, Ordering::SeqCst) {
+        halt_forever();
+    }
+    let ctx = unsafe { CRASH_CTX };
+    let severity = ErrorSeverity::WarnYellow;
+    stop_hda_stream(&ctx);
+    tint_central_crab(&ctx, severity);
+
+    let mut line2 = StackBuf::<72>::new();
+    let _ = write!(line2, "{}", info.message());
+    let mut line3 = StackBuf::<72>::new();
+    if let Some(loc) = info.location() {
+        let _ = write!(line3, "{}:{}:{}", loc.file(), loc.line(), loc.column());
+    } else {
+        let _ = write!(line3, "System halted");
+    }
+    render_crash_banner(
+        &ctx,
+        severity,
+        "KERNEL PANIC",
+        line2.as_str(),
+        line3.as_str(),
+    );
+
+    let mut out = StackBuf::<512>::new();
+    let _ = writeln!(out, "\n========================================");
+    let _ = writeln!(out, "[KERNEL PANIC] ({})", severity.label());
+    let _ = writeln!(out, "Message: {}", info.message());
+    if let Some(loc) = info.location() {
+        let _ = writeln!(
+            out,
+            "Location: {}:{}:{}",
+            loc.file(),
+            loc.line(),
+            loc.column()
+        );
+    }
+    let _ = writeln!(out, "uptime={} ms | System halted.", uptime_ms(&ctx));
+    let _ = writeln!(out, "========================================");
+    serial_write_str(out.as_str());
+    halt_forever()
+}

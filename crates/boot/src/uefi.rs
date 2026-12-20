@@ -108,6 +108,22 @@ pub const CONSOLE_CONTROL_PROTOCOL_GUID: Guid = Guid {
     data4: [0x99, 0x56, 0x49, 0xF9, 0x43, 0x04, 0xF7, 0x21],
 };
 
+/// GUID der ACPI-1.0-Konfigurationstabelle (`EFI_ACPI_TABLE_GUID`).
+pub const ACPI_TABLE_GUID: Guid = Guid {
+    data1: 0xEB9D_2D30,
+    data2: 0x2D88,
+    data3: 0x11D3,
+    data4: [0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D],
+};
+
+/// GUID der ACPI-2.0+-Konfigurationstabelle (`EFI_ACPI_20_TABLE_GUID`).
+pub const ACPI_20_TABLE_GUID: Guid = Guid {
+    data1: 0x8868_E871,
+    data2: 0xE4F1,
+    data3: 0x11D3,
+    data4: [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81],
+};
+
 /// GUID der SMBIOS-2.x-Konfigurationstabelle (`_SM_`).
 pub const SMBIOS_TABLE_GUID: Guid = Guid {
     data1: 0xEB9D_2D31,
@@ -813,26 +829,104 @@ pub unsafe fn locate_gop(boot_services: *mut BootServices) -> Option<GopFramebuf
 
 /// UEFI-Scancode für die `Esc`-Taste (`SCAN_ESC`).
 pub const SCAN_ESC: u16 = 0x0017;
+/// UEFI-Scancode für die `Del`-Taste (`SCAN_DELETE`).
+pub const SCAN_DELETE: u16 = 0x0008;
+/// UEFI-Scancode für die `F8`-Taste (`SCAN_F8` → Fault-Test `#BP` blau).
+pub const SCAN_F8: u16 = 0x0012;
+/// UEFI-Scancode für die `F9`-Taste (`SCAN_F9` → Fault-Test `panic!` gelb).
+pub const SCAN_F9: u16 = 0x0013;
 
-/// Prüft nicht-blockierend, ob `Esc` gedrückt wurde (PS/2-Scancode `0x17` oder ASCII `0x1B`).
+/// Vom nicht-blockierenden UEFI-Key-Polling erkannte Boot-Steuertasten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootKeyEvent {
+    None,
+    Esc,
+    FaultBp,
+    FaultPanic,
+    FaultPf,
+}
+
+/// Prüft nicht-blockierend auf Boot-Tasten (`Esc`, `F8`, `F9`, `Del`/`⌫`).
 ///
 /// # Safety
 /// `con_in` muss null oder ein gültiger Zeiger auf `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` sein.
-pub unsafe fn poll_esc_pressed(con_in: *mut SimpleTextInputProtocol) -> bool {
+pub unsafe fn poll_boot_key(con_in: *mut SimpleTextInputProtocol) -> BootKeyEvent {
     let Some(input) = (unsafe { con_in.as_mut() }) else {
-        return false;
+        return BootKeyEvent::None;
     };
     let mut key = InputKey::default();
-    let mut found = false;
+    let mut event = BootKeyEvent::None;
     for _ in 0..32 {
         if (input.read_key_stroke)(input, &mut key) != EFI_SUCCESS {
             break;
         }
         if key.scan_code == SCAN_ESC || key.unicode_char == 0x001B {
-            found = true;
+            event = BootKeyEvent::Esc;
+        } else if key.scan_code == SCAN_F8 {
+            event = BootKeyEvent::FaultBp;
+        } else if key.scan_code == SCAN_F9 {
+            event = BootKeyEvent::FaultPanic;
+        } else if key.scan_code == SCAN_DELETE
+            || key.unicode_char == 0x0008
+            || key.unicode_char == 0x007F
+        {
+            event = BootKeyEvent::FaultPf;
         }
     }
-    found
+    event
+}
+
+/// Sucht die physische Adresse der ACPI-RSDP-Tabelle (2.0+ bevorzugt, 1.0 als Fallback).
+///
+/// # Safety
+/// `st` muss eine gültige `EFI_SYSTEM_TABLE` sein.
+pub unsafe fn find_acpi_rsdp(st: &SystemTable) -> u64 {
+    if st.configuration_table.is_null() || st.number_of_table_entries == 0 {
+        return 0;
+    }
+    let entries =
+        unsafe { core::slice::from_raw_parts(st.configuration_table, st.number_of_table_entries) };
+    let mut fallback = 0u64;
+    for entry in entries {
+        if entry.vendor_guid == ACPI_20_TABLE_GUID && !entry.vendor_table.is_null() {
+            return entry.vendor_table as u64;
+        }
+        if entry.vendor_guid == ACPI_TABLE_GUID && !entry.vendor_table.is_null() {
+            fallback = entry.vendor_table as u64;
+        }
+    }
+    fallback
+}
+
+/// Sucht die physische Adresse der SMBIOS-Tabelle (3.x bevorzugt, 2.x als Fallback).
+///
+/// # Safety
+/// `st` muss eine gültige `EFI_SYSTEM_TABLE` sein.
+pub unsafe fn find_smbios_table(st: &SystemTable) -> u64 {
+    if st.configuration_table.is_null() || st.number_of_table_entries == 0 {
+        return 0;
+    }
+    let entries =
+        unsafe { core::slice::from_raw_parts(st.configuration_table, st.number_of_table_entries) };
+    let mut fallback = 0u64;
+    for entry in entries {
+        if entry.vendor_guid == SMBIOS3_TABLE_GUID && !entry.vendor_table.is_null() {
+            return entry.vendor_table as u64;
+        }
+        if entry.vendor_guid == SMBIOS_TABLE_GUID && !entry.vendor_table.is_null() {
+            fallback = entry.vendor_table as u64;
+        }
+    }
+    fallback
+}
+
+/// Prüft nicht-blockierend, ob `Esc` gedrückt wurde (PS/2-Scancode `0x17` oder ASCII `0x1B`).
+///
+/// # Safety
+/// `con_in` muss null oder ein gültiger Zeiger auf `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` sein.
+#[allow(dead_code)]
+pub unsafe fn poll_esc_pressed(con_in: *mut SimpleTextInputProtocol) -> bool {
+    unsafe { poll_boot_key(con_in) == BootKeyEvent::Esc }
 }
 
 /// Wartet blockierend, bis der Benutzer eine beliebige Taste drückt.
