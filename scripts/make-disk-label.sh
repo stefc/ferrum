@@ -36,10 +36,23 @@ POINTSIZE=$((11 * SCALE))
 TMP_GRAY="$(mktemp --tmpdir ferrum-label-XXXXXX.pgm)"
 trap 'rm -f "${TMP_GRAY}"' EXIT
 
+FONT_ARGS=()
+for candidate in \
+  /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+  /usr/share/fonts/TTF/DejaVuSans.ttf \
+  /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf \
+  /usr/share/fonts/liberation/LiberationSans-Regular.ttf; do
+  if [[ -f "${candidate}" ]]; then
+    FONT_ARGS=(-font "${candidate}")
+    break
+  fi
+done
+
 # Weißer Hintergrund (0x00) mit schwarzem Text (0xFF), auf exakte Höhe 12*SCALE zentriert
 "${IM_CMD}" \
   -background white \
   -fill black \
+  "${FONT_ARGS[@]}" \
   -pointsize "${POINTSIZE}" \
   "label:${LABEL}" \
   -trim +repage \
