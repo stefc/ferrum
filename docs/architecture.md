@@ -1,6 +1,6 @@
-# Architektur-Überblick (FerrumOS)
+# Architektur-Überblick (ϜerrumΩΣ)
 
-Dieses Dokument beschreibt den geplanten Gesamtaufbau von **FerrumOS** über den Cargo-Workspace hinweg. Die schrittweise Umsetzung folgt [`roadmap.md`](roadmap.md).
+Dieses Dokument beschreibt den geplanten Gesamtaufbau von **ϜerrumΩΣ** über den Cargo-Workspace hinweg. Die schrittweise Umsetzung folgt [`roadmap.md`](roadmap.md).
 
 ## Workspace-Aufbau
 

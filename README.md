@@ -1,9 +1,9 @@
-# FerrumOS
+# ϜerrumΩΣ
 
 **Ein sicheres, ultra-schlankes Bare-Metal-Betriebssystem in Rust (`no_std`) für Legacy-MacBooks.**
 
 <p align="center">
-  <img src="assets/bootscreen.gif" alt="FerrumOS Bootscreen" width="640">
+  <img src="assets/bootscreen.gif" alt="ϜerrumΩΣ Bootscreen" width="640">
 </p>
 
 > **Status:** Frühe Entwicklungsphase (Setup & Sprint 1 – UEFI-Bootloader).  
@@ -11,11 +11,11 @@
 
 ---
 
-## Warum FerrumOS?
+## Warum ϜerrumΩΣ?
 
 Alte Apple-Intel-MacBooks gehören längst nicht zum Elektroschrott – die Hardware ist robust, gut verarbeitet und für viele Aufgaben weiterhin mehr als ausreichend. Doch ohne aktuelle Betriebssystem-Updates werden diese Geräte zunehmend unsicher oder unbrauchbar.
 
-**FerrumOS** verfolgt das Ziel, diese **Legacy-Hardware auch in Zukunft sinnvoll weiterzunutzen** – mit einem:
+**ϜerrumΩΣ** verfolgt das Ziel, diese **Legacy-Hardware auch in Zukunft sinnvoll weiterzunutzen** – mit einem:
 
 - **sicheren** (speichersicheres Rust, minimale Angriffsfläche),
 - **super schlanken** (kein aufgeblähter Stack, direkter Boot per UEFI),
@@ -25,7 +25,7 @@ Betriebssystem von Grund auf.
 
 ### Warum jetzt? Die Rolle von AI
 
-Ein vollständiges Betriebssystem samt UEFI-Bootloader, Speicherverwaltung, Interrupt-Handling, USB-/AHCI-/Intel-HDA-Treibern, FAT32-Dateisystem, eigenem Terminalemulator mit Nerd-Font-Rendering und Shell aus dem Nichts zu entwickeln, war für Einzelpersonen oder kleine Community-Teams früher kaum zu stemmen. **Ein Projekt dieser Tiefe und Breite zu produzieren, ist erst durch AI-gestützte Entwicklung überhaupt realistisch möglich geworden.** FerrumOS versteht sich bewusst als offenes Experiment und Beweisstück dafür, was Mensch + AI im Low-Level-Systems-Engineering heute erreichen können.
+Ein vollständiges Betriebssystem samt UEFI-Bootloader, Speicherverwaltung, Interrupt-Handling, USB-/AHCI-/Intel-HDA-Treibern, FAT32-Dateisystem, eigenem Terminalemulator mit Nerd-Font-Rendering und Shell aus dem Nichts zu entwickeln, war für Einzelpersonen oder kleine Community-Teams früher kaum zu stemmen. **Ein Projekt dieser Tiefe und Breite zu produzieren, ist erst durch AI-gestützte Entwicklung überhaupt realistisch möglich geworden.** ϜerrumΩΣ versteht sich bewusst als offenes Experiment und Beweisstück dafür, was Mensch + AI im Low-Level-Systems-Engineering heute erreichen können.
 
 ---
 
@@ -33,7 +33,7 @@ Ein vollständiges Betriebssystem samt UEFI-Bootloader, Speicherverwaltung, Inte
 
 ### Im Umfang von v1.0
 
-Der Ziel-Bootablauf von **FerrumOS v1.0** auf dem Startgerät **A1278**:
+Der Ziel-Bootablauf von **ϜerrumΩΣ v1.0** auf dem Startgerät **A1278**:
 
 1. Boot per UEFI (`x86_64-unknown-uefi`)
 2. Anzeige des Bootscreens / Splash-Bilds
@@ -56,7 +56,7 @@ Der Ziel-Bootablauf von **FerrumOS v1.0** auf dem Startgerät **A1278**:
 
 ## Unterstützte & geplante Hardware-Targets
 
-FerrumOS **beginnt mit dem MacBook Pro A1278** als primärem Entwicklungs- und Referenzgerät. Die Architektur ist jedoch darauf ausgelegt, das System schrittweise auf weitere Legacy-MacBooks auszudehnen:
+ϜerrumΩΣ **beginnt mit dem MacBook Pro A1278** als primärem Entwicklungs- und Referenzgerät. Die Architektur ist jedoch darauf ausgelegt, das System schrittweise auf weitere Legacy-MacBooks auszudehnen:
 
 | Modell | Baureihe | Status | Hinweise |
 |---|---|---|---|
@@ -108,7 +108,7 @@ Der Entwicklungsplan umfasst **14 Sprints à 3 Wochen** (~42 Wochen bei Teilzeit
 ```text
 ferrum/
 ├── assets/
-│   └── bootscreen.gif         # Designter FerrumOS-Bootscreen
+│   └── bootscreen.gif         # Designter ϜerrumΩΣ-Bootscreen
 ├── crates/
 │   ├── boot/                  # UEFI-Bootloader (ferrum-boot, x86_64-unknown-uefi)
 │   ├── common/                # Gemeinsame no_std-Typen & BootInfo-Schnittstelle
@@ -183,7 +183,7 @@ Alle verfügbaren Befehle zeigt `make help`.
 
 ## Mitwirken
 
-FerrumOS ist ein öffentliches Open-Source-Projekt – Beiträge, Hardware-Tests (insbesondere auf A1278 und den geplanten Zielgeräten), Bug-Reports und Ideen sind herzlich willkommen!
+ϜerrumΩΣ ist ein öffentliches Open-Source-Projekt – Beiträge, Hardware-Tests (insbesondere auf A1278 und den geplanten Zielgeräten), Bug-Reports und Ideen sind herzlich willkommen!
 
 Bitte lies vor dem ersten Pull Request [`CONTRIBUTING.md`](CONTRIBUTING.md) und den [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 
@@ -191,4 +191,4 @@ Bitte lies vor dem ersten Pull Request [`CONTRIBUTING.md`](CONTRIBUTING.md) und 
 
 ## Lizenz
 
-FerrumOS steht wahlweise unter der [MIT-Lizenz](LICENSE-MIT) oder der [Apache-Lizenz 2.0](LICENSE-APACHE) (`MIT OR Apache-2.0`).
+ϜerrumΩΣ steht wahlweise unter der [MIT-Lizenz](LICENSE-MIT) oder der [Apache-Lizenz 2.0](LICENSE-APACHE) (`MIT OR Apache-2.0`).

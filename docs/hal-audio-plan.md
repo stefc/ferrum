@@ -7,7 +7,7 @@ Bisher liegt der gesamte Audio-Treiber- und Synthese-Code ([`crates/boot/src/hda
 
 ## 1. Architektur-Ziele
 
-1. **Audio als erste Komponente eines modularen FerrumOS-HAL (`crates/hal` + `crates/hal-audio`):**
+1. **Audio als erste Komponente eines modularen ϜerrumΩΣ-HAL (`crates/hal` + `crates/hal-audio`):**
    - **`crates/hal` (`ferrum-hal`):** Gemeinsames HAL-Fundament außerhalb von Bootloader und Kernel. Definiert bzw. bündelt die plattformneutralen Basis-Schnittstellen (`HalPlatform` für DMA-/Seiten-Allokation, Mikrosekunden-Wartezeit und `RDTSC`; `PciConfigBus`, volatile `MmioRegion` und DMA-Cache-Kohärenz `clflush`/`mfence`) sowie die gerätespezifischen Feature-Profile (`hw-a1278`, `hw-a1425`, `hw-a1502`, `hw-all`). Spätere Hardware-Subsysteme (M6/M7 USB `ehci`/`xhci` & Input `usb-hid`/`apple-spi`, M8 Storage `ahci`/`apple-nvme`) folgen exakt demselben Aufbau.
    - **`crates/hal-audio` (`ferrum-hal-audio`):** Eigenständiges Audio-HAL-Crate mit einer abstrakten Client-Schnittstelle (`AudioOutput` + `PcmSource`) und einem **heapfreien `#![no_std]` Strategy Pattern** (`AudioChipStrategy`), aufgeteilt auf zwei Cargo-Features:
      - Feature **`intel-hda`** (`IntelHdaStrategy`): Standard-Intel-HDA-Pfad für **A1278**, **A1425** (`8086:1C20`/`1E20` + `CS4206`) und **QEMU** (`ich9-intel-hda`).

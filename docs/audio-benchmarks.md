@@ -1,6 +1,6 @@
 # Audio- & Boot-Performance-Verlauf
 
-Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf dem FerrumOS-Test-USB-Stick fest, damit Fortschritte über Hardware- und Optimierungsschritte hinweg nachvollziehbar bleiben.
+Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf dem ϜerrumΩΣ-Test-USB-Stick fest, damit Fortschritte über Hardware- und Optimierungsschritte hinweg nachvollziehbar bleiben.
 
 > **Hinweis zur Vergleichbarkeit:**
 > - Bis einschließlich `v0.2.0` wurde `Pre-Render X ms / 2000 ms Audio` über die ersten `2.000 ms` gemessen.

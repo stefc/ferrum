@@ -1,6 +1,6 @@
 # Verhaltenskodex (Code of Conduct)
 
-Wir möchten, dass **FerrumOS** eine offene, respektvolle und einladende Community für alle ist – unabhängig von Erfahrung, Hintergrund oder Identität.
+Wir möchten, dass **ϜerrumΩΣ** eine offene, respektvolle und einladende Community für alle ist – unabhängig von Erfahrung, Hintergrund oder Identität.
 
 ## Unsere Standards
 

@@ -24,7 +24,7 @@ Für die drei aktiven Testgeräte (**A1278**, **A1425**, **A1502**) eigene Kerne
 
 ### ELF64-Loader: Vorhandene Crate bevorzugen
 - **Entscheidung:** Möglichst eine **vorhandene `#![no_std]`-ELF64-Crate** nutzen (z. B. `xmas-elf` oder `elf`), um Standard-Parsing und Edge-Cases nicht doppelt zu erfinden.
-- **Erweiterung bei Bedarf:** Reicht die gewählte Crate für einen FerrumOS-Bedarf nicht aus (z. B. strikte `PT_LOAD`-Checks, Relocation-Sonderfälle, minimaler Code-Footprint), wird sie gezielt um einen dünnen Wrapper ergänzt bzw. nur die fehlende Logik nachgerüstet.
+- **Erweiterung bei Bedarf:** Reicht die gewählte Crate für einen ϜerrumΩΣ-Bedarf nicht aus (z. B. strikte `PT_LOAD`-Checks, Relocation-Sonderfälle, minimaler Code-Footprint), wird sie gezielt um einen dünnen Wrapper ergänzt bzw. nur die fehlende Logik nachgerüstet.
 - **Build-Hinweis (Offline-Toolchain):** Das Repo hat aktuell noch keine externen Crate-Abhängigkeiten und baut `ferrum-boot` mit `--offline` + vendored `rust-src`. Bei Einbindung einer ELF-Crate muss in Schritt 3 das Dependency-Caching/Vendoring (`cargo vendor` o. ä.) sauber mitgezogen werden.
 
 ---

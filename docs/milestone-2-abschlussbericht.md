@@ -1,4 +1,4 @@
-# FerrumOS – Abschlussbericht Milestone 2 (`v0.2.0`)
+# ϜerrumΩΣ – Abschlussbericht Milestone 2 (`v0.2.0`)
 
 **Datum:** 19. Dezember 2026
 **Build-Ziel:** `targets/x86_64-unknown-uefi-avx.json` (`ferrum-boot.efi`, `--release`, 153 KiB)

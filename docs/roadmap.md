@@ -44,7 +44,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 - [x] Modell am Gerät prüfen (SMBIOS/CPUID/UEFI-Memory-Map)
 - [x] Bonus: früher PCI/Intel-HDA-Startup-Chime (F#-Akkord) auf `8086:1E20` / CS4206 über Lautsprecher & Kopfhörer bestätigt; CS4208-GPIO0-Fixup für A1502 (`8086:9C20`/`8C20`/`9CA0`) eingebaut *(Hardware-Hörtest auf A1425/A1502 noch offen)*
 
-**Milestone M1:** ✅ **Erreicht** – „Hello FerrumOS!“ läuft in QEMU/OVMF sowie auf echter Hardware (**A1278**, **A1425**, **A1502**).
+**Milestone M1:** ✅ **Erreicht** – „Hello ϜerrumΩΣ!“ läuft in QEMU/OVMF sowie auf echter Hardware (**A1278**, **A1425**, **A1502**).
 **Risiko:** Apple-EFI bootet den Stick nicht. Gegenmaßnahme: Partitionierung (GPT) und Dateipfad prüfen.
 
 ## Sprint 2 – Framebuffer und prozeduraler GOP-Bootscreen (Woche 4–6, `v0.2` auf `dev`) ✅
@@ -63,7 +63,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 - [x] In QEMU/OVMF-KVM sowie auf echter Hardware (**A1278**, **A1425**, **A1502**) verifiziert – Details siehe [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)
 
 **Milestone M2:** ✅ **Erreicht** – prozeduraler GOP-Bootscreen mit Parallax-Logo, AVX, Zone-3-Caching, Retina-2×2-Upscaling, `Esc`-Konsolenboot, NVRAM-Bootdauer und `<timestamp>-boot.log` auf A1278, A1425 und A1502 bestätigt (Abschlussbericht: [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)).
-**Offene Follow-ups (nach M2):** Tonausgabe auf A1502 (`CS4208` Pin-/Vendor-Init), etwas dezentere Audio-Lautstärke, Bereinigung der `ferrum_boot_duration`-Messung bei Endlos-Splash.
+**Offene Follow-ups (nach M2):** Tonausgabe auf A1502 (`CS4208` Pin-/Vendor-Init), etwas dezentere Audio-Lautstärke, Bereinigung der `ferrum_boot_duration`-Messung bei Endlos-Splash, **akustisches Feedback bei erkanntem `Esc`-Tastendruck** (z. B. ca. 1 s Sägezahn-Noise als sofortige Bestätigung).
 
 ## Sprint 3 – Kernel-Grundlagen I (Woche 7–9, `v0.3` auf `dev`)
 
