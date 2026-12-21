@@ -22,16 +22,12 @@ use ferrum_hal::video::font::{
 use crate::arch::exceptions::{exception_name, exception_severity, ErrorSeverity, ExceptionFrame};
 use crate::platform::{read_tsc, serial_write_str};
 
-/// Logische Sprite-Position passend zu `crates/hal/src/video/splash.rs`.
-const LOGO_CY: f32 = -0.23;
-const LOGO_HALF_U: f32 = 0.42;
-const LOGO_HALF_V: f32 = 0.41;
-
 /// Globaler, heap-freier Crash-Kontext (einmalig in `kernel_entry` registriert).
 #[derive(Clone, Copy)]
 struct CrashContext {
     framebuffer: FramebufferInfo,
     has_framebuffer: bool,
+    backbuffer_addr: u64,
     logo_crab_addr: u64,
     logo_sprite_w: usize,
     logo_sprite_h: usize,
@@ -57,6 +53,7 @@ impl CrashContext {
                 blue_mask: 0,
             },
             has_framebuffer: false,
+            backbuffer_addr: 0,
             logo_crab_addr: 0,
             logo_sprite_w: 0,
             logo_sprite_h: 0,
@@ -87,6 +84,7 @@ pub unsafe fn register_context(boot_info: &BootInfo) {
         CRASH_CTX = CrashContext {
             framebuffer: boot_info.framebuffer,
             has_framebuffer: boot_info.has_framebuffer,
+            backbuffer_addr: boot_info.anim.backbuffer_addr,
             logo_crab_addr: boot_info.anim.logo_crab_addr,
             logo_sprite_w: boot_info.anim.logo_sprite_w as usize,
             logo_sprite_h: boot_info.anim.logo_sprite_h as usize,
@@ -265,65 +263,110 @@ fn draw_spline_line_centered(
     }
 }
 
-/// Färbt die zentrale Krabbe im GOP-Framebuffer entsprechend `severity` ein.
+/// 2-Plane-Exception-Modus (`SPRCTL_A = 0` + `256×256` zentrierte Fehler-Krabbe):
+/// 1. Restauriert den sauberen dunklen Hintergrund auf `Primary Plane` (`DSPASURF`),
+///    sodass das Terminal-Fenster augenblicklich verschwindet.
+/// 2. Skaliert und tönt `logo_crab` in der Schweregrad-Farbe (**blau**, **gelb**, **lila**)
+///    als `256×256`-`ARGB8888`-Cursor exakt in die Bildschirmmitte
+///    `((width - 256) / 2, (height - 256) / 2)`.
+/// 3. Loggt `[EXC-PLANE] spr_enabled=false cur_mode=256x256_ARGB cur_pos=(x,y)` auf `COM1`.
 fn tint_central_crab(ctx: &CrashContext, severity: ErrorSeverity) {
-    if !ctx.has_framebuffer
-        || ctx.framebuffer.base == 0
-        || ctx.logo_crab_addr == 0
-        || ctx.logo_sprite_w == 0
-        || ctx.logo_sprite_h == 0
-    {
+    if !ctx.has_framebuffer || ctx.framebuffer.base == 0 {
         return;
     }
     let fb = &ctx.framebuffer;
-    let half_w = fb.width as f32 * 0.5;
-    let half_h = fb.height as f32 * 0.5;
-    let dst_x0 = (half_w - LOGO_HALF_U * half_h) as isize;
-    let dst_y0 = (half_h + (LOGO_CY - LOGO_HALF_V) * half_h) as isize;
-
-    let (tr, tg, tb) = severity.tint_rgb();
     let dst = fb.base as *mut u32;
-    let src = ctx.logo_crab_addr as *const u32;
 
-    for sy in 0..ctx.logo_sprite_h {
-        let py = dst_y0 + sy as isize;
-        if py < 0 || py as usize >= fb.height {
-            continue;
+    // 1. Primary Plane sauber auf den dunklen Hintergrund zurücksetzen (Sprite aus!).
+    if ctx.backbuffer_addr != 0 {
+        let bb = ctx.backbuffer_addr as *const u32;
+        for py in 0..fb.height {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    bb.add(py * fb.width),
+                    dst.add(py * fb.stride),
+                    fb.width,
+                );
+            }
         }
-        let srow = sy * ctx.logo_sprite_w;
-        let drow = py as usize * fb.stride;
-        for sx in 0..ctx.logo_sprite_w {
-            let px = dst_x0 + sx as isize;
-            if px < 0 || px as usize >= fb.width {
+    } else {
+        clear_banner_band(fb, 0, fb.height, (0x08, 0x09, 0x0E));
+    }
+
+    // 2. Zentrale 256×256-Cursor-Krabbe (0 Überlapp mit dem unteren Fehler-Banner ab y >= 67 %).
+    const CUR_SZ: usize = 256;
+    let cur_x = (fb.width as isize - CUR_SZ as isize) / 2;
+    let cur_y = (fb.height as isize - CUR_SZ as isize) / 2;
+
+    if ctx.logo_crab_addr != 0 && ctx.logo_sprite_w > 0 && ctx.logo_sprite_h > 0 {
+        let (tr, tg, tb) = severity.tint_rgb();
+        let src = ctx.logo_crab_addr as *const u32;
+
+        for cy in 0..CUR_SZ {
+            let py = cur_y + cy as isize;
+            if py < 0 || py as usize >= fb.height {
                 continue;
             }
-            // SAFETY: Alle Grenzen gegen `fb.width`/`fb.height` und Sprite-Dimensionen geprüft.
-            let sp = unsafe { *src.add(srow + sx) };
-            let a = (sp >> 24) & 0xFF;
-            if a == 0 {
-                continue;
-            }
-            let sr = (sp >> 16) & 0xFF;
-            let sg = (sp >> 8) & 0xFF;
-            let sb = sp & 0xFF;
-            let lum = (sr * 77 + sg * 150 + sb * 29) >> 8;
-            let boost = (lum + 64).min(255);
-            let nr = ((tr as u32 * boost) / 255).min(255) as u8;
-            let ng = ((tg as u32 * boost) / 255).min(255) as u8;
-            let nb = ((tb as u32 * boost) / 255).min(255) as u8;
-            if a >= 250 {
-                unsafe { *dst.add(drow + px as usize) = pack_rgb(fb, nr, ng, nb) };
-            } else {
-                let br = ((nr as u32 * a) / 255) as u8;
-                let bg = ((ng as u32 * a) / 255) as u8;
-                let bb = ((nb as u32 * a) / 255) as u8;
-                unsafe { *dst.add(drow + px as usize) = pack_rgb(fb, br, bg, bb) };
+            let sy = (cy * ctx.logo_sprite_h) / CUR_SZ;
+            let srow = sy * ctx.logo_sprite_w;
+            let drow = py as usize * fb.stride;
+
+            for cx in 0..CUR_SZ {
+                let px = cur_x + cx as isize;
+                if px < 0 || px as usize >= fb.width {
+                    continue;
+                }
+                let sx = (cx * ctx.logo_sprite_w) / CUR_SZ;
+                // SAFETY: Alle Grenzen geprüft.
+                let sp = unsafe { *src.add(srow + sx) };
+                let a = (sp >> 24) & 0xFF;
+                if a == 0 {
+                    continue;
+                }
+                let sr = (sp >> 16) & 0xFF;
+                let sg = (sp >> 8) & 0xFF;
+                let sb = sp & 0xFF;
+                let lum = (sr * 77 + sg * 150 + sb * 29) >> 8;
+                let boost = (lum + 64).min(255);
+                let nr = ((tr as u32 * boost) / 255).min(255);
+                let ng = ((tg as u32 * boost) / 255).min(255);
+                let nb = ((tb as u32 * boost) / 255).min(255);
+
+                if a >= 250 {
+                    unsafe {
+                        *dst.add(drow + px as usize) = pack_rgb(fb, nr as u8, ng as u8, nb as u8);
+                    }
+                } else {
+                    let bg_px = unsafe { *dst.add(drow + px as usize) };
+                    let (br, bg_g, bb) = match fb.format {
+                        PixelFormat::Rgb => {
+                            (bg_px & 0xFF, (bg_px >> 8) & 0xFF, (bg_px >> 16) & 0xFF)
+                        }
+                        PixelFormat::Bgr | PixelFormat::Bitmask => {
+                            ((bg_px >> 16) & 0xFF, (bg_px >> 8) & 0xFF, bg_px & 0xFF)
+                        }
+                    };
+                    let inv = 255 - a;
+                    let r = ((nr * a + br * inv) / 255) as u8;
+                    let g = ((ng * a + bg_g * inv) / 255) as u8;
+                    let b = ((nb * a + bb * inv) / 255) as u8;
+                    unsafe { *dst.add(drow + px as usize) = pack_rgb(fb, r, g, b) };
+                }
             }
         }
     }
+
+    let mut msg = StackBuf::<96>::new();
+    let _ = writeln!(
+        msg,
+        "[EXC-PLANE] spr_enabled=false cur_mode=256x256_ARGB cur_pos=({},{})",
+        cur_x, cur_y
+    );
+    serial_write_str(msg.as_str());
 }
 
-/// Zeichnet den großen Exception-/Panic-Banner unterhalb der eingefärbten Krabbe.
+/// Zeichnet den großen Exception-/Panic-Banner unterhalb der zentralen `256×256`-Cursor-Krabbe
+/// (`y >= 67 %`, 0 px Überlappung auf `1280×800` & `2560×1600`).
 fn render_crash_banner(
     ctx: &CrashContext,
     severity: ErrorSeverity,
@@ -338,7 +381,7 @@ fn render_crash_banner(
     let h = fb.height;
     let bg = (0x08, 0x09, 0x0E);
     let accent = severity.tint_rgb();
-    let band_y0 = h * 56 / 100;
+    let band_y0 = h * 67 / 100;
     clear_banner_band(fb, band_y0, h, bg);
 
     // Feine farbige Trennlinie am oberen Rand des Fehler-Banners.
@@ -352,16 +395,16 @@ fn render_crash_banner(
         }
     }
 
-    let head_h = (h as i32 * 10 / 100).max(28);
-    let head_stroke = (head_h * 16 * 6 / 100).max(32);
-    let mid_h = (h as i32 * 36 / 1000).max(14);
-    let mid_stroke = (mid_h * 16 * 6 / 100).max(18);
-    let sub_h = (h as i32 * 24 / 1000).max(12);
-    let sub_stroke = (sub_h * 16 * 5 / 100).max(14);
+    let head_h = (h as i32 * 85 / 1000).max(24);
+    let head_stroke = (head_h * 16 * 6 / 100).max(26);
+    let mid_h = (h as i32 * 30 / 1000).max(12);
+    let mid_stroke = (mid_h * 16 * 6 / 100).max(15);
+    let sub_h = (h as i32 * 22 / 1000).max(11);
+    let sub_stroke = (sub_h * 16 * 5 / 100).max(12);
 
-    let y_head = (h * 68 / 100) as i32;
-    let y_mid = (h * 81 / 100) as i32;
-    let y_sub = (h * 90 / 100) as i32;
+    let y_head = (h * 75 / 100) as i32;
+    let y_mid = (h * 85 / 100) as i32;
+    let y_sub = (h * 93 / 100) as i32;
 
     draw_spline_line_centered(fb, headline, y_head, head_h, head_stroke, 2, accent, bg);
     if !line2.is_empty() {

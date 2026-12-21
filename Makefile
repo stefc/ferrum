@@ -81,6 +81,9 @@ test:
 	cargo test -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo test -p ferrum-hal-audio --no-default-features --features cirrus
 	cargo test -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus"
+	cargo test -p ferrum-hal-gpu --no-default-features --features softpipe
+	cargo test -p ferrum-hal-gpu --no-default-features --features intel-gen7
+	cargo test -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7"
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1278
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1502
@@ -92,6 +95,9 @@ check:
 	cargo check -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo check -p ferrum-hal-audio --no-default-features --features cirrus
 	cargo check -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus"
+	cargo check -p ferrum-hal-gpu --no-default-features --features softpipe
+	cargo check -p ferrum-hal-gpu --no-default-features --features intel-gen7
+	cargo check -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7"
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502
@@ -106,6 +112,9 @@ clippy:
 	cargo clippy -p ferrum-hal-audio --no-default-features --features intel-hda -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features cirrus -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus" -- -D warnings
+	cargo clippy -p ferrum-hal-gpu --no-default-features --features softpipe -- -D warnings
+	cargo clippy -p ferrum-hal-gpu --no-default-features --features intel-gen7 -- -D warnings
+	cargo clippy -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7" -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 -- -D warnings

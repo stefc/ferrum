@@ -20,6 +20,7 @@ pub mod graphics;
 pub mod mm;
 pub mod shell;
 pub mod terminal;
+pub mod tty;
 
 use ferrum_common::BootInfo;
 

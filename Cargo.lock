@@ -21,10 +21,18 @@ version = "0.3.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-audio",
+ "ferrum-hal-gpu",
 ]
 
 [[package]]
 name = "ferrum-hal-audio"
+version = "0.3.0"
+dependencies = [
+ "ferrum-common",
+]
+
+[[package]]
+name = "ferrum-hal-gpu"
 version = "0.3.0"
 dependencies = [
  "ferrum-common",

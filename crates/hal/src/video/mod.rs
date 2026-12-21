@@ -330,7 +330,11 @@ pub struct FramebufferCacheInfo {
     pub range_mask: u64,
 }
 
-#[cfg(all(target_arch = "x86_64", not(test), target_os = "uefi"))]
+#[cfg(all(
+    target_arch = "x86_64",
+    not(test),
+    any(target_os = "uefi", target_os = "none")
+))]
 #[inline]
 unsafe fn read_msr(msr: u32) -> u64 {
     let low: u32;
@@ -350,10 +354,14 @@ unsafe fn read_msr(msr: u32) -> u64 {
 /// Prüft per `CPUID` und `RDMSR`, ob die Firmware den GOP-Framebuffer als
 /// `Write-Combining (WC)` in den Variable-Range-MTRRs gemappt hat.
 ///
-/// Auf Nicht-UEFI-/Test-Targets liefert diese Funktion `None`, da `RDMSR`
+/// Auf Host-/Test-Targets liefert diese Funktion `None`, da `RDMSR`
 /// Ring 0 erfordert.
 pub fn inspect_framebuffer_caching(fb_base: u64, _fb_size: u64) -> Option<FramebufferCacheInfo> {
-    #[cfg(all(target_arch = "x86_64", not(test), target_os = "uefi"))]
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(test),
+        any(target_os = "uefi", target_os = "none")
+    ))]
     {
         // Prüfe CPUID.01H:EDX[12] (MTRR-Unterstützung).
         let cpuid1 = core::arch::x86_64::__cpuid(1);
@@ -430,7 +438,11 @@ pub fn inspect_framebuffer_caching(fb_base: u64, _fb_size: u64) -> Option<Frameb
             range_mask: matched_mask,
         })
     }
-    #[cfg(not(all(target_arch = "x86_64", not(test), target_os = "uefi")))]
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        not(test),
+        any(target_os = "uefi", target_os = "none")
+    )))]
     {
         let _ = fb_base;
         None

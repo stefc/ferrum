@@ -16,7 +16,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 |---|---|---|
 | **M1** | UEFI-„Hello World“ läuft in QEMU und auf dem A1278 *(zusätzlich A1425, A1502)* | 1 ✅ |
 | **M2** | Prozeduraler GOP-Splash läuft auf A1278 *(zusätzlich A1425, A1502)* | 2 ✅ |
-| **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` | 3 |
+| **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` *(inkl. „Forge Glass“-Konsole auf A1278, A1425, A1502)* | 3 ✅ |
 | **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) | 4 |
 | **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen | 5 |
 | **M6** | PCI-Geräteliste wird auf dem Bildschirm angezeigt | 6 |
@@ -65,17 +65,17 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 **Milestone M2:** ✅ **Erreicht** – prozeduraler GOP-Bootscreen mit Parallax-Logo, AVX, Zone-3-Caching, Retina-2×2-Upscaling, `Esc`-Konsolenboot, NVRAM-Bootdauer und `<timestamp>-boot.log` auf A1278, A1425 und A1502 bestätigt (Abschlussbericht: [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)).
 **Offene Follow-ups (nach M2):** Tonausgabe auf A1502 (`CS4208` Pin-/Vendor-Init), etwas dezentere Audio-Lautstärke, Bereinigung der `ferrum_boot_duration`-Messung bei Endlos-Splash, **akustisches Feedback bei erkanntem `Esc`-Tastendruck** (z. B. ca. 1 s Sägezahn-Noise als sofortige Bestätigung).
 
-## Sprint 3 – Kernel-Grundlagen I (Woche 7–9, `v0.3` auf `dev`)
+## Sprint 3 – Kernel-Grundlagen I (Woche 7–9, `v0.3` auf `dev`) ✅
 
 **Ziel:** Kontrolle über die Maschine, Fehler sind sichtbar.
 
 - [x] `ExitBootServices` aufrufen, Framebuffer und Memory Map übergeben *(inkl. modellspezifischer ELF64-Kernel `a1278`/`a1425`/`a1502`, Audio-/Grafik-Handoff & `COM1`-Sofort-Byte)*
-- [ ] Einfache Bitmap-Schrift und Textausgabe (Kernel-Logger) *(Crash-Banner nutzt bereits die prozedurale Spline-Font; Terminal-Konsole / Kernel-Logger noch offen)*
+- [x] Schrift-Rendering, Kernel-Logger und frühe Terminal-Konsole *(„Forge Glass“: `ferrum-hal-gpu` 3-Plane-Modell, Rex-TTY-Backend, echte JetBrains Mono Regular & Bold im `RG8Unorm`-Acryl-Atlas, Live-Telemetrie-Footer mit CMOS-RTC-Wochentag, `COM1`-Diagnose-Shell)*
 - [x] GDT, TSS (`IST1` 32 KiB) und IDT (`256` Einträge) einrichten
 - [x] Exception-Handler (`0..=31` inkl. `#PF`/`CR2`, `#DF` auf `IST1`, `#GP`, `#BP`, `#UD`, …)
-- [x] Panic-Handler mit Bildschirmausgabe *(zentrale Krabbe per Luminanz-Tint: rost = OK, blau = leicht, gelb = Warnung/`panic!`, lila = kritisch + großer Spline-Banner + HDA-Stop)*
+- [x] Panic-Handler mit Bildschirmausgabe *(2-Plane-Exception-Modus: `SPRCTL_A` aus, zentrierte `256×256`-Fehler-Krabbe in der `Cursor Plane`: blau = leicht, gelb = Warnung/`panic!`, lila = kritisch + großer Brand-Spline-Banner ab `y >= 67 %` + HDA-Stop)*
 
-**Milestone M3:** In QEMU/OVMF-KVM vollständig bestätigt (`make test`, `make clippy`, Normalboot mit `GDTR`/`IDTR`/`TR`, `F8` blau / `F9` gelb / `Del` lila). **Offen:** Hardware-Test (Normalboot + `⌫`) auf **A1278**, **A1425** und **A1502**.
+**Milestone M3:** ✅ **Erreicht** – In QEMU/OVMF-KVM sowie auf allen drei Zielgeräten (**A1278**, **A1425**, **A1502**) verifiziert.
 **Risiko:** Triple Fault ohne Ausgabe. Gegenmaßnahme: in QEMU mit `-d int` debuggen.
 
 ## Sprint 4 – Speicherverwaltung (Woche 10–12)

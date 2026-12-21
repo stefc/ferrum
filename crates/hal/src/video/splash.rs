@@ -3587,6 +3587,312 @@ impl<'a> BootScreenRenderer<'a> {
         state.last_t = t_now;
     }
 
+    /// Aktualisiert die Hintergrund-Funken/Swirls **ausschließlich außerhalb** des
+    /// angegebenen Rechtecks `(ex, ey, ew, eh)`, sodass ein darüberliegendes Fenster
+    /// (`SpriteOverlay`) zu 0 Pixeln überschrieben wird und absolut flackerfrei bleibt.
+    ///
+    /// # Safety
+    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
+    /// `height * stride` `u32`-Pixeln zeigen.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn tick_background_outside_rect(
+        &mut self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        state: &mut BootAnimState,
+        now_tsc: u64,
+        ex: usize,
+        ey: usize,
+        ew: usize,
+        eh: usize,
+    ) {
+        if !state.active || fb_ptr.is_null() || stride < self.width {
+            return;
+        }
+        let t_now = state.elapsed_s(now_tsc);
+        if state.has_prev_frame() && (t_now - state.last_t) < MIN_FRAME_DT_S {
+            return;
+        }
+
+        if self.logo_alpha != 0 || self.status_drawn {
+            self.logo_alpha = 0;
+            self.status_drawn = false;
+            unsafe {
+                self.restore_rect(fb_ptr, stride, self.logo_union_rect);
+                self.restore_rect(fb_ptr, stride, self.hero_rect);
+                self.restore_rect(fb_ptr, stride, self.bar_rect);
+                self.restore_rect(fb_ptr, stride, self.text_rect);
+            }
+        }
+
+        let overlaps = |r: Rect| -> bool {
+            r.w > 0 && r.h > 0 && r.x < ex + ew && r.x + r.w > ex && r.y < ey + eh && r.y + r.h > ey
+        };
+
+        if state.has_prev_frame() {
+            let t_prev = state.last_t;
+            for i in 0..36usize {
+                if let Some(sp) = self.spark_sample(i, t_prev) {
+                    if !overlaps(sp.rect) {
+                        unsafe { self.restore_rect(fb_ptr, stride, sp.rect) };
+                    }
+                }
+            }
+            for ci in 0..self.swirl_curves.len() {
+                for pi in 0..2usize {
+                    for tail in 0..3usize {
+                        if let Some(ps) = self.pulse_sample(ci, pi, tail, t_prev) {
+                            if !overlaps(ps.rect) {
+                                unsafe { self.restore_rect(fb_ptr, stride, ps.rect) };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let pulse_col = Rgb::new(1.0, 0.68, 0.28);
+        let mut patch_buf = [0u32; 48 * 48];
+        for ci in 0..self.swirl_curves.len() {
+            for pi in 0..2usize {
+                for tail in 0..3usize {
+                    let Some(ps) = self.pulse_sample(ci, pi, tail, t_now) else {
+                        continue;
+                    };
+                    if overlaps(ps.rect) {
+                        continue;
+                    }
+                    unsafe {
+                        self.draw_glow_patch_nt(
+                            fb_ptr,
+                            stride,
+                            &mut patch_buf,
+                            ps.rect,
+                            ps.px,
+                            ps.py,
+                            ps.rad,
+                            pulse_col,
+                            ps.env,
+                        );
+                    }
+                }
+            }
+        }
+        for i in 0..36usize {
+            let Some(sp) = self.spark_sample(i, t_now) else {
+                continue;
+            };
+            if overlaps(sp.rect) {
+                continue;
+            }
+            let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
+            unsafe {
+                self.draw_glow_patch_nt(
+                    fb_ptr,
+                    stride,
+                    &mut patch_buf,
+                    sp.rect,
+                    sp.px,
+                    sp.py,
+                    sp.rad,
+                    col,
+                    sp.twinkle * 0.78,
+                );
+            }
+        }
+
+        flush_wc();
+        state.last_t = t_now;
+    }
+
+    /// Aktualisiert alle Funken und Swirl-Pulse **hinter** einem durchscheinenden
+    /// `SpriteOverlay`-Panel (`16–22 %` Rauchglas-Durchscheinen) in einem einzigen
+    /// RAM-Patch-Durchlauf (**0 VRAM-Reads, 0 Doppel-Löschen des Panels**).
+    ///
+    /// # Safety
+    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
+    /// `height * stride` `u32`-Pixeln zeigen.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn tick_background_through_sprite(
+        &mut self,
+        fb_ptr: *mut u32,
+        stride: usize,
+        state: &mut BootAnimState,
+        now_tsc: u64,
+        panel_x: usize,
+        panel_y: usize,
+        panel_w: usize,
+        panel_h: usize,
+        sprite_buf: &[u32],
+        sprite_stride_px: usize,
+        color_key_rgb: u32,
+        glass_translucency: f32,
+    ) {
+        if !state.active || fb_ptr.is_null() || stride < self.width {
+            return;
+        }
+        let t_now = state.elapsed_s(now_tsc);
+        if state.has_prev_frame() && (t_now - state.last_t) < MIN_FRAME_DT_S {
+            return;
+        }
+
+        let key = color_key_rgb & 0x00FF_FFFF;
+        let sample_base = |x: usize, y: usize| -> (u32, bool) {
+            if x >= panel_x && x < panel_x + panel_w && y >= panel_y && y < panel_y + panel_h {
+                let sidx = (y - panel_y) * sprite_stride_px + (x - panel_x);
+                if sidx < sprite_buf.len() {
+                    let sp = sprite_buf[sidx] & 0x00FF_FFFF;
+                    if sp != key {
+                        let px = pack_pixel(
+                            ((sp >> 16) & 0xFF) as u8,
+                            ((sp >> 8) & 0xFF) as u8,
+                            (sp & 0xFF) as u8,
+                            self.format,
+                            self.masks,
+                        );
+                        return (px, true);
+                    }
+                }
+            }
+            (self.backbuffer[y * self.width + x], false)
+        };
+
+        let mut patch_buf = [0u32; 48 * 48];
+        let restore_sprite_rect = |r: Rect, patch: &mut [u32; 48 * 48]| {
+            if r.w == 0 || r.h == 0 || r.w > 48 || r.h > 48 {
+                return;
+            }
+            for row in 0..r.h {
+                let y = r.y + row;
+                let dst_row = row * r.w;
+                for col_i in 0..r.w {
+                    let x = r.x + col_i;
+                    patch[dst_row + col_i] = sample_base(x, y).0;
+                }
+                unsafe {
+                    let dst = fb_ptr.add(y * stride + r.x);
+                    blit_span_nt(dst, patch.as_ptr().add(dst_row), r.w);
+                }
+            }
+        };
+
+        if state.has_prev_frame() {
+            let t_prev = state.last_t;
+            for i in 0..36usize {
+                if let Some(sp) = self.spark_sample(i, t_prev) {
+                    restore_sprite_rect(sp.rect, &mut patch_buf);
+                }
+            }
+            for ci in 0..self.swirl_curves.len() {
+                for pi in 0..2usize {
+                    for tail in 0..3usize {
+                        if let Some(ps) = self.pulse_sample(ci, pi, tail, t_prev) {
+                            restore_sprite_rect(ps.rect, &mut patch_buf);
+                        }
+                    }
+                }
+            }
+        }
+
+        let draw_sprite_glow = |r: Rect,
+                                cx: i32,
+                                cy: i32,
+                                rad: i32,
+                                color: Rgb,
+                                intensity: f32,
+                                patch: &mut [u32; 48 * 48]| {
+            if r.w == 0 || r.h == 0 || r.w > 48 || r.h > 48 {
+                return;
+            }
+            let inv_r2 = 1.0 / (rad as f32 * rad as f32).max(1.0);
+            for row in 0..r.h {
+                let y = r.y + row;
+                let dy = (y as i32 - cy) as f32;
+                let dst_row = row * r.w;
+                for col_i in 0..r.w {
+                    let x = r.x + col_i;
+                    let dx = (x as i32 - cx) as f32;
+                    let d2 = (dx * dx + dy * dy) * inv_r2;
+                    let (base_px, in_glass) = sample_base(x, y);
+                    patch[dst_row + col_i] = if d2 < 1.0 {
+                        let scale = if in_glass { glass_translucency } else { 1.0 };
+                        let glow = (1.0 - d2) * (1.0 - d2) * intensity * scale;
+                        let add_px = pack_pixel(
+                            f32_to_u8(color.r * glow),
+                            f32_to_u8(color.g * glow),
+                            f32_to_u8(color.b * glow),
+                            self.format,
+                            self.masks,
+                        );
+                        add_glow_pixel_swar(base_px, add_px)
+                    } else {
+                        base_px
+                    };
+                }
+                unsafe {
+                    let dst = fb_ptr.add(y * stride + r.x);
+                    blit_span_nt(dst, patch.as_ptr().add(dst_row), r.w);
+                }
+            }
+        };
+
+        let pulse_col = Rgb::new(1.0, 0.68, 0.28);
+        for ci in 0..self.swirl_curves.len() {
+            for pi in 0..2usize {
+                for tail in 0..3usize {
+                    let Some(ps) = self.pulse_sample(ci, pi, tail, t_now) else {
+                        continue;
+                    };
+                    draw_sprite_glow(
+                        ps.rect,
+                        ps.px,
+                        ps.py,
+                        ps.rad,
+                        pulse_col,
+                        ps.env,
+                        &mut patch_buf,
+                    );
+                }
+            }
+        }
+        for i in 0..36usize {
+            let Some(sp) = self.spark_sample(i, t_now) else {
+                continue;
+            };
+            let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
+            draw_sprite_glow(
+                sp.rect,
+                sp.px,
+                sp.py,
+                sp.rad,
+                col,
+                sp.twinkle * 0.78,
+                &mut patch_buf,
+            );
+        }
+
+        flush_wc();
+        state.last_t = t_now;
+    }
+
+    /// Einmaliges Entfernen der ausgeblendeten Bootscreen-Elemente (Logo, Titel, Balken, Text).
+    ///
+    /// # Safety
+    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer zeigen.
+    pub unsafe fn clear_foreground_once(&mut self, fb_ptr: *mut u32, stride: usize) {
+        if self.logo_alpha != 0 || self.status_drawn {
+            self.logo_alpha = 0;
+            self.status_drawn = false;
+            unsafe {
+                self.restore_rect(fb_ptr, stride, self.logo_union_rect);
+                self.restore_rect(fb_ptr, stride, self.hero_rect);
+                self.restore_rect(fb_ptr, stride, self.bar_rect);
+                self.restore_rect(fb_ptr, stride, self.text_rect);
+            }
+            flush_wc();
+        }
+    }
+
     /// Restauriert und zeichnet alle deterministischen Funken und Swirl-Pulse.
     unsafe fn step_ambient_particles(
         &mut self,

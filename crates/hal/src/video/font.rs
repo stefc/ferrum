@@ -850,6 +850,7 @@ const G_9: &[u8] = &[
 // ---------------------------------------------------------------------------
 
 const G_DOT: &[u8] = &[M, p(1, 13), L, p(1, 14)];
+const G_MIDDOT: &[u8] = &[M, p(2, 7), L, p(2, 8)];
 const G_COMMA: &[u8] = &[M, p(2, 12), Q, p(2, 14), p(0, 15)];
 const G_COLON: &[u8] = &[M, p(1, 4), L, p(1, 5), M, p(1, 11), L, p(1, 12)];
 const G_DASH: &[u8] = &[M, p(1, 7), L, p(6, 7)];
@@ -862,6 +863,57 @@ const G_LPAREN: &[u8] = &[M, p(4, 0), Q, p(0, 7), p(4, 14)];
 const G_RPAREN: &[u8] = &[M, p(0, 0), Q, p(4, 7), p(0, 14)];
 const G_PLUS: &[u8] = &[M, p(4, 3), L, p(4, 11), M, p(0, 7), L, p(8, 7)];
 const G_EQ: &[u8] = &[M, p(1, 5), L, p(8, 5), M, p(1, 9), L, p(8, 9)];
+const G_PIPE: &[u8] = &[M, p(3, 0), L, p(3, 14)];
+const G_TILDE: &[u8] = &[M, p(0, 8), Q, p(2, 4), p(4, 7), Q, p(6, 10), p(8, 6)];
+const G_AMP: &[u8] = &[
+    M,
+    p(9, 14),
+    L,
+    p(3, 6),
+    Q,
+    p(1, 3),
+    p(3, 1),
+    Q,
+    p(6, 0),
+    p(7, 3),
+    Q,
+    p(7, 5),
+    p(3, 8),
+    Q,
+    p(0, 10),
+    p(2, 13),
+    Q,
+    p(5, 15),
+    p(9, 9),
+];
+const G_GT: &[u8] = &[M, p(1, 3), L, p(7, 7), L, p(1, 11)];
+const G_LT: &[u8] = &[M, p(7, 3), L, p(1, 7), L, p(7, 11)];
+const G_AT: &[u8] = &[
+    M,
+    p(9, 12),
+    Q,
+    p(5, 15),
+    p(2, 12),
+    Q,
+    p(0, 7),
+    p(3, 2),
+    Q,
+    p(7, 0),
+    p(10, 4),
+    L,
+    p(10, 9),
+    Q,
+    p(9, 11),
+    p(7, 10),
+    L,
+    p(7, 5),
+    Q,
+    p(5, 4),
+    p(4, 7),
+    Q,
+    p(4, 10),
+    p(7, 10),
+];
 const G_PCT: &[u8] = &[
     M,
     p(1, 14),
@@ -1020,6 +1072,10 @@ pub fn lookup_char(ch: char) -> Glyph {
         'Σ' => Glyph {
             advance: 12,
             ops: TG_SIGMA,
+        },
+        '·' => Glyph {
+            advance: 5,
+            ops: G_MIDDOT,
         },
         c if c.is_ascii() => lookup_glyph(c as u8),
         _ => Glyph {
@@ -1352,6 +1408,30 @@ pub fn lookup_glyph(ch: u8) -> Glyph {
         b'%' => Glyph {
             advance: 12,
             ops: G_PCT,
+        },
+        b'|' => Glyph {
+            advance: 6,
+            ops: G_PIPE,
+        },
+        b'~' => Glyph {
+            advance: 9,
+            ops: G_TILDE,
+        },
+        b'&' => Glyph {
+            advance: 11,
+            ops: G_AMP,
+        },
+        b'>' => Glyph {
+            advance: 9,
+            ops: G_GT,
+        },
+        b'<' => Glyph {
+            advance: 9,
+            ops: G_LT,
+        },
+        b'@' => Glyph {
+            advance: 12,
+            ops: G_AT,
         },
         b' ' => Glyph {
             advance: 6,

@@ -26,7 +26,7 @@ SECTIONS
         *(.data .data.*)
     }
 
-    .bss ALIGN(4096) : {
+    .bss ALIGN(16384) : {
         *(.bss .bss.*)
         *(COMMON)
     }

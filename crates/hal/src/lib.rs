@@ -15,3 +15,10 @@ pub use ferrum_common::{
 
 #[cfg(any(feature = "audio-intel-hda", feature = "audio-cirrus"))]
 pub use ferrum_hal_audio as audio;
+
+#[cfg(any(
+    feature = "gpu-softpipe",
+    feature = "gpu-intel-gen7",
+    feature = "gpu-virtio"
+))]
+pub use ferrum_hal_gpu as gpu;
