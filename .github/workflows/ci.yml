@@ -26,16 +26,10 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run host tests
-        run: cargo test -p ferrum-common -p ferrum-kernel
+        run: make test
 
-      - name: Clippy (host crates)
-        run: cargo clippy -p ferrum-common -p ferrum-kernel -- -D warnings
+      - name: Clippy (host, kernel & UEFI targets)
+        run: make clippy
 
-      - name: Check UEFI bootloader
-        run: cargo check -p ferrum-boot --target x86_64-unknown-uefi
-
-      - name: Clippy (UEFI bootloader)
-        run: cargo clippy -p ferrum-boot --target x86_64-unknown-uefi -- -D warnings
-
-      - name: Build UEFI bootloader (release)
-        run: cargo build -p ferrum-boot --target x86_64-unknown-uefi --release
+      - name: Build UEFI bootloader and kernels (release)
+        run: make esp-release

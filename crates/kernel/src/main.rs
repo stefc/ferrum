@@ -9,7 +9,20 @@
 #![no_std]
 #![no_main]
 
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 mod arch;
+#[cfg_attr(
+    not(all(
+        target_arch = "x86_64",
+        target_os = "none",
+        any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )
+    )),
+    allow(dead_code)
+)]
 mod graphics;
 mod panic;
 mod platform;
@@ -337,6 +350,14 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
     let tty_srv = unsafe { &mut *core::ptr::addr_of_mut!(TTY_SERVER) };
     tty_srv.push_log_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv\n");
     let serial_client = tty::SerialTtyClient::probe();
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_mut)
+    )]
     let mut rtc_now = graphics::cmos_rtc::read_cmos_rtc();
     let mut diag_buf = StackBuf::<160>::new();
     let _ = writeln!(
@@ -347,13 +368,31 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
     serial_write_str(diag_buf.as_str());
     tty_srv.push_log_str(diag_buf.as_str());
 
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables, unused_assignments)
+    )]
     let mut fb_is_wc = false;
     if boot_info.has_framebuffer {
         let fb = &boot_info.framebuffer;
         diag_buf.clear();
         match inspect_framebuffer_caching(fb.base, fb.size as u64) {
             Some(ci) => {
-                fb_is_wc = ci.fb_type == ferrum_hal::video::MtrrMemType::Wc;
+                #[cfg_attr(
+                    not(any(
+                        feature = "target-a1278",
+                        feature = "target-a1425",
+                        feature = "target-a1502"
+                    )),
+                    allow(unused_assignments)
+                )]
+                {
+                    fb_is_wc = ci.fb_type == ferrum_hal::video::MtrrMemType::Wc;
+                }
                 let _ = writeln!(
                     diag_buf,
                     "[MTRR] fb=0x{:X} type={} (matched={})",
