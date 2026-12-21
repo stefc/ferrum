@@ -1,6 +1,6 @@
-# Hardware-Targets für FerrumOS
+# Hardware-Targets für ϜerrumΩΣ
 
-FerrumOS verfolgt das Ziel, **Legacy-Apple-Intel-Hardware** dauerhaft sicher und schlank nutzbar zu halten. Die Entwicklung startet bewusst fokussiert auf **einem** Referenzgerät (**A1278**) und wird nach Erreichen der ersten stabilen Basis auf weitere Baureihen erweitert.
+ϜerrumΩΣ verfolgt das Ziel, **Legacy-Apple-Intel-Hardware** dauerhaft sicher und schlank nutzbar zu halten. Die Entwicklung startet bewusst fokussiert auf **einem** Referenzgerät (**A1278**) und wird nach Erreichen der ersten stabilen Basis auf weitere Baureihen erweitert.
 
 ## Target-Matrix
 
@@ -11,6 +11,23 @@ FerrumOS verfolgt das Ziel, **Legacy-Apple-Intel-Hardware** dauerhaft sicher und
 | **A1502** | MacBook Pro 13" Retina (Late 2013 – Early 2015) | Geplant (nach v1.0) | 64-Bit-EFI | PCIe-SSD (AHCI / Apple-PCIe-Bridge), USB 3.0 | Intel Iris 5100 / 6100 | Retina-Framebuffer, ggf. PCIe/SPI-Unterschiede |
 | **A1708** | MacBook Pro 13" Non-Touch Bar (2016 / 2017) | Geplant (nach v1.0) | 64-Bit-EFI | NVMe (Apple-Controller), USB-C / xHCI | Intel Iris 540 / 640 | NVMe-Treiber nötig, interne Tastatur/Trackpad über Apple SPI |
 | **A1181** | MacBook 13" Polycarbonate (2006–2009) | Evtl. / Experimentell | Teils 32-Bit-EFI | SATA, USB 2.0 (UHCI/EHCI) | Intel GMA 950 / X3100 / Nvidia 9400M | 32-Bit-EFI erfordert separaten Boot-Pfad / Sonderbehandlung |
+
+## GPU- & Display-Plane-Spezifikationen
+
+Für die geplante Hybrid-Anzeige (z. B. Tiling-Window-Manager mit dynamischem CPU-Hintergrund und GPU-Fenstern) gelten pro aktiver Display-Pipe folgende Hardware-Spezifikationen der integrierten GPUs:
+
+| Target | GPU / Architektur | Primary | Sprite / Overlay (pro Pipe) | Sprite-Transparenz | Hardware-Cursor |
+|---|---|---|---|---|---|
+| **A1278** | Intel HD 3000 (Sandy Bridge, Gen 6) / HD 4000 (Ivy Bridge, Gen 7) | 1 (`XRGB8888`) | **1** | Nur **Source Color Keying** (`XRGB8888`, kein Per-Pixel-Alpha) | 1 (`64×64` / `128×128` / `256×256`, `ARGB8888` Pre-multiplied Alpha) |
+| **A1425** | Intel HD 4000 (Ivy Bridge, Gen 7) | 1 (`XRGB8888`) | **1** | Nur **Source Color Keying** (`XRGB8888`, kein Per-Pixel-Alpha) | 1 (`64×64` / `128×128` / `256×256`, `ARGB8888` Pre-multiplied Alpha) |
+| **A1502** | Intel Iris 5100 (Haswell, Gen 7.5) / Iris 6100 (Broadwell, Gen 8) | 1 (`XRGB8888`) | **1** | Nur **Source Color Keying** (`XRGB8888`, kein Per-Pixel-Alpha) | 1 (`64×64` / `128×128` / `256×256`, `ARGB8888` Pre-multiplied Alpha) |
+| **A1708** | Intel Iris 540 (Skylake, Gen 9) / Iris Plus 640 (Kaby Lake, Gen 9.5) | 1 (Universal Plane) | **2** (Pipe A/B), **1** (Pipe C) | **Echtes Per-Pixel-Alpha (`ARGB8888`)** | 1 (`64×64` / `128×128` / `256×256`, `ARGB8888` Pre-multiplied Alpha) |
+| **A1181** | Intel GMA 950 (Gen 3) / X3100 (Gen 4) / Nvidia 9400M | 1 | **0–1** (Legacy-Video-Overlay) | Stark eingeschränkt / kein modernes Sprite | 1 (`64×64` ARGB auf GMA/Gen 3–4) |
+
+### Architektur-Hinweise für die 3-Plane-Nutzung
+- **Primary Plane:** Linearer Framebuffer für den dynamischen Hintergrund (CPU-Rendering).
+- **Sprite / Overlay Plane:** Eine gemeinsame Ebene für nebeneinanderliegende Kachelfenster (GPU/Blitter). Auf **A1278–A1502** werden transparente Gaps zum Hintergrund über **Source Color Keying** realisiert; halbtransparente Fenster über dem Wallpaper erfordern dort Compositing.
+- **Cursor Plane:** Unterstützt auf allen Haupt-Targets (`A1278`–`A1708`) echtes 32-Bit **`ARGB8888` mit Pre-multiplied Alpha** (`MCURSOR_MODE_*_ARGB_AX`). Im reinen Tastaturbetrieb (ohne Maus) kann sie direkt für einen **Glowing Text-Cursor** genutzt werden (Positionierung via `CURPOS`, Puls-Animation via `CURBASE`-Wechsel, additive Leuchteffekte durch niedrige Alpha-Werte bei hellen RGB-Werten).
 
 ## Reihenfolge der Erweiterung
 

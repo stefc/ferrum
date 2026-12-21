@@ -6,6 +6,235 @@
 
 #![cfg_attr(not(test), no_std)]
 
+#[rustfmt::skip]
+pub mod audio_dt;
+pub mod synth;
+
+/// Plattform-Abstraktion für den Hardware Abstraction Layer (`ferrum-hal`).
+///
+/// Ermöglicht denselben Treibercode im UEFI-Bootloader (`UefiHalPlatform`)
+/// und im späteren Bare-Metal-Kernel (`KernelHalPlatform`).
+pub trait HalPlatform {
+    /// Blockiert mindestens `us` Mikrosekunden.
+    fn stall_us(&mut self, us: u64);
+
+    /// Alloziert `pages` 4-KiB-Seiten unterhalb von 4 GiB (geeignet für 32-Bit-DMA).
+    fn alloc_dma_pages(&mut self, pages: usize) -> Option<u64>;
+
+    /// Alloziert `pages` beliebige 4-KiB-Seiten.
+    fn alloc_pages(&mut self, pages: usize) -> Option<u64>;
+
+    /// Gibt zuvor allozierte 4-KiB-Seiten wieder frei.
+    fn free_pages(&mut self, phys: u64, pages: usize);
+
+    /// Optionaler PCI-Geräte-Kontext für IOMMU-/Bus-Master-konformes DMA-Mapping
+    /// (z. B. über UEFI `EFI_PCI_IO_PROTOCOL`).
+    fn set_dma_device(&mut self, _seg: u16, _bus: u8, _dev: u8, _func: u8) {}
+
+    /// Alloziert einen DMA-Puffer und liefert `(cpu_addr, device_dma_addr)`.
+    /// Standardmäßig wird auf `alloc_dma_pages` mit identischer Adresse zurückgefallen.
+    fn alloc_dma_buffer(&mut self, pages: usize) -> Option<(u64, u64)> {
+        let phys = self.alloc_dma_pages(pages)?;
+        Some((phys, phys))
+    }
+
+    /// Gibt einen über [`HalPlatform::alloc_dma_buffer`] bezogenen Puffer frei.
+    fn free_dma_buffer(&mut self, cpu_addr: u64, _dma_addr: u64, pages: usize) {
+        self.free_pages(cpu_addr, pages);
+    }
+
+    /// Gibt `true` zurück, wenn die letzte DMA-Allokation über ein explizites
+    /// PCI-Bus-Master-Mapping (z. B. `EFI_PCI_IO_PROTOCOL`) erfolgte.
+    fn dma_used_pci_io(&self) -> bool {
+        false
+    }
+
+    /// Liest den aktuellen `RDTSC`-Zähler (oder `0`, falls nicht verfügbar).
+    fn read_tsc(&self) -> u64;
+}
+
+/// Abstrakter Zugriff auf den PCI-Konfigurationsraum (z. B. x86-Ports `0xCF8`/`0xCFC`
+/// oder `MockPciBus` in Host-Unit-Tests).
+pub trait PciConfigBus {
+    /// Liest ein 4-Byte-aligned 32-Bit-Register aus dem PCI-Konfigurationsraum.
+    fn read_u32(&self, bus: u8, dev: u8, func: u8, offset: u8) -> u32;
+
+    /// Schreibt ein 4-Byte-aligned 32-Bit-Register in den PCI-Konfigurationsraum.
+    fn write_u32(&mut self, bus: u8, dev: u8, func: u8, offset: u8, val: u32);
+}
+
+/// Minimale Audio-Quelle für den HAL-Ausgabestream (16-Bit signed PCM, interleaved).
+pub trait PcmSource {
+    /// Abtastrate in Hertz (z. B. `48_000`).
+    fn sample_rate(&self) -> u32;
+
+    /// Kanalzahl (z. B. `2` für Stereo).
+    fn channels(&self) -> u16;
+
+    /// Füllt `out` mit den nächsten interleaved 16-Bit-PCM-Samples.
+    fn render_i16(&mut self, out: &mut [i16]);
+}
+
+/// Ausgewählte Audio-HAL-Strategie (ABI-stabil ohne Rust-`Option`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioStrategyKind {
+    /// Keine passende Audio-Strategie aktiv.
+    None = 0,
+    /// Standard-Intel-HDA-Pfad (A1278, A1425, QEMU).
+    IntelHda = 1,
+    /// Spezialisierter Cirrus-Logic-Pfad (A1502 `CS4208` + LP-PCH-Quirks).
+    Cirrus = 2,
+}
+
+/// Magische Signatur für [`BootInfo`] (`"FERRUMOS"` in Little-Endian).
+pub const FERRUM_BOOT_MAGIC: u64 = 0x534F_4D55_5252_4546;
+
+/// Aktuelle ABI-Version von [`BootInfo`].
+///
+/// **Regel:** Bei jeder Layout-Änderung an einem `#[repr(C)]`-Handoff-Struct
+/// in `ferrum-common` diese Konstante erhöhen und die `offset_of!`/`size_of`-Tests
+/// unten aktualisieren.
+pub const FERRUM_BOOT_ABI_VERSION: u32 = 4;
+
+/// Vom Bootloader übergebener Start- bzw. Fault-Test-Modus.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootMode {
+    /// Regulärer grafischer Bootscreen (Standard).
+    Graphics = 0,
+    /// UEFI-Textkonsolen-Boot (`Esc`).
+    Console = 1,
+    /// Fault-Test: Breakpoint `#BP` (`F8` → blaue Krabbe).
+    FaultTestBp = 2,
+    /// Fault-Test: Rust `panic!` (`F9` → gelbe Krabbe).
+    FaultTestPanic = 3,
+    /// Fault-Test: Page Fault `#PF` (`Del`/`⌫` → rote Krabbe).
+    FaultTestPf = 4,
+}
+
+/// Vendor-GUID für FerrumOS-NVRAM-Variablen (`ferrum_boot_duration`) als Roh-Felder
+/// `(data1, data2, data3, data4)`, damit Bootloader und Kernel denselben Schlüssel nutzen.
+pub const FERRUM_NVRAM_GUID_RAW: (u32, u16, u16, [u8; 8]) = (
+    0xF388_0500,
+    0xA127,
+    0x4F32,
+    [0x8A, 0x19, 0x46, 0x45, 0x52, 0x52, 0x55, 0x4D],
+);
+
+/// UTF-16LE-Name der NVRAM-Variable `"ferrum_boot_duration"`.
+pub const FERRUM_BOOT_DURATION_VAR_UTF16: [u16; 21] = [
+    b'f' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'r' as u16,
+    b'u' as u16,
+    b'm' as u16,
+    b'_' as u16,
+    b'b' as u16,
+    b'o' as u16,
+    b'o' as u16,
+    b't' as u16,
+    b'_' as u16,
+    b'd' as u16,
+    b'u' as u16,
+    b'r' as u16,
+    b'a' as u16,
+    b't' as u16,
+    b'i' as u16,
+    b'o' as u16,
+    b'n' as u16,
+    0,
+];
+
+/// UTF-16LE-Name der NVRAM-Variable `"ferrum_boot_ratio"` (`f32`: Bootloader-Anteil an der Gesamtbootzeit).
+pub const FERRUM_BOOT_RATIO_VAR_UTF16: [u16; 18] = [
+    b'f' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'r' as u16,
+    b'u' as u16,
+    b'm' as u16,
+    b'_' as u16,
+    b'b' as u16,
+    b'o' as u16,
+    b'o' as u16,
+    b't' as u16,
+    b'_' as u16,
+    b'r' as u16,
+    b'a' as u16,
+    b't' as u16,
+    b'i' as u16,
+    b'o' as u16,
+    0,
+];
+
+/// Standard-Bootloader-Quote beim allerersten Start (ohne NVRAM-Eintrag).
+pub const DEFAULT_BOOT_RATIO: f32 = 0.15;
+
+/// ABI-stabiler Handoff-Zustand eines laufenden Audio-Ring-DMA-Streams
+/// für die Übergabe zwischen Bootloader und Kernel über `ExitBootServices()`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioHandoffState {
+    /// Physische Basisadresse des Stream-Descriptors (`BAR0 + 0x80 + iss * 0x20`).
+    pub sd_base: u64,
+    /// Physische Basisadresse des zyklischen PCM-Ringpuffers.
+    pub pcm_phys: u64,
+    /// Physische Adresse des laufenden [`audio_dt::Song`]-Zustands (`0` = keiner).
+    pub song_addr: u64,
+    /// Physische `BAR0`-Basisadresse des HDA-PCI-Controllers.
+    pub pci_bar0: u64,
+    /// Größe des gesamten PCM-Ringpuffers in Bytes.
+    pub ring_total_bytes: usize,
+    /// Anzahl der Blöcke im Ringpuffer (typ. `4`).
+    pub ring_blocks: u32,
+    /// Nächster zu beschreibender Block-Index.
+    pub write_block: u32,
+    /// Nächster zu beschreibender Teilscheiben-Index innerhalb von `write_block`.
+    pub write_slice: u32,
+    /// Anzahl bereits vollständig initialisierter Blöcke.
+    pub primed_blocks: u32,
+    /// Anzahl bisher abgeschlossener Block-Nachfüllungen.
+    pub refill_count: u64,
+    /// Kalibrierte TSC-Frequenz in Hertz (`0` = unbekannt).
+    pub tsc_hz: u64,
+    /// Aktive Audio-HAL-Strategie.
+    pub strategy: AudioStrategyKind,
+    /// PCI-Bus des HDA-Controllers.
+    pub pci_bus: u8,
+    /// PCI-Device des HDA-Controllers.
+    pub pci_dev: u8,
+    /// PCI-Function des HDA-Controllers.
+    pub pci_func: u8,
+    /// `true`, wenn der DMA-Stream beim Handoff aktiv läuft.
+    pub active: bool,
+}
+
+impl AudioHandoffState {
+    /// Leerer, inaktiver Handoff-Zustand.
+    pub const fn empty() -> Self {
+        Self {
+            sd_base: 0,
+            pcm_phys: 0,
+            song_addr: 0,
+            pci_bar0: 0,
+            ring_total_bytes: 0,
+            ring_blocks: 0,
+            write_block: 0,
+            write_slice: 0,
+            primed_blocks: 0,
+            refill_count: 0,
+            tsc_hz: 0,
+            strategy: AudioStrategyKind::None,
+            pci_bus: 0,
+            pci_dev: 0,
+            pci_func: 0,
+            active: false,
+        }
+    }
+}
+
 /// Pixelformat eines linearen Framebuffers (UEFI GOP).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,22 +377,57 @@ pub enum HardwareTarget {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct BootInfo {
+    /// Magische Signatur ([`FERRUM_BOOT_MAGIC`]).
+    pub magic: u64,
+    /// ABI-Version ([`FERRUM_BOOT_ABI_VERSION`]).
+    pub abi_version: u32,
+    /// Größe dieser Struktur in Bytes (`size_of::<BootInfo>() as u32`).
+    pub struct_size: u32,
     /// GOP-Framebuffer (nur gültig, wenn `has_framebuffer == true`).
     pub framebuffer: FramebufferInfo,
     /// `true`, wenn ein gültiger GOP-Framebuffer übergeben wurde.
     pub has_framebuffer: bool,
     /// Gemeinsamer `RDTSC`- und Backbuffer-State für nahtlose Bootscreen-Animation.
     pub anim: BootAnimState,
+    /// Handoff-Zustand eines laufenden Audio-Ring-DMA-Streams.
+    pub audio: AudioHandoffState,
     /// Physische Adresse der UEFI-Memory-Map (Sprint 3/4).
     pub memory_map_ptr: u64,
     /// Länge der UEFI-Memory-Map in Bytes (Sprint 3/4).
     pub memory_map_len: usize,
     /// Descriptor-Größe eines Eintrags in der UEFI-Memory-Map (Sprint 3/4).
     pub memory_map_desc_size: usize,
+    /// Descriptor-Version der UEFI-Memory-Map.
+    pub memory_map_desc_version: u32,
     /// Physische Adresse der ACPI-RSDP-Tabelle (`0` = nicht vorhanden, Sprint 5).
     pub rsdp_addr: u64,
+    /// Physische Adresse der SMBIOS-2.x/3.x-Tabelle (`0` = nicht vorhanden).
+    pub smbios_addr: u64,
+    /// Niedrigste physische Ladeadresse des Kernels (inkl., 4-KiB-aligned, für M4 & `RIP`-Check).
+    pub kernel_load_start: u64,
+    /// Höchste physische Ladeadresse des Kernels (exkl., 4-KiB-aligned).
+    pub kernel_load_end: u64,
+    /// Physische Adresse von `EFI_RUNTIME_SERVICES` (`0` = nicht verfügbar, z. B. `ResetSystem`).
+    pub runtime_services_addr: u64,
+    /// Funktionszeiger auf `EFI_RUNTIME_SERVICES::SetVariable` (`0` = nicht verfügbar).
+    pub set_variable_addr: u64,
     /// Erkanntes oder konfiguriertes Zielgerät.
     pub target: HardwareTarget,
+    /// Vom Bootloader ermittelter Start- bzw. Fault-Test-Modus.
+    pub boot_mode: BootMode,
+    /// Reservierte Felder für künftige additive Erweiterungen ohne sofortigen Layout-Bruch.
+    pub reserved: [u64; 4],
+}
+
+impl BootInfo {
+    /// Prüft Magic, ABI-Version und Strukturgröße auf Übereinstimmung zwischen
+    /// Bootloader und Kernel.
+    #[inline]
+    pub fn is_valid(&self) -> bool {
+        self.magic == FERRUM_BOOT_MAGIC
+            && self.abi_version == FERRUM_BOOT_ABI_VERSION
+            && self.struct_size == core::mem::size_of::<Self>() as u32
+    }
 }
 
 #[cfg(test)]
@@ -207,5 +471,54 @@ mod tests {
         assert!(!anim.has_prev_frame());
         anim.last_t = t_half;
         assert!(anim.has_prev_frame());
+    }
+
+    #[test]
+    fn boot_info_abi_validation() {
+        let mut info = BootInfo {
+            magic: FERRUM_BOOT_MAGIC,
+            abi_version: FERRUM_BOOT_ABI_VERSION,
+            struct_size: core::mem::size_of::<BootInfo>() as u32,
+            framebuffer: FramebufferInfo {
+                base: 0,
+                size: 0,
+                width: 0,
+                height: 0,
+                stride: 0,
+                format: PixelFormat::Bgr,
+                red_mask: 0,
+                green_mask: 0,
+                blue_mask: 0,
+            },
+            has_framebuffer: false,
+            anim: BootAnimState::empty(),
+            audio: AudioHandoffState::empty(),
+            memory_map_ptr: 0,
+            memory_map_len: 0,
+            memory_map_desc_size: 0,
+            memory_map_desc_version: 0,
+            rsdp_addr: 0,
+            smbios_addr: 0,
+            kernel_load_start: 0,
+            kernel_load_end: 0,
+            runtime_services_addr: 0,
+            set_variable_addr: 0,
+            target: HardwareTarget::A1278,
+            boot_mode: BootMode::Graphics,
+            reserved: [0; 4],
+        };
+        assert!(info.is_valid());
+        assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
+        assert_eq!(core::mem::offset_of!(BootInfo, abi_version), 8);
+        assert_eq!(core::mem::offset_of!(BootInfo, struct_size), 12);
+        assert_eq!(info.struct_size as usize, core::mem::size_of::<BootInfo>());
+        info.magic ^= 1;
+        assert!(!info.is_valid());
+        info.magic = FERRUM_BOOT_MAGIC;
+        info.abi_version += 1;
+        assert!(!info.is_valid());
+        info.abi_version = FERRUM_BOOT_ABI_VERSION;
+        info.struct_size += 4;
+        assert!(!info.is_valid());
     }
 }

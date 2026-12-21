@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Aktualisiert ausschließlich EFI/BOOT/BOOTX64.EFI auf einer bereits
-# eingerichteten FerrumOS-FAT32-ESP-Partition (Standard: /dev/sda1).
+# Aktualisiert EFI/BOOT/BOOTX64.EFI (aus ferrumOs.efi64) sowie alle *-kernel.img
+# auf einer bereits eingerichteten FerrumOS-FAT32-ESP-Partition (Standard: /dev/sda1).
 #
 # Aufruf:
-#   ./scripts/update-usb-efi.sh [partition] [efi-datei]
-# Beispiele:
-#   ./scripts/update-usb-efi.sh
-#   ./scripts/update-usb-efi.sh /dev/sda1 target/x86_64-unknown-uefi-avx/release/ferrum-boot.efi
+#   ./scripts/update-usb-efi.sh [partition] [efi-datei] [kernels-dir]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PART="${1:-/dev/sda1}"
-EFI_BIN="${2:-${REPO_ROOT}/target/x86_64-unknown-uefi-avx/release/ferrum-boot.efi}"
+EFI_BIN="${2:-${REPO_ROOT}/target/ferrumOs.efi64}"
+KERNELS_DIR="${3:-${REPO_ROOT}/target/kernels}"
 
 if [[ ! -b "${PART}" ]]; then
   echo "Fehler: Blockgerät '${PART}' existiert nicht." >&2
@@ -23,7 +21,22 @@ fi
 
 if [[ ! -f "${EFI_BIN}" ]]; then
   echo "Fehler: EFI-Datei '${EFI_BIN}' nicht gefunden." >&2
-  echo "Hinweis: Zuerst 'make release' ausführen." >&2
+  echo "Hinweis: Zuerst 'make release kernels-release' ausführen." >&2
+  exit 1
+fi
+
+if [[ ! -d "${KERNELS_DIR}" ]]; then
+  echo "Fehler: Kernel-Verzeichnis '${KERNELS_DIR}' nicht gefunden." >&2
+  echo "Hinweis: Zuerst 'make kernels-release' ausführen." >&2
+  exit 1
+fi
+
+shopt -s nullglob
+KERNEL_FILES=("${KERNELS_DIR}"/*-kernel.img)
+shopt -u nullglob
+if [[ "${#KERNEL_FILES[@]}" -eq 0 ]]; then
+  echo "Fehler: Keine '*-kernel.img' in '${KERNELS_DIR}' gefunden." >&2
+  echo "Hinweis: Zuerst 'make kernels-release' ausführen." >&2
   exit 1
 fi
 
@@ -82,8 +95,15 @@ fi
 
 sudo mkdir -p "${MOUNT_DIR}/EFI/BOOT"
 sudo cp "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
-sync
 sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 
+for kimg in "${KERNEL_FILES[@]}"; do
+  base="$(basename "${kimg}")"
+  sudo cp "${kimg}" "${MOUNT_DIR}/EFI/BOOT/${base}"
+  sudo cmp -s "${kimg}" "${MOUNT_DIR}/EFI/BOOT/${base}"
+  echo "OK: ${base} -> ${PART}:/EFI/BOOT/${base}"
+done
+
+sync
 echo "OK: ${EFI_BIN} -> ${PART}:/EFI/BOOT/BOOTX64.EFI aktualisiert und geprüft."
-ls -lh "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
+ls -lh "${MOUNT_DIR}/EFI/BOOT/"

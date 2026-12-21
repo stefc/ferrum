@@ -1,0 +1,215 @@
+//! PCI-Konfigurationsraum-Zugriff (`0xCF8`/`0xCFC`), D0-Wakeup und Helfer.
+
+use ferrum_common::{HalPlatform, PciConfigBus};
+
+#[cfg(target_arch = "x86_64")]
+const PCI_CONFIG_ADDR: u16 = 0xCF8;
+#[cfg(target_arch = "x86_64")]
+const PCI_CONFIG_DATA: u16 = 0xCFC;
+
+/// Berechnet die PCI-Mechanism-1-Konfigurationsadresse.
+#[inline]
+pub const fn pci_config_addr(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+    0x8000_0000
+        | ((bus as u32) << 16)
+        | ((dev as u32 & 0x1F) << 11)
+        | ((func as u32 & 0x07) << 8)
+        | ((offset as u32) & 0xFC)
+}
+
+/// Liest ein `u8` aus dem PCI-Konfigurationsraum über [`PciConfigBus`].
+#[inline]
+pub fn pci_read_u8(bus: &impl PciConfigBus, b: u8, d: u8, f: u8, offset: u8) -> u8 {
+    let val = bus.read_u32(b, d, f, offset & 0xFC);
+    let shift = ((offset & 3) * 8) as u32;
+    ((val >> shift) & 0xFF) as u8
+}
+
+/// Schreibt ein `u8` in den PCI-Konfigurationsraum (Read-Modify-Write).
+#[inline]
+pub fn pci_write_u8(bus: &mut impl PciConfigBus, b: u8, d: u8, f: u8, offset: u8, value: u8) {
+    let aligned = offset & 0xFC;
+    let shift = ((offset & 3) * 8) as u32;
+    let mask = !(0xFFu32 << shift);
+    let cur = bus.read_u32(b, d, f, aligned);
+    bus.write_u32(b, d, f, aligned, (cur & mask) | ((value as u32) << shift));
+}
+
+/// Liest ein `u16` aus dem PCI-Konfigurationsraum über [`PciConfigBus`].
+#[inline]
+pub fn pci_read_u16(bus: &impl PciConfigBus, b: u8, d: u8, f: u8, offset: u8) -> u16 {
+    let val = bus.read_u32(b, d, f, offset & 0xFC);
+    let shift = ((offset & 2) * 8) as u32;
+    ((val >> shift) & 0xFFFF) as u16
+}
+
+/// Schreibt ein `u16` in den PCI-Konfigurationsraum (Read-Modify-Write).
+#[inline]
+pub fn pci_write_u16(bus: &mut impl PciConfigBus, b: u8, d: u8, f: u8, offset: u8, value: u16) {
+    let aligned = offset & 0xFC;
+    let shift = ((offset & 2) * 8) as u32;
+    let mask = !(0xFFFFu32 << shift);
+    let cur = bus.read_u32(b, d, f, aligned);
+    bus.write_u32(b, d, f, aligned, (cur & mask) | ((value as u32) << shift));
+}
+
+/// Weckt ein PCI-Gerät über die Power-Management-Capability (`0x01`)
+/// aus `D1/D2/D3hot` nach `D0` und liefert den aktuellen `PMCSR`-Wert zurück.
+pub fn ensure_pci_power_d0(
+    platform: &mut impl HalPlatform,
+    pci: &mut impl PciConfigBus,
+    bus: u8,
+    dev: u8,
+    func: u8,
+) -> u16 {
+    let status = pci_read_u16(pci, bus, dev, func, 0x06);
+    if (status & (1 << 4)) == 0 {
+        return 0xFFFF;
+    }
+    let mut ptr = pci_read_u8(pci, bus, dev, func, 0x34) & 0xFC;
+    for _ in 0..48 {
+        if ptr == 0 || ptr == 0xFC {
+            break;
+        }
+        let cap_id = pci_read_u8(pci, bus, dev, func, ptr);
+        if cap_id == 0x01 {
+            let pmcsr = pci_read_u16(pci, bus, dev, func, ptr.wrapping_add(4));
+            if (pmcsr & 0x03) != 0 {
+                pci_write_u16(pci, bus, dev, func, ptr.wrapping_add(4), pmcsr & !0x03);
+                platform.stall_us(10_000);
+                return pci_read_u16(pci, bus, dev, func, ptr.wrapping_add(4));
+            }
+            return pmcsr;
+        }
+        ptr = pci_read_u8(pci, bus, dev, func, ptr.wrapping_add(1)) & 0xFC;
+    }
+    0xFFFF
+}
+
+/// Direkter x86-I/O-Port-Zugriff (`0xCF8`/`0xCFC`) auf den PCI-Konfigurationsraum.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X86PortPciBus;
+
+impl PciConfigBus for X86PortPciBus {
+    fn read_u32(&self, bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let addr = pci_config_addr(bus, dev, func, offset);
+            unsafe {
+                outl(PCI_CONFIG_ADDR, addr);
+                inl(PCI_CONFIG_DATA)
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (bus, dev, func, offset);
+            0xFFFF_FFFF
+        }
+    }
+
+    fn write_u32(&mut self, bus: u8, dev: u8, func: u8, offset: u8, val: u32) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let addr = pci_config_addr(bus, dev, func, offset);
+            unsafe {
+                outl(PCI_CONFIG_ADDR, addr);
+                outl(PCI_CONFIG_DATA, val);
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (bus, dev, func, offset, val);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn outl(port: u16, value: u32) {
+    unsafe {
+        core::arch::asm!(
+            "out dx, eax",
+            in("dx") port,
+            in("eax") value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn inl(port: u16) -> u32 {
+    let value: u32;
+    unsafe {
+        core::arch::asm!(
+            "in eax, dx",
+            out("eax") value,
+            in("dx") port,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockPciBus {
+        regs: [u32; 64],
+    }
+
+    impl MockPciBus {
+        fn new() -> Self {
+            Self { regs: [0; 64] }
+        }
+    }
+
+    impl PciConfigBus for MockPciBus {
+        fn read_u32(&self, _bus: u8, _dev: u8, _func: u8, offset: u8) -> u32 {
+            self.regs[(offset as usize / 4) & 63]
+        }
+
+        fn write_u32(&mut self, _bus: u8, _dev: u8, _func: u8, offset: u8, val: u32) {
+            self.regs[(offset as usize / 4) & 63] = val;
+        }
+    }
+
+    struct MockPlatform {
+        stalled_us: u64,
+    }
+
+    impl HalPlatform for MockPlatform {
+        fn stall_us(&mut self, us: u64) {
+            self.stalled_us += us;
+        }
+        fn alloc_dma_pages(&mut self, _pages: usize) -> Option<u64> {
+            None
+        }
+        fn alloc_pages(&mut self, _pages: usize) -> Option<u64> {
+            None
+        }
+        fn free_pages(&mut self, _phys: u64, _pages: usize) {}
+        fn read_tsc(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn pci_wakeup_transitions_d3hot_to_d0() {
+        let mut bus = MockPciBus::new();
+        let mut plat = MockPlatform { stalled_us: 0 };
+
+        // Status: Capabilities List bit (bit 4) set at 0x06
+        pci_write_u16(&mut bus, 0, 0x1B, 0, 0x06, 1 << 4);
+        // Capabilities pointer at 0x34 -> 0x50
+        pci_write_u8(&mut bus, 0, 0x1B, 0, 0x34, 0x50);
+        // Cap ID 0x01 (PM) at 0x50, PMCSR = D3hot (0x0003) at 0x54
+        pci_write_u8(&mut bus, 0, 0x1B, 0, 0x50, 0x01);
+        pci_write_u16(&mut bus, 0, 0x1B, 0, 0x54, 0x0003);
+
+        let pmcsr = ensure_pci_power_d0(&mut plat, &mut bus, 0, 0x1B, 0);
+        assert_eq!(pmcsr & 0x03, 0);
+        assert_eq!(plat.stalled_us, 10_000);
+    }
+}

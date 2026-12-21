@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Erzeugt ein bootfähiges GPT + FAT32 (ESP) USB-Disk-Image ohne Root/Loop-Mount.
-# Aufruf: ./scripts/make-usb-img.sh <pfad-zur-efi-datei> <ausgabe-img> [target]
+# Aufruf: ./scripts/make-usb-img.sh <ferrumOs.efi64> <ausgabe-img> [kernels-dir]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ICON_SRC="${SCRIPT_DIR}/../assets/ferrum.png"
@@ -11,10 +11,10 @@ ICON_SCRIPT="${SCRIPT_DIR}/make-volume-icon.sh"
 
 EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
-TARGET="${3:-a1278}"
+KERNELS_DIR="${3:-${SCRIPT_DIR}/../target/kernels}"
 
 if [[ -z "${EFI_BIN}" || -z "${OUT_IMG}" ]]; then
-  echo "Verwendung: $0 <ferrum-boot.efi> <output.img> [target]" >&2
+  echo "Verwendung: $0 <ferrumOs.efi64> <output.img> [kernels-dir]" >&2
   exit 1
 fi
 
@@ -51,14 +51,25 @@ mmd -i "${PART_IMG}" ::/EFI
 mmd -i "${PART_IMG}" ::/EFI/BOOT
 mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/EFI/BOOT/BOOTX64.EFI
 
-# Optional kleine Kennungsdatei mit Version und Target-Namen ablegen
+# Alle modellspezifischen ELF64-Kernel mit in ::/EFI/BOOT/ ablegen
+KERNEL_COUNT=0
+if [[ -d "${KERNELS_DIR}" ]]; then
+  shopt -s nullglob
+  for kimg in "${KERNELS_DIR}"/*-kernel.img; do
+    mcopy -i "${PART_IMG}" "${kimg}" "::/EFI/BOOT/$(basename "${kimg}")"
+    KERNEL_COUNT=$((KERNEL_COUNT + 1))
+  done
+  shopt -u nullglob
+fi
+
+# Optional kleine Kennungsdatei mit Version ablegen
 VERSION="unbekannt"
 if [[ -f "${SCRIPT_DIR}/../Cargo.toml" ]]; then
   VERSION="$(awk -F'"' '/^version = /{print $2; exit}' "${SCRIPT_DIR}/../Cargo.toml")"
 fi
 INFO_FILE="$(mktemp --tmpdir ferrum-info-XXXXXX.txt)"
 trap 'rm -f "${PART_IMG}" "${INFO_FILE}"' EXIT
-printf "FerrumOS Version: %s\nFerrumOS Target: %s\nEFI: /EFI/BOOT/BOOTX64.EFI\n" "${VERSION}" "${TARGET}" > "${INFO_FILE}"
+printf "FerrumOS Version: %s\nBootloader: ferrumOs.efi64 (/EFI/BOOT/BOOTX64.EFI)\nKernels: %d\n" "${VERSION}" "${KERNEL_COUNT}" > "${INFO_FILE}"
 mcopy -i "${PART_IMG}" "${INFO_FILE}" ::/FERRUM.TXT
 
 # Apple-EFI-Startup-Manager-Icon (.VolumeIcon.icns) generieren und ins Root der ESP kopieren
@@ -87,4 +98,4 @@ parted -s "${OUT_IMG}" \
 
 dd if="${PART_IMG}" of="${OUT_IMG}" bs=512 seek="${PART_START_SECTOR}" conv=notrunc status=none
 
-echo "Bootfähiges GPT/FAT32-Image erstellt: ${OUT_IMG} (Target: ${TARGET})"
+echo "Bootfähiges GPT/FAT32-Image erstellt: ${OUT_IMG} (Kernel-Images: ${KERNEL_COUNT})"

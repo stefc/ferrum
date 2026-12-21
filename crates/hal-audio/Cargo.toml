@@ -1,0 +1,17 @@
+[package]
+name = "ferrum-hal-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Audio Hardware Abstraction Layer component for FerrumOS (Intel HDA & Cirrus CS4208)"
+
+[features]
+default = []
+intel-hda = []
+cirrus = []
+
+[dependencies]
+ferrum-common = { path = "../common" }
+
+[lints]
+workspace = true

@@ -5,8 +5,21 @@ edition.workspace = true
 license.workspace = true
 description = "Bare-metal no_std kernel for FerrumOS"
 
+[[bin]]
+name = "ferrum-kernel"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+default = []
+target-a1278 = ["ferrum-hal/hw-a1278", "ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7", "ferrum-hal/gpu-virtio"]
+target-a1425 = ["ferrum-hal/hw-a1425", "ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7"]
+target-a1502 = ["ferrum-hal/hw-a1502", "ferrum-hal/gpu-softpipe"]
+
 [dependencies]
 ferrum-common = { path = "../common" }
+ferrum-hal = { path = "../hal" }
 
 [lints]
 workspace = true

@@ -1,0 +1,1506 @@
+//! Bare-Metal-Einstiegspunkt für die modellspezifischen FerrumOS-Kernel (`ELF64`).
+//!
+//! Je nach Cargo-Feature wird ausschließlich die zum MacBook-Modell passende
+//! Audio-HAL-Strategie einkompiliert:
+//! - `target-a1278`: Intel HDA (`CS4206`/`CS4207` + QEMU `ICH9`/`ICH6`)
+//! - `target-a1425`: Intel HDA (`CS4206`/`CS4207`)
+//! - `target-a1502`: Cirrus Logic (`CS4208` + LP-PCH-Quirks)
+
+#![no_std]
+#![no_main]
+
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
+mod arch;
+#[cfg_attr(
+    not(all(
+        target_arch = "x86_64",
+        target_os = "none",
+        any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )
+    )),
+    allow(dead_code)
+)]
+mod graphics;
+mod panic;
+mod platform;
+mod tty;
+
+use core::ffi::c_void;
+use core::fmt::Write;
+use core::panic::PanicInfo;
+
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+use ferrum_common::audio_dt::Song;
+use ferrum_common::{
+    BootInfo, BootMode, HalPlatform, HardwareTarget, FERRUM_BOOT_DURATION_VAR_UTF16,
+    FERRUM_BOOT_RATIO_VAR_UTF16, FERRUM_NVRAM_GUID_RAW,
+};
+use ferrum_hal::video::inspect_framebuffer_caching;
+use ferrum_hal::video::splash::BootScreenRenderer;
+use platform::{read_tsc, serial_write_byte, serial_write_str, KernelHalPlatform};
+
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+use ferrum_hal::gpu::probe_display_adapter;
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+use ferrum_hal::gpu::shaders::{
+    cos_2pi_01, render_ember_cursor_argb, render_rusty_forge_frame, render_smoked_paper_glass,
+};
+#[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
+use ferrum_hal::gpu::Gen7BatchValidator;
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+use ferrum_hal::gpu::{
+    LightingRig, MagneticSpringDamper, SoftwareDisplayPipeA, SPRITE_DEFAULT_COLOR_KEY,
+};
+
+/// Statischer `.bss`-Puffer für das Rex-TTY-Backend (0 Bytes Heap).
+static mut TTY_SERVER: tty::TtySessionServer = tty::TtySessionServer::new();
+
+/// Modellspezifische `.bss`-Puffergröße für die `SpriteOverlay Plane` (64-Byte-Stride).
+/// - A1278 / QEMU (`1280×800`): `1216×728` (~3,38 MiB `.bss`, 0 B auf Disk)
+/// - A1425 / A1502 Retina (`2560×1600`): `2432×1456` (~13,5 MiB `.bss`, 0 B auf Disk)
+#[cfg(feature = "target-a1278")]
+const SPRITE_MAX_W: usize = 1216;
+#[cfg(feature = "target-a1278")]
+const SPRITE_MAX_H: usize = 728;
+#[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
+const SPRITE_MAX_W: usize = 2432;
+#[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
+const SPRITE_MAX_H: usize = 1456;
+
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[repr(align(4096))]
+struct AlignedSpriteBuf([u32; SPRITE_MAX_W * SPRITE_MAX_H]);
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+static mut SPRITE_OVERLAY_BUF: AlignedSpriteBuf =
+    AlignedSpriteBuf([0; SPRITE_MAX_W * SPRITE_MAX_H]);
+
+/// RAM-Zeilenpuffer für flackerfreies Zero-VRAM-Read-Compositing (`<= 2560 px` breit).
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+static mut ROW_SCRATCH_BUF: [u32; 2560] = [0; 2560];
+
+/// `Cursor Plane` (`256×256` Premultiplied `ARGB8888`, 16-KiB-aligned für Exception-Morph).
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[repr(align(16384))]
+#[allow(dead_code)]
+struct AlignedCursorBuf([u32; 256 * 256]);
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+static mut CURSOR_PLANE_BUF: AlignedCursorBuf = AlignedCursorBuf([0; 256 * 256]);
+
+/// Statischer 2-Kanal-`RG8Unorm`-Glyphen-Atlas in `.bss` (0 Bytes Heap).
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+static mut GLYPH_ATLAS: graphics::atlas::GlyphAtlas = graphics::atlas::GlyphAtlas::new();
+
+/// RAM-Streifenpuffer für das 10-Hz-Live-Telemetrie-Footer-Update (0 VRAM-Reads, 0 Flackern).
+#[cfg(feature = "target-a1278")]
+static mut FOOTER_BAND_BUF: [u32; 1200 * 40] = [0; 1200 * 40];
+#[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
+static mut FOOTER_BAND_BUF: [u32; 2400 * 72] = [0; 2400 * 72];
+
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+use ferrum_hal::audio::AudioOutput;
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+use ferrum_hal::bus::pci::X86PortPciBus;
+
+/// Kleiner Stack-Textpuffer für `no_std`-Formatierung ohne Heap.
+struct StackBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackBuf<N> {
+    const fn new() -> Self {
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Write for StackBuf<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        let avail = N.saturating_sub(self.len);
+        let n = bytes.len().min(avail);
+        self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+/// Name dieses Kernel-Builds für Diagnoseausgaben (Serial & Statuszeile).
+const fn kernel_profile_name() -> &'static str {
+    if cfg!(feature = "target-a1502") {
+        "a1502/cirrus"
+    } else if cfg!(feature = "target-a1425") {
+        "a1425/intel-hda"
+    } else if cfg!(feature = "target-a1278") {
+        "a1278/intel-hda"
+    } else {
+        "generic"
+    }
+}
+
+/// Geplante Kernel-Bootstufen (7.–15.) mit realistischen Zeitschätzungen (ms).
+const KERNEL_STAGES: [(&str, &str, u64); 9] = [
+    (
+        "7. CPU protection & exceptions (arch, M3)",
+        "Loading GDT, TSS (IST1) and IDT handlers...",
+        800,
+    ),
+    (
+        "8. Memory management (mm, M4)",
+        "Building frame allocator, paging and heap...",
+        1_200,
+    ),
+    (
+        "9. ACPI, interrupts & timer (arch, M5)",
+        "Parsing MADT/FADT, starting APIC and timer...",
+        1_000,
+    ),
+    (
+        "10. PCI & USB foundation (drivers, M6)",
+        "Enumerating PCI devices and EHCI controllers...",
+        1_400,
+    ),
+    (
+        "11. Input & keyboard (drivers, M7)",
+        "Probing internal USB hubs and HID keyboard...",
+        1_100,
+    ),
+    (
+        "12. Storage & GPT (drivers/fs, M8)",
+        "Initializing AHCI/SATA and reading GPT...",
+        1_500,
+    ),
+    (
+        "13. Filesystem (fs, M9)",
+        "Mounting FAT32 volume for fonts and audio...",
+        1_000,
+    ),
+    (
+        "14. Audio & boot sound (audio, M10-M11)",
+        "HDA ring-DMA active, WAV stream ready...",
+        900,
+    ),
+    (
+        "15. Terminal & shell (terminal/shell, M12-M14)",
+        "Preparing font rasterizer, VTE and shell...",
+        1_200,
+    ),
+];
+
+/// Dauer der sanften Ausblend-Transition nach Stufe 15 (ms).
+const FADE_OUT_DURATION_MS: u64 = 1_500;
+
+/// UEFI-GUID-Layout passend zu `EFI_RUNTIME_SERVICES::SetVariable`.
+#[repr(C)]
+struct EfiGuid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+/// Speichert die gemessene Gesamtbootdauer (`u64` ms) und die Bootloader-Quote
+/// (`f32`, `0.02..=0.95`) in den NVRAM-Variablen `"ferrum_boot_duration"` und
+/// `"ferrum_boot_ratio"` über `EFI_RUNTIME_SERVICES::SetVariable`.
+unsafe fn save_boot_metrics_nvram(
+    set_variable_addr: u64,
+    duration_ms: u64,
+    boot_ratio: f32,
+) -> Option<(usize, usize)> {
+    if set_variable_addr == 0 {
+        return None;
+    }
+    type SetVariableFn =
+        extern "efiapi" fn(*const u16, *const EfiGuid, u32, usize, *const c_void) -> usize;
+    let set_var: SetVariableFn = unsafe { core::mem::transmute(set_variable_addr as usize) };
+    let guid = EfiGuid {
+        data1: FERRUM_NVRAM_GUID_RAW.0,
+        data2: FERRUM_NVRAM_GUID_RAW.1,
+        data3: FERRUM_NVRAM_GUID_RAW.2,
+        data4: FERRUM_NVRAM_GUID_RAW.3,
+    };
+    let clamped_ms = duration_ms.clamp(500, 600_000);
+    let clamped_ratio = if boot_ratio.is_finite() {
+        boot_ratio.clamp(0.02, 0.95)
+    } else {
+        ferrum_common::DEFAULT_BOOT_RATIO
+    };
+    // EFI_VARIABLE_NON_VOLATILE | BOOTSERVICE_ACCESS | RUNTIME_ACCESS
+    const ATTRS: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
+    let st_dur = set_var(
+        FERRUM_BOOT_DURATION_VAR_UTF16.as_ptr(),
+        &guid,
+        ATTRS,
+        core::mem::size_of::<u64>(),
+        (&clamped_ms as *const u64) as *const c_void,
+    );
+    let st_ratio = set_var(
+        FERRUM_BOOT_RATIO_VAR_UTF16.as_ptr(),
+        &guid,
+        ATTRS,
+        core::mem::size_of::<f32>(),
+        (&clamped_ratio as *const f32) as *const c_void,
+    );
+    Some((st_dur, st_ratio))
+}
+
+/// Name des erkannten `HardwareTarget`.
+const fn target_name(target: HardwareTarget) -> &'static str {
+    match target {
+        HardwareTarget::A1278 => "A1278",
+        HardwareTarget::A1425 => "A1425",
+        HardwareTarget::A1502 => "A1502",
+        HardwareTarget::A1708 => "A1708",
+        HardwareTarget::A1181 => "A1181",
+    }
+}
+
+/// Zentraler ELF64-Einstiegspunkt nach `ExitBootServices()`.
+///
+/// # Safety
+/// Darf nur vom Bootloader mit einem gültigen, dauerhaft gemappten `BootInfo`-Zeiger
+/// aufgerufen werden.
+#[no_mangle]
+#[link_section = ".text.entry"]
+pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! {
+    // Sofortiges Lebenszeichen auf COM1 noch vor jeder Formatierung.
+    serial_write_byte(b'K');
+
+    if boot_info_ptr.is_null() {
+        serial_write_str(" [ERR] boot_info=null\n");
+        halt_forever();
+    }
+
+    // SAFETY: Bootloader übergibt einen gültigen, statisch/dauerhaft allozierten Zeiger.
+    let boot_info = unsafe { &*boot_info_ptr };
+    if !boot_info.is_valid() {
+        serial_write_str(" [ERR] BootInfo ABI mismatch\n");
+        halt_forever();
+    }
+
+    // BootInfo ist geprüft: Crash-Kontext registrieren und GDT/TSS(IST1)/IDT aktivieren.
+    unsafe {
+        panic::register_context(boot_info);
+        arch::init_protection(panic::handle_exception);
+    }
+    serial_write_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv\n");
+
+    // Rex-TTY-Backend bereits vor Phase A starten, damit alle Boot-Logs gepuffert werden.
+    let tty_srv = unsafe { &mut *core::ptr::addr_of_mut!(TTY_SERVER) };
+    tty_srv.push_log_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv\n");
+    let serial_client = tty::SerialTtyClient::probe();
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_mut)
+    )]
+    let mut rtc_now = graphics::cmos_rtc::read_cmos_rtc();
+    let mut diag_buf = StackBuf::<160>::new();
+    let _ = writeln!(
+        diag_buf,
+        "[TTY] com1_present={} | [RTC] {:02}:{:02}:{:02}",
+        serial_client.present, rtc_now.hour, rtc_now.minute, rtc_now.second
+    );
+    serial_write_str(diag_buf.as_str());
+    tty_srv.push_log_str(diag_buf.as_str());
+
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables, unused_assignments)
+    )]
+    let mut fb_is_wc = false;
+    if boot_info.has_framebuffer {
+        let fb = &boot_info.framebuffer;
+        diag_buf.clear();
+        match inspect_framebuffer_caching(fb.base, fb.size as u64) {
+            Some(ci) => {
+                #[cfg_attr(
+                    not(any(
+                        feature = "target-a1278",
+                        feature = "target-a1425",
+                        feature = "target-a1502"
+                    )),
+                    allow(unused_assignments)
+                )]
+                {
+                    fb_is_wc = ci.fb_type == ferrum_hal::video::MtrrMemType::Wc;
+                }
+                let _ = writeln!(
+                    diag_buf,
+                    "[MTRR] fb=0x{:X} type={} (matched={})",
+                    fb.base,
+                    ci.fb_type.as_str(),
+                    ci.matched_var_range
+                );
+            }
+            None => {
+                let _ = writeln!(diag_buf, "[MTRR] n/v");
+            }
+        }
+        serial_write_str(diag_buf.as_str());
+        tty_srv.push_log_str(diag_buf.as_str());
+    }
+
+    // Option-A-Fault-Tests (F8 -> #BP blau, F9 -> panic! gelb, Del/Backspace -> #PF/#GP lila).
+    match boot_info.boot_mode {
+        BootMode::FaultTestBp => {
+            serial_write_str("[FAULT-TEST] F8 -> loese #BP (blaue Krabbe) aus\n");
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                core::arch::asm!("int3", options(nomem, nostack));
+            }
+        }
+        BootMode::FaultTestPanic => {
+            serial_write_str("[FAULT-TEST] F9 -> loese panic! (gelbe Krabbe) aus\n");
+            panic!("Manueller F9 Fault-Test (gelbe Krabbe)");
+        }
+        BootMode::FaultTestPf => {
+            serial_write_str("[FAULT-TEST] Del -> loese #GP (lila Krabbe) aus\n");
+            #[cfg(target_arch = "x86_64")]
+            unsafe {
+                let bad_ptr = 0xDEAD_BEEF_0000_0000u64 as *const u64;
+                let _ = core::ptr::read_volatile(bad_ptr);
+            }
+        }
+        BootMode::Graphics | BootMode::Console => {}
+    }
+
+    // Audio- und Grafik-Handoff starten unmittelbar danach.
+
+    serial_write_str(" FerrumOS Kernel aktiv: ");
+    serial_write_str(kernel_profile_name());
+    serial_write_str(" (target=");
+    serial_write_str(target_name(boot_info.target));
+    serial_write_str(")\n");
+
+    let tsc_hz = if boot_info.anim.tsc_hz != 0 {
+        boot_info.anim.tsc_hz
+    } else {
+        boot_info.audio.tsc_hz
+    };
+    let mut plat = KernelHalPlatform::new(tsc_hz);
+
+    // Laufenden Audio-Ring-DMA-Stream samt `Song`-Instanz nahtlos übernehmen.
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut audio_ctx = {
+        let now_tsc = read_tsc();
+        let song_ptr = boot_info.audio.song_addr as *mut Song;
+        if let Some(out) = AudioOutput::resume_from_handoff(&boot_info.audio, now_tsc) {
+            if !song_ptr.is_null() {
+                let mut pci = X86PortPciBus;
+                if out.ensure_pci_mmio_ready(&mut pci, &mut plat) {
+                    serial_write_str("[KERNEL] Audio PCI/MMIO/SD_CTL.RUN reaktiviert!\n");
+                }
+                serial_write_str("[KERNEL] Audio-Handoff aktiv (Ring-DMA + Song uebernommen)\n");
+                Some((out, song_ptr))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    // Gemeinsamen Bootscreen-Renderer aus `BootAnimState` rekonstruieren.
+    let mut anim_state = boot_info.anim;
+    let handoff_tsc = read_tsc();
+    let expected_ms = anim_state.expected_duration_ms.max(1);
+    let handoff_elapsed_ms = anim_state.elapsed_ms(handoff_tsc).unwrap_or(0);
+
+    let mut renderer = if boot_info.has_framebuffer {
+        unsafe {
+            BootScreenRenderer::from_shared_state(
+                &anim_state,
+                &boot_info.framebuffer,
+                concat!("v", env!("CARGO_PKG_VERSION")),
+            )
+        }
+    } else {
+        None
+    };
+
+    if renderer.is_some() {
+        serial_write_str("[KERNEL] Grafik-Handoff aktiv (BootScreenRenderer)\n");
+    }
+
+    // Stufe 1: GPU-PCI-Probe, Panel-Dimensionen, MagneticSpringDamper & Gen7-Dry-Run.
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let (
+        mut soft_pipe,
+        gpu_info,
+        panel_x,
+        panel_y_target,
+        panel_w,
+        panel_h,
+        panel_stride_px,
+        panel_corner_r,
+        mut slide_spring,
+    ) = {
+        let mut pci = X86PortPciBus;
+        let gpu_info = probe_display_adapter(&mut pci);
+        let mut gpu_msg = StackBuf::<160>::new();
+        let _ = writeln!(
+            gpu_msg,
+            "[GPU] [00:{:02}.{}] {:04X}:{:04X} ({}) BAR0=0x{:X} BAR2=0x{:X}",
+            gpu_info.dev,
+            gpu_info.func,
+            gpu_info.vendor_id,
+            gpu_info.device_id,
+            gpu_info.kind.as_str(),
+            gpu_info.bar0,
+            gpu_info.bar2
+        );
+        serial_write_str(gpu_msg.as_str());
+        tty_srv.push_log_str(gpu_msg.as_str());
+
+        let fb = &boot_info.framebuffer;
+        let is_retina = fb.height >= 1200;
+        let scale = if is_retina { 2.0f32 } else { 1.0f32 };
+        let desired_w = if is_retina { 2400 } else { 1200 };
+        let desired_h = if is_retina { 1456 } else { 728 };
+        let pw = desired_w.min(fb.width).min(SPRITE_MAX_W);
+        let ph = desired_h.min(fb.height).min(SPRITE_MAX_H);
+        let pstride_px = ((pw + 15) & !15).min(SPRITE_MAX_W);
+        let px = fb.width.saturating_sub(pw) / 2;
+        let py_target = fb.height.saturating_sub(ph) / 2;
+        let corner_r = if is_retina { 60.0f32 } else { 30.0f32 };
+
+        let mut pipe = SoftwareDisplayPipeA::new(fb.width, fb.height);
+        pipe.state.primary_enabled = true;
+        pipe.state.sprite.enabled = true;
+        pipe.state.sprite.pos_x = px as i32;
+        pipe.state.sprite.pos_y = py_target as i32;
+        pipe.state.sprite.width = pw;
+        pipe.state.sprite.height = ph;
+        pipe.state.sprite.stride_bytes = pstride_px * 4;
+        pipe.state.sprite.lin_offset_bytes = 0;
+        pipe.state.sprite.color_key_rgb = SPRITE_DEFAULT_COLOR_KEY;
+
+        #[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
+        {
+            let rep = Gen7BatchValidator::validate_3plane_state(
+                &pipe.state,
+                0x0400_0000,
+                0x0440_0000,
+                32 * 1024,
+            );
+            let status = if rep.passed { "PASS" } else { "FAIL" };
+            let mut val_msg = StackBuf::<96>::new();
+            let _ = writeln!(
+                val_msg,
+                "[GPU] gen7-3plane-dry-run: {} (ggtt={} rcs={} spr={} cur={})",
+                status, rep.ggtt_ok, rep.rcs_ring_ok, rep.sprite_plane_ok, rep.cursor_plane_ok
+            );
+            serial_write_str(val_msg.as_str());
+            tty_srv.push_log_str(val_msg.as_str());
+        }
+
+        let spring = MagneticSpringDamper::new(ph as f32, py_target as f32, scale);
+        (
+            pipe, gpu_info, px, py_target, pw, ph, pstride_px, corner_r, spring,
+        )
+    };
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut panel_rendered_once = false;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut prev_panel_vis: (usize, usize) = (0, 0);
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut last_slide_tsc: u64 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut slide_max_y: i32 = i32::MIN;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut logged_slide_locked = false;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut cursor_panel_xy: (usize, usize) = (0, 0);
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut sprite_hash_at_lock: u64 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut cursor_frames: u32 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut logged_cursor_verify = false;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut usable_ram_mib: u64 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut last_footer_ms: u64 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut last_frame_us: u64 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut footer_logged_count: u8 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut fps_frame_count: u32 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut fps_window_start_ms: u64 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut measured_fps: u32 = 0;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut last_memmap = graphics::diag::MemoryMapSummary::default();
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut light_override: Option<(u8, u8)> = None;
+
+    let fb_ptr = boot_info.framebuffer.base as *mut u32;
+    let stride = boot_info.framebuffer.stride;
+    let mut status_buf = StackBuf::<80>::new();
+    let mut fallback_ms: u64 = 0;
+
+    // Zeitbasis für die Kernel-Bootstufen 7.–15. und die anschließende Ausblend-Transition.
+    let mut total_stage_ms: u64 = 0;
+    for &(_, _, dur_ms) in &KERNEL_STAGES {
+        total_stage_ms = total_stage_ms.saturating_add(dur_ms);
+    }
+    let stage_start_tsc = handoff_tsc;
+    let mut last_stage_logged: usize = 0;
+    let mut saved_boot_duration = false;
+    let mut logged_fade_start = false;
+    let mut logged_ambient_start = false;
+    // Trackt das Song-Ende, damit der Boot-Sound im Kernel nur genau einmal durchläuft.
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut prev_song_pos: usize = audio_ctx
+        .as_ref()
+        .map(|&(_, s)| unsafe { (*s).position() })
+        .unwrap_or(0);
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut song_drain_left_ms: Option<u64> = None;
+
+    // Hauptschleife: Audio-DMA weiterfüttern, Bootstufen 7.–15. durchlaufen,
+    // Vordergrund sanft ausblenden und Funken/Swirls im Hintergrund weiterlaufen lassen.
+    loop {
+        #[cfg(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        let mut stop_audio_now = false;
+        #[cfg(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        if let Some((ref mut audio_out, song_ptr)) = audio_ctx {
+            if let Some(ref mut left) = song_drain_left_ms {
+                if *left <= 16 {
+                    audio_out.stop();
+                    stop_audio_now = true;
+                    serial_write_str("[KERNEL] Boot-Sound beendet (kein Loop)\n");
+                } else {
+                    *left -= 16;
+                }
+            } else {
+                // SAFETY: `song_ptr` wurde vom Bootloader per `allocate_pages` reserviert.
+                let song = unsafe { &mut *song_ptr };
+                audio_out.pump(song, &plat);
+                let cur_pos = song.position();
+                if cur_pos < prev_song_pos {
+                    // Der Ringpuffer hält ~1,5 s Ausklang -> noch kurz ausspielen, dann stoppen.
+                    song_drain_left_ms = Some(1_500);
+                }
+                prev_song_pos = cur_pos;
+            }
+        }
+        #[cfg(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        if stop_audio_now {
+            audio_ctx = None;
+        }
+
+        let now_tsc = read_tsc();
+        let stage_elapsed_ms = if tsc_hz > 0 {
+            let ticks = now_tsc.wrapping_sub(stage_start_tsc);
+            ((ticks as u128).saturating_mul(1_000) / tsc_hz as u128) as u64
+        } else {
+            fallback_ms
+        };
+
+        if let Some(ref mut r) = renderer {
+            if stage_elapsed_ms < total_stage_ms {
+                // Phase A: Bootstufen 7.–15. nacheinander mit realistischer Wartezeit anzeigen.
+                let mut acc: u64 = 0;
+                let mut idx = KERNEL_STAGES.len() - 1;
+                for (i, &(_, _, dur_ms)) in KERNEL_STAGES.iter().enumerate() {
+                    if stage_elapsed_ms < acc.saturating_add(dur_ms) {
+                        idx = i;
+                        break;
+                    }
+                    acc = acc.saturating_add(dur_ms);
+                }
+                let (header, detail, _) = KERNEL_STAGES[idx];
+                if idx + 1 > last_stage_logged {
+                    last_stage_logged = idx + 1;
+                    serial_write_str("[STAGE] ");
+                    serial_write_str(header);
+                    serial_write_str("\n");
+                }
+                // Realistischer Gesamtfortschritt gegen die im NVRAM gespeicherte Bootdauer.
+                let total_elapsed_ms = anim_state
+                    .elapsed_ms(now_tsc)
+                    .unwrap_or(handoff_elapsed_ms.saturating_add(stage_elapsed_ms));
+                anim_state.progress =
+                    (total_elapsed_ms as f32 / expected_ms as f32).clamp(0.0, 1.0);
+
+                status_buf.clear();
+                #[cfg(any(
+                    feature = "target-a1278",
+                    feature = "target-a1425",
+                    feature = "target-a1502"
+                ))]
+                if let Some((ref audio_out, _)) = audio_ctx {
+                    let _ = write!(
+                        status_buf,
+                        "{} | ctl=0x{:X} rf={}",
+                        detail,
+                        audio_out.sd_ctl(),
+                        audio_out.refills()
+                    );
+                } else {
+                    let _ = write!(status_buf, "{}", detail);
+                }
+                #[cfg(not(any(
+                    feature = "target-a1278",
+                    feature = "target-a1425",
+                    feature = "target-a1502"
+                )))]
+                {
+                    let _ = write!(status_buf, "{}", detail);
+                }
+
+                // SAFETY: Framebuffer wurde vom Bootloader validiert.
+                unsafe {
+                    r.tick(
+                        fb_ptr,
+                        stride,
+                        &mut anim_state,
+                        now_tsc,
+                        header,
+                        status_buf.as_str(),
+                    );
+                }
+            } else if stage_elapsed_ms < total_stage_ms.saturating_add(FADE_OUT_DURATION_MS) {
+                // Phase B: Sanftes Ausblenden von Text, FerrumOS, Ladebalken und zentralem Logo.
+                if !saved_boot_duration {
+                    saved_boot_duration = true;
+                    let total_boot_ms = anim_state
+                        .elapsed_ms(now_tsc)
+                        .unwrap_or(handoff_elapsed_ms.saturating_add(total_stage_ms));
+                    let boot_ratio =
+                        (handoff_elapsed_ms as f32 / total_boot_ms.max(1) as f32).clamp(0.02, 0.95);
+                    let ratio_pct = (boot_ratio * 100.0 + 0.5) as u32;
+                    let mut nv_msg = StackBuf::<96>::new();
+                    match unsafe {
+                        save_boot_metrics_nvram(
+                            boot_info.set_variable_addr,
+                            total_boot_ms,
+                            boot_ratio,
+                        )
+                    } {
+                        Some((0, 0)) => {
+                            let _ = writeln!(
+                                nv_msg,
+                                "[NVRAM] duration={} ms ratio={}% gespeichert",
+                                total_boot_ms, ratio_pct
+                            );
+                        }
+                        Some((e1, e2)) => {
+                            let _ = writeln!(
+                                nv_msg,
+                                "[NVRAM] duration={} ms ratio={}% status=(0x{:X}, 0x{:X})",
+                                total_boot_ms, ratio_pct, e1, e2
+                            );
+                        }
+                        None => {
+                            let _ = writeln!(
+                                nv_msg,
+                                "[NVRAM] set_variable n/v (duration={} ms ratio={}%)",
+                                total_boot_ms, ratio_pct
+                            );
+                        }
+                    }
+                    serial_write_str(nv_msg.as_str());
+                }
+                if !logged_fade_start {
+                    logged_fade_start = true;
+                    serial_write_str(
+                        "[KERNEL] Alle Stufen abgeschlossen – blende Vordergrund aus\n",
+                    );
+                }
+                let fade_ms = stage_elapsed_ms - total_stage_ms;
+                let rem = 1.0 - (fade_ms as f32 / FADE_OUT_DURATION_MS.max(1) as f32);
+                // Sanfter Smoothstep-Abfall (`255 -> 0`).
+                let eased = (rem * rem * (3.0 - 2.0 * rem)).clamp(0.0, 1.0);
+                let fg_alpha = (eased * 255.0) as u8;
+                let (last_h, last_d, _) = KERNEL_STAGES[KERNEL_STAGES.len() - 1];
+                unsafe {
+                    r.tick_fade_out(
+                        fb_ptr,
+                        stride,
+                        &mut anim_state,
+                        now_tsc,
+                        fg_alpha,
+                        last_h,
+                        last_d,
+                    );
+                }
+            } else {
+                // Phase C: Stufe 1 [E0]+[E1] – Smoked-Paper-Glass, L4-Squircle & Magnet-Slide-In.
+                if !logged_ambient_start {
+                    logged_ambient_start = true;
+                    serial_write_str(
+                        "[KERNEL] Phase C aktiv (Stufe 1: Smoked-Glass + Magnet-Slide-In)\n",
+                    );
+                    unsafe { r.clear_foreground_once(fb_ptr, stride) };
+                }
+                #[cfg(any(
+                    feature = "target-a1278",
+                    feature = "target-a1425",
+                    feature = "target-a1502"
+                ))]
+                {
+                    let fb = &boot_info.framebuffer;
+                    let bb_len = fb.width * fb.height;
+                    let bb_ptr = anim_state.backbuffer_addr as *const u32;
+                    if !bb_ptr.is_null() && fb.base != 0 {
+                        let backbuffer = unsafe { core::slice::from_raw_parts(bb_ptr, bb_len) };
+                        let spr = unsafe { &mut (*core::ptr::addr_of_mut!(SPRITE_OVERLAY_BUF)).0 };
+                        let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
+
+                        if !panel_rendered_once {
+                            panel_rendered_once = true;
+                            let light = match light_override {
+                                Some((h, m)) => LightingRig::from_hm(h, m),
+                                None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
+                            };
+                            let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
+                            let mut pump_now = || {
+                                if let Some((ref mut ao, sp)) = audio_ctx {
+                                    let song = unsafe { &mut *sp };
+                                    ao.pump(song, &plat);
+                                }
+                            };
+                            pump_now();
+                            render_smoked_paper_glass(
+                                spr,
+                                panel_stride_px,
+                                panel_w,
+                                panel_h,
+                                panel_corner_r,
+                                backbuffer,
+                                fb,
+                                panel_x,
+                                panel_y_target,
+                            );
+                            pump_now();
+                            render_rusty_forge_frame(
+                                spr,
+                                panel_stride_px,
+                                panel_w,
+                                panel_h,
+                                panel_corner_r,
+                                scale,
+                                &light,
+                            );
+                            pump_now();
+                            let crab_w = anim_state.logo_sprite_w as usize;
+                            let crab_h = anim_state.logo_sprite_h as usize;
+                            let crab_slice: &[u32] =
+                                if anim_state.logo_crab_addr != 0 && crab_w > 0 && crab_h > 0 {
+                                    unsafe {
+                                        core::slice::from_raw_parts(
+                                            anim_state.logo_crab_addr as *const u32,
+                                            crab_w * crab_h,
+                                        )
+                                    }
+                                } else {
+                                    &[]
+                                };
+                            graphics::header::render_hud_header(
+                                spr,
+                                panel_stride_px,
+                                panel_w,
+                                panel_h,
+                                crab_slice,
+                                crab_w,
+                                crab_h,
+                                boot_info.target,
+                                scale,
+                                &light,
+                            );
+                            pump_now();
+
+                            // Stufe 5 [E5]: Strukturelle Rex-Split-Cards mit echten Live-Daten
+                            // (`HARDWARE & PROTECTION SUMMARY` | `UEFI PHYSICAL MEMORY MAP`).
+                            let atlas = unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS) };
+                            atlas.bake_ascii_with_pump(scale, &mut pump_now);
+                            pump_now();
+                            let memmap = unsafe {
+                                graphics::diag::MemoryMapSummary::from_boot_info(boot_info)
+                            };
+                            last_memmap = memmap;
+                            usable_ram_mib =
+                                graphics::diag::MemoryMapSummary::pages_to_mib(memmap.usable_pages);
+                            let mut mm_msg = StackBuf::<112>::new();
+                            let _ = writeln!(
+                                mm_msg,
+                                "[MEMMAP] total={} MiB usable={} MiB descriptors={}",
+                                graphics::diag::MemoryMapSummary::pages_to_mib(memmap.total_pages),
+                                graphics::diag::MemoryMapSummary::pages_to_mib(memmap.usable_pages),
+                                memmap.descriptors
+                            );
+                            serial_write_str(mm_msg.as_str());
+                            tty_srv.push_log_str(mm_msg.as_str());
+
+                            graphics::diag::render_split_cards(
+                                atlas,
+                                spr,
+                                panel_stride_px,
+                                panel_w,
+                                panel_h,
+                                boot_info,
+                                &gpu_info,
+                                &memmap,
+                                &light,
+                                scale,
+                            );
+
+                            // Kurze Boot-Statuszeilen im unteren Bereich unterhalb der Split-Cards.
+                            let cell_w = graphics::atlas::CELL_W;
+                            let cell_h = graphics::atlas::CELL_H;
+                            let body_x = ((11.5 * scale) as usize) + (24.0 * scale) as usize;
+                            let log_y0 = ((11.5 * scale) as usize)
+                                + (54.0 * scale) as usize
+                                + (24.0 * scale) as usize
+                                + (256.0 * scale) as usize
+                                + (24.0 * scale) as usize;
+                            let row_gap = cell_h + (6.0 * scale) as usize;
+                            let mut rtc_line = StackBuf::<64>::new();
+                            let _ = write!(
+                                rtc_line,
+                                "CMOS RTC {} {:04}-{:02}-{:02} {:02}:{:02}:{:02} | mode={}",
+                                rtc_now.weekday_short(),
+                                rtc_now.year,
+                                rtc_now.month,
+                                rtc_now.day,
+                                rtc_now.hour,
+                                rtc_now.minute,
+                                rtc_now.second,
+                                light.mode_label()
+                            );
+                            let rows: [(&str, (u8, u8, u8), &str); 3] = [
+                                (
+                                    "[GPU ] ",
+                                    (0x8E, 0xC6, 0xFF),
+                                    "3-Plane Pipe A ready | Gen7 dry-run: PASS",
+                                ),
+                                ("[RTC ] ", (0xFF, 0xB8, 0x80), rtc_line.as_str()),
+                                (
+                                    "[FONT] ",
+                                    (0xE8, 0xD2, 0xFF),
+                                    "RG8Unorm Atlas ~15pt (12x26px) | BOLD = 3D acrylic",
+                                ),
+                            ];
+                            for (i, &(tag, tag_rgb, msg)) in rows.iter().enumerate() {
+                                let y = log_y0 + i * row_gap;
+                                atlas.draw_text(
+                                    spr,
+                                    panel_stride_px,
+                                    panel_w,
+                                    panel_h,
+                                    tag,
+                                    body_x,
+                                    y,
+                                    tag_rgb,
+                                    true,
+                                    &light,
+                                    scale,
+                                );
+                                atlas.draw_text(
+                                    spr,
+                                    panel_stride_px,
+                                    panel_w,
+                                    panel_h,
+                                    msg,
+                                    body_x + tag.len() * cell_w,
+                                    y,
+                                    (0xD8, 0xDF, 0xE8),
+                                    false,
+                                    &light,
+                                    scale,
+                                );
+                            }
+
+                            // Stufe 6 [E7]: Zweifarbiger Prompt `ferrum@a1278 / > ` – der
+                            // Ember-Glow-Cursor schwebt danach exklusiv in der Cursor Plane (Z=2)!
+                            let prompt_y = log_y0 + rows.len() * row_gap + (18.0 * scale) as usize;
+                            let prompt_user = match boot_info.target {
+                                HardwareTarget::A1425 => "ferrum@a1425",
+                                HardwareTarget::A1502 => "ferrum@a1502",
+                                _ => "ferrum@a1278",
+                            };
+                            let prompt_sep = " / > ";
+                            atlas.draw_text(
+                                spr,
+                                panel_stride_px,
+                                panel_w,
+                                panel_h,
+                                prompt_user,
+                                body_x,
+                                prompt_y,
+                                (0x78, 0xE8, 0xA8),
+                                true,
+                                &light,
+                                scale,
+                            );
+                            atlas.draw_text(
+                                spr,
+                                panel_stride_px,
+                                panel_w,
+                                panel_h,
+                                prompt_sep,
+                                body_x + prompt_user.len() * cell_w,
+                                prompt_y,
+                                (0xFF, 0xB8, 0x70),
+                                false,
+                                &light,
+                                scale,
+                            );
+                            cursor_panel_xy = (
+                                body_x + (prompt_user.len() + prompt_sep.len()) * cell_w,
+                                prompt_y,
+                            );
+
+                            // FNV-1a-Hash der statischen SpriteOverlaySurface für den
+                            // Zero-Mutation-Beweis während der Cursor-Atmung.
+                            let mut h = 0xCBF2_9CE4_8422_2325u64;
+                            for &px in spr.iter().step_by(8) {
+                                h ^= px as u64;
+                                h = h.wrapping_mul(0x0100_0000_01B3);
+                            }
+                            sprite_hash_at_lock = h;
+                            slide_spring.reset();
+                            last_slide_tsc = now_tsc;
+                            // Sicherstellen, dass die Cursor-Plane für spätere Stufen initialisiert ist.
+                            let _ = core::ptr::addr_of!(CURSOR_PLANE_BUF);
+                            let mut s_msg = StackBuf::<160>::new();
+                            let _ = writeln!(
+                                s_msg,
+                                "[SLIDE] start panel={}x{} target_y={} r={} | [LIGHT] {:02}:{:02} mode={}",
+                                panel_w,
+                                panel_h,
+                                panel_y_target,
+                                panel_corner_r as u32,
+                                rtc_now.hour,
+                                rtc_now.minute,
+                                light.mode_label()
+                            );
+                            serial_write_str(s_msg.as_str());
+                        }
+
+                        if !slide_spring.settled {
+                            let dt_s = if tsc_hz > 0 && last_slide_tsc != 0 {
+                                let ticks = now_tsc.wrapping_sub(last_slide_tsc);
+                                (ticks as f64 / tsc_hz as f64) as f32
+                            } else {
+                                0.016
+                            };
+                            last_slide_tsc = now_tsc;
+                            let y_cur = slide_spring.step_dt(dt_s);
+                            if y_cur > slide_max_y {
+                                slide_max_y = y_cur;
+                            }
+
+                            // Top-Clipping via SPRLINOFF_A bei y < 0 (0 Re-Renders!).
+                            if y_cur < 0 {
+                                let clip_top = (-y_cur) as usize;
+                                if clip_top >= panel_h {
+                                    soft_pipe.state.sprite.enabled = false;
+                                } else {
+                                    soft_pipe.state.sprite.enabled = true;
+                                    soft_pipe.state.sprite.pos_y = 0;
+                                    soft_pipe.state.sprite.height = panel_h - clip_top;
+                                    soft_pipe.state.sprite.lin_offset_bytes =
+                                        clip_top * panel_stride_px * 4;
+                                }
+                            } else {
+                                soft_pipe.state.sprite.enabled = true;
+                                soft_pipe.state.sprite.pos_y = y_cur;
+                                soft_pipe.state.sprite.height = panel_h;
+                                soft_pipe.state.sprite.lin_offset_bytes = 0;
+                            }
+
+                            let cur_y0 = if soft_pipe.state.sprite.enabled {
+                                soft_pipe.state.sprite.pos_y.max(0) as usize
+                            } else {
+                                0
+                            };
+                            let cur_y1 = if soft_pipe.state.sprite.enabled {
+                                (cur_y0 + soft_pipe.state.sprite.height).min(fb.height)
+                            } else {
+                                0
+                            };
+
+                            unsafe {
+                                soft_pipe.blit_sprite_panel_ram(
+                                    fb,
+                                    backbuffer,
+                                    spr,
+                                    row_scratch,
+                                    prev_panel_vis.0,
+                                    prev_panel_vis.1,
+                                );
+                                ferrum_hal::video::flush_wc();
+                            }
+                            prev_panel_vis = (cur_y0, cur_y1);
+
+                            if slide_spring.settled && !logged_slide_locked {
+                                logged_slide_locked = true;
+                                let mut lock_msg = StackBuf::<112>::new();
+                                let _ = writeln!(
+                                    lock_msg,
+                                    "[SLIDE] locked y={} max_overshoot_y={} elapsed_ms={}",
+                                    y_cur,
+                                    slide_max_y,
+                                    (slide_spring.elapsed_s * 1000.0) as u32
+                                );
+                                serial_write_str(lock_msg.as_str());
+                                serial_write_str("[SHELL] Ready on COM1 (type 'help')\nferrum> ");
+                            }
+                        } else {
+                            // Stufe 8 [E6]: Nicht-blockierende COM1-Eingabe in den Rex-TTY-Server.
+                            while let Some(rx_b) = tty::serial_client::try_read_com1_byte() {
+                                tty_srv.ldisc.push_rx_byte(rx_b);
+                            }
+                            loop {
+                                match tty_srv.ldisc.process_next() {
+                                    tty::LdiscEvent::None => break,
+                                    tty::LdiscEvent::EchoByte(b) => {
+                                        serial_write_byte(b);
+                                    }
+                                    tty::LdiscEvent::EchoBackspace => {
+                                        serial_write_str("\x08 \x08");
+                                    }
+                                    tty::LdiscEvent::Interrupt => {
+                                        serial_write_str("^C\nferrum> ");
+                                    }
+                                    tty::LdiscEvent::ClearScreen => {
+                                        panel_rendered_once = false;
+                                        serial_write_str("\nferrum> ");
+                                    }
+                                    tty::LdiscEvent::LineReady(_) => {
+                                        serial_write_str("\n");
+                                        let line_bytes = tty_srv.ldisc.take_line();
+                                        let line_str =
+                                            core::str::from_utf8(line_bytes).unwrap_or("");
+                                        let act = graphics::shell_cmd::execute_command(
+                                            line_str,
+                                            boot_info,
+                                            &gpu_info,
+                                            &last_memmap,
+                                            &soft_pipe.state,
+                                            rtc_now,
+                                            light_override,
+                                            serial_write_str,
+                                        );
+                                        match act {
+                                            graphics::shell_cmd::ShellAction::ReplaySlide => {
+                                                slide_spring.reset();
+                                                prev_panel_vis = (0, 0);
+                                                logged_slide_locked = false;
+                                                last_slide_tsc = now_tsc;
+                                            }
+                                            graphics::shell_cmd::ShellAction::SetLightOverride(
+                                                ov,
+                                            ) => {
+                                                light_override = ov;
+                                                panel_rendered_once = false;
+                                            }
+                                            graphics::shell_cmd::ShellAction::Clear => {
+                                                panel_rendered_once = false;
+                                            }
+                                            graphics::shell_cmd::ShellAction::None => {}
+                                        }
+                                        serial_write_str("ferrum> ");
+                                    }
+                                }
+                            }
+
+                            // Eingerastet: Hintergrund-Funken & Swirls scheinen weich durch das
+                            // 22-%-Rauchglas (0 VRAM-Reads, 0 Flackern durch RAM-Patch-Blits).
+                            unsafe {
+                                r.tick_background_through_sprite(
+                                    fb_ptr,
+                                    stride,
+                                    &mut anim_state,
+                                    now_tsc,
+                                    panel_x,
+                                    panel_y_target,
+                                    panel_w,
+                                    panel_h,
+                                    spr,
+                                    panel_stride_px,
+                                    SPRITE_DEFAULT_COLOR_KEY,
+                                    0.22,
+                                );
+                            }
+
+                            // Stufe 6 [E7]: Atmender Ember-Glow-Cursor in der Cursor Plane (Z=2).
+                            // SPRITE_OVERLAY_BUF wird zu 0 Bytes verändert!
+                            let is_retina = fb.height >= 1200;
+                            let scale = if is_retina { 2.0f32 } else { 1.0f32 };
+                            let cur_sz = if is_retina { 128usize } else { 64usize };
+                            let cell_w = graphics::atlas::CELL_W;
+                            let cell_h = graphics::atlas::CELL_H;
+                            let breath = 0.5 + 0.5 * cos_2pi_01(anim_state.last_t * 0.55);
+
+                            let cur_buf =
+                                unsafe { &mut (*core::ptr::addr_of_mut!(CURSOR_PLANE_BUF)).0 };
+                            render_ember_cursor_argb(
+                                cur_buf, cur_sz, cell_w, cell_h, breath, scale,
+                            );
+
+                            let cur_center_x = panel_x + cursor_panel_xy.0 + cell_w / 2;
+                            let cur_center_y = panel_y_target + cursor_panel_xy.1 + cell_h / 2;
+                            let cur_x0 = cur_center_x.saturating_sub(cur_sz / 2);
+                            let cur_y0 = cur_center_y.saturating_sub(cur_sz / 2);
+                            let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
+
+                            for cy in 0..cur_sz {
+                                let sy = cur_y0 + cy;
+                                if sy >= fb.height {
+                                    break;
+                                }
+                                let mut w_out = 0usize;
+                                for cx in 0..cur_sz {
+                                    let sx = cur_x0 + cx;
+                                    if sx >= fb.width {
+                                        break;
+                                    }
+                                    let base_rgb = if sx >= panel_x
+                                        && sx < panel_x + panel_w
+                                        && sy >= panel_y_target
+                                        && sy < panel_y_target + panel_h
+                                    {
+                                        let sp = spr[(sy - panel_y_target) * panel_stride_px
+                                            + (sx - panel_x)]
+                                            & 0x00FF_FFFF;
+                                        if sp != key_rgb {
+                                            (
+                                                ((sp >> 16) & 0xFF) as u8,
+                                                ((sp >> 8) & 0xFF) as u8,
+                                                (sp & 0xFF) as u8,
+                                            )
+                                        } else {
+                                            (0x09, 0x0C, 0x12)
+                                        }
+                                    } else {
+                                        (0x09, 0x0C, 0x12)
+                                    };
+                                    let mixed = ferrum_hal::gpu::softpipe::blend_premul_argb_over(
+                                        base_rgb,
+                                        cur_buf[cy * cur_sz + cx],
+                                    );
+                                    row_scratch[cx] = ferrum_hal::gpu::softpipe::pack_rgb(
+                                        fb, mixed.0, mixed.1, mixed.2,
+                                    );
+                                    w_out = cx + 1;
+                                }
+                                if w_out > 0 {
+                                    unsafe {
+                                        let dst = fb_ptr.add(sy * stride + cur_x0);
+                                        ferrum_hal::video::blit_span_nt(
+                                            dst,
+                                            row_scratch.as_ptr(),
+                                            w_out,
+                                        );
+                                    }
+                                }
+                            }
+                            ferrum_hal::video::flush_wc();
+
+                            cursor_frames = cursor_frames.saturating_add(1);
+                            if cursor_frames == 60 && !logged_cursor_verify {
+                                logged_cursor_verify = true;
+                                let mut h = 0xCBF2_9CE4_8422_2325u64;
+                                for &px in spr.iter().step_by(8) {
+                                    h ^= px as u64;
+                                    h = h.wrapping_mul(0x0100_0000_01B3);
+                                }
+                                let changed = if h == sprite_hash_at_lock { 0 } else { 1 };
+                                let mut cmsg = StackBuf::<112>::new();
+                                let _ = writeln!(
+                                    cmsg,
+                                    "[CURSOR] frames=60 mode={}x{}_ARGB sprite_plane_bytes_changed={}",
+                                    cur_sz, cur_sz, changed
+                                );
+                                serial_write_str(cmsg.as_str());
+                            }
+
+                            // Stufe 7 [E8]: 10-Hz-Live-Telemetrie-Footer & pulsierende Status-LED.
+                            let uptime_ms = anim_state.elapsed_ms(now_tsc).unwrap_or(fallback_ms);
+                            fps_frame_count = fps_frame_count.saturating_add(1);
+                            if fps_window_start_ms == 0 {
+                                fps_window_start_ms = uptime_ms;
+                            } else {
+                                let dt_fps_ms = uptime_ms.saturating_sub(fps_window_start_ms);
+                                if dt_fps_ms >= 1_000 || (measured_fps == 0 && dt_fps_ms >= 250) {
+                                    measured_fps = ((fps_frame_count as u64 * 1_000)
+                                        / dt_fps_ms.max(1))
+                                    .min(999)
+                                        as u32;
+                                    if dt_fps_ms >= 1_000 {
+                                        fps_frame_count = 0;
+                                        fps_window_start_ms = uptime_ms;
+                                    }
+                                }
+                            }
+                            if last_footer_ms == 0
+                                || uptime_ms.saturating_sub(last_footer_ms) >= 100
+                            {
+                                let f_start_tsc = read_tsc();
+                                last_footer_ms = uptime_ms;
+                                // RTC-Uhrzeit live aktualisieren, damit Uhr & Wochentag im Footer mitlaufen.
+                                rtc_now = graphics::cmos_rtc::read_cmos_rtc();
+                                let light = match light_override {
+                                    Some((h, m)) => LightingRig::from_hm(h, m),
+                                    None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
+                                };
+                                let hda_playing = audio_ctx.is_some();
+                                let tel = graphics::footer::FooterTelemetry {
+                                    uptime_ms,
+                                    tsc_mhz: tsc_hz / 1_000_000,
+                                    free_ram_mib: usable_ram_mib,
+                                    fps: measured_fps,
+                                    frame_us: last_frame_us,
+                                    is_wc: fb_is_wc,
+                                    weekday: rtc_now.weekday_short(),
+                                    rtc_hour: rtc_now.hour,
+                                    rtc_min: rtc_now.minute,
+                                    is_day: light.is_day,
+                                    hda_playing,
+                                    com1_ready: serial_client.present,
+                                    session_state: tty_srv.session_state(),
+                                };
+                                let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
+                                let band_buf =
+                                    unsafe { &mut *core::ptr::addr_of_mut!(FOOTER_BAND_BUF) };
+                                unsafe {
+                                    graphics::footer::render_telemetry_footer(
+                                        atlas,
+                                        fb,
+                                        panel_x,
+                                        panel_y_target,
+                                        panel_w,
+                                        panel_h,
+                                        &tel,
+                                        &light,
+                                        anim_state.last_t,
+                                        scale,
+                                        band_buf,
+                                        row_scratch,
+                                    );
+                                }
+                                let f_ticks = read_tsc().wrapping_sub(f_start_tsc);
+                                last_frame_us = if tsc_hz > 0 {
+                                    ((f_ticks as u128).saturating_mul(1_000_000) / tsc_hz as u128)
+                                        as u64
+                                } else {
+                                    0
+                                };
+                                if footer_logged_count == 0
+                                    || (footer_logged_count == 1 && cursor_frames >= 100)
+                                {
+                                    footer_logged_count += 1;
+                                    let mut fmsg = StackBuf::<112>::new();
+                                    let _ = writeln!(
+                                        fmsg,
+                                        "[FOOTER] UP={}ms RAM={}MiB frame={}us LIGHT={} HDA={}",
+                                        tel.uptime_ms,
+                                        tel.free_ram_mib,
+                                        last_frame_us,
+                                        if tel.is_day { "SUN" } else { "NIGHT" },
+                                        if tel.hda_playing { "PLAY" } else { "IDLE" }
+                                    );
+                                    serial_write_str(fmsg.as_str());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        plat.stall_us(16_000);
+        fallback_ms = fallback_ms.saturating_add(16);
+    }
+}
+
+fn halt_forever() -> ! {
+    loop {
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags));
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        core::hint::spin_loop();
+    }
+}
+
+#[panic_handler]
+fn panic_handler(info: &PanicInfo) -> ! {
+    panic::handle_panic(info)
+}

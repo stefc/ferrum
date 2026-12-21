@@ -35,11 +35,17 @@ pub const EFI_NOT_FOUND: Status = EFI_ERROR_BIT | 14;
 /// UEFI-Speichertyp `EfiLoaderData` (für temporäre Bootloader-Puffer).
 pub const EFI_LOADER_DATA: u32 = 2;
 
+/// UEFI-Speichertyp `EfiBootServicesData` (erforderlich für `EFI_PCI_IO_PROTOCOL::AllocateBuffer`).
+pub const EFI_BOOT_SERVICES_DATA: u32 = 4;
+
 /// UEFI-Allokationstyp `AllocateAnyPages` (beliebige freie physische Adresse).
 pub const EFI_ALLOCATE_ANY_PAGES: u32 = 0;
 
 /// UEFI-Allokationstyp `AllocateMaxAddress` (für 32-Bit-DMA-Puffer unter 4 GiB).
 pub const EFI_ALLOCATE_MAX_ADDRESS: u32 = 1;
+
+/// UEFI-Allokationstyp `AllocateAddress` (feste physische Wunschadresse).
+pub const EFI_ALLOCATE_ADDRESS: u32 = 2;
 
 /// UEFI-Variablenattribut: über Reboots hinweg persistent im NVRAM.
 pub const EFI_VARIABLE_NON_VOLATILE: u32 = 0x0000_0001;
@@ -102,6 +108,22 @@ pub const CONSOLE_CONTROL_PROTOCOL_GUID: Guid = Guid {
     data4: [0x99, 0x56, 0x49, 0xF9, 0x43, 0x04, 0xF7, 0x21],
 };
 
+/// GUID der ACPI-1.0-Konfigurationstabelle (`EFI_ACPI_TABLE_GUID`).
+pub const ACPI_TABLE_GUID: Guid = Guid {
+    data1: 0xEB9D_2D30,
+    data2: 0x2D88,
+    data3: 0x11D3,
+    data4: [0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D],
+};
+
+/// GUID der ACPI-2.0+-Konfigurationstabelle (`EFI_ACPI_20_TABLE_GUID`).
+pub const ACPI_20_TABLE_GUID: Guid = Guid {
+    data1: 0x8868_E871,
+    data2: 0xE4F1,
+    data3: 0x11D3,
+    data4: [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81],
+};
+
 /// GUID der SMBIOS-2.x-Konfigurationstabelle (`_SM_`).
 pub const SMBIOS_TABLE_GUID: Guid = Guid {
     data1: 0xEB9D_2D31,
@@ -149,6 +171,28 @@ pub const SIMPLE_FILE_SYSTEM_PROTOCOL_GUID: Guid = Guid {
     data3: 0x11D2,
     data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
 };
+
+/// GUID von `EFI_FILE_INFO` (`09576E92-6D3F-11D2-8E39-00A0C969723B`).
+pub const FILE_INFO_GUID: Guid = Guid {
+    data1: 0x0957_6E92,
+    data2: 0x6D3F,
+    data3: 0x11D2,
+    data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
+};
+
+/// GUID des `EFI_PCI_IO_PROTOCOL` (`4CF5B200-68B8-4CA5-9EEC-B23E3F50029A`).
+pub const PCI_IO_PROTOCOL_GUID: Guid = Guid {
+    data1: 0x4CF5_B200,
+    data2: 0x68B8,
+    data3: 0x4CA5,
+    data4: [0x9E, 0xEC, 0xB2, 0x3E, 0x3F, 0x50, 0x02, 0x9A],
+};
+
+/// Suchtyp `ByProtocol` für `EFI_BOOT_SERVICES::LocateHandleBuffer`.
+pub const EFI_LOCATE_BY_PROTOCOL: u32 = 2;
+
+/// DMA-Mapping-Operation `EfiPciIoOperationBusMasterCommonBuffer`.
+pub const EFI_PCI_IO_OP_BUS_MASTER_COMMON_BUFFER: u32 = 2;
 
 /// Datei-Öffnungsmodi für `EFI_FILE_PROTOCOL::Open`.
 pub const EFI_FILE_MODE_READ: u64 = 0x0000_0000_0000_0001;
@@ -263,14 +307,69 @@ pub struct BootServices {
         protocol: *const Guid,
         interface: *mut *mut c_void,
     ) -> Status,
-    _reserved_after_handle_to_stall: [usize; 11],
+    _reserved_after_handle_to_ebs: [usize; 9],
+    pub exit_boot_services: extern "efiapi" fn(image_handle: Handle, map_key: usize) -> Status,
+    _reserved_after_ebs_to_stall: [usize; 1],
     pub stall: extern "efiapi" fn(microseconds: usize) -> Status,
-    _reserved_after_stall: [usize; 8],
+    _reserved_after_stall: [usize; 7],
+    pub locate_handle_buffer: extern "efiapi" fn(
+        search_type: u32,
+        protocol: *const Guid,
+        search_key: *mut c_void,
+        no_handles: *mut usize,
+        buffer: *mut *mut Handle,
+    ) -> Status,
     pub locate_protocol: extern "efiapi" fn(
         protocol: *const Guid,
         registration: *mut c_void,
         interface: *mut *mut c_void,
     ) -> Status,
+}
+
+/// Minimales `EFI_PCI_IO_PROTOCOL`-Layout bis inkl. `GetLocation` (Offset `0x70`).
+#[repr(C)]
+pub struct PciIoProtocol {
+    _reserved_ops: [usize; 9],
+    pub map: extern "efiapi" fn(
+        this: *mut PciIoProtocol,
+        operation: u32,
+        host_address: *mut c_void,
+        number_of_bytes: *mut usize,
+        device_address: *mut u64,
+        mapping: *mut *mut c_void,
+    ) -> Status,
+    pub unmap: extern "efiapi" fn(this: *mut PciIoProtocol, mapping: *mut c_void) -> Status,
+    pub allocate_buffer: extern "efiapi" fn(
+        this: *mut PciIoProtocol,
+        alloc_type: u32,
+        memory_type: u32,
+        pages: usize,
+        host_address: *mut *mut c_void,
+        attributes: u64,
+    ) -> Status,
+    pub free_buffer: extern "efiapi" fn(
+        this: *mut PciIoProtocol,
+        pages: usize,
+        host_address: *mut c_void,
+    ) -> Status,
+    pub flush: extern "efiapi" fn(this: *mut PciIoProtocol) -> Status,
+    pub get_location: extern "efiapi" fn(
+        this: *mut PciIoProtocol,
+        segment_number: *mut usize,
+        bus_number: *mut usize,
+        device_number: *mut usize,
+        function_number: *mut usize,
+    ) -> Status,
+}
+
+/// Ergebnis eines über `EFI_PCI_IO_PROTOCOL` allozierten und gemappten DMA-Puffers.
+#[derive(Clone, Copy)]
+pub struct PciDmaBuffer {
+    pub pci_io: *mut PciIoProtocol,
+    pub cpu_addr: u64,
+    pub dma_addr: u64,
+    pub pages: usize,
+    pub mapping: *mut c_void,
 }
 
 /// UEFI-Zeitstruktur (`EFI_TIME`, 16 Bytes) für `<timestamp>-boot.log`.
@@ -343,7 +442,8 @@ pub struct FileProtocol {
     ) -> Status,
     pub close: extern "efiapi" fn(this: *mut Self) -> Status,
     pub delete: *const c_void,
-    pub read: *const c_void,
+    pub read:
+        extern "efiapi" fn(this: *mut Self, buffer_size: *mut usize, buffer: *mut c_void) -> Status,
     pub write: extern "efiapi" fn(
         this: *mut Self,
         buffer_size: *mut usize,
@@ -351,9 +451,27 @@ pub struct FileProtocol {
     ) -> Status,
     pub get_position: *const c_void,
     pub set_position: *const c_void,
-    pub get_info: *const c_void,
+    pub get_info: extern "efiapi" fn(
+        this: *mut Self,
+        information_type: *const Guid,
+        buffer_size: *mut usize,
+        buffer: *mut c_void,
+    ) -> Status,
     pub set_info: *const c_void,
     pub flush: extern "efiapi" fn(this: *mut Self) -> Status,
+}
+
+/// Fester Header von `EFI_FILE_INFO` (80 Bytes vor dem UTF-16-Dateinamen).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FileInfoHeader {
+    pub size: u64,
+    pub file_size: u64,
+    pub physical_size: u64,
+    pub create_time: EfiTime,
+    pub last_access_time: EfiTime,
+    pub modification_time: EfiTime,
+    pub attribute: u64,
 }
 
 /// Ergebnis des Schreibens von `<timestamp>-boot.log` auf das Boot-Volume.
@@ -506,8 +624,14 @@ const _: () = {
     assert!(offset_of!(BootServices, wait_for_event) == 96);
     assert!(offset_of!(BootServices, handle_protocol) == 152);
     assert!(offset_of!(BootServices, stall) == 248);
+    assert!(offset_of!(BootServices, locate_handle_buffer) == 312);
     assert!(offset_of!(BootServices, locate_protocol) == 320);
     assert!(core::mem::size_of::<BootServices>() == 328);
+    assert!(offset_of!(PciIoProtocol, map) == 72);
+    assert!(offset_of!(PciIoProtocol, unmap) == 80);
+    assert!(offset_of!(PciIoProtocol, allocate_buffer) == 88);
+    assert!(offset_of!(PciIoProtocol, free_buffer) == 96);
+    assert!(offset_of!(PciIoProtocol, get_location) == 112);
 
     assert!(core::mem::size_of::<EfiTime>() == 16);
     assert!(offset_of!(RuntimeServices, get_time) == 24);
@@ -705,26 +829,104 @@ pub unsafe fn locate_gop(boot_services: *mut BootServices) -> Option<GopFramebuf
 
 /// UEFI-Scancode für die `Esc`-Taste (`SCAN_ESC`).
 pub const SCAN_ESC: u16 = 0x0017;
+/// UEFI-Scancode für die `Del`-Taste (`SCAN_DELETE`).
+pub const SCAN_DELETE: u16 = 0x0008;
+/// UEFI-Scancode für die `F8`-Taste (`SCAN_F8` → Fault-Test `#BP` blau).
+pub const SCAN_F8: u16 = 0x0012;
+/// UEFI-Scancode für die `F9`-Taste (`SCAN_F9` → Fault-Test `panic!` gelb).
+pub const SCAN_F9: u16 = 0x0013;
 
-/// Prüft nicht-blockierend, ob `Esc` gedrückt wurde (PS/2-Scancode `0x17` oder ASCII `0x1B`).
+/// Vom nicht-blockierenden UEFI-Key-Polling erkannte Boot-Steuertasten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootKeyEvent {
+    None,
+    Esc,
+    FaultBp,
+    FaultPanic,
+    FaultPf,
+}
+
+/// Prüft nicht-blockierend auf Boot-Tasten (`Esc`, `F8`, `F9`, `Del`/`⌫`).
 ///
 /// # Safety
 /// `con_in` muss null oder ein gültiger Zeiger auf `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` sein.
-pub unsafe fn poll_esc_pressed(con_in: *mut SimpleTextInputProtocol) -> bool {
+pub unsafe fn poll_boot_key(con_in: *mut SimpleTextInputProtocol) -> BootKeyEvent {
     let Some(input) = (unsafe { con_in.as_mut() }) else {
-        return false;
+        return BootKeyEvent::None;
     };
     let mut key = InputKey::default();
-    let mut found = false;
+    let mut event = BootKeyEvent::None;
     for _ in 0..32 {
         if (input.read_key_stroke)(input, &mut key) != EFI_SUCCESS {
             break;
         }
         if key.scan_code == SCAN_ESC || key.unicode_char == 0x001B {
-            found = true;
+            event = BootKeyEvent::Esc;
+        } else if key.scan_code == SCAN_F8 {
+            event = BootKeyEvent::FaultBp;
+        } else if key.scan_code == SCAN_F9 {
+            event = BootKeyEvent::FaultPanic;
+        } else if key.scan_code == SCAN_DELETE
+            || key.unicode_char == 0x0008
+            || key.unicode_char == 0x007F
+        {
+            event = BootKeyEvent::FaultPf;
         }
     }
-    found
+    event
+}
+
+/// Sucht die physische Adresse der ACPI-RSDP-Tabelle (2.0+ bevorzugt, 1.0 als Fallback).
+///
+/// # Safety
+/// `st` muss eine gültige `EFI_SYSTEM_TABLE` sein.
+pub unsafe fn find_acpi_rsdp(st: &SystemTable) -> u64 {
+    if st.configuration_table.is_null() || st.number_of_table_entries == 0 {
+        return 0;
+    }
+    let entries =
+        unsafe { core::slice::from_raw_parts(st.configuration_table, st.number_of_table_entries) };
+    let mut fallback = 0u64;
+    for entry in entries {
+        if entry.vendor_guid == ACPI_20_TABLE_GUID && !entry.vendor_table.is_null() {
+            return entry.vendor_table as u64;
+        }
+        if entry.vendor_guid == ACPI_TABLE_GUID && !entry.vendor_table.is_null() {
+            fallback = entry.vendor_table as u64;
+        }
+    }
+    fallback
+}
+
+/// Sucht die physische Adresse der SMBIOS-Tabelle (3.x bevorzugt, 2.x als Fallback).
+///
+/// # Safety
+/// `st` muss eine gültige `EFI_SYSTEM_TABLE` sein.
+pub unsafe fn find_smbios_table(st: &SystemTable) -> u64 {
+    if st.configuration_table.is_null() || st.number_of_table_entries == 0 {
+        return 0;
+    }
+    let entries =
+        unsafe { core::slice::from_raw_parts(st.configuration_table, st.number_of_table_entries) };
+    let mut fallback = 0u64;
+    for entry in entries {
+        if entry.vendor_guid == SMBIOS3_TABLE_GUID && !entry.vendor_table.is_null() {
+            return entry.vendor_table as u64;
+        }
+        if entry.vendor_guid == SMBIOS_TABLE_GUID && !entry.vendor_table.is_null() {
+            fallback = entry.vendor_table as u64;
+        }
+    }
+    fallback
+}
+
+/// Prüft nicht-blockierend, ob `Esc` gedrückt wurde (PS/2-Scancode `0x17` oder ASCII `0x1B`).
+///
+/// # Safety
+/// `con_in` muss null oder ein gültiger Zeiger auf `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` sein.
+#[allow(dead_code)]
+pub unsafe fn poll_esc_pressed(con_in: *mut SimpleTextInputProtocol) -> bool {
+    unsafe { poll_boot_key(con_in) == BootKeyEvent::Esc }
 }
 
 /// Wartet blockierend, bis der Benutzer eine beliebige Taste drückt.
@@ -844,6 +1046,55 @@ pub unsafe fn write_boot_duration_ms(
         data.len(),
         data.as_ptr() as *const c_void,
     )
+}
+
+/// Liest die gespeicherte Bootloader-Quote (`f32`, `0.02..=0.95`) aus der NVRAM-Variable
+/// `"ferrum_boot_ratio"`.
+///
+/// # Safety
+/// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
+pub unsafe fn read_boot_ratio(runtime_services: *mut RuntimeServices) -> (f32, BootDurationSource) {
+    let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
+        return (
+            ferrum_common::DEFAULT_BOOT_RATIO,
+            BootDurationSource::Fallback,
+        );
+    };
+    if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
+        return (
+            ferrum_common::DEFAULT_BOOT_RATIO,
+            BootDurationSource::Fallback,
+        );
+    }
+
+    let mut value: f32 = 0.0;
+    let mut size: usize = core::mem::size_of::<f32>();
+    let mut attrs: u32 = 0;
+    let status = (rt.get_variable)(
+        ferrum_common::FERRUM_BOOT_RATIO_VAR_UTF16.as_ptr(),
+        &FERRUM_NVRAM_GUID,
+        &mut attrs,
+        &mut size,
+        (&mut value as *mut f32) as *mut c_void,
+    );
+
+    if status == EFI_SUCCESS
+        && size == core::mem::size_of::<f32>()
+        && value.is_finite()
+        && (0.02..=0.95).contains(&value)
+    {
+        (value, BootDurationSource::Nvram)
+    } else if status == EFI_NOT_FOUND {
+        (
+            ferrum_common::DEFAULT_BOOT_RATIO,
+            BootDurationSource::DefaultFirstBoot,
+        )
+    } else {
+        (
+            ferrum_common::DEFAULT_BOOT_RATIO,
+            BootDurationSource::Fallback,
+        )
+    }
 }
 
 /// Liest die aktuelle Firmware-Uhrzeit (`EFI_RUNTIME_SERVICES::GetTime`).
@@ -1076,6 +1327,137 @@ pub unsafe fn allocate_dma_pages(boot_services: *mut BootServices, pages: usize)
     Some(addr)
 }
 
+/// Sucht das `EFI_PCI_IO_PROTOCOL` für eine bestimmte PCI-Adresse (`seg:bus:dev.func`).
+///
+/// # Safety
+/// `boot_services` muss vor `ExitBootServices` gültig sein.
+pub unsafe fn locate_pci_io_for_bdf(
+    boot_services: *mut BootServices,
+    seg: u16,
+    bus: u8,
+    dev: u8,
+    func: u8,
+) -> Option<*mut PciIoProtocol> {
+    // SAFETY: Aufrufer garantiert Gültigkeit vor `ExitBootServices`.
+    let bs = unsafe { boot_services.as_ref() }?;
+    if (bs.hdr.header_size as usize) < core::mem::size_of::<BootServices>() {
+        return None;
+    }
+    let mut count: usize = 0;
+    let mut handles: *mut Handle = core::ptr::null_mut();
+    let status = (bs.locate_handle_buffer)(
+        EFI_LOCATE_BY_PROTOCOL,
+        &PCI_IO_PROTOCOL_GUID,
+        core::ptr::null_mut(),
+        &mut count,
+        &mut handles,
+    );
+    if status != EFI_SUCCESS || handles.is_null() || count == 0 {
+        return None;
+    }
+
+    let mut found: Option<*mut PciIoProtocol> = None;
+    for i in 0..count {
+        // SAFETY: `handles` enthält `count` gültige UEFI-Handles.
+        let handle = unsafe { *handles.add(i) };
+        let mut iface: *mut c_void = core::ptr::null_mut();
+        if (bs.handle_protocol)(handle, &PCI_IO_PROTOCOL_GUID, &mut iface) != EFI_SUCCESS
+            || iface.is_null()
+        {
+            continue;
+        }
+        let pci_io = iface as *mut PciIoProtocol;
+        let (mut s, mut b, mut d, mut f) = (0usize, 0usize, 0usize, 0usize);
+        // SAFETY: `pci_io` ist ein gültiges `EFI_PCI_IO_PROTOCOL`.
+        if unsafe { ((*pci_io).get_location)(pci_io, &mut s, &mut b, &mut d, &mut f) }
+            == EFI_SUCCESS
+            && s == seg as usize
+            && b == bus as usize
+            && d == dev as usize
+            && f == func as usize
+        {
+            found = Some(pci_io);
+            break;
+        }
+    }
+    let _ = (bs.free_pool)(handles as *mut c_void);
+    found
+}
+
+/// Alloziert einen kohärenten Bus-Master-DMA-Puffer über `EFI_PCI_IO_PROTOCOL`
+/// (`AllocateBuffer` + `Map(CommonBuffer)`), damit auch bei aktivem Apple-EFI-VT-d
+/// (IOMMU) eine gültige Geräte-DMA-Adresse vorliegt.
+///
+/// # Safety
+/// `pci_io` muss ein gültiges `EFI_PCI_IO_PROTOCOL` vor `ExitBootServices` sein.
+pub unsafe fn allocate_pci_dma_buffer(
+    pci_io: *mut PciIoProtocol,
+    pages: usize,
+) -> Result<PciDmaBuffer, (usize, usize)> {
+    if pci_io.is_null() || pages == 0 {
+        return Err((EFI_NOT_FOUND, 0));
+    }
+    let mut host_addr: *mut c_void = core::ptr::null_mut();
+    let status = unsafe {
+        ((*pci_io).allocate_buffer)(
+            pci_io,
+            EFI_ALLOCATE_ANY_PAGES,
+            EFI_BOOT_SERVICES_DATA,
+            pages,
+            &mut host_addr,
+            0,
+        )
+    };
+    if status != EFI_SUCCESS || host_addr.is_null() {
+        return Err((status, 0));
+    }
+    let total_bytes = pages.saturating_mul(4096);
+    // SAFETY: Der frisch allozierte Puffer gehört exklusiv dem Aufrufer.
+    unsafe { core::ptr::write_bytes(host_addr as *mut u8, 0, total_bytes) };
+
+    let mut mapped_bytes = total_bytes;
+    let mut dma_addr: u64 = 0;
+    let mut mapping: *mut c_void = core::ptr::null_mut();
+    let map_status = unsafe {
+        ((*pci_io).map)(
+            pci_io,
+            EFI_PCI_IO_OP_BUS_MASTER_COMMON_BUFFER,
+            host_addr,
+            &mut mapped_bytes,
+            &mut dma_addr,
+            &mut mapping,
+        )
+    };
+    if map_status != EFI_SUCCESS || mapped_bytes < total_bytes || dma_addr == 0 {
+        unsafe { ((*pci_io).free_buffer)(pci_io, pages, host_addr) };
+        return Err((status, map_status));
+    }
+
+    Ok(PciDmaBuffer {
+        pci_io,
+        cpu_addr: host_addr as u64,
+        dma_addr,
+        pages,
+        mapping,
+    })
+}
+
+/// Hebt ein `EFI_PCI_IO_PROTOCOL`-DMA-Mapping auf und gibt den Puffer frei.
+///
+/// # Safety
+/// `buf` muss von [`allocate_pci_dma_buffer`] stammen und darf nicht mehr per DMA genutzt werden.
+pub unsafe fn free_pci_dma_buffer(buf: PciDmaBuffer) {
+    if buf.pci_io.is_null() {
+        return;
+    }
+    if !buf.mapping.is_null() {
+        unsafe { ((*buf.pci_io).unmap)(buf.pci_io, buf.mapping) };
+    }
+    if buf.cpu_addr != 0 && buf.pages > 0 {
+        unsafe { ((*buf.pci_io).free_buffer)(buf.pci_io, buf.pages, buf.cpu_addr as *mut c_void) };
+    }
+}
+
 /// Gibt zuvor per `allocate_dma_pages` belegte Seiten wieder frei.
 ///
 /// # Safety
@@ -1188,5 +1570,178 @@ impl fmt::Write for Console<'_> {
 
         self.flush_buf(&mut buf, &mut len);
         Ok(())
+    }
+}
+
+// Compile-Time-Prüfung der kritischen UEFI-Spec-Offsets (x86_64).
+const _: () = {
+    assert!(offset_of!(BootServices, exit_boot_services) == 0xE8);
+    assert!(offset_of!(BootServices, stall) == 0xF8);
+    assert!(offset_of!(FileProtocol, read) == 0x20);
+    assert!(offset_of!(FileProtocol, get_info) == 0x40);
+};
+
+/// Alloziert `pages` 4-KiB-Seiten an einer festen physischen Wunschadresse.
+///
+/// # Safety
+/// `boot_services` muss vor `ExitBootServices` gültig sein.
+pub unsafe fn allocate_pages_at(
+    boot_services: *mut BootServices,
+    phys_addr: u64,
+    pages: usize,
+) -> Option<u64> {
+    let bs = unsafe { boot_services.as_ref()? };
+    if pages == 0 {
+        return None;
+    }
+    let mut addr = phys_addr;
+    let status = (bs.allocate_pages)(EFI_ALLOCATE_ADDRESS, EFI_LOADER_DATA, pages, &mut addr);
+    if status == EFI_SUCCESS {
+        Some(addr)
+    } else {
+        None
+    }
+}
+
+/// Liest eine Datei vom Boot-Volume (FAT32-ESP) in frisch allozierte `EfiLoaderData`-Seiten.
+///
+/// Ruft während des Lesens in 64-KiB-Blöcken `on_pump()` auf, damit das
+/// Hintergrund-Audio (`Ring-DMA`) beim Laden des Kernels nicht leerläuft.
+///
+/// # Safety
+/// `image_handle` und `boot_services` müssen vor `ExitBootServices` gültig sein,
+/// `path_utf16` muss eine nullterminierte UTF-16LE-Pfadangabe sein.
+pub unsafe fn read_boot_file_to_pages(
+    image_handle: Handle,
+    boot_services: *mut BootServices,
+    path_utf16: *const u16,
+    mut on_pump: impl FnMut(),
+) -> Result<(u64, usize, usize), Status> {
+    let Some(bs) = (unsafe { boot_services.as_ref() }) else {
+        return Err(EFI_NOT_FOUND);
+    };
+    if image_handle.is_null() || path_utf16.is_null() {
+        return Err(EFI_NOT_FOUND);
+    }
+
+    let mut li_ptr: *mut c_void = core::ptr::null_mut();
+    let status = (bs.handle_protocol)(image_handle, &LOADED_IMAGE_PROTOCOL_GUID, &mut li_ptr);
+    if status != EFI_SUCCESS || li_ptr.is_null() {
+        return Err(status);
+    }
+    let li = unsafe { &*(li_ptr as *const LoadedImageProtocol) };
+    if li.device_handle.is_null() {
+        return Err(EFI_NOT_FOUND);
+    }
+
+    let mut fs_ptr: *mut c_void = core::ptr::null_mut();
+    let status = (bs.handle_protocol)(
+        li.device_handle,
+        &SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+        &mut fs_ptr,
+    );
+    if status != EFI_SUCCESS || fs_ptr.is_null() {
+        return Err(status);
+    }
+    let fs = unsafe { &mut *(fs_ptr as *mut SimpleFileSystemProtocol) };
+
+    let mut root: *mut FileProtocol = core::ptr::null_mut();
+    let status = (fs.open_volume)(fs, &mut root);
+    if status != EFI_SUCCESS || root.is_null() {
+        return Err(status);
+    }
+    let root_ref = unsafe { &mut *root };
+
+    let mut file: *mut FileProtocol = core::ptr::null_mut();
+    let status = (root_ref.open)(root_ref, &mut file, path_utf16, EFI_FILE_MODE_READ, 0);
+    if status != EFI_SUCCESS || file.is_null() {
+        let _ = (root_ref.close)(root_ref);
+        return Err(status);
+    }
+    let file_ref = unsafe { &mut *file };
+
+    let mut info_buf = [0u8; 512];
+    let mut info_len = info_buf.len();
+    let gi_status = (file_ref.get_info)(
+        file_ref,
+        &FILE_INFO_GUID,
+        &mut info_len,
+        info_buf.as_mut_ptr() as *mut c_void,
+    );
+    if gi_status != EFI_SUCCESS || info_len < core::mem::size_of::<FileInfoHeader>() {
+        let _ = (file_ref.close)(file_ref);
+        let _ = (root_ref.close)(root_ref);
+        return Err(gi_status);
+    }
+    let info = unsafe { &*(info_buf.as_ptr() as *const FileInfoHeader) };
+    let file_size = info.file_size as usize;
+    if file_size == 0 {
+        let _ = (file_ref.close)(file_ref);
+        let _ = (root_ref.close)(root_ref);
+        return Err(EFI_NOT_FOUND);
+    }
+
+    let pages = file_size.div_ceil(4096);
+    let Some(buf_addr) = (unsafe { allocate_pages_any(boot_services, pages) }) else {
+        let _ = (file_ref.close)(file_ref);
+        let _ = (root_ref.close)(root_ref);
+        return Err(EFI_BUFFER_TOO_SMALL);
+    };
+
+    let mut total_read = 0usize;
+    const CHUNK: usize = 64 * 1024;
+    while total_read < file_size {
+        on_pump();
+        let remaining = file_size - total_read;
+        let mut req = remaining.min(CHUNK);
+        let dst = (buf_addr as *mut u8).wrapping_add(total_read) as *mut c_void;
+        let r_status = (file_ref.read)(file_ref, &mut req, dst);
+        if r_status != EFI_SUCCESS {
+            let _ = (bs.free_pages)(buf_addr, pages);
+            let _ = (file_ref.close)(file_ref);
+            let _ = (root_ref.close)(root_ref);
+            return Err(r_status);
+        }
+        if req == 0 {
+            break;
+        }
+        total_read += req;
+    }
+
+    let _ = (file_ref.close)(file_ref);
+    let _ = (root_ref.close)(root_ref);
+    Ok((buf_addr, total_read, pages))
+}
+
+/// Liest die aktuelle UEFI-Memory-Map in einen vorallozierten Puffer.
+///
+/// Liefert `(map_len, map_key, desc_size, desc_version)`.
+///
+/// # Safety
+/// `boot_services` muss vor `ExitBootServices` gültig sein; `buf_ptr` muss auf
+/// mindestens `buf_cap` Bytes beschreibbaren Speicher zeigen.
+pub unsafe fn get_memory_map_raw(
+    boot_services: *mut BootServices,
+    buf_ptr: *mut u8,
+    buf_cap: usize,
+) -> Result<(usize, usize, usize, u32), Status> {
+    let Some(bs) = (unsafe { boot_services.as_ref() }) else {
+        return Err(EFI_NOT_FOUND);
+    };
+    let mut map_size = buf_cap;
+    let mut map_key = 0usize;
+    let mut desc_size = 0usize;
+    let mut desc_version = 0u32;
+    let status = (bs.get_memory_map)(
+        &mut map_size,
+        buf_ptr as *mut MemoryDescriptor,
+        &mut map_key,
+        &mut desc_size,
+        &mut desc_version,
+    );
+    if status == EFI_SUCCESS {
+        Ok((map_size, map_key, desc_size, desc_version))
+    } else {
+        Err(status)
     }
 }

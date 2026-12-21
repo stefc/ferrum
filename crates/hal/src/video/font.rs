@@ -850,6 +850,7 @@ const G_9: &[u8] = &[
 // ---------------------------------------------------------------------------
 
 const G_DOT: &[u8] = &[M, p(1, 13), L, p(1, 14)];
+const G_MIDDOT: &[u8] = &[M, p(2, 7), L, p(2, 8)];
 const G_COMMA: &[u8] = &[M, p(2, 12), Q, p(2, 14), p(0, 15)];
 const G_COLON: &[u8] = &[M, p(1, 4), L, p(1, 5), M, p(1, 11), L, p(1, 12)];
 const G_DASH: &[u8] = &[M, p(1, 7), L, p(6, 7)];
@@ -862,6 +863,57 @@ const G_LPAREN: &[u8] = &[M, p(4, 0), Q, p(0, 7), p(4, 14)];
 const G_RPAREN: &[u8] = &[M, p(0, 0), Q, p(4, 7), p(0, 14)];
 const G_PLUS: &[u8] = &[M, p(4, 3), L, p(4, 11), M, p(0, 7), L, p(8, 7)];
 const G_EQ: &[u8] = &[M, p(1, 5), L, p(8, 5), M, p(1, 9), L, p(8, 9)];
+const G_PIPE: &[u8] = &[M, p(3, 0), L, p(3, 14)];
+const G_TILDE: &[u8] = &[M, p(0, 8), Q, p(2, 4), p(4, 7), Q, p(6, 10), p(8, 6)];
+const G_AMP: &[u8] = &[
+    M,
+    p(9, 14),
+    L,
+    p(3, 6),
+    Q,
+    p(1, 3),
+    p(3, 1),
+    Q,
+    p(6, 0),
+    p(7, 3),
+    Q,
+    p(7, 5),
+    p(3, 8),
+    Q,
+    p(0, 10),
+    p(2, 13),
+    Q,
+    p(5, 15),
+    p(9, 9),
+];
+const G_GT: &[u8] = &[M, p(1, 3), L, p(7, 7), L, p(1, 11)];
+const G_LT: &[u8] = &[M, p(7, 3), L, p(1, 7), L, p(7, 11)];
+const G_AT: &[u8] = &[
+    M,
+    p(9, 12),
+    Q,
+    p(5, 15),
+    p(2, 12),
+    Q,
+    p(0, 7),
+    p(3, 2),
+    Q,
+    p(7, 0),
+    p(10, 4),
+    L,
+    p(10, 9),
+    Q,
+    p(9, 11),
+    p(7, 10),
+    L,
+    p(7, 5),
+    Q,
+    p(5, 4),
+    p(4, 7),
+    Q,
+    p(4, 10),
+    p(7, 10),
+];
 const G_PCT: &[u8] = &[
     M,
     p(1, 14),
@@ -1020,6 +1072,10 @@ pub fn lookup_char(ch: char) -> Glyph {
         'Σ' => Glyph {
             advance: 12,
             ops: TG_SIGMA,
+        },
+        '·' => Glyph {
+            advance: 5,
+            ops: G_MIDDOT,
         },
         c if c.is_ascii() => lookup_glyph(c as u8),
         _ => Glyph {
@@ -1353,6 +1409,30 @@ pub fn lookup_glyph(ch: u8) -> Glyph {
             advance: 12,
             ops: G_PCT,
         },
+        b'|' => Glyph {
+            advance: 6,
+            ops: G_PIPE,
+        },
+        b'~' => Glyph {
+            advance: 9,
+            ops: G_TILDE,
+        },
+        b'&' => Glyph {
+            advance: 11,
+            ops: G_AMP,
+        },
+        b'>' => Glyph {
+            advance: 9,
+            ops: G_GT,
+        },
+        b'<' => Glyph {
+            advance: 9,
+            ops: G_LT,
+        },
+        b'@' => Glyph {
+            advance: 12,
+            ops: G_AT,
+        },
         b' ' => Glyph {
             advance: 6,
             ops: G_EMPTY,
@@ -1365,12 +1445,52 @@ pub fn lookup_glyph(ch: u8) -> Glyph {
 }
 
 /// Ein tesselliertes Liniensegment in Fixpunkt-Koordinaten (`1/16 px`).
+///
+/// Speichert neben den Endpunkten die Differenzvektoren (`bax`, `bay`),
+/// die Bounding-Box (für Scanline-Y-Pruning) sowie die Fixpunkt-Reziproke
+/// `inv_len_sq_q32 = (1 << 32) / (bax² + bay²)` für divisionsfreie
+/// Distanzberechnung in [`dist_sq_seg_fast`].
 #[derive(Clone, Copy, Default)]
 pub struct SegI32 {
     pub ax: i32,
     pub ay: i32,
     pub bx: i32,
     pub by: i32,
+    pub bax: i32,
+    pub bay: i32,
+    pub min_x: i32,
+    pub max_x: i32,
+    pub min_y: i32,
+    pub max_y: i32,
+    pub inv_len_sq_q32: u32,
+}
+
+impl SegI32 {
+    /// Erzeugt ein Segment und berechnet Vektor, Bounding-Box und `inv_len_sq_q32` vor.
+    #[inline]
+    pub fn new(ax: i32, ay: i32, bx: i32, by: i32) -> Self {
+        let bax = bx - ax;
+        let bay = by - ay;
+        let len_sq = (bax as i64) * (bax as i64) + (bay as i64) * (bay as i64);
+        let inv_len_sq_q32 = if len_sq > 0 && len_sq <= (1i64 << 32) {
+            ((1u64 << 32) / (len_sq as u64)).min(u32::MAX as u64) as u32
+        } else {
+            0
+        };
+        Self {
+            ax,
+            ay,
+            bx,
+            by,
+            bax,
+            bay,
+            min_x: ax.min(bx),
+            max_x: ax.max(bx),
+            min_y: ay.min(by),
+            max_y: ay.max(by),
+            inv_len_sq_q32,
+        }
+    }
 }
 
 /// Kompakte Sinus-LUT (`[-127..=127]`, 32 Schritte = 1 Periode) für organische
@@ -1443,12 +1563,7 @@ pub fn tessellate_glyph(
                     ny += (sin_lut(morph_phase + pt_idx * 5 + 8) * morph_amp_q4) >> 8;
                 }
                 if count < out.len() {
-                    out[count] = SegI32 {
-                        ax: cx,
-                        ay: cy,
-                        bx: nx,
-                        by: ny,
-                    };
+                    out[count] = SegI32::new(cx, cy, nx, ny);
                     count += 1;
                 }
                 cx = nx;
@@ -1483,12 +1598,7 @@ pub fn tessellate_glyph(
                     let nx = (w0 * p0x + w1 * p1x + w2 * p2x) / denom;
                     let ny = (w0 * p0y + w1 * p1y + w2 * p2y) / denom;
                     if count < out.len() {
-                        out[count] = SegI32 {
-                            ax: cx,
-                            ay: cy,
-                            bx: nx,
-                            by: ny,
-                        };
+                        out[count] = SegI32::new(cx, cy, nx, ny);
                         count += 1;
                     }
                     cx = nx;
@@ -1527,6 +1637,31 @@ pub fn dist_sq_seg_i32(px: i32, py: i32, seg: SegI32) -> u32 {
     }
 }
 
+/// Divisionsfreie Distanzfunktion `(1/16 px)²` mittels vorberechneter Fixpunkt-Reziproke
+/// `seg.inv_len_sq_q32` (0 `idiv`-Instruktionen im regulären Font-Pfad).
+#[inline]
+pub fn dist_sq_seg_fast(px: i32, py: i32, seg: SegI32) -> u32 {
+    let pax = (px - seg.ax) as i64;
+    let pay = (py - seg.ay) as i64;
+    let (ex, ey) = if seg.inv_len_sq_q32 != 0 {
+        let bax = seg.bax as i64;
+        let bay = seg.bay as i64;
+        let dot = pax * bax + pay * bay;
+        let t_q8 = ((dot * seg.inv_len_sq_q32 as i64) >> 24).clamp(0, 256);
+        (pax - ((bax * t_q8) >> 8), pay - ((bay * t_q8) >> 8))
+    } else if seg.bax == 0 && seg.bay == 0 {
+        (pax, pay)
+    } else {
+        return dist_sq_seg_i32(px, py, seg);
+    };
+    let d2 = ex * ex + ey * ey;
+    if d2 > u32::MAX as i64 {
+        u32::MAX
+    } else {
+        d2 as u32
+    }
+}
+
 /// Ganzzahlige Quadratwurzel (`floor(sqrt(n))`), überlaufsicher über den gesamten `u32`-Bereich.
 #[inline]
 pub fn isqrt_u32(mut n: u32) -> u32 {
@@ -1545,6 +1680,29 @@ pub fn isqrt_u32(mut n: u32) -> u32 {
         bit >>= 2;
     }
     res
+}
+
+/// Schnelle ganzzahlige Quadratwurzel (`floor(sqrt(n))`) mit Hardware-SSE2 `sqrtss`
+/// für alle Font-Distanzen `n < 2^23` (bit-genau durch Korrekturschritt; sonst `isqrt_u32`).
+#[inline]
+pub fn fast_isqrt_u32(n: u32) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if n < (1 << 23) {
+            // SAFETY: SSE2 ist auf x86_64 (und im AVX-Bootloader-Target) immer verfügbar.
+            let mut r = unsafe {
+                use core::arch::x86_64::{
+                    _mm_cvtsi32_ss, _mm_cvtss_f32, _mm_setzero_ps, _mm_sqrt_ss,
+                };
+                _mm_cvtss_f32(_mm_sqrt_ss(_mm_cvtsi32_ss(_mm_setzero_ps(), n as i32))) as u32
+            };
+            if r.saturating_mul(r) > n {
+                r -= 1;
+            }
+            return r;
+        }
+    }
+    isqrt_u32(n)
 }
 
 /// Berechnet die Gesamtbreite einer UTF-8-Zeichenkette in Pixeln (`cap_h_px` Höhe).

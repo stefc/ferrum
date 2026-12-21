@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-hal-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "3-Plane GPU Display & Shader Pipeline HAL for FerrumOS (SoftPipe, Intel Gen7, VirtIO)"
+
+[features]
+default = ["softpipe"]
+softpipe = []
+intel-gen7 = []
+virtio-gpu = []
+
+[dependencies]
+ferrum-common = { path = "../common" }
+
+[lints]
+workspace = true

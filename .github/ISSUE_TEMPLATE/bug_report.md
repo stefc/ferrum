@@ -1,6 +1,6 @@
 ---
 name: Fehlerbericht
-about: Melde einen Bug in FerrumOS (QEMU oder echte Hardware)
+about: Melde einen Bug in ϜerrumΩΣ (QEMU oder echte Hardware)
 title: "[Bug] "
 labels: bug
 ---

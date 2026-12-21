@@ -1,0 +1,32 @@
+[package]
+name = "ferrum-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardware Abstraction Layer umbrella crate for FerrumOS"
+
+[features]
+default = []
+
+# 1. HAL-Komponente: Audio-Hardware-Zugriff
+audio-intel-hda = ["dep:ferrum-hal-audio", "ferrum-hal-audio/intel-hda"]
+audio-cirrus = ["dep:ferrum-hal-audio", "ferrum-hal-audio/cirrus"]
+
+# 2. HAL-Komponente: GPU- & 3-Plane-Display-Pipeline (nur im Kernel aktiv!)
+gpu-softpipe = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/softpipe"]
+gpu-intel-gen7 = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/intel-gen7"]
+gpu-virtio = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/virtio-gpu"]
+
+# Modell-Hardware-Profile (wachsen ab M6 um USB, Input, Storage):
+hw-a1278 = ["audio-intel-hda"]
+hw-a1425 = ["audio-intel-hda"]
+hw-a1502 = ["audio-cirrus"]
+hw-all = ["audio-intel-hda", "audio-cirrus"]
+
+[dependencies]
+ferrum-common = { path = "../common" }
+ferrum-hal-audio = { path = "../hal-audio", optional = true }
+ferrum-hal-gpu = { path = "../hal-gpu", optional = true }
+
+[lints]
+workspace = true

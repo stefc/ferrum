@@ -1,6 +1,6 @@
-# Mitwirken an FerrumOS
+# Mitwirken an ϜerrumΩΣ
 
-Vielen Dank für dein Interesse an **FerrumOS**! Egal ob Bug-Report, Doku-Verbesserung, Treiber-Code oder Hardware-Test auf einem Legacy-MacBook – Beiträge sind willkommen.
+Vielen Dank für dein Interesse an **ϜerrumΩΣ**! Egal ob Bug-Report, Doku-Verbesserung, Treiber-Code oder Hardware-Test auf einem Legacy-MacBook – Beiträge sind willkommen.
 
 ## Grundregeln für die Entwicklung
 
