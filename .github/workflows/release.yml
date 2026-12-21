@@ -2,8 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: ["release/v*"]
   workflow_dispatch:
 
 permissions:
@@ -50,7 +49,7 @@ jobs:
       - name: Install image build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dosfstools mtools parted imagemagick python3
+          sudo apt-get install -y --no-install-recommends dosfstools mtools parted imagemagick fonts-dejavu-core python3
 
       - name: Build UEFI bootloader (release)
         run: cargo build -p ferrum-boot --target ${{ matrix.rust_target }} --release
@@ -62,7 +61,7 @@ jobs:
           EFI_OUT="dist/ferrum-boot-${{ matrix.target }}.efi"
           IMG_OUT="dist/ferrumos-${{ matrix.target }}.img"
           cp "${EFI_SRC}" "${EFI_OUT}"
-          ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" "${{ matrix.target }}"
+          BOOT_LABEL="${GITHUB_REF_NAME#release/}" ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" "${{ matrix.target }}"
           ls -lh dist/
 
       - name: Verify bootable GPT/FAT32 image
@@ -118,8 +117,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
-    # Release/Deploy ausschließlich auf `main` oder bei `v*`-Tags (nie auf `dev`)
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -135,30 +133,18 @@ jobs:
       - name: Generate release metadata and checksums
         id: meta
         run: |
-          VERSION="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
-          SHORT_SHA="${GITHUB_SHA::7}"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            NAME="FerrumOS ${GITHUB_REF_NAME}"
-            UPDATE_TAG="false"
-            GENERATE_NOTES="true"
-            if [[ "${TAG}" == *-* ]]; then
-              PRERELEASE="true"
-              MAKE_LATEST="false"
-            else
-              PRERELEASE="false"
-              MAKE_LATEST="true"
-            fi
-            SOURCE_DESC="Tag \`${TAG}\` (\`${GITHUB_SHA}\`)"
+          TAG="${GITHUB_REF_NAME#release/}"
+          NAME="FerrumOS ${TAG}"
+          UPDATE_TAG="true"
+          GENERATE_NOTES="true"
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE="true"
+            MAKE_LATEST="false"
           else
-            TAG="latest"
-            NAME="FerrumOS Latest (v${VERSION}, ${SHORT_SHA})"
-            UPDATE_TAG="true"
-            GENERATE_NOTES="false"
             PRERELEASE="false"
             MAKE_LATEST="true"
-            SOURCE_DESC="Branch \`main\` (\`${GITHUB_SHA}\`)"
           fi
+          SOURCE_DESC="Branch \`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA}\`)"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "name=${NAME}" >> "${GITHUB_OUTPUT}"
           echo "update_tag=${UPDATE_TAG}" >> "${GITHUB_OUTPUT}"
@@ -169,11 +155,11 @@ jobs:
           (cd dist && sha256sum *.efi *.img > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
-      - name: Update rolling latest tag
+      - name: Update release tag
         if: steps.meta.outputs.update_tag == 'true'
         run: |
-          git tag -f latest "${GITHUB_SHA}"
-          git push --force origin refs/tags/latest
+          git tag -f "${{ steps.meta.outputs.tag }}" "${GITHUB_SHA}"
+          git push --force origin "refs/tags/${{ steps.meta.outputs.tag }}"
 
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
