@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ferrum-boot"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal",
@@ -13,11 +13,11 @@ dependencies = [
 
 [[package]]
 name = "ferrum-common"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "ferrum-hal"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-audio",
@@ -26,21 +26,21 @@ dependencies = [
 
 [[package]]
 name = "ferrum-hal-audio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-hal-gpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-kernel"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal",

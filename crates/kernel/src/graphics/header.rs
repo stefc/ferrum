@@ -164,7 +164,7 @@ pub fn render_hud_header(
         );
     }
 
-    // 2. Wortmarke `ϜerrumΩΣ` (nur GOP/GPU!) + `Kernel Console v0.3.0` –
+    // 2. Wortmarke `ϜerrumΩΣ` (nur GOP/GPU!) + `Kernel Console v<version>` –
     //    bewusst leichter, nicht-fetter Strich mit luftigem Tracking für Retina & Non-Retina.
     let text_x = (icon_x + icon_sz + (14.0 * scale) as usize) as i32;
     let brand_h = (20.0 * scale) as i32;
@@ -205,7 +205,7 @@ pub fn render_hud_header(
         sprite_stride_px,
         panel_w,
         panel_h,
-        "KERNEL CONSOLE v0.3.0",
+        concat!("KERNEL CONSOLE v", env!("CARGO_PKG_VERSION")),
         text_x,
         header_cy + (12.0 * scale) as i32,
         sub_h,
