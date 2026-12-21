@@ -1,7 +1,7 @@
-//! Interaktiver Diagnose-Befehlsinterpreter für das Rex-TTY-Backend (Stufe 8).
+//! Interaktiver Diagnose-Befehlsinterpreter für das Rex-TTY-Backend (Stufe 8 + M4-KPIs).
 //!
 //! Unterstützt Eingaben über `COM1` (und später USB-HID-Tastatur über M6/M7):
-//! - `help`, `sys`, `mem`, `mem --top`, `idt`, `audio`, `tty`, `clear`
+//! - `help`, `sys`, `mem`, `mem --top`, `heap`, `heap --bench`, `idt`, `audio`, `tty`, `clear`
 //! - `gpu`, `gpu slide`, `gpu plane status`, `gpu --test-gen7`
 //! - `light`, `light time HH:MM`, `light auto`
 //! - `trap bp` (blau), `trap panic` (gelb), `trap gp` / `trap pf` (lila)
@@ -15,6 +15,7 @@ use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
 
 use crate::graphics::cmos_rtc::RtcTime;
 use crate::graphics::diag::{fmt_u64_commas, read_control_regs, MemoryMapSummary};
+use crate::mm::buddy::{BuddyStats, NUM_ORDERS};
 
 /// Aktion, die der Hauptloop nach einem Diagnose-Befehl ausführen soll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +25,10 @@ pub enum ShellAction {
     ReplaySlide,
     /// Setzt eine feste Tageszeit (`Some((h, m))`) oder kehrt zu CMOS-RTC zurück (`None`).
     SetLightOverride(Option<(u8, u8)>),
-    /// Leert den unteren Log-Bereich.
+    /// Leert den unteren Log-Bereich / zeichnet KPI-Split-Card neu.
     Clear,
+    /// Zeichnet die Split-Card mit aktualisierten Live-KPIs neu.
+    RefreshPanel,
 }
 
 struct CmdBuf<const N: usize> {
@@ -93,47 +96,132 @@ pub fn execute_command<F: FnMut(&str)>(
     if cmd.is_empty() {
         return ShellAction::None;
     }
-    let mut out = CmdBuf::<512>::new();
+    let mut out = CmdBuf::<1024>::new();
 
     match cmd {
         "help" => {
             serial_write_str(
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | idt | audio | tty | clear\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | clear\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
         }
         "sys" => {
             let (cr0, cr4, xcr0) = read_control_regs();
+            let kpi = crate::mm::kpi_snapshot();
             let _ = writeln!(
                 out,
-                "[SYS] CR0=0x{:X} CR4=0x{:X} XCR0=0x{:X} RSDP=0x{:X} SMBIOS=0x{:X}",
-                cr0, cr4, xcr0, boot_info.rsdp_addr, boot_info.smbios_addr
+                "[SYS] CR0=0x{:X} CR3=0x{:X} CR4=0x{:X} XCR0=0x{:X} MAXPHY={}b RSDP=0x{:X} SMBIOS=0x{:X}",
+                cr0,
+                kpi.paging.cr3,
+                cr4,
+                xcr0,
+                kpi.paging.max_phys_bits,
+                boot_info.rsdp_addr,
+                boot_info.smbios_addr
             );
             serial_write_str(out.as_str());
             ShellAction::None
         }
         "mem" | "mem --top" => {
+            let kpi = crate::mm::kpi_snapshot();
             let mut b1 = [0u8; 32];
             let mut b2 = [0u8; 32];
             let mut b3 = [0u8; 32];
             let mut b4 = [0u8; 32];
             let mut b5 = [0u8; 32];
-            let mut b6 = [0u8; 32];
-            let mut b7 = [0u8; 32];
             let _ = writeln!(
                 out,
-                "[MEM] total={} MiB usable={} MiB loader={} MiB bootsrv={} MiB runtime={} MiB acpi={} MiB rsvd={} MiB ({} desc)",
+                "[MEM] uefi_total={} MiB usable={} MiB bootsrv={} MiB ({} desc)",
                 fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.total_pages), &mut b1),
                 fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.usable_pages), &mut b2),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.loader_pages), &mut b3),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.boot_services_pages), &mut b4),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.runtime_pages), &mut b5),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.acpi_pages), &mut b6),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.reserved_pages), &mut b7),
+                fmt_u64_commas(
+                    MemoryMapSummary::pages_to_mib(memmap.boot_services_pages),
+                    &mut b3
+                ),
                 memmap.descriptors
+            );
+            let _ = writeln!(
+                out,
+                "[BUDDY] free={}/{} MiB | DMA32={}/{} MiB | NORM={}/{} MiB | bitmap={} KiB splits={} merges={}",
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.free_pages()), &mut b1),
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.total_pages()), &mut b2),
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.dma32_free_pages), &mut b3),
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.dma32_total_pages), &mut b4),
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.normal_free_pages), &mut b5),
+                BuddyStats::pages_to_mib(kpi.buddy.normal_total_pages),
+                kpi.buddy.bitmap_bytes / 1024,
+                kpi.buddy.splits,
+                kpi.buddy.merges
+            );
+            let _ = write!(out, "[ORDERS]");
+            for (o, cnt) in kpi
+                .buddy
+                .order_free_blocks
+                .iter()
+                .enumerate()
+                .take(NUM_ORDERS)
+            {
+                let _ = write!(out, " O{}={}", o, cnt);
+            }
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "[PAGING] active={} CR3=0x{:X} 2M={} 4K={} pt_frames={} FB_PAT_WC={} W^X={} null_guard={} stack_guard={}",
+                kpi.paging.active,
+                kpi.paging.cr3,
+                kpi.paging.mapped_2m_pages,
+                kpi.paging.mapped_4k_pages,
+                kpi.paging.pt_frames_used,
+                kpi.paging.fb_pat_wc_active,
+                kpi.paging.wx_active,
+                kpi.paging.null_guard_unmapped,
+                kpi.paging.stack_guard_unmapped
             );
             serial_write_str(out.as_str());
             ShellAction::None
+        }
+        "heap" => {
+            let kpi = crate::mm::kpi_snapshot();
+            let s = &kpi.slub;
+            let _ = writeln!(
+                out,
+                "[HEAP] SLUB used={} B res={} B large={} B peak={} B | alloc={} free={} O(1)={}% frag={}% avg={} cyc (~{} ns) selftest={}",
+                s.allocated_bytes,
+                s.slub_reserved_bytes,
+                s.large_alloc_bytes,
+                s.peak_allocated_bytes,
+                s.alloc_count,
+                s.free_count,
+                s.fast_hit_pct(),
+                s.frag_pct(),
+                s.avg_alloc_cycles,
+                kpi.avg_alloc_ns(),
+                kpi.selftest_ok
+            );
+            for c in &s.classes {
+                let _ = writeln!(
+                    out,
+                    "  class {:>4} B: slabs={} used={}/{}",
+                    c.size, c.active_slabs, c.used_slots, c.total_slots
+                );
+            }
+            serial_write_str(out.as_str());
+            ShellAction::None
+        }
+        "heap --bench" => {
+            let res = crate::mm::run_heap_bench(1000);
+            let _ = writeln!(
+                out,
+                "[HEAP-BENCH] iters={} ops={} total={} cyc | avg={} cyc/op (~{} ns/op) csum=0x{:X}",
+                res.iterations,
+                res.iterations as u64 * 3,
+                res.total_cycles,
+                res.avg_cycles_per_op,
+                res.avg_ns_per_op,
+                res.checksum
+            );
+            serial_write_str(out.as_str());
+            ShellAction::RefreshPanel
         }
         "idt" => {
             serial_write_str(
@@ -232,12 +320,21 @@ pub fn execute_command<F: FnMut(&str)>(
             serial_write_str("[TRAP] Triggering panic! (yellow 256x256 cursor crab)...\n");
             panic!("Manueller TTY-Befehl: trap panic");
         }
-        "trap gp" | "trap pf" => {
+        "trap gp" => {
             serial_write_str("[TRAP] Triggering #GP (purple 256x256 cursor crab)...\n");
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             unsafe {
                 let bad_ptr = 0xDEAD_BEEF_0000_0000u64 as *const u64;
                 let _ = core::ptr::read_volatile(bad_ptr);
+            }
+            ShellAction::None
+        }
+        "trap pf" => {
+            serial_write_str("[TRAP] Triggering #PF NULL-GUARD (purple 256x256 cursor crab)...\n");
+            #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+            unsafe {
+                let null_ptr = core::ptr::null::<u64>();
+                let _ = core::ptr::read_volatile(null_ptr);
             }
             ShellAction::None
         }

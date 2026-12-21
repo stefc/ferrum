@@ -1,8 +1,8 @@
 //! `[E5]` Strukturelle Rex-Split-Cards (`HARDWARE & PROTECTION SUMMARY` |
-//! `UEFI PHYSICAL MEMORY MAP`).
+//! `MEMORY & LINUX-SLUB HEAP KPIs`).
 //!
 //! Liest ausschließlich **echte Live-Werte** aus `BootInfo`, x86_64-Kontrollregistern
-//! (`CR0`, `CR4`, `XCR0`) und der UEFI-Memory-Map.
+//! (`CR0`, `CR3`, `CR4`, `XCR0`) sowie dem Zoned-Buddy-/Paging-/SLUB-Subsystem (`mm`).
 
 use core::fmt::Write;
 
@@ -11,6 +11,8 @@ use ferrum_hal::gpu::shaders::render_rounded_card_frame;
 use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
 
 use crate::graphics::atlas::{GlyphAtlas, CELL_H, CELL_W};
+use crate::mm::buddy::BuddyStats;
+use crate::mm::MmKpiSnapshot;
 
 /// Kompakter Stack-Textpuffer ohne Heap.
 struct LineBuf<const N: usize> {
@@ -231,7 +233,8 @@ pub fn render_split_cards(
     panel_h: usize,
     boot_info: &BootInfo,
     gpu_info: &GpuProbeInfo,
-    memmap: &MemoryMapSummary,
+    _memmap: &MemoryMapSummary,
+    mm_kpi: &MmKpiSnapshot,
     light: &LightingRig,
     scale: f32,
 ) {
@@ -250,6 +253,7 @@ pub fn render_split_cards(
     let key_rgb = (0xA8, 0xC6, 0xE8);
     let val_rgb = (0xDE, 0xE4, 0xEC);
     let ok_rgb = (0x78, 0xE8, 0xA8);
+    let warn_rgb = (0xFF, 0xC8, 0x70);
 
     // 1. Linke Card: HARDWARE & PROTECTION SUMMARY
     let left_title = "HARDWARE & PROTECTION SUMMARY";
@@ -348,7 +352,13 @@ pub fn render_split_cards(
         scale,
     );
     b.clear();
-    let _ = write!(b, "0x{:X}  GDT/TSS/IDT: ACTIVE", xcr0);
+    let _ = write!(
+        b,
+        "0x{:X} ({}b PA)  W^X:{}",
+        mm_kpi.paging.cr3,
+        mm_kpi.paging.max_phys_bits,
+        if mm_kpi.paging.wx_active { "ON" } else { "OFF" }
+    );
     draw_kv_row(
         atlas,
         spr,
@@ -357,19 +367,19 @@ pub fn render_split_cards(
         panel_h,
         tx_l,
         ty0 + row_h * 3,
-        "XCR0    ",
+        "CR3/MMU ",
         b.as_str(),
         key_rgb,
-        ok_rgb,
+        if mm_kpi.paging.wx_active {
+            ok_rgb
+        } else {
+            warn_rgb
+        },
         light,
         scale,
     );
     b.clear();
-    let _ = write!(
-        b,
-        "0x{:X}  SMBIOS 0x{:X}",
-        boot_info.rsdp_addr, boot_info.smbios_addr
-    );
+    let _ = write!(b, "0x{:X}  RSDP 0x{:X}", xcr0, boot_info.rsdp_addr);
     draw_kv_row(
         atlas,
         spr,
@@ -378,7 +388,7 @@ pub fn render_split_cards(
         panel_h,
         tx_l,
         ty0 + row_h * 4,
-        "RSDP    ",
+        "XCR0    ",
         b.as_str(),
         key_rgb,
         val_rgb,
@@ -407,8 +417,8 @@ pub fn render_split_cards(
         scale,
     );
 
-    // 2. Rechte Card: UEFI PHYSICAL MEMORY MAP
-    let right_title = "UEFI PHYSICAL MEMORY MAP";
+    // 2. Rechte Card: MEMORY & LINUX-SLUB HEAP KPIs
+    let right_title = "MEMORY & LINUX-SLUB HEAP KPIs";
     let rt_x = right_x + (18.0 * scale) as usize;
     let rt_w = right_title.len() * CELL_W;
     render_rounded_card_frame(
@@ -444,12 +454,18 @@ pub fn render_split_cards(
     let tx_r = right_x + (18.0 * scale) as usize;
     let mut n1 = [0u8; 32];
     let mut n2 = [0u8; 32];
+    let mut n3 = [0u8; 32];
+
     b.clear();
     let _ = write!(
         b,
-        "{} MiB ({} desc)",
-        fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.total_pages), &mut n1),
-        fmt_u64_commas(memmap.descriptors as u64, &mut n2)
+        "{} / {} MiB ({} pg)",
+        fmt_u64_commas(BuddyStats::pages_to_mib(mm_kpi.buddy.free_pages()), &mut n1),
+        fmt_u64_commas(
+            BuddyStats::pages_to_mib(mm_kpi.buddy.total_pages()),
+            &mut n2
+        ),
+        fmt_u64_commas(mm_kpi.buddy.free_pages(), &mut n3)
     );
     draw_kv_row(
         atlas,
@@ -459,114 +475,24 @@ pub fn render_split_cards(
         panel_h,
         tx_r,
         ty0,
-        "TOTAL   ",
+        "BUDDY   ",
         b.as_str(),
         key_rgb,
         ok_rgb,
         light,
         scale,
     );
+
     b.clear();
     let _ = write!(
         b,
-        "{} MiB ({} pages)",
-        fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.usable_pages), &mut n1),
-        fmt_u64_commas(memmap.usable_pages, &mut n2)
-    );
-    draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        tx_r,
-        ty0 + row_h,
-        "USABLE  ",
-        b.as_str(),
-        key_rgb,
-        val_rgb,
-        light,
-        scale,
-    );
-    b.clear();
-    let _ = write!(
-        b,
-        "{} MiB ({} pages)",
-        fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.loader_pages), &mut n1),
-        fmt_u64_commas(memmap.loader_pages, &mut n2)
-    );
-    draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        tx_r,
-        ty0 + row_h * 2,
-        "LOADER  ",
-        b.as_str(),
-        key_rgb,
-        val_rgb,
-        light,
-        scale,
-    );
-    b.clear();
-    let _ = write!(
-        b,
-        "{} MiB ({} pages)",
+        "DMA32 {} MiB | NORM {} MiB",
         fmt_u64_commas(
-            MemoryMapSummary::pages_to_mib(memmap.boot_services_pages),
+            BuddyStats::pages_to_mib(mm_kpi.buddy.dma32_free_pages),
             &mut n1
         ),
-        fmt_u64_commas(memmap.boot_services_pages, &mut n2)
-    );
-    draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        tx_r,
-        ty0 + row_h * 3,
-        "BOOTSRV ",
-        b.as_str(),
-        key_rgb,
-        val_rgb,
-        light,
-        scale,
-    );
-    b.clear();
-    let _ = write!(
-        b,
-        "{} MiB ({} pages)",
         fmt_u64_commas(
-            MemoryMapSummary::pages_to_mib(memmap.runtime_pages),
-            &mut n1
-        ),
-        fmt_u64_commas(memmap.runtime_pages, &mut n2)
-    );
-    draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        tx_r,
-        ty0 + row_h * 4,
-        "RUNTIME ",
-        b.as_str(),
-        key_rgb,
-        val_rgb,
-        light,
-        scale,
-    );
-    b.clear();
-    let _ = write!(
-        b,
-        "ACPI {} MiB | RSVD {} MiB",
-        fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.acpi_pages), &mut n1),
-        fmt_u64_commas(
-            MemoryMapSummary::pages_to_mib(memmap.reserved_pages),
+            BuddyStats::pages_to_mib(mm_kpi.buddy.normal_free_pages),
             &mut n2
         )
     );
@@ -577,11 +503,122 @@ pub fn render_split_cards(
         panel_w,
         panel_h,
         tx_r,
-        ty0 + row_h * 5,
-        "SYSTEM  ",
+        ty0 + row_h,
+        "ZONES   ",
         b.as_str(),
         key_rgb,
         val_rgb,
+        light,
+        scale,
+    );
+
+    b.clear();
+    let _ = write!(
+        b,
+        "2M:{} 4K:{} | FB:{}",
+        fmt_u64_commas(mm_kpi.paging.mapped_2m_pages, &mut n1),
+        fmt_u64_commas(mm_kpi.paging.mapped_4k_pages, &mut n2),
+        if mm_kpi.paging.fb_pat_wc_active {
+            "PAT-WC"
+        } else {
+            "UC"
+        }
+    );
+    draw_kv_row(
+        atlas,
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        tx_r,
+        ty0 + row_h * 2,
+        "PAGING  ",
+        b.as_str(),
+        key_rgb,
+        if mm_kpi.paging.fb_pat_wc_active {
+            ok_rgb
+        } else {
+            warn_rgb
+        },
+        light,
+        scale,
+    );
+
+    b.clear();
+    let used_kib = (mm_kpi.slub.allocated_bytes as u64).div_ceil(1024);
+    let res_kib = (mm_kpi
+        .slub
+        .slub_reserved_bytes
+        .saturating_add(mm_kpi.slub.large_alloc_bytes) as u64)
+        .div_ceil(1024);
+    let peak_kib = (mm_kpi.slub.peak_allocated_bytes as u64).div_ceil(1024);
+    let _ = write!(
+        b,
+        "{} / {} KiB (pk {} KiB)",
+        fmt_u64_commas(used_kib, &mut n1),
+        fmt_u64_commas(res_kib, &mut n2),
+        fmt_u64_commas(peak_kib, &mut n3)
+    );
+    draw_kv_row(
+        atlas,
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        tx_r,
+        ty0 + row_h * 3,
+        "SLUB    ",
+        b.as_str(),
+        key_rgb,
+        val_rgb,
+        light,
+        scale,
+    );
+
+    b.clear();
+    let _ = write!(
+        b,
+        "{} / {} | O(1) hit {}%",
+        fmt_u64_commas(mm_kpi.slub.alloc_count, &mut n1),
+        fmt_u64_commas(mm_kpi.slub.free_count, &mut n2),
+        mm_kpi.slub.fast_hit_pct()
+    );
+    draw_kv_row(
+        atlas,
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        tx_r,
+        ty0 + row_h * 4,
+        "OPS/HIT ",
+        b.as_str(),
+        key_rgb,
+        val_rgb,
+        light,
+        scale,
+    );
+
+    b.clear();
+    let _ = write!(
+        b,
+        "{} cyc (~{} ns) | frag {}%",
+        fmt_u64_commas(mm_kpi.slub.avg_alloc_cycles, &mut n1),
+        fmt_u64_commas(mm_kpi.avg_alloc_ns(), &mut n2),
+        mm_kpi.slub.frag_pct()
+    );
+    draw_kv_row(
+        atlas,
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        tx_r,
+        ty0 + row_h * 5,
+        "LATENCY ",
+        b.as_str(),
+        key_rgb,
+        if mm_kpi.selftest_ok { ok_rgb } else { warn_rgb },
         light,
         scale,
     );

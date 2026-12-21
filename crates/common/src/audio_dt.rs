@@ -810,8 +810,8 @@ fn fade_out(pos: usize) -> f32 {
     a * b * b
 }
 
-/// Globale Ausgangslautstärke (1/3 des bisherigen Maximalpegels, ca. -9,5 dB).
-const MASTER_VOLUME: f32 = 1.0 / 3.0;
+/// Globale Ausgangslautstärke (5 % des Maximalpegels, dezente Hintergrundmusik, ca. -26 dB).
+const MASTER_VOLUME: f32 = 0.05;
 
 #[inline]
 pub fn pcm(x: f32) -> i16 {

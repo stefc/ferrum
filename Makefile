@@ -6,7 +6,7 @@ KERNEL_IVY_TARGET := targets/x86_64-unknown-none-ivy.json
 KERNEL_IVY_NAME   := x86_64-unknown-none-ivy
 KERNEL_BDW_TARGET := targets/x86_64-unknown-none-broadwell.json
 KERNEL_BDW_NAME   := x86_64-unknown-none-broadwell
-BUILD_STD         := -Z json-target-spec -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem
+BUILD_STD         := -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem
 PROFILE           ?= debug
 CARGO_FLAGS       := $(if $(filter release,$(PROFILE)),--release,)
 ESP_DIR           := target/esp

@@ -459,7 +459,7 @@ Durch die modellspezifischen Kernel-Builds (`target-a1278` für `1280×800` vs. 
 
 ### 6.3 Nahtloser Ausbaupfad (M4 bis M14 `v1.0`)
 
-- **M4 (Paging & Heap):** Eigene Seitentabellen mappen `GMADR` / GOP-Scanout als **PAT `Write-Combining (WC)`** und `IntelGen7` `BAR0` (`GTTMMADR`) als **`Uncacheable (UC)`**; zusätzliche Panes/Fenster können ab M4 dynamisch allozierte Sprite-/Render-Surfaces erhalten.
+- **M4 (Paging, Heap & `ZoneNormal`-Auslagerung):** Eigene Seitentabellen mappen `GMADR` / GOP-Scanout als **PAT `Write-Combining (WC)`** und `BAR0`-MMIO (`HDA`, `GPU`) als **`Uncacheable (UC)`** *(umgesetzt in M4, QEMU-Framezeit `1.881 µs → ~1.072 µs`)*. Im nächsten Schritt ([`console-heap-plan.md`](console-heap-plan.md)) werden Scrollback/History (`VecDeque<String>`), Formatierungs-Puffer (`String`/`format!`), `GLYPH_ATLAS`, `FOOTER_BAND_BUF` und `SPRITE_OVERLAY_BUF` (via `MAX_ORDER = 12` = `16 MiB`) nach **`ZoneNormal` (`>= 4 GiB`, mit `DMA32`-Fallback)** ausgelagert, wodurch `.bss` auf **alle drei Kernels auf `~370 KiB`** sinkt (Minimal-RAM: `512 MiB` Non-Retina / `1 GiB` Retina). `CURSOR_PLANE_BUF` (`256 KiB`) bleibt für `IST1`-Exceptions statisch in `.bss`.
 - **M6/M7 (USB-HID-Tastatur):** Der MacBook-USB-Tastaturtreiber speist Tastenanschläge einfach in `TtySessionServer::push_input_bytes(...)` ein – die Hardware-`Cursor Plane` (`CURAPOS`) und der 3D-Acryl-Text auf der `SpriteOverlay Plane` reagieren sofort ohne Client-Umbau.
 - **M12–M14 (Nerd Font & `v1.0`-Shell):** Nerd-Font-Glyphen durchlaufen beim Laden denselben 2-Kanal-Atlas-Pfad (regulär flacher Mattdruck, im `BOLD`-Schnitt automatisch mit **3D-Acryl-Impasto-Relief** unter dem Tageszeit-Sonnenbogen).
 

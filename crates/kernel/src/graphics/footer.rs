@@ -50,6 +50,7 @@ pub struct FooterTelemetry {
     pub uptime_ms: u64,
     pub tsc_mhz: u64,
     pub free_ram_mib: u64,
+    pub heap_used_kib: u64,
     pub fps: u32,
     pub frame_us: u64,
     pub is_wc: bool,
@@ -297,15 +298,17 @@ pub unsafe fn render_telemetry_footer(
     let mut n1 = [0u8; 32];
     let mut n2 = [0u8; 32];
     let mut n3 = [0u8; 32];
-    let mut prefix = FooterBuf::<64>::new();
+    let mut n4 = [0u8; 32];
+    let mut prefix = FooterBuf::<72>::new();
     let _ = write!(
         prefix,
-        "{:02}:{:02}:{:02} {}MHz | {} MiB | {}fps {}us {} | {} {:02}:{:02} ",
+        "{:02}:{:02}:{:02} {}MHz | {}M HP:{}K | {}fps {}us {} | {} {:02}:{:02} ",
         hh,
         mm,
         ss,
         fmt_u64_commas(tel.tsc_mhz, &mut n1),
         fmt_u64_commas(tel.free_ram_mib, &mut n2),
+        fmt_u64_commas(tel.heap_used_kib, &mut n4),
         tel.fps,
         fmt_u64_commas(tel.frame_us, &mut n3),
         if tel.is_wc { "WC" } else { "UC" },

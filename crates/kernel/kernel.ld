@@ -1,35 +1,55 @@
 /* Linker-Skript für die FerrumOS-Kernel (ELF64, x86_64-unknown-none).
  *
- * Lädt die Segmente physisch ab 16 MiB (0x0100_0000), damit sie oberhalb von
- * typischem Low-Memory und getrennt von UEFI-Boot-Strukturen liegen.
- * Solange M4 noch keine eigenen Seitentabellen aktiviert, nutzt der Kernel das
- * 1:1-Identity-Mapping der UEFI-Firmware.
+ * Lädt die Segmente physisch ab 64 MiB (0x0400_0000), damit sie kollisionsfrei
+ * gegenüber QEMU/OVMF-UEFI-Strukturen liegen.
+ * Exportiert 4-KiB-ausgerichtete Sektionssymbole für W^X-Paging (M4) sowie eine
+ * 4-KiB-Stack-Guard-Page vor dem dedizierten 64-KiB-Kernel-Stack.
  */
 
 OUTPUT_FORMAT(elf64-x86-64)
-ENTRY(kernel_entry)
+ENTRY(_kernel_start)
 
 SECTIONS
 {
     . = 0x04000000;
+    __kernel_start = .;
 
     .text ALIGN(4096) : {
+        __text_start = .;
         KEEP(*(.text.entry))
         *(.text .text.*)
+        . = ALIGN(4096);
+        __text_end = .;
     }
 
     .rodata ALIGN(4096) : {
+        __rodata_start = .;
         *(.rodata .rodata.*)
+        . = ALIGN(4096);
+        __rodata_end = .;
     }
 
     .data ALIGN(4096) : {
+        __data_start = .;
         *(.data .data.*)
+        . = ALIGN(4096);
+        __data_end = .;
     }
 
     .bss ALIGN(16384) : {
+        __bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
+        . = ALIGN(4096);
+        __stack_guard_page = .;
+        . += 4096;
+        __stack_bottom = .;
+        . += 65536;
+        __stack_top = .;
+        __bss_end = .;
     }
+
+    __kernel_end = .;
 
     /DISCARD/ : {
         *(.eh_frame .eh_frame.*)

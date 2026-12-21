@@ -257,12 +257,12 @@ const BOOT_STAGES: [(&str, &str); 6] = [
         "Reserving buffer and calling ExitBootServices...",
     ),
     (
-        "5. Jumping to kernel",
+        "5. Exiting UEFI & handing off MemoryMap",
         "Transferring control to kernel entry point...",
     ),
     (
-        "6. Continuing with memory map in kernel",
-        "Initializing frame allocator and paging...",
+        "6. Entering kernel protection & heap setup",
+        "Initializing CPU gates, buddy/SLUB and PAT...",
     ),
 ];
 
