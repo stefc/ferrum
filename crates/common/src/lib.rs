@@ -6,6 +6,15 @@
 
 #![cfg_attr(not(test), no_std)]
 
+/// Anzahl der Git-Commits bis `HEAD` (aus `crates/common/build.rs`).
+pub const FERRUM_GIT_HEIGHT: &str = env!("FERRUM_GIT_HEIGHT");
+/// Kurzer Git-Commit-Hash (7 Zeichen, aus `crates/common/build.rs`).
+pub const FERRUM_GIT_HASH: &str = env!("FERRUM_GIT_HASH");
+/// Vollständige Anzeige-Version ohne `v`-Präfix (z. B. `0.4.21+6f3f795`).
+pub const FERRUM_VERSION: &str = env!("FERRUM_VERSION");
+/// Vollständige Anzeige-Version mit `v`-Präfix (z. B. `v0.4.21+6f3f795`).
+pub const FERRUM_VERSION_LABEL: &str = concat!("v", env!("FERRUM_VERSION"));
+
 #[rustfmt::skip]
 pub mod audio_dt;
 pub mod synth;

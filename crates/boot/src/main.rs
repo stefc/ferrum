@@ -25,7 +25,7 @@ use core::panic::PanicInfo;
 use ferrum_common::audio_dt::Song;
 use ferrum_common::{
     AudioHandoffState, BootInfo, BootMode, HardwareTarget, PixelFormat, FERRUM_BOOT_ABI_VERSION,
-    FERRUM_BOOT_MAGIC,
+    FERRUM_BOOT_MAGIC, FERRUM_VERSION, FERRUM_VERSION_LABEL,
 };
 use ferrum_hal::audio::{codec_description, AudioOutput, AudioStatus};
 use ferrum_hal::bus::pci::X86PortPciBus;
@@ -719,7 +719,7 @@ unsafe fn run_gop_bootscreen(
             height,
             gop.info.format,
             masks,
-            concat!("v", env!("CARGO_PKG_VERSION")),
+            FERRUM_VERSION_LABEL,
             &init_stages,
             boot_ratio,
             || {
@@ -1025,11 +1025,7 @@ pub unsafe extern "efiapi" fn efi_main(
         };
 
         out.set_attribute(color::attribute(color::LIGHT_CYAN, color::BG_BLACK));
-        let _ = writeln!(
-            out,
-            "=== Hello FerrumOS v{} (M2) ===",
-            env!("CARGO_PKG_VERSION")
-        );
+        let _ = writeln!(out, "=== Hello FerrumOS v{} (M2) ===", FERRUM_VERSION);
         out.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
         let _ = writeln!(
             out,

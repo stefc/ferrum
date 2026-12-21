@@ -484,7 +484,7 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
             BootScreenRenderer::from_shared_state(
                 &anim_state,
                 &boot_info.framebuffer,
-                concat!("v", env!("CARGO_PKG_VERSION")),
+                ferrum_common::FERRUM_VERSION_LABEL,
             )
         }
     } else {
