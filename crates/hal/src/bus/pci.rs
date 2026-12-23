@@ -2,9 +2,9 @@
 
 use ferrum_common::{HalPlatform, PciConfigBus};
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const PCI_CONFIG_ADDR: u16 = 0xCF8;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 const PCI_CONFIG_DATA: u16 = 0xCFC;
 
 /// Berechnet die PCI-Mechanism-1-Konfigurationsadresse.
@@ -92,7 +92,7 @@ pub struct X86PortPciBus;
 
 impl PciConfigBus for X86PortPciBus {
     fn read_u32(&self, bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let addr = pci_config_addr(bus, dev, func, offset);
             unsafe {
@@ -100,7 +100,7 @@ impl PciConfigBus for X86PortPciBus {
                 inl(PCI_CONFIG_DATA)
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             let _ = (bus, dev, func, offset);
             0xFFFF_FFFF
@@ -108,7 +108,7 @@ impl PciConfigBus for X86PortPciBus {
     }
 
     fn write_u32(&mut self, bus: u8, dev: u8, func: u8, offset: u8, val: u32) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let addr = pci_config_addr(bus, dev, func, offset);
             unsafe {
@@ -116,14 +116,14 @@ impl PciConfigBus for X86PortPciBus {
                 outl(PCI_CONFIG_DATA, val);
             }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             let _ = (bus, dev, func, offset, val);
         }
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 unsafe fn outl(port: u16, value: u32) {
     unsafe {
@@ -136,7 +136,7 @@ unsafe fn outl(port: u16, value: u32) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 unsafe fn inl(port: u16) -> u32 {
     let value: u32;

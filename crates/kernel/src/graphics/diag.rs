@@ -103,8 +103,8 @@ impl MemoryMapSummary {
             return s;
         }
         let base = boot_info.memory_map_ptr as usize;
-        let desc_size = boot_info.memory_map_desc_size;
-        let count = boot_info.memory_map_len / desc_size;
+        let desc_size = boot_info.memory_map_desc_size as usize;
+        let count = (boot_info.memory_map_len as usize) / desc_size;
         s.descriptors = count;
 
         for i in 0..count {

@@ -1686,14 +1686,15 @@ pub fn isqrt_u32(mut n: u32) -> u32 {
 /// für alle Font-Distanzen `n < 2^23` (bit-genau durch Korrekturschritt; sonst `isqrt_u32`).
 #[inline]
 pub fn fast_isqrt_u32(n: u32) -> u32 {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         if n < (1 << 23) {
-            // SAFETY: SSE2 ist auf x86_64 (und im AVX-Bootloader-Target) immer verfügbar.
+            #[cfg(target_arch = "x86")]
+            use core::arch::x86::{_mm_cvtsi32_ss, _mm_cvtss_f32, _mm_setzero_ps, _mm_sqrt_ss};
+            #[cfg(target_arch = "x86_64")]
+            use core::arch::x86_64::{_mm_cvtsi32_ss, _mm_cvtss_f32, _mm_setzero_ps, _mm_sqrt_ss};
+            // SAFETY: SSE2 ist auf x86_64 sowie unseren i686-Core2-SSE2-Targets immer verfügbar.
             let mut r = unsafe {
-                use core::arch::x86_64::{
-                    _mm_cvtsi32_ss, _mm_cvtss_f32, _mm_setzero_ps, _mm_sqrt_ss,
-                };
                 _mm_cvtss_f32(_mm_sqrt_ss(_mm_cvtsi32_ss(_mm_setzero_ps(), n as i32))) as u32
             };
             if r.saturating_mul(r) > n {

@@ -92,11 +92,13 @@ pub fn render_smoked_paper_glass(
         .min(panel_w / 2)
         .min(panel_h / 2);
 
+    let fb_w = fb.width as usize;
+    let fb_h = fb.height as usize;
     for y in 0..panel_h {
         let row_dst = y * sprite_stride_px;
         let py = (y as f32 + 0.5) - hh;
-        let bb_y = (panel_y + y).min(fb.height.saturating_sub(1));
-        let row_bb = bb_y * fb.width;
+        let bb_y = (panel_y + y).min(fb_h.saturating_sub(1));
+        let row_bb = bb_y * fb_w;
         let interior_y = y >= r_cut && y < panel_h.saturating_sub(r_cut);
 
         let fast_x0 = if interior_y { 0 } else { r_cut };
@@ -107,9 +109,9 @@ pub fn render_smoked_paper_glass(
         };
 
         // 1. Gerader Innenbereich (> 96 % auf Retina): reiner Integer-Fast-Path ohne SDF.
-        let bb_max_x = fb.width.saturating_sub(1);
+        let bb_max_x = fb_w.saturating_sub(1);
         if row_dst + fast_x1 <= sprite_buf.len()
-            && panel_x + fast_x1 <= fb.width
+            && panel_x + fast_x1 <= fb_w
             && row_bb + panel_x + fast_x1 <= backbuffer.len()
         {
             if fb.format != PixelFormat::Rgb {
@@ -1051,14 +1053,15 @@ mod tests {
         let h = 128usize;
         let fb = FramebufferInfo {
             base: 0,
-            size: w * h * 4,
-            width: w,
-            height: h,
-            stride: w,
+            size: (w * h * 4) as u64,
+            width: w as u32,
+            height: h as u32,
+            stride: w as u32,
             format: PixelFormat::Bgr,
             red_mask: 0x00FF_0000,
             green_mask: 0x0000_FF00,
             blue_mask: 0x0000_00FF,
+            _pad: 0,
         };
         let mut bb = vec![0u32; w * h];
         for (i, px) in bb.iter_mut().enumerate() {
@@ -1105,14 +1108,15 @@ mod tests {
         let h = 96usize;
         let fb = FramebufferInfo {
             base: 0,
-            size: w * h * 4,
-            width: w,
-            height: h,
-            stride: w,
+            size: (w * h * 4) as u64,
+            width: w as u32,
+            height: h as u32,
+            stride: w as u32,
             format: PixelFormat::Bgr,
             red_mask: 0x00FF_0000,
             green_mask: 0x0000_FF00,
             blue_mask: 0x0000_00FF,
+            _pad: 0,
         };
         let bb = vec![0x0040_2010u32; w * h];
         let mut spr = vec![0u32; w * h];
@@ -1131,14 +1135,15 @@ mod tests {
         let h = 160usize;
         let fb = FramebufferInfo {
             base: 0,
-            size: w * h * 4,
-            width: w,
-            height: h,
-            stride: w,
+            size: (w * h * 4) as u64,
+            width: w as u32,
+            height: h as u32,
+            stride: w as u32,
             format: PixelFormat::Bgr,
             red_mask: 0x00FF_0000,
             green_mask: 0x0000_FF00,
             blue_mask: 0x0000_00FF,
+            _pad: 0,
         };
         let bb = vec![0x0010_1218u32; w * h];
         let mut spr_morn = vec![0u32; w * h];

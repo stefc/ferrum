@@ -95,6 +95,8 @@ pub enum AudioStrategyKind {
     IntelHda = 1,
     /// Spezialisierter Cirrus-Logic-Pfad (A1502 `CS4208` + LP-PCH-Quirks).
     Cirrus = 2,
+    /// Spezialisierter Realtek-Pfad (A1181 `MacBook5,2` `MCP79` + `ALC885`/`ALC889A`).
+    Realtek = 3,
 }
 
 /// Magische Signatur für [`BootInfo`] (`"FERRUMOS"` in Little-Endian).
@@ -105,7 +107,7 @@ pub const FERRUM_BOOT_MAGIC: u64 = 0x534F_4D55_5252_4546;
 /// **Regel:** Bei jeder Layout-Änderung an einem `#[repr(C)]`-Handoff-Struct
 /// in `ferrum-common` diese Konstante erhöhen und die `offset_of!`/`size_of`-Tests
 /// unten aktualisieren.
-pub const FERRUM_BOOT_ABI_VERSION: u32 = 5;
+pub const FERRUM_BOOT_ABI_VERSION: u32 = 7;
 
 /// Vom Bootloader übergebener Start- bzw. Fault-Test-Modus.
 #[repr(C)]
@@ -137,12 +139,13 @@ pub enum NvramVarStatus {
     ReadError = 3,
 }
 
-/// ABI-stabiler Handoff der beiden vom Bootloader gelesenen NVRAM-Variablen
-/// (`BootConfig`, `ChimeVolume`).
+/// ABI-stabiler Handoff der vom Bootloader gelesenen NVRAM-Variablen
+/// (`BootConfig`, `ChimeVolume`, sowie auf 32-Bit-EFI optional die 3 Rohbytes
+/// von `GeoPosition`).
 ///
-/// `GeoPosition` wird vom Bootloader bewusst **nicht** ausgelesen und erst im
-/// Kernel direkt über `GetVariable` geladen.
-#[repr(C)]
+/// Auf 64-Bit-UEFI wird `GeoPosition` vom Bootloader bewusst **nicht** ausgelesen
+/// (`geo_preloaded = 0`) und erst im Kernel direkt über `GetVariable` geladen.
+#[repr(C, align(8))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NvramBootHandoff {
     /// Effektives `BootConfig`-Byte (Default `0x40`).
@@ -155,8 +158,17 @@ pub struct NvramBootHandoff {
     pub boot_config_status: NvramVarStatus,
     /// Status von `ChimeVolume`.
     pub chime_volume_status: NvramVarStatus,
-    /// Explizites Padding / Reserve für künftige Flags.
-    pub reserved: [u8; 3],
+    /// Vom 32-Bit-Bootloader vorab gelesener Status für `GeoPosition`
+    /// (`MissingDefault` + `geo_preloaded = 0`, wenn der 64-Bit-Kernel selbst liest).
+    pub geo_status: NvramVarStatus,
+    /// `1`, wenn `geo_raw`/`geo_status` bereits vom 32-Bit-Bootloader befüllt wurden.
+    pub geo_preloaded: u8,
+    /// Explizites Alignment-Padding.
+    pub _pad: u8,
+    /// Rohe 3 Bytes von `GeoPosition` (ohne H3-Dekodierung im Bootloader).
+    pub geo_raw: [u8; 3],
+    /// Explizites End-Padding auf 16 Bytes.
+    pub _pad2: [u8; 5],
 }
 
 impl NvramBootHandoff {
@@ -168,14 +180,18 @@ impl NvramBootHandoff {
             chime_volume: 0x40,
             boot_config_status: NvramVarStatus::MissingDefault,
             chime_volume_status: NvramVarStatus::MissingDefault,
-            reserved: [0; 3],
+            geo_status: NvramVarStatus::MissingDefault,
+            geo_preloaded: 0,
+            _pad: 0,
+            geo_raw: [0xFF, 0xFF, 0xFF],
+            _pad2: [0; 5],
         }
     }
 }
 
 /// ABI-stabiler Handoff-Zustand eines laufenden Audio-Ring-DMA-Streams
 /// für die Übergabe zwischen Bootloader und Kernel über `ExitBootServices()`.
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioHandoffState {
     /// Physische Basisadresse des Stream-Descriptors (`BAR0 + 0x80 + iss * 0x20`).
@@ -187,7 +203,7 @@ pub struct AudioHandoffState {
     /// Physische `BAR0`-Basisadresse des HDA-PCI-Controllers.
     pub pci_bar0: u64,
     /// Größe des gesamten PCM-Ringpuffers in Bytes.
-    pub ring_total_bytes: usize,
+    pub ring_total_bytes: u64,
     /// Anzahl der Blöcke im Ringpuffer (typ. `4`).
     pub ring_blocks: u32,
     /// Nächster zu beschreibender Block-Index.
@@ -214,6 +230,8 @@ pub struct AudioHandoffState {
     pub pci_func: u8,
     /// `true`, wenn der DMA-Stream beim Handoff aktiv läuft.
     pub active: bool,
+    /// Explizites End-Padding auf ein Vielfaches von 8 Bytes.
+    pub _pad_end: [u8; 4],
 }
 
 impl AudioHandoffState {
@@ -238,11 +256,12 @@ impl AudioHandoffState {
             pci_dev: 0,
             pci_func: 0,
             active: false,
+            _pad_end: [0; 4],
         }
     }
 }
 
-/// Pixelformat eines linearen Framebuffers (UEFI GOP).
+/// Pixelformat eines linearen Framebuffers (UEFI GOP / UGA).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -255,19 +274,19 @@ pub enum PixelFormat {
 }
 
 /// Beschreibung des vom Bootloader übergebenen Framebuffers (Sprint 2 / Sprint 3).
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FramebufferInfo {
     /// Physische Basisadresse des Framebuffers.
     pub base: u64,
     /// Gesamtgröße des Framebuffers in Bytes.
-    pub size: usize,
+    pub size: u64,
     /// Sichtbare Breite in Pixeln.
-    pub width: usize,
+    pub width: u32,
     /// Sichtbare Höhe in Pixeln.
-    pub height: usize,
+    pub height: u32,
     /// Anzahl der Pixel pro Zeile (inkl. Padding).
-    pub stride: usize,
+    pub stride: u32,
     /// Anordnung der Farbkanäle.
     pub format: PixelFormat,
     /// Rote Kanalmaske (relevant bei `PixelFormat::Bitmask`).
@@ -276,6 +295,8 @@ pub struct FramebufferInfo {
     pub green_mask: u32,
     /// Blaue Kanalmaske (relevant bei `PixelFormat::Bitmask`).
     pub blue_mask: u32,
+    /// Explizites End-Padding auf 48 Bytes.
+    pub _pad: u32,
 }
 
 /// Gemeinsamer Zustand für die nahtlose, `RDTSC`-basierte Bootscreen-Animation
@@ -283,17 +304,17 @@ pub struct FramebufferInfo {
 ///
 /// Durch `last_t` und rein deterministische Partikel-/Pulsfunktionen benötigt der
 /// Kernel keine Partikel-Arrays im Shared State.
-#[repr(C)]
+#[repr(C, align(8))]
 #[derive(Debug, Clone, Copy)]
 pub struct BootAnimState {
     /// Physische Adresse des vorgerenderten statischen Hintergrunds im RAM.
     pub backbuffer_addr: u64,
     /// Größe des RAM-Backbuffers in Bytes.
-    pub backbuffer_bytes: usize,
+    pub backbuffer_bytes: u64,
     /// Physische Adresse des RAM-Scratch-Puffers für flackerfreies Text-Compositing.
     pub scratch_addr: u64,
     /// Größe des RAM-Scratch-Puffers in Bytes.
-    pub scratch_bytes: usize,
+    pub scratch_bytes: u64,
     /// Physische Adresse des vorgerenderten Zahnrad-RGBA-Sprites (Parallax hinten).
     pub logo_gear_addr: u64,
     /// Physische Adresse des vorgerenderten Krabben-RGBA-Sprites (Parallax vorne).
@@ -314,6 +335,8 @@ pub struct BootAnimState {
     pub progress: f32,
     /// `true`, solange die Bootscreen-Animation aktiv ist (`false` nach Terminal-Switch).
     pub active: bool,
+    /// Explizites End-Padding auf 96 Bytes.
+    pub _pad: [u8; 7],
 }
 
 impl BootAnimState {
@@ -334,6 +357,7 @@ impl BootAnimState {
             last_t: -1.0,
             progress: 0.0,
             active: false,
+            _pad: [0; 7],
         }
     }
 
@@ -380,8 +404,8 @@ pub enum HardwareTarget {
     A1181,
 }
 
-/// ABI-stabile Übergabestruktur vom UEFI-Bootloader an den Kernel (Sprint 3).
-#[repr(C)]
+/// ABI-stabile Übergabestruktur vom UEFI-Bootloader an den Kernel (Sprint 3, Cross-Bitness 32/64).
+#[repr(C, align(8))]
 #[derive(Debug, Clone, Copy)]
 pub struct BootInfo {
     /// Magische Signatur ([`FERRUM_BOOT_MAGIC`]).
@@ -390,10 +414,14 @@ pub struct BootInfo {
     pub abi_version: u32,
     /// Größe dieser Struktur in Bytes (`size_of::<BootInfo>() as u32`).
     pub struct_size: u32,
-    /// GOP-Framebuffer (nur gültig, wenn `has_framebuffer == true`).
+    /// GOP-/UGA-Framebuffer (nur gültig, wenn `has_framebuffer == true`).
     pub framebuffer: FramebufferInfo,
-    /// `true`, wenn ein gültiger GOP-Framebuffer übergeben wurde.
+    /// `true`, wenn ein gültiger linearer Framebuffer übergeben wurde.
     pub has_framebuffer: bool,
+    /// Zeigerbreite des startenden UEFI-Bootloaders (`32` oder `64`).
+    pub efi_pointer_width: u8,
+    /// Explizites Padding auf 8-Byte-Grenze.
+    pub _pad_fb: [u8; 6],
     /// Gemeinsamer `RDTSC`- und Backbuffer-State für nahtlose Bootscreen-Animation.
     pub anim: BootAnimState,
     /// Handoff-Zustand eines laufenden Audio-Ring-DMA-Streams.
@@ -401,11 +429,13 @@ pub struct BootInfo {
     /// Physische Adresse der UEFI-Memory-Map (Sprint 3/4).
     pub memory_map_ptr: u64,
     /// Länge der UEFI-Memory-Map in Bytes (Sprint 3/4).
-    pub memory_map_len: usize,
+    pub memory_map_len: u64,
     /// Descriptor-Größe eines Eintrags in der UEFI-Memory-Map (Sprint 3/4).
-    pub memory_map_desc_size: usize,
+    pub memory_map_desc_size: u64,
     /// Descriptor-Version der UEFI-Memory-Map.
     pub memory_map_desc_version: u32,
+    /// Explizites Padding auf 8-Byte-Grenze.
+    pub _pad_mmap: u32,
     /// Physische Adresse der ACPI-RSDP-Tabelle (`0` = nicht vorhanden, Sprint 5).
     pub rsdp_addr: u64,
     /// Physische Adresse der SMBIOS-2.x/3.x-Tabelle (`0` = nicht vorhanden).
@@ -414,13 +444,13 @@ pub struct BootInfo {
     pub kernel_load_start: u64,
     /// Höchste physische Ladeadresse des Kernels (exkl., 4-KiB-aligned).
     pub kernel_load_end: u64,
-    /// Physische Adresse von `EFI_RUNTIME_SERVICES` (`0` = nicht verfügbar, z. B. `ResetSystem`).
+    /// Physische Adresse von `EFI_RUNTIME_SERVICES` (`0` = nicht verfügbar, z. B. 32-Bit-EFI).
     pub runtime_services_addr: u64,
-    /// Funktionszeiger auf `EFI_RUNTIME_SERVICES::GetVariable` (`0` = nicht verfügbar).
+    /// Funktionszeiger auf `EFI_RUNTIME_SERVICES::GetVariable` (`0` = nicht verfügbar / 32-Bit-EFI).
     pub get_variable_addr: u64,
-    /// Funktionszeiger auf `EFI_RUNTIME_SERVICES::SetVariable` (`0` = nicht verfügbar).
+    /// Funktionszeiger auf `EFI_RUNTIME_SERVICES::SetVariable` (`0` = nicht verfügbar / 32-Bit-EFI).
     pub set_variable_addr: u64,
-    /// Vom Bootloader gelesene NVRAM-Konfiguration (`BootConfig`, `ChimeVolume`).
+    /// Vom Bootloader gelesene NVRAM-Konfiguration (`BootConfig`, `ChimeVolume`, opt. `GeoPosition`).
     pub nvram: NvramBootHandoff,
     /// Erkanntes oder konfiguriertes Zielgerät.
     pub target: HardwareTarget,
@@ -429,6 +459,40 @@ pub struct BootInfo {
     /// Reservierte Felder für künftige additive Erweiterungen ohne sofortigen Layout-Bruch.
     pub reserved: [u64; 4],
 }
+
+// Harte Compile-Time-Garantie für bit-identisches Layout zwischen `i686` und `x86_64`.
+const _: () = {
+    assert!(core::mem::size_of::<NvramBootHandoff>() == 16);
+    assert!(core::mem::size_of::<AudioHandoffState>() == 88);
+    assert!(core::mem::size_of::<FramebufferInfo>() == 48);
+    assert!(core::mem::size_of::<BootAnimState>() == 96);
+    assert!(core::mem::size_of::<BootInfo>() == 400);
+
+    assert!(core::mem::offset_of!(BootInfo, magic) == 0);
+    assert!(core::mem::offset_of!(BootInfo, abi_version) == 8);
+    assert!(core::mem::offset_of!(BootInfo, struct_size) == 12);
+    assert!(core::mem::offset_of!(BootInfo, framebuffer) == 16);
+    assert!(core::mem::offset_of!(BootInfo, has_framebuffer) == 64);
+    assert!(core::mem::offset_of!(BootInfo, efi_pointer_width) == 65);
+    assert!(core::mem::offset_of!(BootInfo, anim) == 72);
+    assert!(core::mem::offset_of!(BootInfo, audio) == 168);
+    assert!(core::mem::offset_of!(BootInfo, memory_map_ptr) == 256);
+    assert!(core::mem::offset_of!(BootInfo, memory_map_len) == 264);
+    assert!(core::mem::offset_of!(BootInfo, memory_map_desc_size) == 272);
+    assert!(core::mem::offset_of!(BootInfo, memory_map_desc_version) == 280);
+    assert!(core::mem::offset_of!(BootInfo, rsdp_addr) == 288);
+    assert!(core::mem::offset_of!(BootInfo, smbios_addr) == 296);
+    assert!(core::mem::offset_of!(BootInfo, kernel_load_start) == 304);
+    assert!(core::mem::offset_of!(BootInfo, kernel_load_end) == 312);
+    assert!(core::mem::offset_of!(BootInfo, runtime_services_addr) == 320);
+    assert!(core::mem::offset_of!(BootInfo, get_variable_addr) == 328);
+    assert!(core::mem::offset_of!(BootInfo, set_variable_addr) == 336);
+    assert!(core::mem::offset_of!(BootInfo, nvram) == 344);
+    assert!(core::mem::offset_of!(BootInfo, target) == 360);
+    assert!(core::mem::offset_of!(BootInfo, boot_mode) == 364);
+    assert!(core::mem::offset_of!(BootInfo, reserved) == 368);
+    assert!(core::mem::offset_of!(AudioHandoffState, volume_q15) == 76);
+};
 
 impl BootInfo {
     /// Prüft Magic, ABI-Version und Strukturgröße auf Übereinstimmung zwischen
@@ -457,6 +521,7 @@ mod tests {
             red_mask: 0x00FF_0000,
             green_mask: 0x0000_FF00,
             blue_mask: 0x0000_00FF,
+            _pad: 0,
         };
         assert_eq!(fb.width, 1280);
         assert_eq!(fb.height, 800);
@@ -500,14 +565,18 @@ mod tests {
                 red_mask: 0,
                 green_mask: 0,
                 blue_mask: 0,
+                _pad: 0,
             },
             has_framebuffer: false,
+            efi_pointer_width: 64,
+            _pad_fb: [0; 6],
             anim: BootAnimState::empty(),
             audio: AudioHandoffState::empty(),
             memory_map_ptr: 0,
             memory_map_len: 0,
             memory_map_desc_size: 0,
             memory_map_desc_version: 0,
+            _pad_mmap: 0,
             rsdp_addr: 0,
             smbios_addr: 0,
             kernel_load_start: 0,
@@ -521,7 +590,8 @@ mod tests {
             reserved: [0; 4],
         };
         assert!(info.is_valid());
-        assert_eq!(core::mem::size_of::<NvramBootHandoff>(), 8);
+        assert_eq!(core::mem::size_of::<NvramBootHandoff>(), 16);
+        assert_eq!(core::mem::size_of::<BootInfo>(), 400);
         assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
         assert_eq!(core::mem::offset_of!(BootInfo, abi_version), 8);
         assert_eq!(core::mem::offset_of!(BootInfo, struct_size), 12);

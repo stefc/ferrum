@@ -17,7 +17,10 @@
 mod elf64;
 mod hal_platform;
 mod sysinfo;
+#[cfg(target_arch = "x86")]
+mod trampoline32;
 mod uefi;
+mod uga;
 
 use core::fmt::Write;
 use core::panic::PanicInfo;
@@ -37,14 +40,19 @@ use ferrum_hal::nvram::{
 use ferrum_hal::video::splash::{BootScreenRenderer, ColorMasks};
 use ferrum_hal::HalPlatform;
 use hal_platform::UefiHalPlatform;
-use sysinfo::{detect_hardware_target, kernel_filename, read_cpu_info, read_smbios_info};
+use sysinfo::{
+    cpu_supports_long_mode, detect_hardware_target, kernel_filename, read_cpu_info,
+    read_smbios_info,
+};
+#[cfg(target_pointer_width = "64")]
+use uefi::runtime_set_variable_addr;
 use uefi::{
     allocate_pages_any, allocate_pages_at, color, ensure_graphics_console, ensure_text_console,
     find_acpi_rsdp, find_smbios_table, get_memory_map_raw, locate_gop, poll_boot_key,
     query_memory_stats, query_variable_info, read_boot_file_to_pages, read_efi_time,
-    runtime_get_variable_addr, runtime_set_variable_addr, stall_us, write_boot_log, BootKeyEvent,
-    BootLogStatus, Console, ConsoleControlResult, GopFramebuffer, Handle, QueryVarInfoResult,
-    Status, SystemTable, EFI_SUCCESS,
+    runtime_get_variable_addr, stall_us, write_boot_log, BootKeyEvent, BootLogStatus, Console,
+    ConsoleControlResult, GopFramebuffer, Handle, QueryVarInfoResult, Status, SystemTable,
+    EFI_SUCCESS,
 };
 
 /// Kleiner Stack-Textpuffer für `no_std`-Formatierung ohne Heap.
@@ -135,42 +143,77 @@ unsafe fn write_utf16_mirrored<const N: usize>(out: &mut MirrorOut<'_, '_, N>, p
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+// Reiner Integer-Prolog für x86_64-UEFI (SSE2-Baseline + dynamische AVX-Freischaltung).
+// Auf Core-2-Duo-CPUs ohne AVX/XSAVE (z. B. MacBook5,2) wird OSXSAVE/XGETBV sauber
+// übersprungen; auf Ivy Bridge / Broadwell (A1278–A1502) wird AVX 1.0 weiterhin voll aktiviert.
+#[cfg(target_arch = "x86_64")]
 core::arch::global_asm!(
     ".global efi_start",
     "efi_start:",
     // `rcx` (`image_handle`) und `rdx` (`system_table`) über `cpuid`/`xgetbv` retten.
     "mov r8, rcx",
     "mov r9, rdx",
-    // Prüfen, ob CPU XSAVE (ECX Bit 26) und AVX (ECX Bit 28) unterstützt.
-    "mov eax, 1",
-    "cpuid",
-    "test ecx, (1 << 26)",
-    "jz .Lno_avx",
-    "test ecx, (1 << 28)",
-    "jz .Lno_avx",
     // CR0: EM (Bit 2) und TS (Bit 3) löschen, MP (Bit 1) setzen.
     "mov rax, cr0",
     "and rax, ~((1 << 2) | (1 << 3))",
     "or rax, (1 << 1)",
     "mov cr0, rax",
-    // CR4: OSFXSR (Bit 9), OSXMMEXCPT (Bit 10) und OSXSAVE (Bit 18) setzen.
+    // CR4: OSFXSR (Bit 9) und OSXMMEXCPT (Bit 10) immer aktivieren (SSE/SSE2).
     "mov rax, cr4",
-    "or rax, ((1 << 9) | (1 << 10) | (1 << 18))",
+    "or rax, ((1 << 9) | (1 << 10))",
     "mov cr4, rax",
-    // XCR0: x87 (Bit 0), SSE (Bit 1) und AVX (Bit 2) freischalten.
+    // Prüfen, ob CPU XSAVE (ECX Bit 26) und AVX (ECX Bit 28) unterstützt.
+    "mov eax, 1",
+    "cpuid",
+    "test ecx, (1 << 26)",
+    "jz .Lskip_avx",
+    "test ecx, (1 << 28)",
+    "jz .Lskip_avx",
+    // CR4.OSXSAVE (Bit 18) setzen und XCR0: x87 (0), SSE (1), AVX (2) freischalten.
+    "mov rax, cr4",
+    "or rax, (1 << 18)",
+    "mov cr4, rax",
     "xor ecx, ecx",
     "xgetbv",
     "or eax, 0x7",
     "xsetbv",
-    // Argumente wiederherstellen und direkt in `efi_main` springen (keine AVX-Befehle davor!).
+    ".Lskip_avx:",
+    // Argumente wiederherstellen und direkt in `efi_main` springen.
     "mov rcx, r8",
     "mov rdx, r9",
-    "jmp efi_main",
-    ".Lno_avx:",
+    "jmp {efi_main}",
+    efi_main = sym efi_main,
+);
+
+// Reiner Integer-Prolog für IA-32-UEFI (BOOTIA32.EFI, Core 2 Duo SSE2, kein AVX/XSAVE).
+#[cfg(target_arch = "x86")]
+core::arch::global_asm!(
+    ".global _efi_start",
+    "_efi_start:",
+    "pushad",
+    // Prüfen, ob CPU SSE (EDX Bit 25) und SSE2 (EDX Bit 26) unterstützt.
+    "mov eax, 1",
+    "cpuid",
+    "test edx, (1 << 25)",
+    "jz .Lno_sse2",
+    "test edx, (1 << 26)",
+    "jz .Lno_sse2",
+    // CR0: EM (Bit 2) und TS (Bit 3) löschen, MP (Bit 1) setzen.
+    "mov eax, cr0",
+    "and eax, ~((1 << 2) | (1 << 3))",
+    "or eax, (1 << 1)",
+    "mov cr0, eax",
+    // CR4: OSFXSR (Bit 9) und OSXMMEXCPT (Bit 10) setzen (ohne OSXSAVE/XGETBV!).
+    "mov eax, cr4",
+    "or eax, ((1 << 9) | (1 << 10))",
+    "mov cr4, eax",
+    "popad",
+    "jmp {efi_main}",
+    ".Lno_sse2:",
     "cli",
     "hlt",
-    "jmp .Lno_avx",
+    "jmp .Lno_sse2",
+    efi_main = sym efi_main,
 );
 
 /// Liest `CR0`, `CR4` und (falls `OSXSAVE` aktiv ist) `XCR0` für die Diagnose im Boot-Log.
@@ -200,12 +243,23 @@ fn read_fp_control_regs() -> (u64, u64, u64) {
     (cr0, cr4, xcr0)
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(target_arch = "x86")]
+fn read_fp_control_regs() -> (u64, u64, u64) {
+    let cr0: u32;
+    let cr4: u32;
+    unsafe {
+        core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+    }
+    (cr0 as u64, cr4 as u64, 0)
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
 fn read_fp_control_regs() -> (u64, u64, u64) {
     (0, 0, 0)
 }
 
-/// Liest den x86_64 Time-Stamp Counter (`rdtsc`).
+/// Liest den x86/x86_64 Time-Stamp Counter (`rdtsc`).
 #[inline]
 fn read_tsc() -> u64 {
     #[cfg(target_arch = "x86_64")]
@@ -213,7 +267,11 @@ fn read_tsc() -> u64 {
         // SAFETY: `rdtsc` ist auf x86_64 immer verfügbar und verändert keinen Speicher.
         unsafe { core::arch::x86_64::_rdtsc() }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86")]
+    {
+        unsafe { core::arch::x86::_rdtsc() }
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
         0
     }
@@ -283,10 +341,12 @@ fn model_log_prefix(smbios: Option<&sysinfo::SmbiosInfo>) -> &'static str {
     };
     let prod = smbios.product_name.as_str();
     match prod {
+        "MacBook1,1" | "MacBook2,1" | "MacBook3,1" | "MacBook4,1" | "MacBook5,2" => "A1181",
         "MacBookPro8,1" | "MacBookPro9,2" => "A1278",
         "MacBookPro10,2" => "A1425",
         "MacBookPro11,1" | "MacBookPro12,1" => "A1502",
         "MacBookPro14,1" | "MacBookPro14,2" => "A1708",
+        _ if !sysinfo::cpu_supports_avx() => "A1181",
         _ if smbios.manufacturer.as_str().contains("QEMU") => "QEMU",
         _ if prod.starts_with("MacBookPro") => "MBP",
         _ if prod.starts_with("MacBookAir") => "MBA",
@@ -381,7 +441,7 @@ unsafe fn start_background_audio(
         rep.status = AudioStatus::DmaAllocFailed;
         return (rep, None, (false, 0, 0, 0));
     };
-    let song_ptr = song_addr as *mut Song;
+    let song_ptr = song_addr as usize as *mut Song;
     unsafe {
         Song::init_in_place(song_ptr);
         (*song_ptr).seek_initial_hit();
@@ -473,7 +533,8 @@ unsafe fn try_load_and_jump_kernel(
         },
     };
 
-    let file_slice = unsafe { core::slice::from_raw_parts(file_addr as *const u8, file_len) };
+    let file_slice =
+        unsafe { core::slice::from_raw_parts(file_addr as usize as *const u8, file_len) };
     let img_kind = match ferrum_common::kimg::inspect_kernel_image(file_slice) {
         Ok(k) => k,
         Err(_) => {
@@ -507,7 +568,7 @@ unsafe fn try_load_and_jump_kernel(
                 return "kernel lz4 alloc failed";
             };
             let raw_slice =
-                unsafe { core::slice::from_raw_parts_mut(raw_addr as *mut u8, raw_len) };
+                unsafe { core::slice::from_raw_parts_mut(raw_addr as usize as *mut u8, raw_len) };
             let t0 = read_tsc();
             let unpack_res = ferrum_common::kimg::unpack_lz4_kernel(file_slice, raw_slice);
             let t1 = read_tsc();
@@ -546,7 +607,7 @@ unsafe fn try_load_and_jump_kernel(
         }
     };
 
-    let elf_slice = unsafe { core::slice::from_raw_parts(elf_addr as *const u8, elf_len) };
+    let elf_slice = unsafe { core::slice::from_raw_parts(elf_addr as usize as *const u8, elf_len) };
     let summary = match elf64::inspect_elf64(elf_slice) {
         Ok(s) => s,
         Err(_) => {
@@ -671,17 +732,39 @@ unsafe fn try_load_and_jump_kernel(
 
     let rsdp_addr = unsafe { find_acpi_rsdp(st) };
     let smbios_addr = unsafe { find_smbios_table(st) };
-    let runtime_services_addr = st.runtime_services as usize as u64;
-    let get_variable_addr = unsafe { runtime_get_variable_addr(st.runtime_services) };
-    let set_variable_addr = unsafe { runtime_set_variable_addr(st.runtime_services) };
+    // Auf 32-Bit-EFI dürfen Runtime-Services-Funktionszeiger im 64-Bit-Kernel
+    // nicht direkt angesprungen werden (32-Bit-IA32-Maschinencode → #GP/Crash).
+    #[cfg(target_pointer_width = "64")]
+    let (runtime_services_addr, get_variable_addr, set_variable_addr) = (
+        st.runtime_services as usize as u64,
+        unsafe { runtime_get_variable_addr(st.runtime_services) },
+        unsafe { runtime_set_variable_addr(st.runtime_services) },
+    );
+    #[cfg(target_pointer_width = "32")]
+    let (runtime_services_addr, get_variable_addr, set_variable_addr) = (0u64, 0u64, 0u64);
+
+    // 32→64-Bit Long-Mode-Seitentabellen (24 KiB, 2-MiB-HugePages) vor `GetMemoryMap` anlegen.
+    #[cfg(target_arch = "x86")]
+    let Some(lm_tables) =
+        (unsafe { trampoline32::prepare_identity_pagetables_4g(st.boot_services) })
+    else {
+        return "long-mode pagetable alloc failed";
+    };
+    #[cfg(target_arch = "x86")]
+    if loaded.entry_addr > u32::MAX as u64 || bi_addr > u32::MAX as u64 {
+        return "64-bit handoff address above 4 GiB";
+    }
 
     let _ = writeln!(
         boot_log,
-        "handoff: rsdp=0x{:X} smbios=0x{:X} mode={:?}",
-        rsdp_addr, smbios_addr, boot_mode
+        "handoff: rsdp=0x{:X} smbios=0x{:X} mode={:?} efi_bits={}",
+        rsdp_addr,
+        smbios_addr,
+        boot_mode,
+        usize::BITS
     );
 
-    let boot_info_ptr = bi_addr as *mut BootInfo;
+    let boot_info_ptr = bi_addr as usize as *mut BootInfo;
     unsafe {
         boot_info_ptr.write(BootInfo {
             magic: FERRUM_BOOT_MAGIC,
@@ -689,12 +772,15 @@ unsafe fn try_load_and_jump_kernel(
             struct_size: core::mem::size_of::<BootInfo>() as u32,
             framebuffer: gop.info,
             has_framebuffer: true,
+            efi_pointer_width: usize::BITS as u8,
+            _pad_fb: [0; 6],
             anim: *anim_state,
             audio: audio_state,
             memory_map_ptr: mmap_addr,
             memory_map_len: 0,
             memory_map_desc_size: 0,
             memory_map_desc_version: 0,
+            _pad_mmap: 0,
             rsdp_addr,
             smbios_addr,
             kernel_load_start: loaded.load_start,
@@ -717,20 +803,33 @@ unsafe fn try_load_and_jump_kernel(
     let bs = unsafe { &*st.boot_services };
     unsafe { core::arch::asm!("cli", options(nomem, nostack, preserves_flags)) };
     for _ in 0..8 {
-        let Ok((map_len, map_key, desc_size, desc_version)) =
-            (unsafe { get_memory_map_raw(st.boot_services, mmap_addr as *mut u8, mmap_cap) })
-        else {
+        let Ok((map_len, map_key, desc_size, desc_version)) = (unsafe {
+            get_memory_map_raw(st.boot_services, mmap_addr as usize as *mut u8, mmap_cap)
+        }) else {
             continue;
         };
         unsafe {
-            (*boot_info_ptr).memory_map_len = map_len;
-            (*boot_info_ptr).memory_map_desc_size = desc_size;
+            (*boot_info_ptr).memory_map_len = map_len as u64;
+            (*boot_info_ptr).memory_map_desc_size = desc_size as u64;
             (*boot_info_ptr).memory_map_desc_version = desc_version;
         }
         if (bs.exit_boot_services)(image_handle, map_key) == EFI_SUCCESS {
-            let entry: unsafe extern "sysv64" fn(*const BootInfo) -> ! =
-                unsafe { core::mem::transmute(loaded.entry_addr as usize) };
-            unsafe { entry(boot_info_ptr as *const BootInfo) };
+            #[cfg(target_arch = "x86_64")]
+            {
+                let entry: unsafe extern "sysv64" fn(*const BootInfo) -> ! =
+                    unsafe { core::mem::transmute(loaded.entry_addr as usize) };
+                unsafe { entry(boot_info_ptr as *const BootInfo) };
+            }
+            #[cfg(target_arch = "x86")]
+            {
+                unsafe {
+                    trampoline32::enter_long_mode_and_jump(
+                        lm_tables,
+                        loaded.entry_addr as u32,
+                        boot_info_ptr as u32,
+                    );
+                }
+            }
         }
     }
 
@@ -753,9 +852,9 @@ unsafe fn run_gop_bootscreen(
     log_name_utf16: &[u16; 48],
     boot_log: &mut StackBuf<2560>,
 ) -> Option<BootKeyEvent> {
-    let width = gop.info.width;
-    let height = gop.info.height;
-    let stride = gop.info.stride;
+    let width = gop.info.width as usize;
+    let height = gop.info.height as usize;
+    let stride = gop.info.stride as usize;
     let pixels = width.checked_mul(height)?;
     let bb_bytes = pixels.checked_mul(4)?;
     let bb_pages = bb_bytes.div_ceil(4096);
@@ -770,13 +869,17 @@ unsafe fn run_gop_bootscreen(
     let gear_addr = unsafe { allocate_pages_any(st.boot_services, logo_pages) }?;
     let crab_addr = unsafe { allocate_pages_any(st.boot_services, logo_pages) }?;
     // SAFETY: Alle fünf Puffer wurden exklusiv mit passender Größe alloziert.
-    let backbuffer = unsafe { core::slice::from_raw_parts_mut(bb_addr as *mut u32, pixels) };
-    let prev_buffer = unsafe { core::slice::from_raw_parts_mut(prev_addr as *mut u32, pixels) };
+    let backbuffer =
+        unsafe { core::slice::from_raw_parts_mut(bb_addr as usize as *mut u32, pixels) };
+    let prev_buffer =
+        unsafe { core::slice::from_raw_parts_mut(prev_addr as usize as *mut u32, pixels) };
     let hero_scratch =
-        unsafe { core::slice::from_raw_parts_mut(hero_addr as *mut u32, hero_pixels) };
-    let logo_gear = unsafe { core::slice::from_raw_parts_mut(gear_addr as *mut u32, logo_pixels) };
-    let logo_crab = unsafe { core::slice::from_raw_parts_mut(crab_addr as *mut u32, logo_pixels) };
-    let fb_ptr = gop.info.base as *mut u32;
+        unsafe { core::slice::from_raw_parts_mut(hero_addr as usize as *mut u32, hero_pixels) };
+    let logo_gear =
+        unsafe { core::slice::from_raw_parts_mut(gear_addr as usize as *mut u32, logo_pixels) };
+    let logo_crab =
+        unsafe { core::slice::from_raw_parts_mut(crab_addr as usize as *mut u32, logo_pixels) };
+    let fb_ptr = gop.info.base as usize as *mut u32;
 
     // Referenzzeitpunkt `t = 0.0` für die gemeinsame `RDTSC`-Zeitbasis (Eintritt in `efi_main`).
     let boot_start_tsc = boot_entry_tsc;
@@ -942,10 +1045,13 @@ unsafe fn run_gop_bootscreen(
                 unsafe { allocate_pages_any(st.boot_services, cache_pages) },
             ) {
                 let glow_buf = unsafe {
-                    core::slice::from_raw_parts_mut(glow_addr as *mut u32, title_cache_px)
+                    core::slice::from_raw_parts_mut(glow_addr as usize as *mut u32, title_cache_px)
                 };
                 let static_buf = unsafe {
-                    core::slice::from_raw_parts_mut(static_addr as *mut u32, title_cache_px)
+                    core::slice::from_raw_parts_mut(
+                        static_addr as usize as *mut u32,
+                        title_cache_px,
+                    )
                 };
                 renderer.enable_title_cache(glow_buf, static_buf, &mut || {
                     if let Some(ref mut player) = unsafe { &mut *bg_audio_ptr } {
@@ -956,7 +1062,10 @@ unsafe fn run_gop_bootscreen(
                     unsafe { allocate_pages_any(st.boot_services, cache_pages) }
                 {
                     let greek_buf = unsafe {
-                        core::slice::from_raw_parts_mut(greek_addr as *mut u32, title_cache_px)
+                        core::slice::from_raw_parts_mut(
+                            greek_addr as usize as *mut u32,
+                            title_cache_px,
+                        )
                     };
                     renderer.enable_greek_cache(greek_buf);
                 }
@@ -1055,24 +1164,69 @@ pub unsafe extern "efiapi" fn efi_main(
     // Frühester Messstart der gesamten Bootdauer (Eintritt in `efi_main`).
     let boot_entry_tsc = read_tsc();
 
+    // Runtime-AVX-Dispatch nur aktivieren, wenn `efi_start` sowohl `CR4.OSXSAVE`
+    // als auch `XCR0[x87|SSE|AVX]` tatsächlich freigeschaltet hat.
+    let (_, cr4_boot, xcr0_boot) = read_fp_control_regs();
+    let avx_runtime_ok = (cr4_boot & (1 << 18)) != 0 && (xcr0_boot & 0x7) == 0x7;
+    ferrum_common::audio_dt::set_runtime_avx(avx_runtime_ok);
+    ferrum_hal::video::set_runtime_avx(avx_runtime_ok);
+
     // SAFETY: Die UEFI-Firmware übergibt einen gültigen `EFI_SYSTEM_TABLE`-Pointer.
     let st = unsafe { &*system_table };
+
+    // SMBIOS vor Audio-Start lesen, damit Ivy Bridge (A1278/A1425) direktes <4-GiB-DMA
+    // in `EfiLoaderData` nutzt und A1181 erkannt wird (vorerst ohne Audio).
+    // SAFETY: `st.configuration_table` und `st.number_of_table_entries` stammen aus dem aktiven `EFI_SYSTEM_TABLE`.
+    let smbios = unsafe { read_smbios_info(st.configuration_table, st.number_of_table_entries) };
+    let target = detect_hardware_target(smbios.as_ref());
+
+    // MacBook1,1 (Core Duo, reine 32-Bit-CPU ohne Long Mode) sauber mit Diagnose stoppen.
+    if !cpu_supports_long_mode() {
+        let _ = unsafe { ensure_text_console(st.boot_services) };
+        let mut msg = StackBuf::<256>::new();
+        let _ = writeln!(msg, "=== FerrumOS v{} (BOOTIA32.EFI) ===", FERRUM_VERSION);
+        let _ = writeln!(
+            msg,
+            "Abbruch: CPU unterstuetzt keinen 64-Bit Long Mode (z. B. MacBook1,1 Core Duo)."
+        );
+        let (_, log_name_utf16) = format_log_filename(st.runtime_services, smbios.as_ref());
+        let _ = unsafe {
+            write_boot_log(
+                image_handle,
+                st.boot_services,
+                log_name_utf16.as_ptr(),
+                msg.as_bytes(),
+            )
+        };
+        if let Some(mut con) = unsafe { Console::from_raw(st.con_out) } {
+            con.reset(false);
+            con.set_attribute(color::attribute(color::WHITE, color::BG_BLACK));
+            con.clear();
+            con.enable_cursor(true);
+            let _ = con.write_str(msg.as_str());
+        }
+        halt_forever();
+    }
 
     // Früh prüfen, ob der Benutzer eine Boot-Taste gedrückt hat (`Esc`, `F8`, `F9`, `Del`/`⌫`).
     let mut boot_key = unsafe { poll_boot_key(st.con_in) };
     let mut console_mode = boot_key == BootKeyEvent::Esc;
 
-    // SMBIOS vor Audio-Start lesen, damit Ivy Bridge (A1278/A1425) direktes <4-GiB-DMA
-    // in `EfiLoaderData` nutzt (kein Bounce-Buffer / kein `EfiBootServicesData`-Teardown).
-    // SAFETY: `st.configuration_table` und `st.number_of_table_entries` stammen aus dem aktiven `EFI_SYSTEM_TABLE`.
-    let smbios = unsafe { read_smbios_info(st.configuration_table, st.number_of_table_entries) };
-    let target = detect_hardware_target(smbios.as_ref());
-    let prefer_direct_dma = matches!(target, HardwareTarget::A1278 | HardwareTarget::A1425);
+    let prefer_direct_dma = matches!(
+        target,
+        HardwareTarget::A1278 | HardwareTarget::A1425 | HardwareTarget::A1181
+    );
 
-    // Einmaliges Read-Only-Lesen von `BootConfig` und `ChimeVolume` (kein `GeoPosition`!).
+    // Einmaliges Read-Only-Lesen von `BootConfig` und `ChimeVolume`.
+    // Auf 32-Bit-EFI zusätzlich die 3 Rohbytes von `GeoPosition` vor `ExitBootServices`
+    // einlesen (im 64-Bit-Kernel sind 32-Bit-RuntimeServices nicht direkt aufrufbar).
     let get_var_addr = unsafe { runtime_get_variable_addr(st.runtime_services) };
-    let nvram_handoff =
-        NvramReader::new(EfiGetVariableReader::new(get_var_addr)).read_boot_settings();
+    let nvram_reader = NvramReader::new(EfiGetVariableReader::new(get_var_addr));
+    #[cfg_attr(not(target_pointer_width = "32"), allow(unused_mut))]
+    let mut nvram_handoff = nvram_reader.read_boot_settings();
+    #[cfg(target_pointer_width = "32")]
+    nvram_reader.preload_geo_raw_ia32(&mut nvram_handoff);
+
     let expected_duration_ms =
         decode_boot_time_ms(nvram_handoff.boot_config).unwrap_or(DEFAULT_FIRST_BOOT_EST_MS);
     let play_boot_audio =
@@ -1104,7 +1258,17 @@ pub unsafe extern "efiapi" fn efi_main(
     if let Some(ref mut player) = bg_audio {
         player.pump();
     }
-    let gop = unsafe { locate_gop(st.boot_services) };
+    let (gop, fb_source_label, fb_pci_id) = match unsafe { locate_gop(st.boot_services) } {
+        Some(fb) => (Some(fb), "GOP", None),
+        None => match unsafe { uga::locate_uga_framebuffer(st.boot_services) } {
+            Some(uga_fb) => (
+                Some(uga_fb.gop),
+                uga_fb.source_label,
+                Some((uga_fb.pci_vendor, uga_fb.pci_device)),
+            ),
+            None => (None, "n/v", None),
+        },
+    };
     if let Some(ref mut player) = bg_audio {
         player.pump();
     }
@@ -1158,9 +1322,15 @@ pub unsafe extern "efiapi" fn efi_main(
         out.set_attribute(color::attribute(color::LIGHT_CYAN, color::BG_BLACK));
         let _ = writeln!(out, "=== Hello FerrumOS v{} (M2) ===", FERRUM_VERSION);
         out.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
+        let loader_label = if cfg!(target_pointer_width = "32") {
+            "BOOTIA32.EFI (32-bit -> 64-bit long mode)"
+        } else {
+            "BOOTX64.EFI (64-bit)"
+        };
+        let _ = writeln!(out, "Loader: {}", loader_label);
         let _ = writeln!(
             out,
-            "Target: MacBook Pro {:?} -> Kernel: {} | UEFI 0x{:08X}",
+            "Target: MacBook {:?} -> Kernel: {} | UEFI 0x{:08X}",
             target,
             kernel_filename(target),
             st.hdr.revision
@@ -1229,15 +1399,31 @@ pub unsafe extern "efiapi" fn efi_main(
         out.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
 
         if let Some(fb) = gop {
-            let _ = writeln!(
-                out,
-                "GOP:    {}x{} (Stride {} px) | {} @ 0x{:X}",
-                fb.info.width,
-                fb.info.height,
-                fb.info.stride,
-                pixel_format_name(fb.info.format),
-                fb.info.base
-            );
+            if let Some((ven, dev)) = fb_pci_id {
+                let _ = writeln!(
+                    out,
+                    "FB ({} [{:04X}:{:04X}]): {}x{} (Stride {} px) | {} @ 0x{:X}",
+                    fb_source_label,
+                    ven,
+                    dev,
+                    fb.info.width,
+                    fb.info.height,
+                    fb.info.stride,
+                    pixel_format_name(fb.info.format),
+                    fb.info.base
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "FB ({}): {}x{} (Stride {} px) | {} @ 0x{:X}",
+                    fb_source_label,
+                    fb.info.width,
+                    fb.info.height,
+                    fb.info.stride,
+                    pixel_format_name(fb.info.format),
+                    fb.info.base
+                );
+            }
             let fb_size = (fb.info.stride as u64)
                 .saturating_mul(fb.info.height as u64)
                 .saturating_mul(4);
@@ -1263,8 +1449,8 @@ pub unsafe extern "efiapi" fn efi_main(
         }
 
         let (cr0, cr4, xcr0) = read_fp_control_regs();
-        let fp_label = if cfg!(target_feature = "avx") {
-            "AVX (Hardware-FP)"
+        let fp_label = if avx_runtime_ok {
+            "AVX (Runtime aktiviert)"
         } else if cfg!(target_feature = "sse2") {
             "SSE2 (Hardware-FP)"
         } else {
@@ -1399,7 +1585,7 @@ pub unsafe extern "efiapi" fn efi_main(
                 dev.description()
             );
             if dev.is_known_macbook() {
-                let _ = writeln!(out, "MacBook-Treffer: ja (A1278/A1425/A1502)");
+                let _ = writeln!(out, "MacBook-Treffer: ja (A1181/A1278/A1425/A1502)");
             }
         } else {
             let _ = writeln!(out, "PCI:    nicht gefunden");

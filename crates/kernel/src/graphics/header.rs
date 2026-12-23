@@ -223,8 +223,9 @@ pub fn render_hud_header(
         (0xA8, 0xB3, 0xC2),
     );
 
-    // 3. Drei schwebende Apple-„Liquid Glass“-Widgets oben rechts (luftiges Spacing).
+    // 3. Drei schwebende Apple-„Liquid Glass“-Status-Pills oben rechts (keine Buttons).
     let (model_lbl, arch_lbl): (&str, &str) = match target {
+        HardwareTarget::A1181 => ("MacBook5,2 · A1181", "Core 2 Duo · SSE2"),
         HardwareTarget::A1425 => ("MacBookPro10,2 · A1425", "Ivy Bridge · AVX"),
         HardwareTarget::A1502 => ("MacBookPro12,1 · A1502", "Broadwell · AVX2"),
         _ => ("MacBookPro9,2 · A1278", "Ivy Bridge · AVX"),

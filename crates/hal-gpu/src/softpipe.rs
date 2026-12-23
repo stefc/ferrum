@@ -9,13 +9,16 @@ use ferrum_common::{FramebufferInfo, PixelFormat};
 
 use crate::planes::{CursorMode, DisplayPipeState, PlaneSoloMode};
 
-/// Ivy-Bridge-sicheres AVX-1.0 Non-Temporal-Streaming (`vmovntdq`) für WC-Framebuffer.
+/// Non-Temporal-Streaming für WC-Framebuffer: AVX 1.0 (`vmovntdq`) oder SSE2 (`movntdq`).
 ///
 /// # Safety
 /// `dst` und `src` müssen für `len` `u32`-Elemente gültig sein und dürfen sich nicht überlappen.
 #[inline]
 #[cfg_attr(
-    not(all(target_arch = "x86_64", target_feature = "avx")),
+    not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        any(target_feature = "avx", target_feature = "sse2")
+    )),
     allow(unused_mut)
 )]
 unsafe fn stream_span_nt(mut dst: *mut u32, mut src: *const u32, mut len: usize) {
@@ -55,6 +58,49 @@ unsafe fn stream_span_nt(mut dst: *mut u32, mut src: *const u32, mut len: usize)
             len -= 8;
         }
     }
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2",
+        not(target_feature = "avx")
+    ))]
+    {
+        #[cfg(target_arch = "x86")]
+        use core::arch::x86::{__m128i, _mm_loadu_si128, _mm_stream_si128};
+        #[cfg(target_arch = "x86_64")]
+        use core::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_stream_si128};
+        while len > 0 && ((dst as usize) & 15) != 0 {
+            unsafe {
+                dst.write(src.read());
+                dst = dst.add(1);
+                src = src.add(1);
+            }
+            len -= 1;
+        }
+        while len >= 16 {
+            unsafe {
+                let v0 = _mm_loadu_si128(src as *const __m128i);
+                let v1 = _mm_loadu_si128(src.add(4) as *const __m128i);
+                let v2 = _mm_loadu_si128(src.add(8) as *const __m128i);
+                let v3 = _mm_loadu_si128(src.add(12) as *const __m128i);
+                _mm_stream_si128(dst as *mut __m128i, v0);
+                _mm_stream_si128(dst.add(4) as *mut __m128i, v1);
+                _mm_stream_si128(dst.add(8) as *mut __m128i, v2);
+                _mm_stream_si128(dst.add(12) as *mut __m128i, v3);
+                dst = dst.add(16);
+                src = src.add(16);
+            }
+            len -= 16;
+        }
+        while len >= 4 {
+            unsafe {
+                let v = _mm_loadu_si128(src as *const __m128i);
+                _mm_stream_si128(dst as *mut __m128i, v);
+                dst = dst.add(4);
+                src = src.add(4);
+            }
+            len -= 4;
+        }
+    }
     if len > 0 {
         unsafe { core::ptr::copy_nonoverlapping(src, dst, len) };
     }
@@ -65,6 +111,10 @@ fn flush_wc_fence() {
     #[cfg(target_arch = "x86_64")]
     unsafe {
         core::arch::x86_64::_mm_sfence();
+    }
+    #[cfg(all(target_arch = "x86", target_feature = "sse2"))]
+    unsafe {
+        core::arch::x86::_mm_sfence();
     }
 }
 
@@ -259,8 +309,11 @@ impl SoftwareDisplayPipeA {
             return;
         }
         let fb_ptr = fb.base as *mut u32;
-        let x1 = (rx + rw).min(fb.width);
-        let y1 = (ry + rh).min(fb.height);
+        let fb_w = fb.width as usize;
+        let fb_h = fb.height as usize;
+        let fb_stride = fb.stride as usize;
+        let x1 = (rx + rw).min(fb_w);
+        let y1 = (ry + rh).min(fb_h);
         let show_sprite = self.state.sprite.enabled
             && matches!(
                 self.state.solo_mode,
@@ -277,7 +330,7 @@ impl SoftwareDisplayPipeA {
         let key_rgb = self.state.sprite.color_key_rgb & 0x00FF_FFFF;
 
         for py in ry..y1 {
-            let row = py * fb.stride;
+            let row = py * fb_stride;
             for px in rx..x1 {
                 let dst = unsafe { fb_ptr.add(row + px) };
                 let mut rgb = if matches!(
@@ -352,44 +405,47 @@ impl SoftwareDisplayPipeA {
             return;
         }
         let fb_ptr = fb.base as *mut u32;
+        let fb_w = fb.width as usize;
+        let fb_h = fb.height as usize;
+        let fb_stride = fb.stride as usize;
         let px0 = self.state.sprite.pos_x.max(0) as usize;
         let w = self
             .state
             .sprite
             .width
-            .min(fb.width.saturating_sub(px0))
+            .min(fb_w.saturating_sub(px0))
             .min(row_scratch.len());
         if w == 0 {
             return;
         }
 
         let vis_y0 = self.state.sprite.pos_y.max(0) as usize;
-        let vis_y1 = (vis_y0 + self.state.sprite.height).min(fb.height);
+        let vis_y1 = (vis_y0 + self.state.sprite.height).min(fb_h);
 
         // 1. Vom Panel verlassene Zeilen atomar aus dem RAM-Backbuffer restaurieren (WC-Streaming).
         if prev_vis_y1 > prev_vis_y0 {
-            for y in prev_vis_y0.min(fb.height)..prev_vis_y1.min(fb.height) {
+            for y in prev_vis_y0.min(fb_h)..prev_vis_y1.min(fb_h) {
                 if y >= vis_y0 && y < vis_y1 {
                     continue;
                 }
-                let bb_row = y * fb.width + px0;
+                let bb_row = y * fb_w + px0;
                 if bb_row + w <= backbuffer.len() {
                     unsafe {
-                        let dst = fb_ptr.add(y * fb.stride + px0);
+                        let dst = fb_ptr.add(y * fb_stride + px0);
                         stream_span_nt(dst, backbuffer.as_ptr().add(bb_row), w);
                     }
                 }
             }
         }
 
-        // 2. Sichtbare Panel-Zeilen in RAM-Zeilenpuffer mischen & per `vmovntdq` streamen.
+        // 2. Sichtbare Panel-Zeilen in RAM-Zeilenpuffer mischen & per `movntdq`/`vmovntdq` streamen.
         let spr_stride_px = self.state.sprite.stride_bytes / 4;
         let spr_off_px = self.state.sprite.lin_offset_bytes / 4;
         let key_rgb = self.state.sprite.color_key_rgb & 0x00FF_FFFF;
         let is_bgr = fb.format == PixelFormat::Bgr;
 
         for (rel_y, y) in (vis_y0..vis_y1).enumerate() {
-            let bb_row = y * fb.width + px0;
+            let bb_row = y * fb_w + px0;
             let spr_row = spr_off_px + rel_y * spr_stride_px;
             if spr_row + w > sprite_buf.len() || bb_row + w > backbuffer.len() {
                 continue;
@@ -418,7 +474,7 @@ impl SoftwareDisplayPipeA {
                 }
             }
             unsafe {
-                let dst = fb_ptr.add(y * fb.stride + px0);
+                let dst = fb_ptr.add(y * fb_stride + px0);
                 stream_span_nt(dst, row_out.as_ptr(), w);
             }
         }
@@ -437,14 +493,15 @@ mod tests {
         let mut backing = vec![0u32; fb_w * fb_h];
         let fb = FramebufferInfo {
             base: backing.as_mut_ptr() as u64,
-            size: backing.len() * 4,
-            width: fb_w,
-            height: fb_h,
-            stride: fb_w,
+            size: (backing.len() * 4) as u64,
+            width: fb_w as u32,
+            height: fb_h as u32,
+            stride: fb_w as u32,
             format: PixelFormat::Bgr,
             red_mask: 0x00FF_0000,
             green_mask: 0x0000_FF00,
             blue_mask: 0x0000_00FF,
+            _pad: 0,
         };
         // Primary: Blau (#1848B0).
         let blue = pack_rgb(&fb, 0x18, 0x48, 0xB0);

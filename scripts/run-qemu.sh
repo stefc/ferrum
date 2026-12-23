@@ -16,20 +16,35 @@ else
   exit 1
 fi
 
+OVMF_ARCH="${OVMF_ARCH:-x64}"
 OVMF_CODE="${OVMF_CODE:-}"
 if [[ -z "${OVMF_CODE}" ]]; then
-  for candidate in \
-    /usr/share/edk2/x64/OVMF_CODE.4m.fd \
-    /usr/share/edk2-ovmf/x64/OVMF_CODE.fd \
-    /usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd \
-    /usr/share/OVMF/OVMF_CODE_4M.fd \
-    /usr/share/OVMF/OVMF_CODE.fd \
-    /usr/share/qemu/OVMF.fd; do
-    if [[ -f "${candidate}" ]]; then
-      OVMF_CODE="${candidate}"
-      break
-    fi
-  done
+  if [[ "${OVMF_ARCH}" == "ia32" ]]; then
+    for candidate in \
+      "${OVMF_IA32_CODE:-}" \
+      /usr/share/edk2/ia32/OVMF_CODE.4m.fd \
+      /usr/share/edk2-ovmf/ia32/OVMF_CODE.fd \
+      /usr/share/OVMF/OVMF32_CODE_4M.secboot.fd \
+      target/OVMF32_CODE.fd; do
+      if [[ -n "${candidate}" && -f "${candidate}" ]]; then
+        OVMF_CODE="${candidate}"
+        break
+      fi
+    done
+  else
+    for candidate in \
+      /usr/share/edk2/x64/OVMF_CODE.4m.fd \
+      /usr/share/edk2-ovmf/x64/OVMF_CODE.fd \
+      /usr/share/edk2-ovmf/x64/OVMF_CODE.4m.fd \
+      /usr/share/OVMF/OVMF_CODE_4M.fd \
+      /usr/share/OVMF/OVMF_CODE.fd \
+      /usr/share/qemu/OVMF.fd; do
+      if [[ -f "${candidate}" ]]; then
+        OVMF_CODE="${candidate}"
+        break
+      fi
+    done
+  fi
 fi
 
 if [[ -z "${OVMF_CODE}" ]]; then
@@ -68,8 +83,11 @@ fi
 
 KVM_ARGS=()
 if [[ "${QEMU_KVM:-auto}" != "0" && -r /dev/kvm && -w /dev/kvm ]]; then
-  KVM_ARGS=(-enable-kvm -cpu host)
+  KVM_ARGS=(-enable-kvm -cpu "${QEMU_CPU:-host}")
   echo "KVM-Beschleunigung aktiv."
+elif [[ -n "${QEMU_CPU:-}" ]]; then
+  KVM_ARGS=(-cpu "${QEMU_CPU}")
+  echo "TCG-Emulation mit CPU: ${QEMU_CPU}"
 fi
 
 echo "Starte FerrumOS in QEMU mit OVMF: ${OVMF_CODE}"

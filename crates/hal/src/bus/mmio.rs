@@ -83,7 +83,7 @@ impl MmioRegion {
 /// Der Bereich `[ptr, ptr + len)` muss für lesenden Cache-Flush gültig gemappt sein.
 #[inline]
 pub unsafe fn flush_cache_range(ptr: *const u8, len: usize) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         const LINE: usize = 64;
         let start = (ptr as usize) & !(LINE - 1);
@@ -99,7 +99,7 @@ pub unsafe fn flush_cache_range(ptr: *const u8, len: usize) {
             core::arch::asm!("mfence", options(nostack, preserves_flags));
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
         let _ = (ptr, len);
     }

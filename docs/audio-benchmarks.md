@@ -4,7 +4,7 @@ Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf
 
 > **Hinweis zur Vergleichbarkeit:**
 > - Bis einschließlich `v0.2.0` wurde `Pre-Render X ms / 2000 ms Audio` über die ersten `2.000 ms` gemessen.
-> - Ab `v0.3.0` (Early-DMA-Start aus [audio-optimierung-plan.md](audio-optimierung-plan.md)) werden getrennt die HDA-Initialisierung (`Init X us`) und der erste Audio-Block (`Block0 Y us / 500 ms Audio` ab `BOOT_START_FRAME`) geloggt. Die Spalte *Normiert auf `2.000 ms`* ist bei `Block0` eine lineare `×4`-Hochrechnung und dient als Richtwert.
+> - Ab `v0.3.0` (Early-DMA-Start) werden getrennt die HDA-Initialisierung (`Init X us`) und der erste Audio-Block (`Block0 Y us / 500 ms Audio` ab `BOOT_START_FRAME`) geloggt. Die Spalte *Normiert auf `2.000 ms`* ist bei `Block0` eine lineare `×4`-Hochrechnung und dient als Richtwert.
 
 ## 1. MacBook Pro A1278 (`MacBookPro9,2`, `i5-3210M @ 2.50 GHz`, `1280×800`, `CS4206`)
 

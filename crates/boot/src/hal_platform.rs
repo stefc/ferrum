@@ -124,7 +124,11 @@ impl HalPlatform for UefiHalPlatform {
         {
             unsafe { core::arch::x86_64::_rdtsc() }
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86")]
+        {
+            unsafe { core::arch::x86::_rdtsc() }
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
             0
         }
