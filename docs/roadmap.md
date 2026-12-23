@@ -78,7 +78,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 **Milestone M3:** ✅ **Erreicht** – In QEMU/OVMF-KVM sowie auf allen drei Zielgeräten (**A1278**, **A1425**, **A1502**) verifiziert.
 **Risiko:** Triple Fault ohne Ausgabe. Gegenmaßnahme: in QEMU mit `-d int` debuggen.
 
-## Sprint 4 – Speicherverwaltung (Woche 10–12)
+## Sprint 4 – Speicherverwaltung (Woche 10–12, `v0.4` abgeschlossen auf `main`)
 
 **Ziel:** Dynamischer Speicher steht zur Verfügung.
 
@@ -87,7 +87,8 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 - [x] Heap-Allocator (Linux-SLUB: 11 Größenklassen `8..2048 B`, $O(1)$ headerfrei + Direct-Buddy für Großobjekte, ohne externe Crates)
 - [x] `alloc`-Crate nutzbar machen (`Box`, `Vec`, `String` + Selbsttest & Live-KPIs in Split-Card, 10-Hz-Footer und `mem`/`heap`/`heap --bench`-Shell)
 - [x] Bootsteps in Echtzeit vorgezogen (`10,1-s`-Simulationszeit entfernt, Boot-Sound auf `5 %` Hintergrundpegel)
-- [ ] Echter Hardware-Test auf A1278, A1425 und A1502 (inkl. `PAT-WC`-Durchsatz, `DMA32`/`NORM`-Split & VT-d-Handoff)
+- [x] Bonus: LZ4-Kernel-Komprimierung (`FRLZ4K\0\x01`, `kernel.<modell>`), 5-Byte-NVRAM-Spec (`BootConfig`/`ChimeVolume`/`GeoPosition`) & DDSP-Stufe-A-Presets + Offline-Toolchain (`tools/audio-ddsp/`)
+- [ ] Echter Hardware-Test auf A1278, A1425 und A1502 (inkl. `PAT-WC`-Durchsatz, `DMA32`/`NORM`-Split, VT-d-Handoff & LZ4-`kernel.<modell>`)
 - [ ] Follow-up gemäß [`docs/console-heap-plan.md`](console-heap-plan.md): TTY-Scrollback/History (`VecDeque<String>`), `String`/`format!`, Heap-Glyphen-Atlas sowie `FOOTER_BAND_BUF`/`SPRITE_OVERLAY_BUF` in `ZoneNormal` (`MAX_ORDER = 12`, `.bss` → `~370 KiB`)
 
 **Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel *(in QEMU/OVMF-KVM `-m 512M` & `-m 6144M` inkl. `NULL-GUARD`-`#PF` verifiziert; echte MacBook-Hardware noch offen)*.

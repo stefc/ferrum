@@ -9,7 +9,7 @@ ICON_SRC="${SCRIPT_DIR}/../assets/ferrum.png"
 VOLUME_ICON="${SCRIPT_DIR}/../assets/VolumeIcon.icns"
 ICON_SCRIPT="${SCRIPT_DIR}/make-volume-icon.sh"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
-BOOT_LABEL="${BOOT_LABEL:-v0.3.0}"
+BOOT_LABEL="${BOOT_LABEL:-v0.5.0}"
 
 EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
