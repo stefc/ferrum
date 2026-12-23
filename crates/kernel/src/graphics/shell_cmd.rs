@@ -6,6 +6,7 @@
 //! - `light`, `light time HH:MM`, `light auto`, `nvram`, `clock`
 //! - `trap bp` (blau), `trap panic` (gelb), `trap gp` / `trap pf` (lila)
 
+use alloc::string::String;
 use core::fmt::Write;
 
 use ferrum_common::BootInfo;
@@ -20,6 +21,8 @@ use ferrum_hal::nvram::{
 
 use crate::graphics::diag::{fmt_u64_commas, read_control_regs, MemoryMapSummary};
 use crate::mm::buddy::{BuddyStats, NUM_ORDERS};
+use crate::tty::ldisc::MAX_HISTORY;
+use crate::tty::TtySessionServer;
 
 /// Einstellbarer Ziel-Bildratenmodus des Kernel-Deadline-Pacers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,34 +69,6 @@ pub enum ShellAction {
     RefreshPanel,
 }
 
-struct CmdBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> CmdBuf<N> {
-    const fn new() -> Self {
-        Self {
-            buf: [0; N],
-            len: 0,
-        }
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-}
-
-impl<const N: usize> Write for CmdBuf<N> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let b = s.as_bytes();
-        let n = b.len().min(N.saturating_sub(self.len));
-        self.buf[self.len..self.len + n].copy_from_slice(&b[..n]);
-        self.len += n;
-        Ok(())
-    }
-}
-
 fn parse_hh_mm(s: &str) -> Option<(u8, u8)> {
     let b = s.as_bytes();
     if b.len() != 5 || b[2] != b':' {
@@ -135,18 +110,23 @@ pub fn execute_command<F: FnMut(&str)>(
     fps_mode: FpsPacingMode,
     current_fps: u32,
     current_frame_us: u64,
+    tty_srv: &mut TtySessionServer,
     mut serial_write_str: F,
 ) -> ShellAction {
     let cmd = raw_line.trim();
     if cmd.is_empty() {
         return ShellAction::None;
     }
-    let mut out = CmdBuf::<1024>::new();
+    let mut out = String::with_capacity(256);
+    let mut emit_msg = |srv: &mut TtySessionServer, s: &str| {
+        serial_write_str(s);
+        srv.push_log_str(s);
+    };
 
     match cmd {
         "help" => {
-            serial_write_str(
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+            emit_msg(tty_srv, 
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | history | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
         }
@@ -159,23 +139,23 @@ pub fn execute_command<F: FnMut(&str)>(
                 current_fps,
                 current_frame_us
             );
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "fps 60" => {
-            serial_write_str("[FPS] mode=60 (16667 us deadline)\n");
+            emit_msg(tty_srv, "[FPS] mode=60 (16667 us deadline)\n");
             ShellAction::SetFpsMode(FpsPacingMode::Hz60)
         }
         "fps 120" => {
-            serial_write_str("[FPS] mode=120 (8333 us deadline)\n");
+            emit_msg(tty_srv, "[FPS] mode=120 (8333 us deadline)\n");
             ShellAction::SetFpsMode(FpsPacingMode::Hz120)
         }
         "fps 240" => {
-            serial_write_str("[FPS] mode=240 (4167 us deadline)\n");
+            emit_msg(tty_srv, "[FPS] mode=240 (4167 us deadline)\n");
             ShellAction::SetFpsMode(FpsPacingMode::Hz240)
         }
         "fps max" => {
-            serial_write_str("[FPS] mode=max (uncapped)\n");
+            emit_msg(tty_srv, "[FPS] mode=max (uncapped)\n");
             ShellAction::SetFpsMode(FpsPacingMode::Uncapped)
         }
         "nvram" => {
@@ -203,7 +183,7 @@ pub fn execute_command<F: FnMut(&str)>(
                 boot_duration_5ms,
                 nvram_commit_msg
             );
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "clock" => {
@@ -255,7 +235,7 @@ pub fn execute_command<F: FnMut(&str)>(
                     let _ = writeln!(out, " | solar=fallback 06:00-18:00 UTC");
                 }
             }
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "sys" => {
@@ -272,7 +252,7 @@ pub fn execute_command<F: FnMut(&str)>(
                 boot_info.rsdp_addr,
                 boot_info.smbios_addr
             );
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "mem" | "mem --top" => {
@@ -306,7 +286,7 @@ pub fn execute_command<F: FnMut(&str)>(
                 kpi.buddy.splits,
                 kpi.buddy.merges
             );
-            let _ = write!(out, "[ORDERS]");
+            let _ = write!(out, "[ORDERS 4K..16M]");
             for (o, cnt) in kpi
                 .buddy
                 .order_free_blocks
@@ -330,7 +310,7 @@ pub fn execute_command<F: FnMut(&str)>(
                 kpi.paging.null_guard_unmapped,
                 kpi.paging.stack_guard_unmapped
             );
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "heap" => {
@@ -358,7 +338,7 @@ pub fn execute_command<F: FnMut(&str)>(
                     c.size, c.active_slabs, c.used_slots, c.total_slots
                 );
             }
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "heap --bench" => {
@@ -373,24 +353,46 @@ pub fn execute_command<F: FnMut(&str)>(
                 res.avg_ns_per_op,
                 res.checksum
             );
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::RefreshPanel
         }
         "idt" => {
-            serial_write_str(
-                "[IDT] 256 gates loaded | IST1=32KiB (DF/NMI/MC/PF/GP) | GDT/TSS active\n",
-            );
+            emit_msg(tty_srv, "[IDT] 256 gates loaded | IST1=32KiB (DF/NMI/MC/PF/GP) | GDT/TSS active\n");
             ShellAction::None
         }
         "audio" => {
-            serial_write_str("[AUDIO] HDA one-shot handoff ready (ur=0)\n");
+            emit_msg(tty_srv, "[AUDIO] HDA one-shot handoff ready (ur=0)\n");
             ShellAction::None
         }
         "tty" => {
-            serial_write_str("[TTY] Rex session server active | clients: ForgeGlass, COM1\n");
+            let _ = writeln!(
+                out,
+                "[TTY] Rex session server active | clients: ForgeGlass, COM1 | scrollback_lines={} scrollback_bytes={} max_lines={} history_entries={} (max={}) session_state={:?}",
+                tty_srv.line_count(),
+                tty_srv.buffered_bytes(),
+                tty_srv.max_scrollback_lines(),
+                tty_srv.ldisc.history_len(),
+                MAX_HISTORY,
+                tty_srv.session_state(),
+            );
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
-        "clear" => ShellAction::Clear,
+        "history" => {
+            if tty_srv.ldisc.history_len() == 0 {
+                let _ = writeln!(out, "[HISTORY] (empty)");
+            } else {
+                for (idx, entry) in tty_srv.ldisc.iter_history().enumerate() {
+                    let _ = writeln!(out, "  {:>2}: {}", idx + 1, entry);
+                }
+            }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "clear" => {
+            tty_srv.clear_scrollback();
+            ShellAction::Clear
+        }
         "gpu" | "gpu plane status" => {
             let _ = writeln!(
                 out,
@@ -408,11 +410,11 @@ pub fn execute_command<F: FnMut(&str)>(
                 pipe_state.cursor.pos_x,
                 pipe_state.cursor.pos_y
             );
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "gpu slide" => {
-            serial_write_str("[GPU] Replaying magnetic slide-in...\n");
+            emit_msg(tty_srv, "[GPU] Replaying magnetic slide-in...\n");
             ShellAction::ReplaySlide
         }
         "gpu --test-gen7" => {
@@ -433,11 +435,11 @@ pub fn execute_command<F: FnMut(&str)>(
                     rep.sprite_plane_ok,
                     rep.cursor_plane_ok
                 );
-                serial_write_str(out.as_str());
+                emit_msg(tty_srv, out.as_str());
             }
             #[cfg(not(any(feature = "target-a1278", feature = "target-a1425")))]
             {
-                serial_write_str("[GPU] gen7-3plane-dry-run: n/a on Broadwell target\n");
+                emit_msg(tty_srv, "[GPU] gen7-3plane-dry-run: n/a on Broadwell target\n");
             }
             ShellAction::None
         }
@@ -477,15 +479,15 @@ pub fn execute_command<F: FnMut(&str)>(
                 l.dir[1],
                 l.dir[2]
             );
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "light auto" => {
-            serial_write_str("[LIGHT] auto (CMOS-RTC)\n");
+            emit_msg(tty_srv, "[LIGHT] auto (CMOS-RTC)\n");
             ShellAction::SetLightOverride(None)
         }
         "trap bp" => {
-            serial_write_str("[TRAP] Triggering #BP (blue 256x256 cursor crab)...\n");
+            emit_msg(tty_srv, "[TRAP] Triggering #BP (blue 256x256 cursor crab)...\n");
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             unsafe {
                 core::arch::asm!("int3", options(nomem, nostack));
@@ -493,11 +495,11 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         "trap panic" => {
-            serial_write_str("[TRAP] Triggering panic! (yellow 256x256 cursor crab)...\n");
+            emit_msg(tty_srv, "[TRAP] Triggering panic! (yellow 256x256 cursor crab)...\n");
             panic!("Manueller TTY-Befehl: trap panic");
         }
         "trap gp" => {
-            serial_write_str("[TRAP] Triggering #GP (purple 256x256 cursor crab)...\n");
+            emit_msg(tty_srv, "[TRAP] Triggering #GP (purple 256x256 cursor crab)...\n");
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             unsafe {
                 let bad_ptr = 0xDEAD_BEEF_0000_0000u64 as *const u64;
@@ -506,7 +508,7 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         "trap pf" => {
-            serial_write_str("[TRAP] Triggering #PF NULL-GUARD (purple 256x256 cursor crab)...\n");
+            emit_msg(tty_srv, "[TRAP] Triggering #PF NULL-GUARD (purple 256x256 cursor crab)...\n");
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             unsafe {
                 let null_ptr = core::ptr::null::<u64>();
@@ -518,12 +520,12 @@ pub fn execute_command<F: FnMut(&str)>(
             if let Some(arg) = cmd.strip_prefix("light time ") {
                 if let Some((h, m)) = parse_hh_mm(arg.trim()) {
                     let _ = writeln!(out, "[LIGHT] override {:02}:{:02}", h, m);
-                    serial_write_str(out.as_str());
+                    emit_msg(tty_srv, out.as_str());
                     return ShellAction::SetLightOverride(Some((h, m)));
                 }
             }
             let _ = writeln!(out, "[ERR] Unknown command: '{}' (try 'help')", cmd);
-            serial_write_str(out.as_str());
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
     }

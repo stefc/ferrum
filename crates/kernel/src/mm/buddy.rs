@@ -17,14 +17,16 @@
 pub const PAGE_SIZE: usize = 4096;
 /// Shift für `PAGE_SIZE` (`12`).
 pub const PAGE_SHIFT: u32 = 12;
-/// Maximale Buddy-Order (`10` => `4 MiB` zusammenhängend).
-pub const MAX_ORDER: usize = 10;
-/// Anzahl der Order-Buckets (`0..=10`).
+/// Maximale Buddy-Order (`12` => `16 MiB` zusammenhängend für Retina-Sprite-Planes).
+pub const MAX_ORDER: usize = 12;
+/// Anzahl der Order-Buckets (`0..=12`).
 pub const NUM_ORDERS: usize = MAX_ORDER + 1;
 /// Obergrenze der `ZoneDma32` (`4 GiB`).
 pub const DMA32_LIMIT: u64 = 0x1_0000_0000;
 /// PFN-Grenze zwischen `Dma32` und `Normal` (exakt teilbar durch `1 << MAX_ORDER`).
 pub const DMA32_LIMIT_PFN: u32 = (DMA32_LIMIT / PAGE_SIZE as u64) as u32;
+// Compile-Time-Garantie: kein 16-MiB-Buddy-Block überschreitet die 4-GiB-Zonengrenze.
+const _: () = assert!((DMA32_LIMIT_PFN as usize).is_multiple_of(1usize << MAX_ORDER));
 /// Niedrigste verwaltbare physische Adresse (`64 KiB`, schützt Null-Page & Real-Mode-IVT).
 pub const MIN_USABLE_PHYS: u64 = 0x0001_0000;
 /// Deckel für verwalteten physischen RAM (`64 GiB`, passt zu Ivy-Bridge-`MAXPHYADDR=36`).
@@ -694,5 +696,51 @@ mod tests {
         );
         assert_eq!(BuddyAllocator::zone_of_pfn(DMA32_LIMIT_PFN), ZoneId::Normal);
         assert_eq!(DMA32_LIMIT_PFN & ((1 << MAX_ORDER) - 1), 0);
+    }
+
+    #[test]
+    fn splits_and_coalesces_order_12_16mib() {
+        // 4096 Seiten (16 MiB) exakt 16-MiB-aligned ab 0x0200_0000 + 1 führende Seite für Bitmap.
+        let mut arena: alloc::vec::Vec<AlignedPage> = (0..4097)
+            .map(|_| AlignedPage([0u8; PAGE_SIZE]))
+            .collect();
+        let base_ptr = arena.as_mut_ptr() as usize;
+        let start = 0x01FF_F000u64;
+        let free = [PhysRegion::from_start_len(start, 4097 * PAGE_SIZE as u64)];
+        let virt_base = base_ptr.wrapping_sub(start as usize);
+
+        let mut buddy = BuddyAllocator::empty();
+        assert!(unsafe { buddy.init_with_base(virt_base, &free, &[], DMA32_LIMIT) });
+        assert_eq!(buddy.stats().free_pages(), 4096);
+        assert_eq!(buddy.stats().order_free_blocks[MAX_ORDER], 1);
+        assert_eq!(BuddyAllocator::order_for_pages(4096), Some(MAX_ORDER));
+        assert_eq!(BuddyAllocator::order_for_pages(4097), None);
+
+        // Einen kompletten 16-MiB-Block (Order 12) allozieren und zurückgeben.
+        let block = buddy
+            .alloc_order(MAX_ORDER, ZonePolicy::NormalPreferred)
+            .expect("order 12 block");
+        assert_eq!(block, 0x0200_0000);
+        assert_eq!(BuddyAllocator::zone_of_pfn((block >> PAGE_SHIFT) as u32), ZoneId::Dma32);
+        assert_eq!(buddy.stats().free_pages(), 0);
+        buddy.free_order(block, MAX_ORDER);
+        assert_eq!(buddy.stats().free_pages(), 4096);
+        assert_eq!(buddy.stats().order_free_blocks[MAX_ORDER], 1);
+
+        // In zwei 8-MiB-Blöcke (Order 11) spalten und wieder auf Order 12 verschmelzen.
+        let a = buddy
+            .alloc_order(MAX_ORDER - 1, ZonePolicy::Dma32Only)
+            .expect("first order 11");
+        let b = buddy
+            .alloc_order(MAX_ORDER - 1, ZonePolicy::Dma32Only)
+            .expect("second order 11");
+        assert_eq!(buddy.stats().free_pages(), 0);
+        assert!(buddy.stats().splits >= 1);
+        buddy.free_order(b, MAX_ORDER - 1);
+        buddy.free_order(a, MAX_ORDER - 1);
+        let after = buddy.stats();
+        assert_eq!(after.free_pages(), 4096);
+        assert_eq!(after.order_free_blocks[MAX_ORDER], 1);
+        assert!(after.merges >= 1);
     }
 }
