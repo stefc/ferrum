@@ -2,21 +2,23 @@
 set -euo pipefail
 
 # Erzeugt ein bootfähiges GPT + FAT32 (ESP) USB-Disk-Image ohne Root/Loop-Mount.
-# Aufruf: ./scripts/make-usb-img.sh <ferrumOs.efi64> <ausgabe-img> [kernels-dir]
+# Aufruf: ./scripts/make-usb-img.sh <ferrumOs.efi64> <ausgabe-img> [kernels-dir] [ferrumOs.efi32]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ICON_SRC="${SCRIPT_DIR}/../assets/ferrum.png"
 VOLUME_ICON="${SCRIPT_DIR}/../assets/VolumeIcon.icns"
 ICON_SCRIPT="${SCRIPT_DIR}/make-volume-icon.sh"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
-BOOT_LABEL="${BOOT_LABEL:-v0.5.0}"
+BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.5.0)}"
+BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.5.0)}"
 
 EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
 KERNELS_DIR="${3:-${SCRIPT_DIR}/../target/kernels}"
+EFI32_BIN="${4:-$(dirname "${EFI_BIN}")/ferrumOs.efi32}"
 
 if [[ -z "${EFI_BIN}" || -z "${OUT_IMG}" ]]; then
-  echo "Verwendung: $0 <ferrumOs.efi64> <output.img> [kernels-dir]" >&2
+  echo "Verwendung: $0 <ferrumOs.efi64> <output.img> [kernels-dir] [ferrumOs.efi32]" >&2
   exit 1
 fi
 
@@ -52,6 +54,11 @@ mkfs.fat -F 32 -s 1 -n "FERRUMOS" "${PART_IMG}" >/dev/null
 mmd -i "${PART_IMG}" ::/EFI
 mmd -i "${PART_IMG}" ::/EFI/BOOT
 mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/EFI/BOOT/BOOTX64.EFI
+HAS_EFI32="nein"
+if [[ -f "${EFI32_BIN}" ]]; then
+  mcopy -i "${PART_IMG}" "${EFI32_BIN}" ::/EFI/BOOT/BOOTIA32.EFI
+  HAS_EFI32="ja"
+fi
 
 # Alle modellspezifischen Kernel-Images (kernel.<modell>) mit in ::/EFI/BOOT/ ablegen
 KERNEL_COUNT=0
@@ -75,7 +82,10 @@ if [[ -f "${SCRIPT_DIR}/../Cargo.toml" ]]; then
 fi
 INFO_FILE="$(mktemp --tmpdir ferrum-info-XXXXXX.txt)"
 trap 'rm -f "${PART_IMG}" "${INFO_FILE}"' EXIT
-printf "FerrumOS Version: %s\nBootloader: ferrumOs.efi64 (/EFI/BOOT/BOOTX64.EFI)\nKernels: %d\n" "${VERSION}" "${KERNEL_COUNT}" > "${INFO_FILE}"
+printf "FerrumOS Version: %s\nBootloader64: ferrumOs.efi64 (/EFI/BOOT/BOOTX64.EFI)\nBootloader32: %s\nKernels: %d\n" \
+  "${VERSION}" \
+  "$( [[ "${HAS_EFI32}" == "ja" ]] && echo "ferrumOs.efi32 (/EFI/BOOT/BOOTIA32.EFI)" || echo "nicht enthalten" )" \
+  "${KERNEL_COUNT}" > "${INFO_FILE}"
 mcopy -i "${PART_IMG}" "${INFO_FILE}" ::/FERRUM.TXT
 
 # Apple-EFI-Startup-Manager-Icon (.VolumeIcon.icns) generieren und ins Root der ESP kopieren
@@ -108,10 +118,13 @@ if [[ -x "${LABEL_SCRIPT}" ]] && \
   LABEL_TXT="$(mktemp --tmpdir ferrum-disk-label-XXXXXX.txt)"
   "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_1X}" 1
   "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_2X}" 2
-  printf "%s\n" "${BOOT_LABEL}" > "${LABEL_TXT}"
+  printf "%s\n" "${BOOT_LABEL_ASCII}" > "${LABEL_TXT}"
   mcopy -i "${PART_IMG}" "${LABEL_1X}" ::/EFI/BOOT/.disk_label
   mcopy -i "${PART_IMG}" "${LABEL_2X}" ::/EFI/BOOT/.disk_label_2x
   mcopy -i "${PART_IMG}" "${LABEL_TXT}" ::/EFI/BOOT/.disk_label.contentDetails
+  if command -v mattrib >/dev/null 2>&1; then
+    mattrib +h -i "${PART_IMG}" ::/EFI/BOOT/.disk_label ::/EFI/BOOT/.disk_label_2x ::/EFI/BOOT/.disk_label.contentDetails
+  fi
 fi
 
 # 2. GPT-Gesamtimage erzeugen und ESP-Partition an Sektor 2048 einfügen

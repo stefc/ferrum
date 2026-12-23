@@ -4,6 +4,41 @@
 
 #![allow(dead_code, clippy::all)]
 
+    /// Runtime-Umschalter für AVX 1.0 in `x86_64`-Builds ohne globales `+avx`
+    /// (darf erst auf `true` gesetzt werden, nachdem `CR4.OSXSAVE` und `XCR0 |= 0x7` aktiv sind).
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
+    static RUNTIME_AVX_ENABLED: core::sync::atomic::AtomicBool =
+        core::sync::atomic::AtomicBool::new(false);
+
+    /// Aktiviert den Runtime-AVX-Pfad nach erfolgter CPU- und `XCR0`-Prüfung.
+    #[inline]
+    pub fn set_runtime_avx(enabled: bool) {
+        #[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
+        {
+            RUNTIME_AVX_ENABLED.store(enabled, core::sync::atomic::Ordering::Release);
+        }
+        #[cfg(not(all(target_arch = "x86_64", not(target_feature = "avx"))))]
+        {
+            let _ = enabled;
+        }
+    }
+
+    #[inline(always)]
+    fn has_runtime_avx() -> bool {
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+        {
+            true
+        }
+        #[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
+        {
+            RUNTIME_AVX_ENABLED.load(core::sync::atomic::Ordering::Acquire)
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            false
+        }
+    }
+
 pub const SAMPLE_RATE: usize = 48_000;
 pub const CHANNELS: usize = 2;
 pub const SONG_FRAMES: usize = 173_898 * 48;
@@ -409,18 +444,18 @@ fn osc(v: &mut Voice, i: usize, hz: f32) -> f32 {
     sine(v.phase.0[i])
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-#[inline(always)]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
 unsafe fn abs_avx(x: core::arch::x86_64::__m256) -> core::arch::x86_64::__m256 {
     use core::arch::x86_64::*;
-    unsafe {
-        let mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
-        _mm256_and_ps(x, mask)
-    }
+    let mask = _mm256_set1_ps(f32::from_bits(0x7FFF_FFFF));
+    _mm256_and_ps(x, mask)
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-#[inline(always)]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
 unsafe fn sine_avx(phase: core::arch::x86_64::__m256) -> core::arch::x86_64::__m256 {
     use core::arch::x86_64::*;
     unsafe {
@@ -434,34 +469,33 @@ unsafe fn sine_avx(phase: core::arch::x86_64::__m256) -> core::arch::x86_64::__m
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-#[inline(always)]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
 unsafe fn advance_avx(
     p: core::arch::x86_64::__m256,
     hz: core::arch::x86_64::__m256,
 ) -> core::arch::x86_64::__m256 {
     use core::arch::x86_64::*;
-    unsafe {
-        let inv_sr = _mm256_set1_ps(1.0 / 48000.0);
-        let one = _mm256_set1_ps(1.0);
-        let z = _mm256_add_ps(p, _mm256_mul_ps(hz, inv_sr));
-        let mask = _mm256_cmp_ps(z, one, _CMP_GE_OQ);
-        _mm256_sub_ps(z, _mm256_and_ps(mask, one))
-    }
+    let inv_sr = _mm256_set1_ps(1.0 / 48000.0);
+    let one = _mm256_set1_ps(1.0);
+    let z = _mm256_add_ps(p, _mm256_mul_ps(hz, inv_sr));
+    let mask = _mm256_cmp_ps(z, one, _CMP_GE_OQ);
+    _mm256_sub_ps(z, _mm256_and_ps(mask, one))
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-#[inline(always)]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
 unsafe fn abs_sse(x: core::arch::x86_64::__m128) -> core::arch::x86_64::__m128 {
     use core::arch::x86_64::*;
-    unsafe {
-        let mask = _mm_set1_ps(f32::from_bits(0x7FFF_FFFF));
-        _mm_and_ps(x, mask)
-    }
+    let mask = _mm_set1_ps(f32::from_bits(0x7FFF_FFFF));
+    _mm_and_ps(x, mask)
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-#[inline(always)]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
 unsafe fn sine_sse(phase: core::arch::x86_64::__m128) -> core::arch::x86_64::__m128 {
     use core::arch::x86_64::*;
     unsafe {
@@ -475,19 +509,119 @@ unsafe fn sine_sse(phase: core::arch::x86_64::__m128) -> core::arch::x86_64::__m
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-#[inline(always)]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
 unsafe fn advance_sse(
     p: core::arch::x86_64::__m128,
     hz: core::arch::x86_64::__m128,
 ) -> core::arch::x86_64::__m128 {
     use core::arch::x86_64::*;
+    let inv_sr = _mm_set1_ps(1.0 / 48000.0);
+    let one = _mm_set1_ps(1.0);
+    let z = _mm_add_ps(p, _mm_mul_ps(hz, inv_sr));
+    let mask = _mm_cmpge_ps(z, one);
+    _mm_sub_ps(z, _mm_and_ps(mask, one))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
+unsafe fn guitar_sum_avx(v: &mut Voice, model: usize, pitch: f32, t: &GuitarTonePreset) -> f32 {
+    use core::arch::x86_64::*;
     unsafe {
-        let inv_sr = _mm_set1_ps(1.0 / 48000.0);
-        let one = _mm_set1_ps(1.0);
-        let z = _mm_add_ps(p, _mm_mul_ps(hz, inv_sr));
-        let mask = _mm_cmpge_ps(z, one);
-        _mm_sub_ps(z, _mm_and_ps(mask, one))
+        let zero = _mm256_setzero_ps();
+        let one = _mm256_set1_ps(1.0);
+        let ratio_v = _mm256_loadu_ps(GUITAR_FREQ_MUL[model][v.shape].as_ptr());
+        let lag_v = _mm256_loadu_ps(GUITAR_LAG[model].as_ptr());
+        let age_v = _mm256_set1_ps(v.age as f32);
+        let active_mask = _mm256_and_ps(
+            _mm256_cmp_ps(age_v, lag_v, _CMP_GE_OQ),
+            _mm256_cmp_ps(ratio_v, zero, _CMP_GT_OQ),
+        );
+        let p_cur = _mm256_load_ps(v.phase.0.as_ptr());
+        let f_v = _mm256_mul_ps(_mm256_set1_ps(pitch), ratio_v);
+        let p_next = advance_avx(p_cur, f_v);
+        let p = _mm256_blendv_ps(p_cur, p_next, active_mask);
+        _mm256_store_ps(v.phase.0.as_mut_ptr(), p);
+
+        let p2_raw = _mm256_add_ps(p, p);
+        let p2 = _mm256_sub_ps(p2_raw, _mm256_and_ps(_mm256_cmp_ps(p2_raw, one, _CMP_GE_OQ), one));
+        let p3_raw = _mm256_add_ps(p2, p);
+        let p3 = _mm256_sub_ps(p3_raw, _mm256_and_ps(_mm256_cmp_ps(p3_raw, one, _CMP_GE_OQ), one));
+
+        let ramp = _mm256_min_ps(
+            _mm256_mul_ps(_mm256_sub_ps(age_v, lag_v), _mm256_set1_ps(t.ramp_slope)),
+            one,
+        );
+        let bright = _mm256_set1_ps(t.bright_base + t.bright_attack * v.attack);
+        let tri = _mm256_sub_ps(
+            one,
+            _mm256_mul_ps(_mm256_set1_ps(4.0), abs_avx(_mm256_sub_ps(p, _mm256_set1_ps(0.5)))),
+        );
+        let spike = _mm256_max_ps(
+            _mm256_sub_ps(
+                one,
+                _mm256_mul_ps(_mm256_set1_ps(20.0), abs_avx(_mm256_sub_ps(p, _mm256_set1_ps(0.23)))),
+            ),
+            zero,
+        );
+        let s1 = sine_avx(p);
+        let s2 = sine_avx(p2);
+        let s3 = sine_avx(p3);
+        let high = _mm256_add_ps(
+            _mm256_add_ps(
+                _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(t.h2_gain), s2), _mm256_mul_ps(_mm256_set1_ps(t.spike_gain), spike)),
+                _mm256_mul_ps(_mm256_set1_ps(t.h3_gain), s3),
+            ),
+            _mm256_mul_ps(_mm256_set1_ps(t.tri_gain), tri),
+        );
+        let string = _mm256_add_ps(
+            _mm256_mul_ps(_mm256_set1_ps(t.h1_gain), s1),
+            _mm256_mul_ps(bright, high),
+        );
+        let weights_v = _mm256_loadu_ps(WEIGHTS8.as_ptr());
+        let contrib = _mm256_and_ps(
+            active_mask,
+            _mm256_mul_ps(_mm256_mul_ps(weights_v, ramp), string),
+        );
+        let mut tmp = [0.0_f32; 8];
+        _mm256_storeu_ps(tmp.as_mut_ptr(), contrib);
+        (((tmp[0] + tmp[1]) + tmp[2]) + tmp[3]) + tmp[4]
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
+unsafe fn bass_osc_avx(v: &mut Voice, f: f32) -> (f32, f32, f32, f32, f32) {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mul = _mm256_loadu_ps(BASS_MUL8.as_ptr());
+        let p_cur = _mm256_load_ps(v.phase.0.as_ptr());
+        let p_next = advance_avx(p_cur, _mm256_mul_ps(_mm256_set1_ps(f), mul));
+        _mm256_store_ps(v.phase.0.as_mut_ptr(), p_next);
+        let s = sine_avx(p_next);
+        let mut tmp = [0.0_f32; 8];
+        _mm256_storeu_ps(tmp.as_mut_ptr(), s);
+        (tmp[0], tmp[1], tmp[2], tmp[3], tmp[4])
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[cfg_attr(target_feature = "avx", inline(always))]
+unsafe fn drum_osc4_avx(v: &mut Voice, f0: f32, f1: f32, f2: f32, f3: f32) -> (f32, f32, f32, f32) {
+    use core::arch::x86_64::*;
+    unsafe {
+        let p_cur = _mm_loadu_ps(v.phase.0.as_ptr());
+        let freqs = _mm_set_ps(f3, f2, f1, f0);
+        let p_next = advance_sse(p_cur, freqs);
+        _mm_storeu_ps(v.phase.0.as_mut_ptr(), p_next);
+        let s = sine_sse(p_next);
+        let mut tmp = [0.0_f32; 4];
+        _mm_storeu_ps(tmp.as_mut_ptr(), s);
+        (tmp[0], tmp[1], tmp[2], tmp[3])
     }
 }
 
@@ -514,77 +648,51 @@ fn guitar(v: &mut Voice, lane: usize, n: f32) -> f32 {
     let speed = lane_p.vibrato_speed;
     let depth = if solo { t.single_depth } else { lane_p.depth };
     let drive = if solo { t.single_drive } else { lane_p.drive };
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
     let spread: usize = lane_p.spread;
     v.vibrato = advance(v.vibrato, speed);
     let wobble = depth * (1.0 - v.bend) * sine(v.vibrato);
     let pitch = v.freq * (1.0 + t.edge_pitch * v.edge + wobble);
     let sum;
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    #[cfg(target_arch = "x86_64")]
     {
-        use core::arch::x86_64::*;
-        unsafe {
-            let zero = _mm256_setzero_ps();
-            let one = _mm256_set1_ps(1.0);
-            let ratio_v = _mm256_loadu_ps(GUITAR_FREQ_MUL[model][v.shape].as_ptr());
-            let lag_v = _mm256_loadu_ps(GUITAR_LAG[model].as_ptr());
-            let age_v = _mm256_set1_ps(v.age as f32);
-            let active_mask = _mm256_and_ps(
-                _mm256_cmp_ps(age_v, lag_v, _CMP_GE_OQ),
-                _mm256_cmp_ps(ratio_v, zero, _CMP_GT_OQ),
-            );
-            let p_cur = _mm256_load_ps(v.phase.0.as_ptr());
-            let f_v = _mm256_mul_ps(_mm256_set1_ps(pitch), ratio_v);
-            let p_next = advance_avx(p_cur, f_v);
-            let p = _mm256_blendv_ps(p_cur, p_next, active_mask);
-            _mm256_store_ps(v.phase.0.as_mut_ptr(), p);
-
-            let p2_raw = _mm256_add_ps(p, p);
-            let p2 = _mm256_sub_ps(p2_raw, _mm256_and_ps(_mm256_cmp_ps(p2_raw, one, _CMP_GE_OQ), one));
-            let p3_raw = _mm256_add_ps(p2, p);
-            let p3 = _mm256_sub_ps(p3_raw, _mm256_and_ps(_mm256_cmp_ps(p3_raw, one, _CMP_GE_OQ), one));
-
-            let ramp = _mm256_min_ps(
-                _mm256_mul_ps(_mm256_sub_ps(age_v, lag_v), _mm256_set1_ps(t.ramp_slope)),
-                one,
-            );
-            let bright = _mm256_set1_ps(t.bright_base + t.bright_attack * v.attack);
-            let tri = _mm256_sub_ps(
-                one,
-                _mm256_mul_ps(_mm256_set1_ps(4.0), abs_avx(_mm256_sub_ps(p, _mm256_set1_ps(0.5)))),
-            );
-            let spike = _mm256_max_ps(
-                _mm256_sub_ps(
-                    one,
-                    _mm256_mul_ps(_mm256_set1_ps(20.0), abs_avx(_mm256_sub_ps(p, _mm256_set1_ps(0.23)))),
-                ),
-                zero,
-            );
-            let s1 = sine_avx(p);
-            let s2 = sine_avx(p2);
-            let s3 = sine_avx(p3);
-            let high = _mm256_add_ps(
-                _mm256_add_ps(
-                    _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(t.h2_gain), s2), _mm256_mul_ps(_mm256_set1_ps(t.spike_gain), spike)),
-                    _mm256_mul_ps(_mm256_set1_ps(t.h3_gain), s3),
-                ),
-                _mm256_mul_ps(_mm256_set1_ps(t.tri_gain), tri),
-            );
-            let string = _mm256_add_ps(
-                _mm256_mul_ps(_mm256_set1_ps(t.h1_gain), s1),
-                _mm256_mul_ps(bright, high),
-            );
-            let weights_v = _mm256_loadu_ps(WEIGHTS8.as_ptr());
-            let contrib = _mm256_and_ps(
-                active_mask,
-                _mm256_mul_ps(_mm256_mul_ps(weights_v, ramp), string),
-            );
-            let mut tmp = [0.0_f32; 8];
-            _mm256_storeu_ps(tmp.as_mut_ptr(), contrib);
-            sum = (((tmp[0] + tmp[1]) + tmp[2]) + tmp[3]) + tmp[4];
+        if has_runtime_avx() {
+            let _ = spread;
+            sum = unsafe { guitar_sum_avx(v, model, pitch, &t) };
+        } else {
+            let mut s = 0.0;
+            for j in 0..5 {
+                let ratio = FRETS[v.shape][j];
+                if ratio == 0.0 {
+                    break;
+                }
+                let lag = j * spread;
+                if v.age < lag {
+                    continue;
+                }
+                let f = pitch * ratio * TUNING[model][j];
+                let p = advance(v.phase.0[j], f);
+                v.phase.0[j] = p;
+                let mut p2 = p + p;
+                if p2 >= 1.0 {
+                    p2 -= 1.0;
+                }
+                let mut p3 = p2 + p;
+                if p3 >= 1.0 {
+                    p3 -= 1.0;
+                }
+                let ramp = ((v.age - lag) as f32 * t.ramp_slope).min(1.0);
+                let bright = t.bright_base + t.bright_attack * v.attack;
+                let tri = 1.0 - 4.0 * mag(p - 0.5);
+                // Ein kurzer, abgerundeter Knick liefert die hohen Saitenobertöne.
+                let spike = (1.0 - 20.0 * mag(p - 0.23)).max(0.0);
+                let string = t.h1_gain * sine(p) + bright * (t.h2_gain * sine(p2) + t.spike_gain * spike
+                    + t.h3_gain * sine(p3) + t.tri_gain * tri);
+                s += WEIGHTS[j] * ramp * string;
+            }
+            sum = s;
         }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
+    #[cfg(not(target_arch = "x86_64"))]
     {
         let mut s = 0.0;
         for j in 0..5 {
@@ -638,25 +746,19 @@ fn bass(v: &mut Voice, n: f32) -> f32 {
     let bp = BASS_TONE;
     let f = v.freq * (1.0 + bp.edge_pitch * v.edge);
     let (a, b, c, d, e);
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    #[cfg(target_arch = "x86_64")]
     {
-        use core::arch::x86_64::*;
-        unsafe {
-            let mul = _mm256_loadu_ps(BASS_MUL8.as_ptr());
-            let p_cur = _mm256_load_ps(v.phase.0.as_ptr());
-            let p_next = advance_avx(p_cur, _mm256_mul_ps(_mm256_set1_ps(f), mul));
-            _mm256_store_ps(v.phase.0.as_mut_ptr(), p_next);
-            let s = sine_avx(p_next);
-            let mut tmp = [0.0_f32; 8];
-            _mm256_storeu_ps(tmp.as_mut_ptr(), s);
-            a = tmp[0];
-            b = tmp[1];
-            c = tmp[2];
-            d = tmp[3];
-            e = tmp[4];
+        if has_runtime_avx() {
+            (a, b, c, d, e) = unsafe { bass_osc_avx(v, f) };
+        } else {
+            a = osc(v, 0, f);
+            b = osc(v, 1, f * 2.001);
+            c = osc(v, 2, f * 3.006);
+            d = osc(v, 3, f * 4.012);
+            e = osc(v, 4, f * 5.025);
         }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
+    #[cfg(not(target_arch = "x86_64"))]
     {
         a = osc(v, 0, f);
         b = osc(v, 1, f * 2.001);
@@ -677,24 +779,13 @@ fn bass(v: &mut Voice, n: f32) -> f32 {
 
 #[inline(always)]
 fn drum_osc4(v: &mut Voice, f0: f32, f1: f32, f2: f32, f3: f32) -> (f32, f32, f32, f32) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    #[cfg(target_arch = "x86_64")]
     {
-        use core::arch::x86_64::*;
-        unsafe {
-            let p_cur = _mm_loadu_ps(v.phase.0.as_ptr());
-            let freqs = _mm_set_ps(f3, f2, f1, f0);
-            let p_next = advance_sse(p_cur, freqs);
-            _mm_storeu_ps(v.phase.0.as_mut_ptr(), p_next);
-            let s = sine_sse(p_next);
-            let mut tmp = [0.0_f32; 4];
-            _mm_storeu_ps(tmp.as_mut_ptr(), s);
-            (tmp[0], tmp[1], tmp[2], tmp[3])
+        if has_runtime_avx() {
+            return unsafe { drum_osc4_avx(v, f0, f1, f2, f3) };
         }
     }
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
-    {
-        (osc(v, 0, f0), osc(v, 1, f1), osc(v, 2, f2), osc(v, 3, f3))
-    }
+    (osc(v, 0, f0), osc(v, 1, f1), osc(v, 2, f2), osc(v, 3, f3))
 }
 
 // Membranen mit kurzem Tonhöhenabfall, Resonanzen und Anschlaggeräusch.

@@ -15,15 +15,15 @@ use crate::graphics::jetbrains_mono_data::{
 };
 
 /// Atlas-Dimensionen passend zur Zielauflösung (Abschnitt 6.2).
-#[cfg(feature = "target-a1278")]
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 pub const ATLAS_W: usize = 512;
-#[cfg(feature = "target-a1278")]
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 pub const ATLAS_H: usize = 512;
-#[cfg(feature = "target-a1278")]
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 pub const CELL_W: usize = 12;
-#[cfg(feature = "target-a1278")]
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 pub const CELL_H: usize = 26;
-#[cfg(feature = "target-a1278")]
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 pub const GUTTER_PX: usize = 2;
 
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]

@@ -11,6 +11,7 @@ default = []
 # 1. HAL-Komponente: Audio-Hardware-Zugriff
 audio-intel-hda = ["dep:ferrum-hal-audio", "ferrum-hal-audio/intel-hda"]
 audio-cirrus = ["dep:ferrum-hal-audio", "ferrum-hal-audio/cirrus"]
+audio-realtek = ["dep:ferrum-hal-audio", "ferrum-hal-audio/realtek"]
 
 # 2. HAL-Komponente: GPU- & 3-Plane-Display-Pipeline (nur im Kernel aktiv!)
 gpu-softpipe = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/softpipe"]
@@ -26,10 +27,11 @@ nvram-geo = ["nvram-read", "ferrum-hal-nvram/geo"]
 clock = ["dep:ferrum-hal-clock"]
 
 # Modell-Hardware-Profile (wachsen ab M6 um USB, Input, Storage):
+hw-a1181 = ["audio-realtek"]
 hw-a1278 = ["audio-intel-hda"]
 hw-a1425 = ["audio-intel-hda"]
 hw-a1502 = ["audio-cirrus"]
-hw-all = ["audio-intel-hda", "audio-cirrus"]
+hw-all = ["audio-intel-hda", "audio-cirrus", "audio-realtek"]
 
 [dependencies]
 ferrum-common = { path = "../common" }

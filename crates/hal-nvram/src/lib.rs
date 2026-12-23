@@ -87,8 +87,8 @@ pub const VAR_CHIME_VOLUME_UTF16: [u16; 12] = [
     0,
 ];
 
-/// UTF-16LE-Name der NVRAM-Variable `"GeoPosition"` (3 Bytes, nur Kernel / Feature `geo`).
-#[cfg(feature = "geo")]
+/// UTF-16LE-Name der NVRAM-Variable `"GeoPosition"` (3 Bytes, Kernel / Feature `geo` oder 32-Bit-EFI-Preload).
+#[cfg(any(feature = "geo", target_pointer_width = "32"))]
 pub const VAR_GEO_POSITION_UTF16: [u16; 12] = [
     b'G' as u16,
     b'e' as u16,

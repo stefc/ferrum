@@ -135,9 +135,19 @@ pub unsafe fn load_elf64_segments(
         .load_start
         .checked_add(base_offset)
         .ok_or(Elf64Error::AddressOverflow)?;
+    let target_end = summary
+        .load_end
+        .checked_add(base_offset)
+        .ok_or(Elf64Error::AddressOverflow)?;
+    // Auf 32-Bit-EFI müssen alle Kernel-Segmente innerhalb des 4-GiB-Identity-Mappings liegen.
+    #[cfg(target_pointer_width = "32")]
+    if target_end > u32::MAX as u64 {
+        return Err(Elf64Error::AddressOverflow);
+    }
+    let _ = target_end;
     // Gesamten reservierten Bereich zuerst nullen (deckt alle `.bss`-Lücken ab).
     unsafe {
-        core::ptr::write_bytes(target_start as *mut u8, 0, summary.total_mem_bytes);
+        core::ptr::write_bytes(target_start as usize as *mut u8, 0, summary.total_mem_bytes);
     }
 
     for ph in elf.program_iter() {
@@ -146,9 +156,9 @@ pub unsafe fn load_elf64_segments(
         }
         let (file_off, file_sz, mem_sz, vaddr) = match ph {
             ProgramHeader::Ph64(h) => (
-                h.offset as usize,
-                h.file_size as usize,
-                h.mem_size as usize,
+                usize::try_from(h.offset).map_err(|_| Elf64Error::AddressOverflow)?,
+                usize::try_from(h.file_size).map_err(|_| Elf64Error::AddressOverflow)?,
+                usize::try_from(h.mem_size).map_err(|_| Elf64Error::AddressOverflow)?,
                 h.virtual_addr,
             ),
             ProgramHeader::Ph32(_) => return Err(Elf64Error::NotElf64),
@@ -159,12 +169,19 @@ pub unsafe fn load_elf64_segments(
         let dst_addr = vaddr
             .checked_add(base_offset)
             .ok_or(Elf64Error::AddressOverflow)?;
+        #[cfg(target_pointer_width = "32")]
+        if dst_addr
+            .checked_add(file_sz as u64)
+            .is_none_or(|e| e > u32::MAX as u64)
+        {
+            return Err(Elf64Error::AddressOverflow);
+        }
         // SAFETY: `inspect_elf64` hat `file_off + file_sz <= data.len()` geprüft und
         // der Aufrufer garantiert die Gültigkeit des Zielbereichs.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 data.as_ptr().add(file_off),
-                dst_addr as *mut u8,
+                dst_addr as usize as *mut u8,
                 file_sz,
             );
         }

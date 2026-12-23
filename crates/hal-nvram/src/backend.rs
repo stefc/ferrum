@@ -6,7 +6,7 @@ use ferrum_common::{NvramBootHandoff, NvramVarStatus};
 
 #[cfg(feature = "geo")]
 use crate::geo::{cell_center, decode_geo, GeoCoord, GEO_UNKNOWN};
-#[cfg(feature = "geo")]
+#[cfg(any(feature = "geo", target_pointer_width = "32"))]
 use crate::VAR_GEO_POSITION_UTF16;
 use crate::{
     boot_config::BOOT_DEFAULT, volume::VOLUME_DEFAULT, EfiGuid, FERRUM_CONFIG_GUID,
@@ -145,7 +145,7 @@ impl<B: NvramReadBackend> NvramReader<B> {
     }
 
     /// Liest ausschließlich die für den Bootloader benötigten Variablen
-    /// (`BootConfig`, `ChimeVolume`). `GeoPosition` wird bewusst **nicht** gelesen.
+    /// (`BootConfig`, `ChimeVolume`). `GeoPosition` wird auf 64-Bit-UEFI bewusst **nicht** gelesen.
     pub fn read_boot_settings(&self) -> NvramBootHandoff {
         let (boot_config, persisted_boot_config, boot_config_status) =
             self.read_exact_u8(VAR_BOOT_CONFIG_UTF16.as_ptr(), BOOT_DEFAULT);
@@ -158,7 +158,62 @@ impl<B: NvramReadBackend> NvramReader<B> {
             chime_volume,
             boot_config_status,
             chime_volume_status,
-            reserved: [0; 3],
+            geo_status: NvramVarStatus::MissingDefault,
+            geo_preloaded: 0,
+            _pad: 0,
+            geo_raw: [0xFF, 0xFF, 0xFF],
+            _pad2: [0; 5],
+        }
+    }
+
+    /// Liest für 32-Bit-EFI vor `ExitBootServices()` die 3 Rohbytes von `GeoPosition`
+    /// ohne `h3o`-Abhängigkeit, da 32-Bit-`RuntimeServices` im 64-Bit-Kernel nicht direkt
+    /// aufrufbar sind.
+    #[cfg(target_pointer_width = "32")]
+    pub fn preload_geo_raw_ia32(&self, handoff: &mut NvramBootHandoff) {
+        let mut buf = [0u8; 3];
+        let (raw, status) = match self
+            .backend
+            .get_var(VAR_GEO_POSITION_UTF16.as_ptr(), &mut buf)
+        {
+            Ok(3) => (buf, NvramVarStatus::Valid),
+            Ok(_) | Err(NvramEfiError::BufferTooSmall) => {
+                ([0xFF, 0xFF, 0xFF], NvramVarStatus::Malformed)
+            }
+            Err(NvramEfiError::NotFound) => ([0xFF, 0xFF, 0xFF], NvramVarStatus::MissingDefault),
+            Err(_) => ([0xFF, 0xFF, 0xFF], NvramVarStatus::ReadError),
+        };
+        handoff.geo_raw = raw;
+        handoff.geo_status = status;
+        handoff.geo_preloaded = 1;
+    }
+
+    /// Dekodiert eine vom 32-Bit-Bootloader vorab gelesene `GeoPosition` (3 Rohbytes).
+    #[cfg(feature = "geo")]
+    pub fn decode_preloaded_geo(status: NvramVarStatus, raw: [u8; 3]) -> GeoReadResult {
+        if status != NvramVarStatus::Valid {
+            return GeoReadResult {
+                raw_bytes: GEO_UNKNOWN,
+                status,
+                coord: None,
+            };
+        }
+        match decode_geo(raw) {
+            Ok(Some(cell)) => GeoReadResult {
+                raw_bytes: raw,
+                status: NvramVarStatus::Valid,
+                coord: Some(cell_center(cell)),
+            },
+            Ok(None) => GeoReadResult {
+                raw_bytes: GEO_UNKNOWN,
+                status: NvramVarStatus::Valid,
+                coord: None,
+            },
+            Err(_) => GeoReadResult {
+                raw_bytes: raw,
+                status: NvramVarStatus::Malformed,
+                coord: None,
+            },
         }
     }
 

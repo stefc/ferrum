@@ -367,7 +367,53 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
     }
 }
 
-/// Aktiviert `IA32_EFER.NXE`, programmiert `IA32_PAT` (`PA4 = WC`), lädt `CR3` und setzt `CR0.WP`.
+/// Prüft, ob die CPU `NX` (`CPUID.80000001H:EDX[20]`) unterstützt und versucht auf
+/// älteren Intel-EFIs (z. B. A1181 Core 2 Duo) ggf. `IA32_MISC_ENABLE.XD_BIT_DISABLE`
+/// (Bit 34 in `MSR 0x1A0`) freizugeben.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+fn ensure_nx_available() -> bool {
+    const IA32_MISC_ENABLE: u32 = 0x01A0;
+    const XD_DISABLE_BIT: u32 = 1 << 2; // Bit 34 insgesamt = Bit 2 im oberen 32-Bit-Wort
+
+    let max_ext = core::arch::x86_64::__cpuid(0x8000_0000).eax;
+    if max_ext < 0x8000_0001 {
+        return false;
+    }
+    if (core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20)) != 0 {
+        return true;
+    }
+    // Nur auf GenuineIntel versuchen, Bit 34 in IA32_MISC_ENABLE zu löschen.
+    let v = core::arch::x86_64::__cpuid(0);
+    let is_intel = v.ebx == 0x756E_6547 && v.edx == 0x4965_6E69 && v.ecx == 0x6C65_746E;
+    if !is_intel {
+        return false;
+    }
+    unsafe {
+        let lo: u32;
+        let mut hi: u32;
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") IA32_MISC_ENABLE,
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack, preserves_flags)
+        );
+        if (hi & XD_DISABLE_BIT) != 0 {
+            hi &= !XD_DISABLE_BIT;
+            core::arch::asm!(
+                "wrmsr",
+                in("ecx") IA32_MISC_ENABLE,
+                in("eax") lo,
+                in("edx") hi,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+    }
+    (core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20)) != 0
+}
+
+/// Aktiviert `IA32_EFER.NXE` (falls CPU `NX` unterstützt), programmiert `IA32_PAT` (`PA4 = WC`),
+/// lädt `CR3` und setzt `CR0.WP`.
 ///
 /// # Safety
 /// `pml4_phys` muss ein vollständiges 1:1-Mapping für den laufenden Code, Stack,
@@ -377,25 +423,29 @@ pub unsafe fn activate_paging(pml4_phys: u64) {
     const IA32_EFER: u32 = 0xC000_0080;
     const IA32_PAT: u32 = 0x0277;
 
+    let nx_ok = ensure_nx_available();
+
     unsafe {
-        // 1. EFER.NXE (Bit 11) aktivieren, bevor CR3 auf Seiten mit NX=1 umgestellt wird.
-        let mut efer_lo: u32;
-        let mut efer_hi: u32;
-        core::arch::asm!(
-            "rdmsr",
-            in("ecx") IA32_EFER,
-            out("eax") efer_lo,
-            out("edx") efer_hi,
-            options(nomem, nostack, preserves_flags)
-        );
-        efer_lo |= 1 << 11;
-        core::arch::asm!(
-            "wrmsr",
-            in("ecx") IA32_EFER,
-            in("eax") efer_lo,
-            in("edx") efer_hi,
-            options(nomem, nostack, preserves_flags)
-        );
+        // 1. EFER.NXE (Bit 11) aktivieren, sofern die CPU NX unterstützt.
+        if nx_ok {
+            let mut efer_lo: u32;
+            let mut efer_hi: u32;
+            core::arch::asm!(
+                "rdmsr",
+                in("ecx") IA32_EFER,
+                out("eax") efer_lo,
+                out("edx") efer_hi,
+                options(nomem, nostack, preserves_flags)
+            );
+            efer_lo |= 1 << 11;
+            core::arch::asm!(
+                "wrmsr",
+                in("ecx") IA32_EFER,
+                in("eax") efer_lo,
+                in("edx") efer_hi,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
 
         // 2. IA32_PAT schreiben (PA4 = 0x01 Write-Combining).
         let pat_lo = PAT_MSR_VALUE as u32;

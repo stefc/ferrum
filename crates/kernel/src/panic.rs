@@ -51,6 +51,7 @@ impl CrashContext {
                 red_mask: 0,
                 green_mask: 0,
                 blue_mask: 0,
+                _pad: 0,
             },
             has_framebuffer: false,
             backbuffer_addr: 0,
@@ -157,15 +158,18 @@ fn pack_rgb(fb: &FramebufferInfo, r: u8, g: u8, b: u8) -> u32 {
 /// Füllt ein dunkles Banner-Band im unteren Bildschirmbereich als lesbaren Hintergrund
 /// für den großen Spline-Fehlertext (überdeckt den alten Titel-/Statusbereich).
 fn clear_banner_band(fb: &FramebufferInfo, y0: usize, y1: usize, bg_rgb: (u8, u8, u8)) {
-    if fb.base == 0 || y0 >= fb.height {
+    let fb_w = fb.width as usize;
+    let fb_h = fb.height as usize;
+    let fb_stride = fb.stride as usize;
+    if fb.base == 0 || y0 >= fb_h {
         return;
     }
-    let ye = y1.min(fb.height);
+    let ye = y1.min(fb_h);
     let color = pack_rgb(fb, bg_rgb.0, bg_rgb.1, bg_rgb.2);
     let ptr = fb.base as *mut u32;
     for py in y0..ye {
-        let row = py * fb.stride;
-        for px in 0..fb.width {
+        let row = py * fb_stride;
+        for px in 0..fb_w {
             unsafe { *ptr.add(row + px) = color };
         }
     }
@@ -228,7 +232,7 @@ fn draw_spline_line_centered(
             let y1 = ((max_y >> 4) + pad_px).min(fb.height as i32 - 1);
             for py in y0..=y1 {
                 let py_q4 = (py << 4) + 8;
-                let row = py as usize * fb.stride;
+                let row = py as usize * (fb.stride as usize);
                 for px in x0..=x1 {
                     let px_q4 = (px << 4) + 8;
                     let mut best = u32::MAX;
@@ -278,25 +282,27 @@ fn tint_central_crab(ctx: &CrashContext, severity: ErrorSeverity) {
     let dst = fb.base as *mut u32;
 
     // 1. Primary Plane sauber auf den dunklen Hintergrund zurücksetzen (Sprite aus!).
+    let fb_w = fb.width as usize;
+    let fb_h = fb.height as usize;
+    let fb_stride = fb.stride as usize;
     if ctx.backbuffer_addr != 0 {
         let bb = ctx.backbuffer_addr as *const u32;
-        for py in 0..fb.height {
+        for py in 0..fb_h {
             unsafe {
-                core::ptr::copy_nonoverlapping(
-                    bb.add(py * fb.width),
-                    dst.add(py * fb.stride),
-                    fb.width,
-                );
+                core::ptr::copy_nonoverlapping(bb.add(py * fb_w), dst.add(py * fb_stride), fb_w);
             }
         }
     } else {
-        clear_banner_band(fb, 0, fb.height, (0x08, 0x09, 0x0E));
+        clear_banner_band(fb, 0, fb_h, (0x08, 0x09, 0x0E));
     }
 
     // 2. Zentrale 256×256-Cursor-Krabbe (0 Überlapp mit dem unteren Fehler-Banner ab y >= 67 %).
     const CUR_SZ: usize = 256;
-    let cur_x = (fb.width as isize - CUR_SZ as isize) / 2;
-    let cur_y = (fb.height as isize - CUR_SZ as isize) / 2;
+    let fb_w = fb.width as usize;
+    let fb_h = fb.height as usize;
+    let fb_stride = fb.stride as usize;
+    let cur_x = (fb_w as isize - CUR_SZ as isize) / 2;
+    let cur_y = (fb_h as isize - CUR_SZ as isize) / 2;
 
     if ctx.logo_crab_addr != 0 && ctx.logo_sprite_w > 0 && ctx.logo_sprite_h > 0 {
         let (tr, tg, tb) = severity.tint_rgb();
@@ -304,16 +310,16 @@ fn tint_central_crab(ctx: &CrashContext, severity: ErrorSeverity) {
 
         for cy in 0..CUR_SZ {
             let py = cur_y + cy as isize;
-            if py < 0 || py as usize >= fb.height {
+            if py < 0 || py as usize >= fb_h {
                 continue;
             }
             let sy = (cy * ctx.logo_sprite_h) / CUR_SZ;
             let srow = sy * ctx.logo_sprite_w;
-            let drow = py as usize * fb.stride;
+            let drow = py as usize * fb_stride;
 
             for cx in 0..CUR_SZ {
                 let px = cur_x + cx as isize;
-                if px < 0 || px as usize >= fb.width {
+                if px < 0 || px as usize >= fb_w {
                     continue;
                 }
                 let sx = (cx * ctx.logo_sprite_w) / CUR_SZ;
@@ -378,7 +384,7 @@ fn render_crash_banner(
         return;
     }
     let fb = &ctx.framebuffer;
-    let h = fb.height;
+    let h = fb.height as usize;
     let bg = (0x08, 0x09, 0x0E);
     let accent = severity.tint_rgb();
     let band_y0 = h * 67 / 100;
@@ -389,8 +395,8 @@ fn render_crash_banner(
     let bar_color = pack_rgb(fb, accent.0, accent.1, accent.2);
     let ptr = fb.base as *mut u32;
     for py in band_y0..(band_y0 + bar_h).min(h) {
-        let row = py * fb.stride;
-        for px in 0..fb.width {
+        let row = py * (fb.stride as usize);
+        for px in 0..(fb.width as usize) {
             unsafe { *ptr.add(row + px) = bar_color };
         }
     }

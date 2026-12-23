@@ -661,6 +661,53 @@ const _: () = {
     assert!(core::mem::size_of::<SimpleTextOutputProtocol>() == 80);
 };
 
+// Compile-Time-Prüfung der UEFI-1.10/2.x-Offsets für IA-32 (32-Bit-EFI).
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(core::mem::size_of::<Guid>() == 16);
+    assert!(core::mem::size_of::<ConfigurationTable>() == 20);
+    assert!(core::mem::size_of::<MemoryDescriptor>() == 40);
+    assert!(core::mem::size_of::<TableHeader>() == 24);
+
+    assert!(offset_of!(BootServices, allocate_pages) == 32);
+    assert!(offset_of!(BootServices, free_pages) == 36);
+    assert!(offset_of!(BootServices, get_memory_map) == 40);
+    assert!(offset_of!(BootServices, allocate_pool) == 44);
+    assert!(offset_of!(BootServices, free_pool) == 48);
+    assert!(offset_of!(BootServices, wait_for_event) == 60);
+    assert!(offset_of!(BootServices, handle_protocol) == 88);
+    assert!(offset_of!(BootServices, exit_boot_services) == 128);
+    assert!(offset_of!(BootServices, stall) == 136);
+    assert!(offset_of!(BootServices, locate_handle_buffer) == 168);
+    assert!(offset_of!(BootServices, locate_protocol) == 172);
+    assert!(core::mem::size_of::<BootServices>() == 176);
+
+    assert!(offset_of!(RuntimeServices, get_time) == 24);
+    assert!(offset_of!(RuntimeServices, get_variable) == 48);
+    assert!(offset_of!(RuntimeServices, set_variable) == 56);
+    assert!(offset_of!(RuntimeServices, query_variable_info) == 76);
+    assert!(core::mem::size_of::<RuntimeServices>() == 80);
+
+    assert!(offset_of!(LoadedImageProtocol, device_handle) == 12);
+    assert!(offset_of!(SimpleFileSystemProtocol, open_volume) == 8);
+    assert!(offset_of!(FileProtocol, open) == 8);
+    assert!(offset_of!(FileProtocol, close) == 12);
+    assert!(offset_of!(FileProtocol, read) == 20);
+    assert!(offset_of!(FileProtocol, write) == 24);
+    assert!(offset_of!(FileProtocol, get_info) == 36);
+    assert!(offset_of!(FileProtocol, flush) == 44);
+
+    assert!(offset_of!(SystemTable, firmware_vendor) == 24);
+    assert!(offset_of!(SystemTable, firmware_revision) == 28);
+    assert!(offset_of!(SystemTable, con_in) == 36);
+    assert!(offset_of!(SystemTable, con_out) == 44);
+    assert!(offset_of!(SystemTable, runtime_services) == 56);
+    assert!(offset_of!(SystemTable, boot_services) == 60);
+    assert!(offset_of!(SystemTable, number_of_table_entries) == 64);
+    assert!(offset_of!(SystemTable, configuration_table) == 68);
+    assert!(core::mem::size_of::<SystemTable>() == 72);
+};
+
 /// Versucht über `EFI_CONSOLE_CONTROL_PROTOCOL` in den Textmodus zu wechseln.
 ///
 /// Auf Apple-EFI-Geräten (z. B. A1278) ist dies nötig, damit Ausgaben über
@@ -777,14 +824,15 @@ pub unsafe fn locate_gop(boot_services: *mut BootServices) -> Option<GopFramebuf
     Some(GopFramebuffer {
         info: FramebufferInfo {
             base: mode.frame_buffer_base,
-            size: mode.frame_buffer_size,
-            width,
-            height,
-            stride,
+            size: mode.frame_buffer_size as u64,
+            width: width as u32,
+            height: height as u32,
+            stride: stride as u32,
             format,
             red_mask: info.pixel_information.red_mask,
             green_mask: info.pixel_information.green_mask,
             blue_mask: info.pixel_information.blue_mask,
+            _pad: 0,
         },
         red_mask: info.pixel_information.red_mask,
         green_mask: info.pixel_information.green_mask,
@@ -911,8 +959,11 @@ pub unsafe fn wait_for_keypress(
     while (input.read_key_stroke)(input, &mut key) == EFI_SUCCESS {}
 
     let bs = unsafe { boot_services.as_ref() };
-    let can_wait_event =
-        !input.wait_for_key.is_null() && bs.is_some_and(|b| (b.hdr.header_size as usize) >= 104);
+    let can_wait_event = !input.wait_for_key.is_null()
+        && bs.is_some_and(|b| {
+            (b.hdr.header_size as usize)
+                >= offset_of!(BootServices, wait_for_event) + core::mem::size_of::<usize>()
+        });
 
     loop {
         if can_wait_event {
@@ -950,7 +1001,8 @@ pub unsafe fn runtime_get_variable_addr(runtime_services: *mut RuntimeServices) 
     let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
         return 0;
     };
-    if (rt.hdr.header_size as usize) < 96 {
+    let min_rt = offset_of!(RuntimeServices, set_variable) + core::mem::size_of::<usize>();
+    if (rt.hdr.header_size as usize) < min_rt {
         return 0;
     }
     rt.get_variable as usize as u64
@@ -958,16 +1010,18 @@ pub unsafe fn runtime_get_variable_addr(runtime_services: *mut RuntimeServices) 
 
 /// Liefert die Roh-Adresse von `EFI_RUNTIME_SERVICES::SetVariable` (`0`, falls nicht verfügbar).
 ///
-/// Prüft bewusst gegen `0x60` (Ende von `SetVariable`), damit auch ältere
+/// Prüft bewusst gegen das Ende von `SetVariable`, damit auch ältere
 /// Apple-EFIs (`UEFI 0x0001000A` ohne `QueryVariableInfo`) weiter funktionieren.
 ///
 /// # Safety
 /// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
+#[cfg(target_pointer_width = "64")]
 pub unsafe fn runtime_set_variable_addr(runtime_services: *mut RuntimeServices) -> u64 {
     let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
         return 0;
     };
-    if (rt.hdr.header_size as usize) < 96 {
+    let min_rt = offset_of!(RuntimeServices, set_variable) + core::mem::size_of::<usize>();
+    if (rt.hdr.header_size as usize) < min_rt {
         return 0;
     }
     rt.set_variable as usize as u64
@@ -1017,7 +1071,8 @@ pub unsafe fn query_variable_info(
 /// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
 pub unsafe fn read_efi_time(runtime_services: *mut RuntimeServices) -> Option<EfiTime> {
     let rt = unsafe { runtime_services.as_ref() }?;
-    if (rt.hdr.header_size as usize) < 32 {
+    let min_rt = offset_of!(RuntimeServices, get_time) + core::mem::size_of::<usize>();
+    if (rt.hdr.header_size as usize) < min_rt {
         return None;
     }
     let mut time = EfiTime::default();
@@ -1114,7 +1169,8 @@ pub unsafe fn write_boot_log(
 /// `EFI_BOOT_SERVICES`-Tabelle (vor `ExitBootServices`) sein.
 pub unsafe fn allocate_pages_any(boot_services: *mut BootServices, pages: usize) -> Option<u64> {
     let bs = unsafe { boot_services.as_ref() }?;
-    if pages == 0 || (bs.hdr.header_size as usize) < 56 {
+    let min_bs = offset_of!(BootServices, free_pages) + core::mem::size_of::<usize>();
+    if pages == 0 || (bs.hdr.header_size as usize) < min_bs {
         return None;
     }
     let mut addr: u64 = 0;
@@ -1135,7 +1191,8 @@ pub unsafe fn allocate_pages_any(boot_services: *mut BootServices, pages: usize)
 pub unsafe fn query_memory_stats(boot_services: *mut BootServices) -> Option<MemoryStats> {
     // SAFETY: Aufrufer garantiert Gültigkeit vor `ExitBootServices`.
     let bs = unsafe { boot_services.as_ref() }?;
-    if (bs.hdr.header_size as usize) < 80 {
+    let min_bs = offset_of!(BootServices, free_pool) + core::mem::size_of::<usize>();
+    if (bs.hdr.header_size as usize) < min_bs {
         return None;
     }
 
@@ -1223,7 +1280,8 @@ pub unsafe fn query_memory_stats(boot_services: *mut BootServices) -> Option<Mem
 pub unsafe fn allocate_dma_pages(boot_services: *mut BootServices, pages: usize) -> Option<u64> {
     // SAFETY: Aufrufer garantiert Gültigkeit vor `ExitBootServices`.
     let bs = unsafe { boot_services.as_ref() }?;
-    if pages == 0 || (bs.hdr.header_size as usize) < 56 {
+    let min_bs = offset_of!(BootServices, free_pages) + core::mem::size_of::<usize>();
+    if pages == 0 || (bs.hdr.header_size as usize) < min_bs {
         return None;
     }
 
@@ -1380,7 +1438,8 @@ pub unsafe fn free_pci_dma_buffer(buf: PciDmaBuffer) {
 pub unsafe fn free_dma_pages(boot_services: *mut BootServices, addr: u64, pages: usize) {
     // SAFETY: Aufrufer garantiert Gültigkeit vor `ExitBootServices`.
     if let Some(bs) = unsafe { boot_services.as_ref() } {
-        if (bs.hdr.header_size as usize) >= 56 && addr != 0 && pages > 0 {
+        let min_bs = offset_of!(BootServices, free_pages) + core::mem::size_of::<usize>();
+        if (bs.hdr.header_size as usize) >= min_bs && addr != 0 && pages > 0 {
             let _ = (bs.free_pages)(addr, pages);
         }
     }
@@ -1394,7 +1453,8 @@ pub unsafe fn free_dma_pages(boot_services: *mut BootServices, addr: u64, pages:
 pub unsafe fn stall_us(boot_services: *mut BootServices, microseconds: usize) {
     // SAFETY: Aufrufer garantiert Gültigkeit vor `ExitBootServices`.
     if let Some(bs) = unsafe { boot_services.as_ref() } {
-        if (bs.hdr.header_size as usize) >= 256 {
+        let min_bs = offset_of!(BootServices, stall) + core::mem::size_of::<usize>();
+        if (bs.hdr.header_size as usize) >= min_bs {
             let _ = (bs.stall)(microseconds);
         }
     }
@@ -1488,6 +1548,7 @@ impl fmt::Write for Console<'_> {
 }
 
 // Compile-Time-Prüfung der kritischen UEFI-Spec-Offsets (x86_64).
+#[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(offset_of!(BootServices, exit_boot_services) == 0xE8);
     assert!(offset_of!(BootServices, stall) == 0xF8);

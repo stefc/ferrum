@@ -82,6 +82,9 @@ impl HdaPciDevice {
             (0x8086, 0x8C20) => "Intel 8 Series HDA (A1502 / MBP11,x)",
             (0x8086, 0x9C20) => "Intel 8 Series Lynx Point-LP HDA (A1502 2013/2014)",
             (0x8086, 0x9CA0) => "Intel Wildcat Point-LP HDA (A1502 2015)",
+            (0x10DE, 0x0AC0) => "Nvidia MCP79 HDA (A1181 / MacBook5,2)",
+            (0x8086, 0x27D8) => "Intel ICH7-M HDA (A1181)",
+            (0x8086, 0x284B) => "Intel ICH8-M HDA (A1181)",
             (0x8086, 0x0A0C) | (0x8086, 0x0C0C) | (0x8086, 0x0D0C) => {
                 "Intel Haswell HDMI Display Audio"
             }
@@ -107,6 +110,9 @@ impl HdaPciDevice {
                 | (0x8086, 0x8C20)
                 | (0x8086, 0x9C20)
                 | (0x8086, 0x9CA0)
+                | (0x10DE, 0x0AC0)
+                | (0x8086, 0x27D8)
+                | (0x8086, 0x284B)
         )
     }
 }
@@ -377,9 +383,18 @@ impl AudioOutput {
         let bdl_dma = ctrl_dma + 3072;
         unsafe { flush_cache_range(ctrl_cpu as *const u8, 4096) };
 
-        let Some(mut ring) =
-            (unsafe { CorbRirb::init(platform, bar0, corb_cpu, corb_dma, rirb_cpu, rirb_dma) })
-        else {
+        let corbrp_self_clear = dev.vendor_id == 0x10DE;
+        let Some(mut ring) = (unsafe {
+            CorbRirb::init(
+                platform,
+                bar0,
+                corb_cpu,
+                corb_dma,
+                rirb_cpu,
+                rirb_dma,
+                corbrp_self_clear,
+            )
+        }) else {
             unsafe { capture_hda_debug(bar0, &mut report) };
             report.status = AudioStatus::CorbRirbFailed;
             platform.free_dma_buffer(pcm_cpu, pcm_dma, pcm_pages);
@@ -422,10 +437,16 @@ impl AudioOutput {
                 fallback_cad = Some(cad);
                 fallback_vendor = vid;
             }
-            if (vid >> 16) == 0x1013 {
+            let vid_hi = vid >> 16;
+            if vid_hi == 0x1013 {
                 chosen_cad = Some(cad);
                 chosen_vendor = vid;
                 break;
+            }
+            // Realtek (u. a. MacBook5,2 ALC885/ALC889A) gegenüber unbekannten/HDMI-Codecs bevorzugen.
+            if vid_hi == 0x10EC && chosen_cad.is_none() {
+                chosen_cad = Some(cad);
+                chosen_vendor = vid;
             }
         }
 
@@ -655,7 +676,7 @@ impl AudioOutput {
             pcm_phys: self.pcm_phys,
             song_addr: 0,
             pci_bar0: self.pci_bar0,
-            ring_total_bytes: RING_TOTAL_BYTES,
+            ring_total_bytes: RING_TOTAL_BYTES as u64,
             ring_blocks: RING_BLOCKS as u32,
             write_block: self.write_block as u32,
             write_slice: self.write_slice as u32,
@@ -669,6 +690,7 @@ impl AudioOutput {
             pci_dev: self.pci_dev,
             pci_func: self.pci_func,
             active: self.active,
+            _pad_end: [0; 4],
         }
     }
 
@@ -1087,6 +1109,7 @@ impl CorbRirb {
         corb_dma: u64,
         rirb_cpu: u64,
         rirb_dma: u64,
+        corbrp_self_clear: bool,
     ) -> Option<Self> {
         unsafe {
             mmio_write_u8(bar0, REG_CORBCTL, 0);
@@ -1116,28 +1139,44 @@ impl CorbRirb {
             mmio_write_u32(bar0, REG_CORBUBASE, (corb_dma >> 32) as u32);
             mmio_write_u16(bar0, REG_CORBRP, 0x8000);
         }
-        let mut set = false;
-        for _ in 0..500 {
+        if corbrp_self_clear {
+            // Nvidia-MCP79/89-Quirk (`AZX_DCAPS_CORBRP_SELF_CLEAR`, z. B. MacBook5,2 `10DE:0AC0`):
+            // Bit 15 (`CORBRPRST`) löscht sich unmittelbar selbst zurück auf 0, ohne jemals 1
+            // zurückzuliefern. Deshalb kurz warten und Bit 15 nur löschen, falls es noch steht.
+            platform.stall_us(200);
             if (unsafe { mmio_read_u16(bar0, REG_CORBRP) } & 0x8000) != 0 {
-                set = true;
-                break;
+                unsafe { mmio_write_u16(bar0, REG_CORBRP, 0x0000) };
+                for _ in 0..500 {
+                    if (unsafe { mmio_read_u16(bar0, REG_CORBRP) } & 0x8000) == 0 {
+                        break;
+                    }
+                    platform.stall_us(20);
+                }
             }
-            platform.stall_us(20);
-        }
-        if !set {
-            return None;
-        }
-        unsafe { mmio_write_u16(bar0, REG_CORBRP, 0x0000) };
-        let mut clr = false;
-        for _ in 0..500 {
-            if (unsafe { mmio_read_u16(bar0, REG_CORBRP) } & 0x8000) == 0 {
-                clr = true;
-                break;
+        } else {
+            let mut set = false;
+            for _ in 0..500 {
+                if (unsafe { mmio_read_u16(bar0, REG_CORBRP) } & 0x8000) != 0 {
+                    set = true;
+                    break;
+                }
+                platform.stall_us(20);
             }
-            platform.stall_us(20);
-        }
-        if !clr {
-            return None;
+            if !set {
+                return None;
+            }
+            unsafe { mmio_write_u16(bar0, REG_CORBRP, 0x0000) };
+            let mut clr = false;
+            for _ in 0..500 {
+                if (unsafe { mmio_read_u16(bar0, REG_CORBRP) } & 0x8000) == 0 {
+                    clr = true;
+                    break;
+                }
+                platform.stall_us(20);
+            }
+            if !clr {
+                return None;
+            }
         }
 
         unsafe {
@@ -1554,6 +1593,35 @@ mod tests {
         assert!(verbs.log.contains(&(0x02, 0x300, 0xB000 | 0x40)));
     }
 
+    #[cfg(feature = "realtek")]
+    #[test]
+    fn realtek_alc885_gpio_sequence() {
+        use crate::strategy::realtek::REALTEK_STRATEGY;
+        use crate::strategy::AudioChipStrategy;
+
+        let mut plat = MockPlatform { stalled_us: 0 };
+        let mut verbs = MockVerbBus::new(false);
+        let mut diag = AudioDiagReport::empty(1_000_000);
+        assert_eq!(REALTEK_STRATEGY.kind(), AudioStrategyKind::Realtek);
+        assert_eq!(REALTEK_STRATEGY.name(), "realtek-alc885");
+        let cfg = REALTEK_STRATEGY.configure_codec(
+            &mut plat,
+            &mut verbs,
+            0,
+            0x10EC_0885,
+            0x106B_0000,
+            1_000_000,
+            &mut diag,
+        );
+        assert_eq!(cfg.dac_count, 1);
+        assert_eq!(cfg.gpio_data, 0x03);
+        assert_eq!(diag.dbg_gpio_data, 0x03);
+        assert!(verbs.log.contains(&(0x01, 0x716, 0x03)));
+        assert!(verbs.log.contains(&(0x01, 0x717, 0x03)));
+        assert!(verbs.log.contains(&(0x01, 0x715, 0x03)));
+        assert!(verbs.log.contains(&(0x02, 0x300, 0xB000 | 0x40)));
+    }
+
     #[test]
     fn resume_from_handoff_checks_active() {
         let empty = AudioHandoffState::empty();
@@ -1564,7 +1632,7 @@ mod tests {
             pcm_phys: 0xBEEF_0000,
             song_addr: 0,
             pci_bar0: 0,
-            ring_total_bytes: RING_TOTAL_BYTES,
+            ring_total_bytes: RING_TOTAL_BYTES as u64,
             ring_blocks: RING_BLOCKS as u32,
             write_block: 2,
             write_slice: 3,
@@ -1578,6 +1646,7 @@ mod tests {
             pci_dev: 0x1B,
             pci_func: 0,
             active: true,
+            _pad_end: [0; 4],
         };
         let out = AudioOutput::resume_from_handoff(&state, 123).unwrap();
         assert_eq!(out.refills(), 7);

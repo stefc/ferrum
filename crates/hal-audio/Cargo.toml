@@ -3,12 +3,13 @@ name = "ferrum-hal-audio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Audio Hardware Abstraction Layer component for FerrumOS (Intel HDA & Cirrus CS4208)"
+description = "Audio Hardware Abstraction Layer component for FerrumOS (Intel HDA, Cirrus CS4208 & Realtek ALC885/889)"
 
 [features]
 default = []
 intel-hda = []
 cirrus = []
+realtek = []
 
 [dependencies]
 ferrum-common = { path = "../common" }

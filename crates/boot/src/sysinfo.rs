@@ -55,13 +55,55 @@ pub struct CpuInfo {
     pub brand: FixedStr<48>,
 }
 
+/// Prüft per `CPUID.80000001H:EDX[29]`, ob die CPU den 64-Bit Long Mode unterstützt
+/// (schützt z. B. das 32-Bit-Core-Duo `MacBook1,1`).
+pub fn cpu_supports_long_mode() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        true
+    }
+    #[cfg(target_arch = "x86")]
+    {
+        use core::arch::x86::__cpuid;
+        let ext = __cpuid(0x8000_0000);
+        if ext.eax >= 0x8000_0001 {
+            (__cpuid(0x8000_0001).edx & (1 << 29)) != 0
+        } else {
+            false
+        }
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
+/// Prüft per `CPUID.01H:ECX`, ob die CPU sowohl `XSAVE` (Bit 26) als auch `AVX` (Bit 28) unterstützt.
+pub fn cpu_supports_avx() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        let res = core::arch::x86_64::__cpuid(1);
+        #[cfg(target_arch = "x86")]
+        let res = core::arch::x86::__cpuid(1);
+        (res.ecx & ((1 << 26) | (1 << 28))) == ((1 << 26) | (1 << 28))
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
 /// Liest CPU-Vendor und (falls vorhanden) den vollständigen Brand-String per `CPUID`.
 pub fn read_cpu_info() -> CpuInfo {
     let mut vendor = FixedStr::empty();
     let mut brand = FixedStr::empty();
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
+        #[cfg(target_arch = "x86")]
+        use core::arch::x86::__cpuid;
+        #[cfg(target_arch = "x86_64")]
         use core::arch::x86_64::__cpuid;
 
         let basic = __cpuid(0);
@@ -296,20 +338,29 @@ fn smbios_string(strings: &[u8], index: u8) -> &[u8] {
     b""
 }
 
-/// Bestimmt das [`HardwareTarget`] anhand des SMBIOS-Produktnamens.
+/// Bestimmt das [`HardwareTarget`] anhand des SMBIOS-Produktnamens und der CPU-ISA.
 ///
-/// Für QEMU und unbekannte Modelle wird auf [`HardwareTarget::A1278`]
-/// (AVX 1.0 + Intel HDA) zurückgefallen.
+/// Bei fehlendem AVX (z. B. `MacBook5,2` oder QEMU `-cpu core2duo`) wird sicher auf
+/// [`HardwareTarget::A1181`] (`kernel.a1181`, Core 2 Duo SSE2/SSSE3) zurückgefallen;
+/// sonst auf [`HardwareTarget::A1278`] (AVX 1.0 + Intel HDA).
 pub fn detect_hardware_target(smbios: Option<&SmbiosInfo>) -> HardwareTarget {
+    let fallback = if cpu_supports_avx() {
+        HardwareTarget::A1278
+    } else {
+        HardwareTarget::A1181
+    };
     let Some(info) = smbios else {
-        return HardwareTarget::A1278;
+        return fallback;
     };
     match info.product_name.as_str() {
+        "MacBook1,1" | "MacBook2,1" | "MacBook3,1" | "MacBook4,1" | "MacBook5,2" => {
+            HardwareTarget::A1181
+        }
         "MacBookPro8,1" | "MacBookPro9,2" => HardwareTarget::A1278,
         "MacBookPro10,2" => HardwareTarget::A1425,
         "MacBookPro11,1" | "MacBookPro12,1" => HardwareTarget::A1502,
         "MacBookPro14,1" | "MacBookPro14,2" => HardwareTarget::A1708,
-        _ => HardwareTarget::A1278,
+        _ => fallback,
     }
 }
 
@@ -320,6 +371,6 @@ pub fn kernel_filename(target: HardwareTarget) -> &'static str {
         HardwareTarget::A1425 => "kernel.a1425",
         HardwareTarget::A1502 => "kernel.a1502",
         HardwareTarget::A1708 => "kernel.a1708",
-        HardwareTarget::A1181 => "kernel.a1278",
+        HardwareTarget::A1181 => "kernel.a1181",
     }
 }

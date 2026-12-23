@@ -1,6 +1,6 @@
 # Architektur- & Umsetzungsplan: Framebuffer-HAL (`ferrum-hal-framebuf`) & Entkopplung von `font`/`splash` nach `ferrum-common`
 
-**Kontext (vgl. [`docs/architecture.md`](architecture.md), [`docs/hal-audio-plan.md`](hal-audio-plan.md), [`docs/grafik-optimierung-plan.md`](grafik-optimierung-plan.md) & [`AGENTS.md`](../AGENTS.md)):**  
+**Kontext (vgl. [`docs/architecture.md`](architecture.md) & [`AGENTS.md`](../AGENTS.md)):**  
 Bisher teilt sich die Grafik-Basis zwischen [`crates/hal/src/video/`](../crates/hal/src/video/mod.rs), [`crates/hal-gpu/`](../crates/hal-gpu/src/lib.rs), [`crates/boot/`](../crates/boot/src/main.rs) und [`crates/kernel/`](../crates/kernel/src/main.rs) auf, wobei hardwarenahe Framebuffer-Zugriffe und komplett hardwareunabhängige prozedurale Grafik (`font.rs`, `splash.rs`) im selben Modul liegen und Farb-/Pixel-Konvertierungen mehrfach dupliziert sind.
 
 Dieses Dokument beschreibt den Ziel- und Umsetzungsplan zur Einführung eines dedizierten `#![no_std]`-HAL-Crates **`ferrum-hal-framebuf` (`crates/hal-framebuf`)** sowie zur sauberen Auslagerung der hardwarefreien Grafikmodule **`font`** und **`splash`** nach **`ferrum-common`**.

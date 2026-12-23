@@ -1,6 +1,6 @@
 # `tools/audio-ddsp` – Offline-Optimierung (Stufe A)
 
-Offline-Werkzeuge für **Ausbaustufe A** aus [`docs/audio-ddsp-plan.md`](../../docs/audio-ddsp-plan.md).
+Offline-Werkzeuge für **Ausbaustufe A** (Restpunkte zu Stufe B siehe [`docs/backlog-plan.md`](../../docs/backlog-plan.md)).
 Der Cargo-Workspace (`ferrum-common`, `ferrum-kernel`, `ferrum-boot`) bleibt reines `#![no_std]`-Rust ohne ML-Abhängigkeiten.
 
 ## Dateien
