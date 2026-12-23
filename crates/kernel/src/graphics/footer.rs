@@ -480,12 +480,12 @@ pub unsafe fn render_telemetry_footer(
     let is_bgr = fb.format == ferrum_common::PixelFormat::Bgr;
     for y in 0..band_h {
         let sy = dst_y0 + y;
-        if sy >= fb.height {
+        if sy >= fb.height as usize {
             break;
         }
         let src_row = y * band_w;
         unsafe {
-            let dst = fb_ptr.add(sy * fb.stride + dst_x0);
+            let dst = fb_ptr.add(sy * (fb.stride as usize) + dst_x0);
             if is_bgr {
                 blit_span_nt(dst, band_buf.as_ptr().add(src_row), band_w);
             } else {

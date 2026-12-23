@@ -186,15 +186,25 @@ fn sqrt_f(x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0;
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse"
+    ))]
     {
-        // SAFETY: SSE2 ist auf x86_64 architekturbedingt immer verfügbar.
+        #[cfg(target_arch = "x86")]
+        use core::arch::x86::{_mm_cvtss_f32, _mm_set_ss, _mm_sqrt_ss};
+        #[cfg(target_arch = "x86_64")]
+        use core::arch::x86_64::{_mm_cvtss_f32, _mm_set_ss, _mm_sqrt_ss};
+        // SAFETY: SSE ist durch `target_feature = "sse"` garantiert.
         unsafe {
-            let v = core::arch::x86_64::_mm_set_ss(x);
-            core::arch::x86_64::_mm_cvtss_f32(core::arch::x86_64::_mm_sqrt_ss(v))
+            let v = _mm_set_ss(x);
+            _mm_cvtss_f32(_mm_sqrt_ss(v))
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse"
+    )))]
     {
         let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC0_0000);
         y = 0.5 * (y + x / y);
@@ -3139,9 +3149,9 @@ impl<'a> BootScreenRenderer<'a> {
     ) -> BootAnimState {
         BootAnimState {
             backbuffer_addr: self.backbuffer.as_ptr() as u64,
-            backbuffer_bytes: core::mem::size_of_val(self.backbuffer),
+            backbuffer_bytes: core::mem::size_of_val(self.backbuffer) as u64,
             scratch_addr: self.hero_scratch.as_ptr() as u64,
-            scratch_bytes: core::mem::size_of_val(self.hero_scratch),
+            scratch_bytes: core::mem::size_of_val(self.hero_scratch) as u64,
             logo_gear_addr: self.logo_gear.as_ptr() as u64,
             logo_crab_addr: self.logo_crab.as_ptr() as u64,
             logo_sprite_w: self.logo_sprite_w as u32,
@@ -3152,6 +3162,7 @@ impl<'a> BootScreenRenderer<'a> {
             last_t: -1.0,
             progress: 0.0,
             active: true,
+            _pad: [0; 7],
         }
     }
 
@@ -3174,15 +3185,17 @@ impl<'a> BootScreenRenderer<'a> {
         {
             return None;
         }
-        let pixels = fb.width.checked_mul(fb.height)?;
-        if state.backbuffer_bytes < pixels.checked_mul(4)? {
+        let fb_w = fb.width as usize;
+        let fb_h = fb.height as usize;
+        let pixels = fb_w.checked_mul(fb_h)?;
+        if state.backbuffer_bytes < (pixels.checked_mul(4)? as u64) {
             return None;
         }
-        let scratch_min = Self::hero_scratch_pixels(fb.width, fb.height);
-        if state.scratch_bytes < scratch_min.checked_mul(4)? {
+        let scratch_min = Self::hero_scratch_pixels(fb_w, fb_h);
+        if state.scratch_bytes < (scratch_min.checked_mul(4)? as u64) {
             return None;
         }
-        let (lw, lh, lpx) = Self::logo_sprite_dims(fb.height);
+        let (lw, lh, lpx) = Self::logo_sprite_dims(fb_h);
         if state.logo_sprite_w as usize != lw || state.logo_sprite_h as usize != lh {
             return None;
         }
@@ -3204,8 +3217,8 @@ impl<'a> BootScreenRenderer<'a> {
             hero_scratch,
             logo_gear,
             logo_crab,
-            fb.width,
-            fb.height,
+            fb_w,
+            fb_h,
             fb.format,
             masks,
             version,
@@ -3383,7 +3396,9 @@ impl<'a> BootScreenRenderer<'a> {
         let p = clamp01(state.progress);
         #[cfg(target_arch = "x86_64")]
         let tick_t0 = unsafe { core::arch::x86_64::_rdtsc() };
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86")]
+        let tick_t0 = unsafe { core::arch::x86::_rdtsc() };
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         let tick_t0 = 0u64;
 
         // 2. Alte Rechtecke aus `state.last_t` deterministisch rekonstruieren und restaurieren.
@@ -3501,7 +3516,9 @@ impl<'a> BootScreenRenderer<'a> {
         flush_wc();
         #[cfg(target_arch = "x86_64")]
         let tick_dt = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(tick_t0);
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86")]
+        let tick_dt = unsafe { core::arch::x86::_rdtsc() }.wrapping_sub(tick_t0);
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         let tick_dt = 0u64;
         self.tick_count = self.tick_count.saturating_add(1);
         self.tick_total_cycles = self.tick_total_cycles.saturating_add(tick_dt);
@@ -5195,20 +5212,23 @@ fn pack_rgb_for_fb(fb: &FramebufferInfo, r: u8, g: u8, b: u8) -> u32 {
 /// muss sie auf ein gültiges `u32`-Sprite der Größe `logo_sprite_w * logo_sprite_h`
 /// zeigen.
 pub unsafe fn draw_crab_sprite_top_left(fb: &FramebufferInfo, anim: &BootAnimState) {
-    if fb.base == 0 || fb.width < 64 || fb.height < 64 || fb.stride < fb.width {
+    let fb_w = fb.width as usize;
+    let fb_h = fb.height as usize;
+    let fb_stride = fb.stride as usize;
+    if fb.base == 0 || fb_w < 64 || fb_h < 64 || fb_stride < fb_w {
         return;
     }
-    let scale = if fb.height >= 1200 { 2usize } else { 1usize };
+    let scale = if fb_h >= 1200 { 2usize } else { 1usize };
     let size = 48 * scale;
     let ox = 16usize;
     let oy = 16usize;
-    if ox + size > fb.width || oy + size > fb.height {
+    if ox + size > fb_w || oy + size > fb_h {
         return;
     }
 
     let fb_ptr = fb.base as *mut u32;
     let bb_ptr = if anim.backbuffer_addr != 0
-        && anim.backbuffer_bytes >= fb.width.saturating_mul(fb.height).saturating_mul(4)
+        && anim.backbuffer_bytes >= (fb_w.saturating_mul(fb_h).saturating_mul(4) as u64)
     {
         anim.backbuffer_addr as *const u32
     } else {
@@ -5238,7 +5258,7 @@ pub unsafe fn draw_crab_sprite_top_left(fb: &FramebufferInfo, anim: &BootAnimSta
                     pack_rgb_for_fb(fb, sr as u8, sg as u8, sb as u8)
                 } else {
                     // Hintergrundpixel ausschließlich aus dem RAM-Backbuffer lesen.
-                    let bg = unsafe { *bb_ptr.add(dst_y * fb.width + dst_x) };
+                    let bg = unsafe { *bb_ptr.add(dst_y * fb_w + dst_x) };
                     let (br, bg_g, bb) = match fb.format {
                         PixelFormat::Rgb => (bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF),
                         _ => ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF),
@@ -5249,8 +5269,8 @@ pub unsafe fn draw_crab_sprite_top_left(fb: &FramebufferInfo, anim: &BootAnimSta
                     let b = ((sb * a + bb * inv) / 255) as u8;
                     pack_rgb_for_fb(fb, r, g, b)
                 };
-                // SAFETY: `dst_y < fb.height` und `dst_x < fb.width <= fb.stride`.
-                unsafe { core::ptr::write_volatile(fb_ptr.add(dst_y * fb.stride + dst_x), out_px) };
+                // SAFETY: `dst_y < fb_h` und `dst_x < fb_w <= fb_stride`.
+                unsafe { core::ptr::write_volatile(fb_ptr.add(dst_y * fb_stride + dst_x), out_px) };
             }
         }
         flush_wc();
@@ -5280,14 +5300,14 @@ pub unsafe fn draw_crab_sprite_top_left(fb: &FramebufferInfo, anim: &BootAnimSta
             let px = if row <= 1 { highlight_px } else { body_px };
             for sy in 0..cell {
                 let dst_y = oy + row * cell + sy;
-                if dst_y >= fb.height {
+                if dst_y >= fb_h {
                     continue;
                 }
                 for sx in 0..cell {
                     let dst_x = ox + col * cell + sx;
-                    if dst_x < fb.width {
+                    if dst_x < fb_w {
                         unsafe {
-                            core::ptr::write_volatile(fb_ptr.add(dst_y * fb.stride + dst_x), px);
+                            core::ptr::write_volatile(fb_ptr.add(dst_y * fb_stride + dst_x), px);
                         }
                     }
                 }
@@ -5308,14 +5328,15 @@ mod tests {
         let mut buf = vec![0u32; w * h];
         let fb = FramebufferInfo {
             base: buf.as_mut_ptr() as u64,
-            size: buf.len() * 4,
-            width: w,
-            height: h,
-            stride: w,
+            size: (buf.len() * 4) as u64,
+            width: w as u32,
+            height: h as u32,
+            stride: w as u32,
             format: PixelFormat::Bgr,
             red_mask: 0x00FF_0000,
             green_mask: 0x0000_FF00,
             blue_mask: 0x0000_00FF,
+            _pad: 0,
         };
         let anim = BootAnimState::empty();
         unsafe { draw_crab_sprite_top_left(&fb, &anim) };
@@ -5347,18 +5368,19 @@ mod tests {
         sprite[0] = 0x0000_0000; // transparent
         let fb = FramebufferInfo {
             base: buf.as_mut_ptr() as u64,
-            size: buf.len() * 4,
-            width: w,
-            height: h,
-            stride: w,
+            size: (buf.len() * 4) as u64,
+            width: w as u32,
+            height: h as u32,
+            stride: w as u32,
             format: PixelFormat::Bgr,
             red_mask: 0x00FF_0000,
             green_mask: 0x0000_FF00,
             blue_mask: 0x0000_00FF,
+            _pad: 0,
         };
         let mut anim = BootAnimState::empty();
         anim.backbuffer_addr = bb.as_mut_ptr() as u64;
-        anim.backbuffer_bytes = bb.len() * 4;
+        anim.backbuffer_bytes = (bb.len() * 4) as u64;
         anim.logo_crab_addr = sprite.as_mut_ptr() as u64;
         anim.logo_sprite_w = 16;
         anim.logo_sprite_h = 16;

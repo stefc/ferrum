@@ -8,6 +8,7 @@
 use ferrum_common::{AudioHandoffState, HalPlatform};
 
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -69,6 +70,7 @@ impl HalPlatform for KernelHalPlatform {
 
 /// Übernimmt einen vom Bootloader übergebenen Ring-DMA-Stream im Kernel.
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -82,6 +84,7 @@ pub fn resume_audio(
 
 /// Stub-Implementierung, falls kein Hardware-Target-Feature aktiv ist.
 #[cfg(not(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"

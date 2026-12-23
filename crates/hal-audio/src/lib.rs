@@ -4,6 +4,7 @@
 //! ([`strategy::AudioChipStrategy`]) für:
 //! - Feature `intel-hda`: Standard-Intel-HDA (A1278, A1425, QEMU)
 //! - Feature `cirrus`: MacBook Pro A1502 (`CS4208` + Wildcat/Lynx Point-LP Quirks)
+//! - Feature `realtek`: MacBook A1181 `MacBook5,2` (`MCP79` + `ALC885`/`ALC889A`)
 
 #![cfg_attr(not(test), no_std)]
 

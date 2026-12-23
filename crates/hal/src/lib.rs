@@ -1,7 +1,7 @@
 //! Hardware Abstraction Layer (HAL) für FerrumOS (`#![no_std]`).
 //!
 //! Kapselt plattformneutrale Bus-Primitiven (PCI, MMIO, Cache-Kohärenz) sowie
-//! modellspezifische Hardware-Feature-Profile (`hw-a1278`, `hw-a1425`,
+//! modellspezifische Hardware-Feature-Profile (`hw-a1181`, `hw-a1278`, `hw-a1425`,
 //! `hw-a1502`, `hw-all`).
 
 #![cfg_attr(not(test), no_std)]
@@ -13,7 +13,11 @@ pub use ferrum_common::{
     AudioHandoffState, AudioStrategyKind, HalPlatform, PciConfigBus, PcmSource,
 };
 
-#[cfg(any(feature = "audio-intel-hda", feature = "audio-cirrus"))]
+#[cfg(any(
+    feature = "audio-intel-hda",
+    feature = "audio-cirrus",
+    feature = "audio-realtek"
+))]
 pub use ferrum_hal_audio as audio;
 
 #[cfg(feature = "clock")]

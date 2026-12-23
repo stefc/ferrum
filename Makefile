@@ -1,7 +1,11 @@
 # Build & Entwicklungs-Workflows für FerrumOS
 
-UEFI_TARGET       := targets/x86_64-unknown-uefi-avx.json
-UEFI_TARGET_NAME  := x86_64-unknown-uefi-avx
+UEFI_TARGET       := targets/x86_64-unknown-uefi-sse2.json
+UEFI_TARGET_NAME  := x86_64-unknown-uefi-sse2
+UEFI32_TARGET     := targets/i686-unknown-uefi-sse2.json
+UEFI32_TARGET_NAME := i686-unknown-uefi-sse2
+KERNEL_CORE2_TARGET := targets/x86_64-unknown-none-core2.json
+KERNEL_CORE2_NAME   := x86_64-unknown-none-core2
 KERNEL_IVY_TARGET := targets/x86_64-unknown-none-ivy.json
 KERNEL_IVY_NAME   := x86_64-unknown-none-ivy
 KERNEL_BDW_TARGET := targets/x86_64-unknown-none-broadwell.json
@@ -14,17 +18,20 @@ KERNELS_DIR       := target/kernels
 EFI_BIN           := target/$(UEFI_TARGET_NAME)/$(PROFILE)/ferrum-boot.efi
 EFI_NAMED         := target/ferrumOs.efi64
 EFI_DEST          := $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI
+EFI32_BIN         := target/$(UEFI32_TARGET_NAME)/$(PROFILE)/ferrum-boot.efi
+EFI32_NAMED       := target/ferrumOs.efi32
+EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
 .PHONY: help build release kernels kernels-release esp esp-release image image-release run run-debug test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
-	@echo "  make build           - Baut ferrumOs.efi64 ($(PROFILE)) für $(UEFI_TARGET)"
-	@echo "  make release         - Baut ferrumOs.efi64 im Release-Profil"
-	@echo "  make kernels         - Baut alle ELF64-Kernel ($(PROFILE)) nach $(KERNELS_DIR)/"
+	@echo "  make build           - Baut ferrumOs.efi64 + ferrumOs.efi32 ($(PROFILE))"
+	@echo "  make release         - Baut ferrumOs.efi64 + ferrumOs.efi32 im Release-Profil"
+	@echo "  make kernels         - Baut alle ELF64-Kernel (a1181/a1278/a1425/a1502, $(PROFILE)) nach $(KERNELS_DIR)/"
 	@echo "  make kernels-release - Baut alle ELF64-Kernel im Release-Profil"
-	@echo "  make esp             - Erstellt $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI + kernel.<modell>"
+	@echo "  make esp             - Erstellt $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI + BOOTIA32.EFI + kernel.<modell>"
 	@echo "  make esp-release     - Wie esp, im Release-Profil"
 	@echo "  make image           - Erstellt bootfähiges GPT/FAT32-Image ($(IMG_OUT))"
 	@echo "  make image-release   - Erstellt bootfähiges GPT/FAT32-Image (release)"
@@ -39,6 +46,8 @@ help:
 build:
 	cargo build -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) $(CARGO_FLAGS)
 	cp $(EFI_BIN) $(EFI_NAMED)
+	cargo build -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) $(CARGO_FLAGS)
+	cp $(EFI32_BIN) $(EFI32_NAMED)
 
 release:
 	$(MAKE) PROFILE=release build
@@ -46,6 +55,8 @@ release:
 kernels:
 	mkdir -p $(KERNELS_DIR)
 	rm -f $(KERNELS_DIR)/*-kernel.img
+	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 $(CARGO_FLAGS)
+	python3 scripts/pack-kernel.py target/$(KERNEL_CORE2_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1181
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1278
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
@@ -60,13 +71,14 @@ esp: build kernels
 	mkdir -p $(ESP_DIR)/EFI/BOOT
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
+	cp $(EFI32_NAMED) $(EFI32_DEST)
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 
 esp-release:
 	$(MAKE) PROFILE=release esp
 
 image: build kernels
-	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR)
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED)
 
 image-release:
 	$(MAKE) PROFILE=release image
@@ -84,10 +96,12 @@ test:
 	cargo test -p ferrum-kernel --lib
 	cargo test -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo test -p ferrum-hal-audio --no-default-features --features cirrus
-	cargo test -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus"
+	cargo test -p ferrum-hal-audio --no-default-features --features realtek
+	cargo test -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus,realtek"
 	cargo test -p ferrum-hal-gpu --no-default-features --features softpipe
 	cargo test -p ferrum-hal-gpu --no-default-features --features intel-gen7
 	cargo test -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7"
+	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1181
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1278
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1502
@@ -100,14 +114,17 @@ check:
 	cargo check -p ferrum-kernel --lib
 	cargo check -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo check -p ferrum-hal-audio --no-default-features --features cirrus
-	cargo check -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus"
+	cargo check -p ferrum-hal-audio --no-default-features --features realtek
+	cargo check -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus,realtek"
 	cargo check -p ferrum-hal-gpu --no-default-features --features softpipe
 	cargo check -p ferrum-hal-gpu --no-default-features --features intel-gen7
 	cargo check -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7"
+	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502
 	cargo check -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD)
+	cargo check -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD)
 
 fmt:
 	cargo fmt --all
@@ -119,14 +136,17 @@ clippy:
 	cargo clippy -p ferrum-kernel --lib -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features intel-hda -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features cirrus -- -D warnings
-	cargo clippy -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus" -- -D warnings
+	cargo clippy -p ferrum-hal-audio --no-default-features --features realtek -- -D warnings
+	cargo clippy -p ferrum-hal-audio --no-default-features --features "intel-hda,cirrus,realtek" -- -D warnings
 	cargo clippy -p ferrum-hal-gpu --no-default-features --features softpipe -- -D warnings
 	cargo clippy -p ferrum-hal-gpu --no-default-features --features intel-gen7 -- -D warnings
 	cargo clippy -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7" -- -D warnings
+	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) -- -D warnings
 
 clean:
 	cargo clean

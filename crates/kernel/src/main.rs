@@ -2,6 +2,7 @@
 //!
 //! Je nach Cargo-Feature wird ausschließlich die zum MacBook-Modell passende
 //! Audio-HAL-Strategie einkompiliert:
+//! - `target-a1181`: Core 2 Duo (`MacBook5,2`: Realtek `ALC885`/`ALC889A` + Nvidia `MCP79`)
 //! - `target-a1278`: Intel HDA (`CS4206`/`CS4207` + QEMU `ICH9`/`ICH6`)
 //! - `target-a1425`: Intel HDA (`CS4206`/`CS4207`)
 //! - `target-a1502`: Cirrus Logic (`CS4208` + LP-PCH-Quirks)
@@ -18,6 +19,7 @@ mod arch;
         target_arch = "x86_64",
         target_os = "none",
         any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
@@ -35,6 +37,7 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -52,12 +55,14 @@ use ferrum_hal::video::splash::BootScreenRenderer;
 use platform::{read_tsc, serial_write_byte, serial_write_str, KernelHalPlatform};
 
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
 use ferrum_hal::gpu::probe_display_adapter;
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -68,6 +73,7 @@ use ferrum_hal::gpu::shaders::{
 #[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
 use ferrum_hal::gpu::Gen7BatchValidator;
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -82,9 +88,9 @@ static mut TTY_SERVER: tty::TtySessionServer = tty::TtySessionServer::new();
 /// Modellspezifische `.bss`-Puffergröße für die `SpriteOverlay Plane` (64-Byte-Stride).
 /// - A1278 / QEMU (`1280×800`): `1216×728` (~3,38 MiB `.bss`, 0 B auf Disk)
 /// - A1425 / A1502 Retina (`2560×1600`): `2432×1456` (~13,5 MiB `.bss`, 0 B auf Disk)
-#[cfg(feature = "target-a1278")]
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 const SPRITE_MAX_W: usize = 1216;
-#[cfg(feature = "target-a1278")]
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 const SPRITE_MAX_H: usize = 728;
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
 const SPRITE_MAX_W: usize = 2432;
@@ -92,6 +98,7 @@ const SPRITE_MAX_W: usize = 2432;
 const SPRITE_MAX_H: usize = 1456;
 
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -99,6 +106,7 @@ const SPRITE_MAX_H: usize = 1456;
 #[repr(align(4096))]
 struct AlignedSpriteBuf([u32; SPRITE_MAX_W * SPRITE_MAX_H]);
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -108,6 +116,7 @@ static mut SPRITE_OVERLAY_BUF: AlignedSpriteBuf =
 
 /// RAM-Zeilenpuffer für flackerfreies Zero-VRAM-Read-Compositing (`<= 2560 px` breit).
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -116,6 +125,7 @@ static mut ROW_SCRATCH_BUF: [u32; 2560] = [0; 2560];
 
 /// `Cursor Plane` (`256×256` Premultiplied `ARGB8888`, 16-KiB-aligned für Exception-Morph).
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -124,6 +134,7 @@ static mut ROW_SCRATCH_BUF: [u32; 2560] = [0; 2560];
 #[allow(dead_code)]
 struct AlignedCursorBuf([u32; 256 * 256]);
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -132,6 +143,7 @@ static mut CURSOR_PLANE_BUF: AlignedCursorBuf = AlignedCursorBuf([0; 256 * 256])
 
 /// Statischer 2-Kanal-`RG8Unorm`-Glyphen-Atlas in `.bss` (0 Bytes Heap).
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -139,18 +151,20 @@ static mut CURSOR_PLANE_BUF: AlignedCursorBuf = AlignedCursorBuf([0; 256 * 256])
 static mut GLYPH_ATLAS: graphics::atlas::GlyphAtlas = graphics::atlas::GlyphAtlas::new();
 
 /// RAM-Streifenpuffer für das 10-Hz-Live-Telemetrie-Footer-Update (0 VRAM-Reads, 0 Flackern).
-#[cfg(feature = "target-a1278")]
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 static mut FOOTER_BAND_BUF: [u32; 1200 * 40] = [0; 1200 * 40];
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
 static mut FOOTER_BAND_BUF: [u32; 2400 * 72] = [0; 2400 * 72];
 
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
 use ferrum_hal::audio::AudioOutput;
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -199,6 +213,8 @@ const fn kernel_profile_name() -> &'static str {
         "a1425/intel-hda"
     } else if cfg!(feature = "target-a1278") {
         "a1278/intel-hda"
+    } else if cfg!(feature = "target-a1181") {
+        "a1181/realtek"
     } else {
         "generic"
     }
@@ -227,6 +243,7 @@ core::arch::global_asm!(
 
 /// Wählt das aktive `LightingRig` aus manuellem Override, H3-Solarfenster oder UTC-Fallback.
 #[cfg(any(
+    feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
@@ -298,7 +315,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     let splash_target_ms = expected_ms.saturating_sub(1_050).max(250);
     let handoff_elapsed_ms = anim_state.elapsed_ms(handoff_tsc).unwrap_or(0);
     let fb_ptr = boot_info.framebuffer.base as *mut u32;
-    let stride = boot_info.framebuffer.stride;
+    let stride = boot_info.framebuffer.stride as usize;
 
     // Bootscreen-Renderer vorab übernehmen, damit die echten Bootsteps sofort sichtbar sind.
     let mut renderer = if boot_info.has_framebuffer {
@@ -366,6 +383,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     );
 
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
@@ -375,12 +393,14 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         probe_display_adapter(&mut pci)
     };
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let gpu_bar0_early = gpu_probe_early.bar0;
     #[cfg(not(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
@@ -414,19 +434,27 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     let serial_client = tty::SerialTtyClient::probe();
     #[cfg_attr(
         not(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
         )),
         allow(unused_mut)
     )]
-    // NVRAM-Kernel-Store (Read/Write) & GeoPosition erst hier im Kernel über `GetVariable` lesen.
+    // NVRAM-Kernel-Store (Read/Write) & GeoPosition erst hier im Kernel über `GetVariable` lesen
+    // (auf 32-Bit-EFI stattdessen die vorab gelesenen 3 Rohbytes dekodieren).
     let mut nvram_store = NvramKernelStore::new(
         EfiRuntimeNvramBackend::new(boot_info.get_variable_addr, boot_info.set_variable_addr),
         boot_info.nvram,
     );
-    let geo_info = NvramReader::new(EfiGetVariableReader::new(boot_info.get_variable_addr))
-        .read_geo_position();
+    let geo_info = if boot_info.nvram.geo_preloaded != 0 {
+        NvramReader::<EfiGetVariableReader>::decode_preloaded_geo(
+            boot_info.nvram.geo_status,
+            boot_info.nvram.geo_raw,
+        )
+    } else {
+        NvramReader::new(EfiGetVariableReader::new(boot_info.get_variable_addr)).read_geo_position()
+    };
     let mut solar_cache = SolarRamCache::new();
     let mut rtc_now = CmosRtc.read_utc();
     let mut solar_state = solar_cache.get_or_compute(
@@ -452,6 +480,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
     #[cfg_attr(
         not(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
@@ -462,10 +491,11 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     if boot_info.has_framebuffer {
         let fb = &boot_info.framebuffer;
         diag_buf.clear();
-        match inspect_framebuffer_caching(fb.base, fb.size as u64) {
+        match inspect_framebuffer_caching(fb.base, fb.size) {
             Some(ci) => {
                 #[cfg_attr(
                     not(any(
+                        feature = "target-a1181",
                         feature = "target-a1278",
                         feature = "target-a1425",
                         feature = "target-a1502"
@@ -539,6 +569,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
     // Laufenden Audio-Ring-DMA-Stream samt `Song`-Instanz nahtlos übernehmen.
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
@@ -568,6 +599,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
     // GPU-Panel-Dimensionen, MagneticSpringDamper & Gen7-Dry-Run.
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
@@ -600,18 +632,20 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         tty_srv.push_log_str(gpu_msg.as_str());
 
         let fb = &boot_info.framebuffer;
-        let is_retina = fb.height >= 1200;
+        let fb_w = fb.width as usize;
+        let fb_h = fb.height as usize;
+        let is_retina = fb_h >= 1200;
         let scale = if is_retina { 2.0f32 } else { 1.0f32 };
         let desired_w = if is_retina { 2400 } else { 1200 };
         let desired_h = if is_retina { 1456 } else { 728 };
-        let pw = desired_w.min(fb.width).min(SPRITE_MAX_W);
-        let ph = desired_h.min(fb.height).min(SPRITE_MAX_H);
+        let pw = desired_w.min(fb_w).min(SPRITE_MAX_W);
+        let ph = desired_h.min(fb_h).min(SPRITE_MAX_H);
         let pstride_px = ((pw + 15) & !15).min(SPRITE_MAX_W);
-        let px = fb.width.saturating_sub(pw) / 2;
-        let py_target = fb.height.saturating_sub(ph) / 2;
+        let px = fb_w.saturating_sub(pw) / 2;
+        let py_target = fb_h.saturating_sub(ph) / 2;
         let corner_r = if is_retina { 60.0f32 } else { 30.0f32 };
 
-        let mut pipe = SoftwareDisplayPipeA::new(fb.width, fb.height);
+        let mut pipe = SoftwareDisplayPipeA::new(fb_w, fb_h);
         pipe.state.primary_enabled = true;
         pipe.state.sprite.enabled = true;
         pipe.state.sprite.pos_x = px as i32;
@@ -647,138 +681,161 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         )
     };
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut panel_rendered_once = false;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut refresh_in_place = false;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut prev_panel_vis: (usize, usize) = (0, 0);
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut last_slide_tsc: u64 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut slide_max_y: i32 = i32::MIN;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut logged_slide_locked = false;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut cursor_panel_xy: (usize, usize) = (0, 0);
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut sprite_hash_at_lock: u64 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut cursor_frames: u32 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut logged_cursor_verify = false;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut usable_ram_mib: u64;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut last_footer_ms: u64 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut last_frame_us: u64 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut footer_logged_count: u8 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut fps_frame_count: u32 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut fps_window_start_ms: u64 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut measured_fps: u32 = 0;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut last_memmap = graphics::diag::MemoryMapSummary::default();
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut light_override: Option<(u8, u8)> = None;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut fps_mode = graphics::shell_cmd::FpsPacingMode::Hz120;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut last_breath_step: Option<u8> = None;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
     let mut last_rtc_sec: u64 = u64::MAX;
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
@@ -805,6 +862,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     let mut logged_ambient_start = false;
     // Trackt das Song-Ende, damit der Boot-Sound im Kernel nur genau einmal durchläuft.
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
@@ -814,6 +872,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         .map(|&(_, s)| unsafe { (*s).position() })
         .unwrap_or(0);
     #[cfg(any(
+        feature = "target-a1181",
         feature = "target-a1278",
         feature = "target-a1425",
         feature = "target-a1502"
@@ -825,12 +884,14 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     loop {
         let work_start_tsc = read_tsc();
         #[cfg(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
         ))]
         let mut stop_audio_now = false;
         #[cfg(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
@@ -857,6 +918,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             }
         }
         #[cfg(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
@@ -911,13 +973,16 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                     unsafe { r.clear_foreground_once(fb_ptr, stride) };
                 }
                 #[cfg(any(
+                    feature = "target-a1181",
                     feature = "target-a1278",
                     feature = "target-a1425",
                     feature = "target-a1502"
                 ))]
                 {
                     let fb = &boot_info.framebuffer;
-                    let bb_len = fb.width * fb.height;
+                    let fb_w = fb.width as usize;
+                    let fb_h = fb.height as usize;
+                    let bb_len = fb_w * fb_h;
                     let bb_ptr = anim_state.backbuffer_addr as *const u32;
                     if !bb_ptr.is_null() && fb.base != 0 {
                         let backbuffer = unsafe { core::slice::from_raw_parts(bb_ptr, bb_len) };
@@ -927,8 +992,14 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                         if !panel_rendered_once {
                             panel_rendered_once = true;
                             let light = select_lighting_rig(rtc_now, solar_state, light_override);
-                            let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
+                            let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
                             let mut pump_now = || {
+                                #[cfg(any(
+                                    feature = "target-a1181",
+                                    feature = "target-a1278",
+                                    feature = "target-a1425",
+                                    feature = "target-a1502"
+                                ))]
                                 if let Some((ref mut ao, sp)) = audio_ctx {
                                     let song = unsafe { &mut *sp };
                                     ao.pump(song, &plat);
@@ -1109,7 +1180,12 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 (
                                     "[GPU  ] ",
                                     (0x8E, 0xC6, 0xFF),
-                                    "3-Plane Pipe A ready | Gen7 dry-run: PASS",
+                                    if cfg!(any(feature = "target-a1278", feature = "target-a1425"))
+                                    {
+                                        "3-Plane Pipe A ready | Gen7 dry-run: PASS"
+                                    } else {
+                                        "3-Plane Pipe A ready | SoftPipe active"
+                                    },
                                 ),
                                 ("[NVRAM] ", (0xD8, 0xA8, 0xFF), nvram_line.as_str()),
                                 ("[RTC  ] ", (0xFF, 0xB8, 0x80), rtc_line.as_str()),
@@ -1147,10 +1223,11 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 }
                             }
 
-                            // Stufe 6 [E7]: Zweifarbiger Prompt `ferrum@a1278 / > ` – der
+                            // Stufe 6 [E7]: Zweifarbiger Prompt `ferrum@<modell> / > ` – der
                             // Ember-Glow-Cursor schwebt danach exklusiv in der Cursor Plane (Z=2)!
                             let prompt_y = log_y0 + rows.len() * row_gap + (18.0 * scale) as usize;
                             let prompt_user = match boot_info.target {
+                                HardwareTarget::A1181 => "ferrum@a1181",
                                 HardwareTarget::A1425 => "ferrum@a1425",
                                 HardwareTarget::A1502 => "ferrum@a1502",
                                 _ => "ferrum@a1278",
@@ -1273,7 +1350,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 0
                             };
                             let cur_y1 = if soft_pipe.state.sprite.enabled {
-                                (cur_y0 + soft_pipe.state.sprite.height).min(fb.height)
+                                (cur_y0 + soft_pipe.state.sprite.height).min(fb_h)
                             } else {
                                 0
                             };
@@ -1343,7 +1420,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     serial_write_str(nv_msg.as_str());
                                     // Nur die einzelne `[NVRAM]`-Zeile in-place aktualisieren (kein 2. Voll-Panel-Render!).
                                     if nvram_row_xy.1 > 0 {
-                                        let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
+                                        let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
                                         let bezel_px = (11.5 * scale) as usize;
                                         let row_x = nvram_row_xy.0;
                                         let row_y = nvram_row_xy.1;
@@ -1356,12 +1433,12 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                             let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
                                             for dy in 0..row_h {
                                                 let py = row_y + dy;
-                                                let bb_y = (panel_y_target + py).min(fb.height - 1);
-                                                let bb_row = bb_y * fb.width;
+                                                let bb_y = (panel_y_target + py).min(fb_h - 1);
+                                                let bb_row = bb_y * fb_w;
                                                 let spr_row = py * panel_stride_px;
                                                 for dx in 0..row_w {
                                                     let px = row_x + dx;
-                                                    let bb_x = (panel_x + px).min(fb.width - 1);
+                                                    let bb_x = (panel_x + px).min(fb_w - 1);
                                                     let bb_px = backbuffer[bb_row + bb_x];
                                                     let (br, bg_g, bb_b) = if fb.format
                                                         == ferrum_common::PixelFormat::Rgb
@@ -1458,7 +1535,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                             for dy in 0..row_h {
                                                 let py = row_y + dy;
                                                 let sy = panel_y_target + py;
-                                                if sy >= fb.height {
+                                                if sy >= fb_h {
                                                     break;
                                                 }
                                                 let spr_row = py * panel_stride_px + row_x;
@@ -1615,7 +1692,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
                             // Stufe 6 [E7]: Atmender Ember-Glow-Cursor in der Cursor Plane (Z=2).
                             // SPRITE_OVERLAY_BUF wird zu 0 Bytes verändert!
-                            let is_retina = fb.height >= 1200;
+                            let is_retina = fb_h >= 1200;
                             let scale = if is_retina { 2.0f32 } else { 1.0f32 };
                             let cur_sz = if is_retina { 128usize } else { 64usize };
                             let cell_w = graphics::atlas::CELL_W;
@@ -1640,13 +1717,13 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
                             for cy in 0..cur_sz {
                                 let sy = cur_y0 + cy;
-                                if sy >= fb.height {
+                                if sy >= fb_h {
                                     break;
                                 }
                                 let mut w_out = 0usize;
                                 for cx in 0..cur_sz {
                                     let sx = cur_x0 + cx;
-                                    if sx >= fb.width {
+                                    if sx >= fb_w {
                                         break;
                                     }
                                     let base_rgb = if sx >= panel_x
@@ -1746,7 +1823,20 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 }
                                 let light =
                                     select_lighting_rig(rtc_now, solar_state, light_override);
+                                #[cfg(any(
+                                    feature = "target-a1181",
+                                    feature = "target-a1278",
+                                    feature = "target-a1425",
+                                    feature = "target-a1502"
+                                ))]
                                 let hda_playing = audio_ctx.is_some();
+                                #[cfg(not(any(
+                                    feature = "target-a1181",
+                                    feature = "target-a1278",
+                                    feature = "target-a1425",
+                                    feature = "target-a1502"
+                                )))]
+                                let hda_playing = false;
                                 let live_mm = mm::kpi_snapshot();
                                 usable_ram_mib =
                                     mm::buddy::BuddyStats::pages_to_mib(live_mm.buddy.free_pages());
@@ -1819,6 +1909,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         let work_end_tsc = read_tsc();
         let work_ticks = work_end_tsc.wrapping_sub(work_start_tsc);
         #[cfg(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
@@ -1830,6 +1921,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             }
         }
         #[cfg(not(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
@@ -1838,12 +1930,14 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
         // Driftfreier RDTSC-Deadline-Pacer (Standard: 120 Hz = 8.333 us, per `fps`-Befehl umschaltbar).
         #[cfg(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"
         ))]
         let target_us = fps_mode.target_us();
         #[cfg(not(any(
+            feature = "target-a1181",
             feature = "target-a1278",
             feature = "target-a1425",
             feature = "target-a1502"

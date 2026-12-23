@@ -12,73 +12,76 @@
 pub mod font;
 pub mod splash;
 
+#[cfg(target_arch = "x86")]
+use core::arch::x86::{
+    __m128i, _mm_adds_epu8, _mm_avg_epu8, _mm_loadu_si128, _mm_sfence, _mm_storeu_si128,
+};
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{
     __m128i, _mm_adds_epu8, _mm_avg_epu8, _mm_loadu_si128, _mm_sfence, _mm_storeu_si128,
 };
-#[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-use core::arch::x86_64::{_mm256_loadu_si256, _mm256_stream_si256};
 
-/// Schreibt einen 32-Bit-Pixel-Span (`src`) ins Framebuffer-Ziel (`dst`).
-///
-/// Auf `x86_64` mit aktiviertem AVX 1.0 wird ab einer 32-Byte-ausgerichteten Zieladresse
-/// per `_mm256_stream_si256` (`vmovntdq`, 4× entrollt = 128 Bytes/Iteration) am L1/L2-Cache
-/// vorbei direkt in die Write-Combining-Fill-Buffers gestreamt. Nicht ausgerichtete
-/// Anfangs- und Restpixel werden skalar geschrieben (vermeidet `#GP(0)`).
-///
-/// Nach einer Serie von `blit_span_nt`-Aufrufen sollte einmalig [`flush_wc`] aufgerufen werden.
-///
-/// # Safety
-/// - `dst` und `src` müssen für mindestens `len` `u32`-Elemente gültig sein.
-/// - Die Speicherbereiche dürfen sich nicht überlappen.
+/// Runtime-Umschalter für AVX-1.0-Non-Temporal-Streaming in `x86_64`-Builds ohne globales `+avx`
+/// (darf erst auf `true` gesetzt werden, nachdem `CR4.OSXSAVE` und `XCR0 |= 0x7` aktiv sind).
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
+static RUNTIME_AVX_VIDEO: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Aktiviert den Runtime-AVX-Streaming-Pfad nach erfolgter CPU- und `XCR0`-Prüfung.
 #[inline]
-pub unsafe fn blit_span_nt(mut dst: *mut u32, mut src: *const u32, mut len: usize) {
-    if len == 0 {
-        return;
-    }
-
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+pub fn set_runtime_avx(enabled: bool) {
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx")))]
     {
-        // Skalarer Prolog, bis `dst` exakt 32-Byte-aligned ist (sonst `#GP(0)` bei `vmovntdq`).
-        while len > 0 && ((dst as usize) & 31) != 0 {
-            unsafe {
-                dst.write(src.read());
-                dst = dst.add(1);
-                src = src.add(1);
-            }
-            len -= 1;
-        }
+        RUNTIME_AVX_VIDEO.store(enabled, core::sync::atomic::Ordering::Release);
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(target_feature = "avx"))))]
+    {
+        let _ = enabled;
+    }
+}
 
-        // 4× entrollter Streaming-Loop: 32 Pixel = 128 Bytes = 2 Write-Combining-Cachelines.
-        while len >= 32 {
-            unsafe {
-                let v0 = _mm256_loadu_si256(src as *const _);
-                let v1 = _mm256_loadu_si256(src.add(8) as *const _);
-                let v2 = _mm256_loadu_si256(src.add(16) as *const _);
-                let v3 = _mm256_loadu_si256(src.add(24) as *const _);
-                _mm256_stream_si256(dst as *mut _, v0);
-                _mm256_stream_si256(dst.add(8) as *mut _, v1);
-                _mm256_stream_si256(dst.add(16) as *mut _, v2);
-                _mm256_stream_si256(dst.add(24) as *mut _, v3);
-                dst = dst.add(32);
-                src = src.add(32);
-            }
-            len -= 32;
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn blit_span_nt_avx(mut dst: *mut u32, mut src: *const u32, mut len: usize) {
+    use core::arch::x86_64::{_mm256_loadu_si256, _mm256_stream_si256};
+    // Skalarer Prolog, bis `dst` exakt 32-Byte-aligned ist (sonst `#GP(0)` bei `vmovntdq`).
+    while len > 0 && ((dst as usize) & 31) != 0 {
+        unsafe {
+            dst.write(src.read());
+            dst = dst.add(1);
+            src = src.add(1);
         }
-
-        // Einzelne 32-Byte-Vektoren (8 Pixel).
-        while len >= 8 {
-            unsafe {
-                let v = _mm256_loadu_si256(src as *const _);
-                _mm256_stream_si256(dst as *mut _, v);
-                dst = dst.add(8);
-                src = src.add(8);
-            }
-            len -= 8;
-        }
+        len -= 1;
     }
 
-    // Skalarer Epilog (und Fallback ohne AVX).
+    // 4× entrollter Streaming-Loop: 32 Pixel = 128 Bytes = 2 Write-Combining-Cachelines.
+    while len >= 32 {
+        unsafe {
+            let v0 = _mm256_loadu_si256(src as *const _);
+            let v1 = _mm256_loadu_si256(src.add(8) as *const _);
+            let v2 = _mm256_loadu_si256(src.add(16) as *const _);
+            let v3 = _mm256_loadu_si256(src.add(24) as *const _);
+            _mm256_stream_si256(dst as *mut _, v0);
+            _mm256_stream_si256(dst.add(8) as *mut _, v1);
+            _mm256_stream_si256(dst.add(16) as *mut _, v2);
+            _mm256_stream_si256(dst.add(24) as *mut _, v3);
+            dst = dst.add(32);
+            src = src.add(32);
+        }
+        len -= 32;
+    }
+
+    // Einzelne 32-Byte-Vektoren (8 Pixel).
+    while len >= 8 {
+        unsafe {
+            let v = _mm256_loadu_si256(src as *const _);
+            _mm256_stream_si256(dst as *mut _, v);
+            dst = dst.add(8);
+            src = src.add(8);
+        }
+        len -= 8;
+    }
+
     while len > 0 {
         unsafe {
             dst.write(src.read());
@@ -86,6 +89,97 @@ pub unsafe fn blit_span_nt(mut dst: *mut u32, mut src: *const u32, mut len: usiz
             src = src.add(1);
         }
         len -= 1;
+    }
+}
+
+/// Schreibt einen 32-Bit-Pixel-Span (`src`) ins Framebuffer-Ziel (`dst`).
+///
+/// - Bei aktivem AVX 1.0 (Compile-Time oder Runtime-Freischaltung nach `OSXSAVE`):
+///   256-Bit `_mm256_stream_si256` (`vmovntdq`, 4× entrollt = 128 Bytes/Iteration).
+/// - Auf Core 2 Duo / SSE2 ohne AVX (`x86` und `x86_64`):
+///   128-Bit `_mm_stream_si128` (`movntdq`, 4× entrollt = 64 Bytes/Iteration).
+///
+/// Nach einer Serie von `blit_span_nt`-Aufrufen sollte einmalig [`flush_wc`] aufgerufen werden.
+///
+/// # Safety
+/// - `dst` und `src` müssen für mindestens `len` `u32`-Elemente gültig sein.
+/// - Die Speicherbereiche dürfen sich nicht überlappen.
+#[inline]
+#[cfg_attr(all(target_arch = "x86_64", target_feature = "avx"), allow(unused_mut))]
+pub unsafe fn blit_span_nt(mut dst: *mut u32, mut src: *const u32, mut len: usize) {
+    if len == 0 {
+        return;
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        unsafe { blit_span_nt_avx(dst, src, len) };
+    }
+
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if RUNTIME_AVX_VIDEO.load(core::sync::atomic::Ordering::Acquire) {
+            unsafe { blit_span_nt_avx(dst, src, len) };
+            return;
+        }
+
+        #[cfg(all(
+            any(target_arch = "x86", target_arch = "x86_64"),
+            target_feature = "sse2"
+        ))]
+        {
+            #[cfg(target_arch = "x86")]
+            use core::arch::x86::_mm_stream_si128;
+            #[cfg(target_arch = "x86_64")]
+            use core::arch::x86_64::_mm_stream_si128;
+            // Skalarer Prolog, bis `dst` exakt 16-Byte-aligned ist (sonst `#GP(0)` bei `movntdq`).
+            while len > 0 && ((dst as usize) & 15) != 0 {
+                unsafe {
+                    dst.write(src.read());
+                    dst = dst.add(1);
+                    src = src.add(1);
+                }
+                len -= 1;
+            }
+
+            // 4× entrollter SSE2-Streaming-Loop: 16 Pixel = 64 Bytes = 1 Cacheline.
+            while len >= 16 {
+                unsafe {
+                    let v0 = _mm_loadu_si128(src as *const __m128i);
+                    let v1 = _mm_loadu_si128(src.add(4) as *const __m128i);
+                    let v2 = _mm_loadu_si128(src.add(8) as *const __m128i);
+                    let v3 = _mm_loadu_si128(src.add(12) as *const __m128i);
+                    _mm_stream_si128(dst as *mut __m128i, v0);
+                    _mm_stream_si128(dst.add(4) as *mut __m128i, v1);
+                    _mm_stream_si128(dst.add(8) as *mut __m128i, v2);
+                    _mm_stream_si128(dst.add(12) as *mut __m128i, v3);
+                    dst = dst.add(16);
+                    src = src.add(16);
+                }
+                len -= 16;
+            }
+
+            while len >= 4 {
+                unsafe {
+                    let v = _mm_loadu_si128(src as *const __m128i);
+                    _mm_stream_si128(dst as *mut __m128i, v);
+                    dst = dst.add(4);
+                    src = src.add(4);
+                }
+                len -= 4;
+            }
+        }
+
+        // Skalarer Epilog (und Fallback ohne SSE2/AVX).
+        while len > 0 {
+            unsafe {
+                dst.write(src.read());
+                dst = dst.add(1);
+                src = src.add(1);
+            }
+            len -= 1;
+        }
     }
 }
 
@@ -117,26 +211,29 @@ pub unsafe fn blit_rect_nt(
     }
 }
 
-/// Schließt vorangegangene Non-Temporal-Streaming-Stores (`vmovntdq`) sichtbar ab.
+/// Schließt vorangegangene Non-Temporal-Streaming-Stores (`movntdq`/`vmovntdq`) sichtbar ab.
 #[inline]
 pub fn flush_wc() {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        // SAFETY: `sfence` ist auf x86_64 mit SSE2 immer verfügbar.
+        // SAFETY: `sfence` ist auf x86_64 und SSE2-x86 immer verfügbar.
         unsafe { _mm_sfence() };
     }
 }
 
 /// Sättigende kanalweise Byte-Addition (`dst[i] = sat_add_bytes(dst[i], add[i])`).
 ///
-/// Nutzt auf `x86_64` SSE2 `_mm_adds_epu8` (`paddusb`, 4 Pixel/Takt, 100 % Ivy-Bridge-sicher).
+/// Nutzt auf `x86`/`x86_64` SSE2 `_mm_adds_epu8` (`paddusb`, 4 Pixel/Takt, 100 % Core2/Ivy-Bridge-sicher).
 ///
 /// # Safety
 /// `dst` und `add` müssen für mindestens `len` `u32`-Elemente gültig sein.
 #[inline]
 pub unsafe fn add_glow_row_sse2(dst: *mut u32, add: *const u32, len: usize) {
     let mut i = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2"
+    ))]
     {
         while i + 4 <= len {
             unsafe {
@@ -166,14 +263,17 @@ pub unsafe fn add_glow_row_sse2(dst: *mut u32, add: *const u32, len: usize) {
 
 /// 50%-Alpha-Mischung zweier Zeilen (`dst[i] = avg_bytes(bg[i], fg[i])`).
 ///
-/// Nutzt auf `x86_64` SSE2 `_mm_avg_epu8` (`pavgb`) ohne Entpacken und ohne `/ 255`.
+/// Nutzt auf `x86`/`x86_64` SSE2 `_mm_avg_epu8` (`pavgb`) ohne Entpacken und ohne `/ 255`.
 ///
 /// # Safety
 /// `dst`, `bg` und `fg` müssen für mindestens `len` `u32`-Elemente gültig sein.
 #[inline]
 pub unsafe fn blend_half_row_sse2(dst: *mut u32, bg: *const u32, fg: *const u32, len: usize) {
     let mut i = 0;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(
+        any(target_arch = "x86", target_arch = "x86_64"),
+        target_feature = "sse2"
+    ))]
     {
         while i + 4 <= len {
             unsafe {
@@ -331,7 +431,7 @@ pub struct FramebufferCacheInfo {
 }
 
 #[cfg(all(
-    target_arch = "x86_64",
+    any(target_arch = "x86", target_arch = "x86_64"),
     not(test),
     any(target_os = "uefi", target_os = "none")
 ))]
@@ -351,20 +451,23 @@ unsafe fn read_msr(msr: u32) -> u64 {
     ((high as u64) << 32) | (low as u64)
 }
 
-/// Prüft per `CPUID` und `RDMSR`, ob die Firmware den GOP-Framebuffer als
+/// Prüft per `CPUID` und `RDMSR`, ob die Firmware den GOP-/UGA-Framebuffer als
 /// `Write-Combining (WC)` in den Variable-Range-MTRRs gemappt hat.
 ///
 /// Auf Host-/Test-Targets liefert diese Funktion `None`, da `RDMSR`
 /// Ring 0 erfordert.
 pub fn inspect_framebuffer_caching(fb_base: u64, _fb_size: u64) -> Option<FramebufferCacheInfo> {
     #[cfg(all(
-        target_arch = "x86_64",
+        any(target_arch = "x86", target_arch = "x86_64"),
         not(test),
         any(target_os = "uefi", target_os = "none")
     ))]
     {
         // Prüfe CPUID.01H:EDX[12] (MTRR-Unterstützung).
+        #[cfg(target_arch = "x86_64")]
         let cpuid1 = core::arch::x86_64::__cpuid(1);
+        #[cfg(target_arch = "x86")]
+        let cpuid1 = core::arch::x86::__cpuid(1);
         if (cpuid1.edx & (1 << 12)) == 0 {
             return None;
         }
@@ -439,7 +542,7 @@ pub fn inspect_framebuffer_caching(fb_base: u64, _fb_size: u64) -> Option<Frameb
         })
     }
     #[cfg(not(all(
-        target_arch = "x86_64",
+        any(target_arch = "x86", target_arch = "x86_64"),
         not(test),
         any(target_os = "uefi", target_os = "none")
     )))]

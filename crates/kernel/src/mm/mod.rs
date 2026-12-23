@@ -296,9 +296,9 @@ pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitRe
     let mut free_count = 0usize;
 
     let map_base = boot_info.memory_map_ptr as usize;
-    let desc_size = boot_info.memory_map_desc_size;
+    let desc_size = boot_info.memory_map_desc_size as usize;
     let desc_count = if map_base != 0 && desc_size >= 40 {
-        boot_info.memory_map_len / desc_size
+        (boot_info.memory_map_len as usize) / desc_size
     } else {
         0
     };
@@ -335,24 +335,18 @@ pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitRe
         boot_info as *const BootInfo as u64,
         core::mem::size_of::<BootInfo>() as u64,
     );
-    push_ex(boot_info.memory_map_ptr, boot_info.memory_map_len as u64);
+    push_ex(boot_info.memory_map_ptr, boot_info.memory_map_len);
     push_ex(
         boot_info.anim.backbuffer_addr,
-        boot_info.anim.backbuffer_bytes as u64,
+        boot_info.anim.backbuffer_bytes,
     );
-    push_ex(
-        boot_info.anim.scratch_addr,
-        boot_info.anim.scratch_bytes as u64,
-    );
+    push_ex(boot_info.anim.scratch_addr, boot_info.anim.scratch_bytes);
     let sprite_bytes = (boot_info.anim.logo_sprite_w as u64)
         .saturating_mul(boot_info.anim.logo_sprite_h as u64)
         .saturating_mul(4);
     push_ex(boot_info.anim.logo_gear_addr, sprite_bytes);
     push_ex(boot_info.anim.logo_crab_addr, sprite_bytes);
-    push_ex(
-        boot_info.audio.pcm_phys,
-        boot_info.audio.ring_total_bytes as u64,
-    );
+    push_ex(boot_info.audio.pcm_phys, boot_info.audio.ring_total_bytes);
     push_ex(
         boot_info.audio.song_addr,
         core::mem::size_of::<ferrum_common::audio_dt::Song>() as u64,
@@ -418,9 +412,9 @@ unsafe fn build_and_activate_paging(
 
     // Kompletten Adressraum aus der UEFI-Memory-Map 1:1 abbilden.
     let map_base = boot_info.memory_map_ptr as usize;
-    let desc_size = boot_info.memory_map_desc_size;
+    let desc_size = boot_info.memory_map_desc_size as usize;
     let desc_count = if map_base != 0 && desc_size >= 40 {
-        boot_info.memory_map_len / desc_size
+        (boot_info.memory_map_len as usize) / desc_size
     } else {
         0
     };
@@ -469,24 +463,18 @@ unsafe fn build_and_activate_paging(
         boot_info as *const BootInfo as u64,
         core::mem::size_of::<BootInfo>() as u64,
     )?;
-    ensure_rw_wb(boot_info.memory_map_ptr, boot_info.memory_map_len as u64)?;
+    ensure_rw_wb(boot_info.memory_map_ptr, boot_info.memory_map_len)?;
     ensure_rw_wb(
         boot_info.anim.backbuffer_addr,
-        boot_info.anim.backbuffer_bytes as u64,
+        boot_info.anim.backbuffer_bytes,
     )?;
-    ensure_rw_wb(
-        boot_info.anim.scratch_addr,
-        boot_info.anim.scratch_bytes as u64,
-    )?;
+    ensure_rw_wb(boot_info.anim.scratch_addr, boot_info.anim.scratch_bytes)?;
     let sprite_bytes = (boot_info.anim.logo_sprite_w as u64)
         .saturating_mul(boot_info.anim.logo_sprite_h as u64)
         .saturating_mul(4);
     ensure_rw_wb(boot_info.anim.logo_gear_addr, sprite_bytes)?;
     ensure_rw_wb(boot_info.anim.logo_crab_addr, sprite_bytes)?;
-    ensure_rw_wb(
-        boot_info.audio.pcm_phys,
-        boot_info.audio.ring_total_bytes as u64,
-    )?;
+    ensure_rw_wb(boot_info.audio.pcm_phys, boot_info.audio.ring_total_bytes)?;
     ensure_rw_wb(
         boot_info.audio.song_addr,
         core::mem::size_of::<ferrum_common::audio_dt::Song>() as u64,
@@ -500,10 +488,8 @@ unsafe fn build_and_activate_paging(
         && boot_info.framebuffer.base != 0
         && boot_info.framebuffer.size > 0
     {
-        let fb_reg = PhysRegion::from_start_len(
-            boot_info.framebuffer.base,
-            boot_info.framebuffer.size as u64,
-        );
+        let fb_reg =
+            PhysRegion::from_start_len(boot_info.framebuffer.base, boot_info.framebuffer.size);
         builder.map_range(fb_reg, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Wc)?;
         fb_pat_wc_active = true;
     }
@@ -521,7 +507,7 @@ unsafe fn build_and_activate_paging(
         let gbar = gpu_bar0 & !0xFFF;
         // Verhindere Überlappung mit GOP-Framebuffer.
         let fb_s = boot_info.framebuffer.base;
-        let fb_e = fb_s.saturating_add(boot_info.framebuffer.size as u64);
+        let fb_e = fb_s.saturating_add(boot_info.framebuffer.size);
         if gbar.saturating_add(4 * 1024 * 1024) <= fb_s || gbar >= fb_e {
             builder.map_range(
                 PhysRegion::from_start_len(gbar, 4 * 1024 * 1024),

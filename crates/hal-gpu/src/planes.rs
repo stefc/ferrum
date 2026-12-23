@@ -173,6 +173,33 @@ mod tests {
         assert_eq!(pipe.cursor.pos_x, (1280 - 256) / 2);
         assert_eq!(pipe.cursor.pos_y, (800 - 256) / 2);
     }
+
+    #[test]
+    fn probe_finds_geforce_9400m_on_secondary_bus() {
+        struct MockBus;
+        impl PciConfigBus for MockBus {
+            fn read_u32(&self, bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+                if (bus, dev, func) == (2, 0, 0) {
+                    return match offset {
+                        0x00 => 0x0863_10DE,
+                        0x08 => 0x0300_00A2,
+                        0x10 => 0xD200_0000, // 32-Bit MMIO BAR0
+                        0x14 => 0xC000_000C, // 64-Bit Prefetchable BAR1 (VRAM)
+                        0x18 => 0x0000_0000,
+                        _ => 0,
+                    };
+                }
+                u32::MAX
+            }
+            fn write_u32(&mut self, _b: u8, _d: u8, _f: u8, _o: u8, _v: u32) {}
+        }
+
+        let info = probe_display_adapter(&mut MockBus);
+        assert_eq!(info.kind, GpuAdapterKind::NvidiaGeforce9400M);
+        assert_eq!((info.bus, info.dev, info.func), (2, 0, 0));
+        assert_eq!(info.bar0, 0xD200_0000);
+        assert_eq!(info.bar2, 0xC000_0000);
+    }
 }
 
 /// Erkannte Display-Adapter-Familie auf PCI `[00:02.0]` (bzw. Display-Klasse `0x03`).
@@ -184,6 +211,12 @@ pub enum GpuAdapterKind {
     IntelHd3000Gen6,
     /// Apple A1502 (2015): Intel Iris Graphics 6100 (`8086:162B`, Gen8).
     IntelIris6100Gen8,
+    /// Apple A1181 (`MacBook5,2`): Nvidia GeForce 9400M (`10DE:0863`, MCP79).
+    NvidiaGeforce9400M,
+    /// Apple A1181 (`MacBook1,1`/`MacBook2,1`): Intel GMA 950 (`8086:27A2`, Gen3).
+    IntelGma950Gen3,
+    /// Apple A1181 (`MacBook3,1`/`MacBook4,1`): Intel GMA X3100 (`8086:2A02`, Gen4).
+    IntelGmaX3100Gen4,
     /// QEMU `bochs-display` / Standard-VGA (`1234:1111`).
     QemuBochsDisplay,
     /// QEMU `virtio-gpu` (`1AF4:1050`).
@@ -201,6 +234,9 @@ impl GpuAdapterKind {
             Self::IntelHd4000Gen7 => "Intel HD 4000 (Gen7)",
             Self::IntelHd3000Gen6 => "Intel HD 3000 (Gen6)",
             Self::IntelIris6100Gen8 => "Intel Iris 6100 (Gen8)",
+            Self::NvidiaGeforce9400M => "Nvidia GeForce 9400M (MCP79)",
+            Self::IntelGma950Gen3 => "Intel GMA 950 (Gen3)",
+            Self::IntelGmaX3100Gen4 => "Intel GMA X3100 (Gen4)",
             Self::QemuBochsDisplay => "QEMU bochs-display",
             Self::VirtioGpu => "QEMU virtio-gpu",
             Self::Unknown => "Unknown VGA/Display",
@@ -242,6 +278,9 @@ fn classify_adapter(vendor: u16, device: u16) -> GpuAdapterKind {
         (0x8086, 0x0166) => GpuAdapterKind::IntelHd4000Gen7,
         (0x8086, 0x0126) => GpuAdapterKind::IntelHd3000Gen6,
         (0x8086, 0x162B) => GpuAdapterKind::IntelIris6100Gen8,
+        (0x10DE, 0x0863) => GpuAdapterKind::NvidiaGeforce9400M,
+        (0x8086, 0x27A2) => GpuAdapterKind::IntelGma950Gen3,
+        (0x8086, 0x2A02) => GpuAdapterKind::IntelGmaX3100Gen4,
         (0x1234, 0x1111) => GpuAdapterKind::QemuBochsDisplay,
         (0x1AF4, 0x1050) => GpuAdapterKind::VirtioGpu,
         _ => GpuAdapterKind::Unknown,
@@ -267,10 +306,20 @@ fn read_bar64(bus: &mut impl PciConfigBus, b: u8, d: u8, f: u8, offset: u8) -> u
     }
 }
 
-/// Durchsucht den PCI-Bus (zuerst `[00:02.0]`, dann Bus 0) nach einem bekannten
-/// Display-Controller (`Class 0x03`).
+/// Liest die zweite Memory-BAR (Intel: `BAR2` ab `0x18`, falls `BAR0` 64-Bit ist;
+/// Nvidia: `BAR1` ab `0x14`, falls `BAR0` 32-Bit ist).
+fn read_secondary_mem_bar(bus: &mut impl PciConfigBus, b: u8, d: u8, f: u8) -> u64 {
+    let bar0_lo = bus.read_u32(b, d, f, 0x10);
+    let bar0_is_64 = (bar0_lo & 0x01) == 0 && ((bar0_lo >> 1) & 0x03) == 0x02;
+    let next_off = if bar0_is_64 { 0x18 } else { 0x14 };
+    read_bar64(bus, b, d, f, next_off)
+}
+
+/// Durchsucht den PCI-Bus (zuerst `[00:02.0]`, danach Busse `0..=15`) nach einem bekannten
+/// Display-Controller (`Class 0x03`), damit sowohl Intel-IGPs als auch die Nvidia GeForce
+/// 9400M hinter der MCP79-Bridge (`MacBook5,2`, Bus 2/3) erkannt werden.
 pub fn probe_display_adapter(pci: &mut impl PciConfigBus) -> GpuProbeInfo {
-    // Schneller Primär-Check auf [00:02.0] (Standard-Position auf MacBooks & QEMU).
+    // Schneller Primär-Check auf [00:02.0] (Standard-Position auf Intel-MacBooks & QEMU).
     let id02 = pci.read_u32(0, 2, 0, 0x00);
     if id02 != 0 && id02 != u32::MAX {
         let vendor = (id02 & 0xFFFF) as u16;
@@ -286,32 +335,34 @@ pub fn probe_display_adapter(pci: &mut impl PciConfigBus) -> GpuProbeInfo {
                 vendor_id: vendor,
                 device_id: device,
                 bar0: read_bar64(pci, 0, 2, 0, 0x10),
-                bar2: read_bar64(pci, 0, 2, 0, 0x18),
+                bar2: read_secondary_mem_bar(pci, 0, 2, 0),
             };
         }
     }
 
-    // Fallback: gesamten Bus 0 nach Class 0x03 durchsuchen.
-    for dev in 0u8..32 {
-        let id = pci.read_u32(0, dev, 0, 0x00);
-        if id == 0 || id == u32::MAX {
-            continue;
-        }
-        let class_rev = pci.read_u32(0, dev, 0, 0x08);
-        let base_class = (class_rev >> 24) as u8;
-        if base_class == 0x03 {
-            let vendor = (id & 0xFFFF) as u16;
-            let device = (id >> 16) as u16;
-            return GpuProbeInfo {
-                kind: classify_adapter(vendor, device),
-                bus: 0,
-                dev,
-                func: 0,
-                vendor_id: vendor,
-                device_id: device,
-                bar0: read_bar64(pci, 0, dev, 0, 0x10),
-                bar2: read_bar64(pci, 0, dev, 0, 0x18),
-            };
+    // Erweiterter Scan über Bus 0..=15 (deckt PCIe/MCP79-Bridges ab).
+    for bus in 0u8..=15 {
+        for dev in 0u8..32 {
+            let id = pci.read_u32(bus, dev, 0, 0x00);
+            if id == 0 || id == u32::MAX {
+                continue;
+            }
+            let class_rev = pci.read_u32(bus, dev, 0, 0x08);
+            let base_class = (class_rev >> 24) as u8;
+            if base_class == 0x03 {
+                let vendor = (id & 0xFFFF) as u16;
+                let device = (id >> 16) as u16;
+                return GpuProbeInfo {
+                    kind: classify_adapter(vendor, device),
+                    bus,
+                    dev,
+                    func: 0,
+                    vendor_id: vendor,
+                    device_id: device,
+                    bar0: read_bar64(pci, bus, dev, 0, 0x10),
+                    bar2: read_secondary_mem_bar(pci, bus, dev, 0),
+                };
+            }
         }
     }
 
