@@ -3,14 +3,16 @@
 //! Unterstützt Eingaben über `COM1` (und später USB-HID-Tastatur über M6/M7):
 //! - `help`, `sys`, `mem`, `mem --top`, `heap`, `heap --bench`, `idt`, `audio`, `tty`, `clear`
 //! - `gpu`, `gpu slide`, `gpu plane status`, `gpu --test-gen7`
-//! - `light`, `light time HH:MM`, `light auto`, `nvram`, `clock`
+//! - `light`, `light time HH:MM`, `light auto`, `nvram`, `date` (`tz` / `clock`)
 //! - `trap bp` (blau), `trap panic` (gelb), `trap gp` / `trap pf` (lila)
 
 use alloc::string::String;
 use core::fmt::Write;
 
 use ferrum_common::BootInfo;
-use ferrum_hal::clock::{format_hhmm_utc, SolarDayState, UtcDateTime};
+use ferrum_hal::clock::{
+    format_hhmm_local, format_hhmm_utc, LocalDateTime, SolarDayState, UtcDateTime,
+};
 #[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
 use ferrum_hal::gpu::Gen7BatchValidator;
 use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
@@ -101,6 +103,7 @@ pub fn execute_command<F: FnMut(&str)>(
     memmap: &MemoryMapSummary,
     pipe_state: &ferrum_hal::gpu::DisplayPipeState,
     rtc_now: UtcDateTime,
+    local_now: LocalDateTime,
     geo_info: &GeoReadResult,
     solar_state: Option<SolarDayState>,
     boot_duration_raw_ms: u64,
@@ -125,8 +128,9 @@ pub fn execute_command<F: FnMut(&str)>(
 
     match cmd {
         "help" => {
-            emit_msg(tty_srv, 
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | history | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+            emit_msg(
+                tty_srv,
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | history | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
         }
@@ -186,53 +190,113 @@ pub fn execute_command<F: FnMut(&str)>(
             emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
-        "clock" => {
-            let _ = write!(
+        "date" | "tz" | "clock" => {
+            let off = local_now.utc_offset_minutes;
+            let sign = if off < 0 { '-' } else { '+' };
+            let abs_off = off.unsigned_abs();
+            let off_h = abs_off / 60;
+            let off_m = abs_off % 60;
+            let _ = writeln!(
                 out,
-                "[CLOCK] {} {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-                rtc_now.weekday_short(),
+                "UTC      : {:04}-{:02}-{:02} {} {:02}:{:02}:{:02} UTC",
                 rtc_now.year,
                 rtc_now.month,
                 rtc_now.day,
+                rtc_now.weekday_short(),
                 rtc_now.hour,
                 rtc_now.minute,
-                rtc_now.second
+                rtc_now.second,
+            );
+            let _ = writeln!(
+                out,
+                "Local    : {:04}-{:02}-{:02} {} {:02}:{:02}:{:02} {} (UTC{}{:02}:{:02}, DST={}, rule={})",
+                local_now.local.year,
+                local_now.local.month,
+                local_now.local.day,
+                local_now.local.weekday_short(),
+                local_now.local.hour,
+                local_now.local.minute,
+                local_now.local.second,
+                local_now.tz_abbr,
+                sign,
+                off_h,
+                off_m,
+                if local_now.is_dst { "on" } else { "off" },
+                local_now.rule.label(),
             );
             if let Some(c) = geo_info.coord {
-                let _ = write!(out, " | pos={:.2}deg,{:.2}deg", c.lat_deg, c.lng_deg);
+                let mut hx_geo = [0u8; 14];
+                let lat_ns = if c.lat_deg >= 0.0 { 'N' } else { 'S' };
+                let lng_ew = if c.lng_deg >= 0.0 { 'E' } else { 'W' };
+                let _ = writeln!(
+                    out,
+                    "Geo (H3) : {:.2}{}, {:.2}{} (raw={})",
+                    c.lat_deg.abs(),
+                    lat_ns,
+                    c.lng_deg.abs(),
+                    lng_ew,
+                    fmt_hex_geo_or_na(geo_info.status, geo_info.raw_bytes, &mut hx_geo),
+                );
             } else {
-                let _ = write!(out, " | pos=unknown");
+                let _ = writeln!(out, "Geo (H3) : n/a -> UTC fallback");
             }
+            let light = if let Some((h, m)) = light_override {
+                LightingRig::from_hm(h, m)
+            } else {
+                let now_m = rtc_now.minutes_of_day();
+                match solar_state {
+                    Some(SolarDayState::Regular {
+                        sunrise_utc_min,
+                        sunset_utc_min,
+                        ..
+                    }) => LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min),
+                    Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
+                        LightingRig::polar_day(now_m, solar_noon_utc_min)
+                    }
+                    Some(SolarDayState::PolarNight) => LightingRig::polar_night(),
+                    None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
+                }
+            };
             match solar_state {
                 Some(SolarDayState::Regular {
                     sunrise_utc_min,
                     sunset_utc_min,
-                    solar_noon_utc_min,
+                    ..
                 }) => {
-                    let mut b1 = [0u8; 5];
-                    let mut b2 = [0u8; 5];
-                    let mut b3 = [0u8; 5];
+                    let mut u1 = [0u8; 5];
+                    let mut u2 = [0u8; 5];
+                    let sr_l = format_hhmm_local((sunrise_utc_min + 0.5) as u16, off);
+                    let ss_l = format_hhmm_local((sunset_utc_min + 0.5) as u16, off);
                     let _ = writeln!(
                         out,
-                        " | rise={} noon={} set={} UTC",
-                        format_hhmm_utc(sunrise_utc_min, &mut b1),
-                        format_hhmm_utc(solar_noon_utc_min, &mut b2),
-                        format_hhmm_utc(sunset_utc_min, &mut b3),
+                        "Solar    : sunrise {} {} ({} UTC) | sunset {} {} ({} UTC) | mode={}",
+                        core::str::from_utf8(&sr_l).unwrap_or("??:??"),
+                        local_now.tz_abbr,
+                        format_hhmm_utc(sunrise_utc_min, &mut u1),
+                        core::str::from_utf8(&ss_l).unwrap_or("??:??"),
+                        local_now.tz_abbr,
+                        format_hhmm_utc(sunset_utc_min, &mut u2),
+                        light.mode_label(),
                     );
                 }
                 Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
-                    let mut b = [0u8; 5];
+                    let mut u = [0u8; 5];
                     let _ = writeln!(
                         out,
-                        " | polar day (noon={} UTC)",
-                        format_hhmm_utc(solar_noon_utc_min, &mut b)
+                        "Solar    : polar day (noon={} UTC) | mode={}",
+                        format_hhmm_utc(solar_noon_utc_min, &mut u),
+                        light.mode_label(),
                     );
                 }
                 Some(SolarDayState::PolarNight) => {
-                    let _ = writeln!(out, " | polar night");
+                    let _ = writeln!(out, "Solar    : polar night | mode={}", light.mode_label());
                 }
                 None => {
-                    let _ = writeln!(out, " | solar=fallback 06:00-18:00 UTC");
+                    let _ = writeln!(
+                        out,
+                        "Solar    : fallback 06:00-18:00 UTC | mode={}",
+                        light.mode_label()
+                    );
                 }
             }
             emit_msg(tty_srv, out.as_str());
