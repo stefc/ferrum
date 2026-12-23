@@ -55,9 +55,10 @@ pub struct FooterTelemetry {
     pub fps: u32,
     pub frame_us: u64,
     pub is_wc: bool,
-    pub weekday: &'static str,
-    pub rtc_hour: u8,
-    pub rtc_min: u8,
+    pub local_weekday: &'static str,
+    pub local_hour: u8,
+    pub local_min: u8,
+    pub tz_abbr: &'static str,
     /// Dekodiertes H3-Zellzentrum `(lat_deg, lng_deg)` (`None` = unbekannt).
     pub geo_coord: Option<(f32, f32)>,
     pub is_day: bool,
@@ -67,9 +68,9 @@ pub struct FooterTelemetry {
 }
 
 /// Formatiert eine kompakte Koordinate (`53.6N,10.0E`) ohne Vorzeichen dank Hemisphären-Suffix.
+/// Gibt leer zurück, wenn keine Koordinate vorliegt (damit kein doppeltes `"UTC UTC"` entsteht).
 fn fmt_compact_geo(out: &mut FooterBuf<24>, coord: Option<(f32, f32)>) {
     let Some((lat, lng)) = coord else {
-        let _ = write!(out, "UTC");
         return;
     };
     let lat_ns = if lat >= 0.0 { 'N' } else { 'S' };
@@ -410,16 +411,30 @@ pub unsafe fn render_telemetry_footer(
         tel.frame_us.min(9999),
     );
     let mut prefix = FooterBuf::<96>::new();
-    let _ = write!(
-        prefix,
-        "{} s {} | {} {:02}:{:02} {} ",
-        before_mu.as_str(),
-        if tel.is_wc { "WC" } else { "UC" },
-        tel.weekday,
-        tel.rtc_hour,
-        tel.rtc_min,
-        geo_buf.as_str(),
-    );
+    if geo_buf.as_str().is_empty() {
+        let _ = write!(
+            prefix,
+            "{} s {} | {} {:02}:{:02} {} ",
+            before_mu.as_str(),
+            if tel.is_wc { "WC" } else { "UC" },
+            tel.local_weekday,
+            tel.local_hour,
+            tel.local_min,
+            tel.tz_abbr,
+        );
+    } else {
+        let _ = write!(
+            prefix,
+            "{} s {} | {} {:02}:{:02} {} {} ",
+            before_mu.as_str(),
+            if tel.is_wc { "WC" } else { "UC" },
+            tel.local_weekday,
+            tel.local_hour,
+            tel.local_min,
+            tel.tz_abbr,
+            geo_buf.as_str(),
+        );
+    }
     let mut line = FooterBuf::<128>::new();
     let _ = write!(
         line,

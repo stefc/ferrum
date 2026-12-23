@@ -44,7 +44,9 @@ use core::panic::PanicInfo;
 ))]
 use ferrum_common::audio_dt::Song;
 use ferrum_common::{BootInfo, BootMode, HalPlatform, HardwareTarget};
-use ferrum_hal::clock::{format_hhmm_utc, CmosRtc, RealtimeClock, SolarDayState, SolarRamCache};
+use ferrum_hal::clock::{
+    format_hhmm_utc, resolve_local_time, CmosRtc, RealtimeClock, SolarDayState, SolarRamCache,
+};
 use ferrum_hal::nvram::{
     boot_time_code, chime_muted, chime_volume, compute_boot_progress, decode_boot_time_ms,
     geo::fmt_hex_geo_or_na, get_chime, round_up_5ms, BootTimeCommitOutcome, EfiGetVariableReader,
@@ -457,6 +459,16 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     };
     let mut solar_cache = SolarRamCache::new();
     let mut rtc_now = CmosRtc.read_utc();
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables, unused_mut)
+    )]
+    let mut local_now = resolve_local_time(rtc_now, geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)));
     let mut solar_state = solar_cache.get_or_compute(
         rtc_now.year,
         rtc_now.month,
@@ -1628,6 +1640,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                             &last_memmap,
                                             &soft_pipe.state,
                                             rtc_now,
+                                            local_now,
                                             &geo_info,
                                             solar_state,
                                             boot_duration_raw_ms,
@@ -1813,6 +1826,10 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 if cur_sec != last_rtc_sec {
                                     last_rtc_sec = cur_sec;
                                     rtc_now = CmosRtc.read_utc();
+                                    local_now = resolve_local_time(
+                                        rtc_now,
+                                        geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
+                                    );
                                     solar_state = solar_cache.get_or_compute(
                                         rtc_now.year,
                                         rtc_now.month,
@@ -1851,9 +1868,10 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     fps: measured_fps,
                                     frame_us: last_frame_us,
                                     is_wc: fb_is_wc || live_mm.paging.fb_pat_wc_active,
-                                    weekday: rtc_now.weekday_short(),
-                                    rtc_hour: rtc_now.hour,
-                                    rtc_min: rtc_now.minute,
+                                    local_weekday: local_now.local.weekday_short(),
+                                    local_hour: local_now.local.hour,
+                                    local_min: local_now.local.minute,
+                                    tz_abbr: local_now.tz_abbr,
                                     geo_coord: geo_info
                                         .coord
                                         .map(|c| (c.lat_deg as f32, c.lng_deg as f32)),
