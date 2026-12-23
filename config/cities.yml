@@ -1,0 +1,913 @@
+# World Cities — Kompakte H3-/Zeitzonen-/Bevölkerungs-Tabelle
+# Hierarchie: Kontinent -> Land/Territorium -> { country_code, cities: { Stadt: { population, timezone, h3_encoded } } }.
+# population = logarithmisch normalisiert auf 1..255:
+#   1 + round(254 * (ln(p) - ln(p_min)) / (ln(p_max) - ln(p_min)))
+#   mit p_min = 1008106 (Fort Worth -> 1) und p_max = 24874500 (Shanghai -> 255).
+# h3_encoded = vorzeichenloser 24-Bit-Radix-7-OS-Wert inkl. +1-Sentinel-Offset (Hex).
+# Städte: 178; Länder/Territorien: 59; Kontinente: 6.
+#
+# Quelle: GeoNames (CC BY 4.0), cities15000.txt Snapshot 2026-12-22.
+# Lizenz: https://creativecommons.org/licenses/by/4.0/
+# Städte: https://download.geonames.org/export/dump/cities15000.zip
+# Länder: https://download.geonames.org/export/dump/countryInfo.txt
+
+Africa:
+  Democratic Republic of the Congo:
+    country_code: "CD"
+    cities:
+      Kinshasa:
+        population: 220
+        timezone: "Africa/Kinshasa"
+        h3_encoded: 0x764C33
+  Egypt:
+    country_code: "EG"
+    cities:
+      Cairo:
+        population: 180
+        timezone: "Africa/Cairo"
+        h3_encoded: 0x381146
+      Alexandria:
+        population: 132
+        timezone: "Africa/Cairo"
+        h3_encoded: 0x390FFB
+  Ivory Coast:
+    country_code: "CI"
+    cities:
+      Abidjan:
+        population: 146
+        timezone: "Africa/Abidjan"
+        h3_encoded: 0x694318
+  Nigeria:
+    country_code: "NG"
+    cities:
+      Lagos:
+        population: 217
+        timezone: "Africa/Lagos"
+        h3_encoded: 0x4FA2AB
+  South Africa:
+    country_code: "ZA"
+    cities:
+      Johannesburg:
+        population: 178
+        timezone: "Africa/Johannesburg"
+        h3_encoded: 0xA988BC
+  Tanzania:
+    country_code: "TZ"
+    cities:
+      Dar es Salaam:
+        population: 134
+        timezone: "Africa/Dar_es_Salaam"
+        h3_encoded: 0x6ED96C
+
+Asia:
+  Bangladesh:
+    country_code: "BD"
+    cities:
+      Dhaka:
+        population: 186
+        timezone: "Asia/Dhaka"
+        h3_encoded: 0x36DA4B
+  China:
+    country_code: "CN"
+    cities:
+      Shanghai:
+        population: 255
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2BB6F0
+      Chongqing:
+        population: 245
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x39904D
+      Chengdu:
+        population: 241
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x3A61DF
+      Beijing:
+        population: 233
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2CD17D
+      Guangzhou:
+        population: 232
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x3A9C0D
+      Shenzhen:
+        population: 227
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x3A9B43
+      Tianjin:
+        population: 209
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2CAE55
+      Wuhan:
+        population: 208
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x3A23C6
+      Xi’an:
+        population: 203
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x39FF5F
+      Hangzhou:
+        population: 197
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2BB83F
+      Harbin:
+        population: 183
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x129217
+      Dongguan:
+        population: 180
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x3A9A84
+      Hefei:
+        population: 178
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2BB3ED
+      Weifang:
+        population: 178
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2BC5D2
+      Nanjing:
+        population: 177
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2BAD2C
+      Shenyang:
+        population: 175
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2B42FB
+      Foshan:
+        population: 175
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x3A9C50
+      Jinan:
+        population: 169
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2CBDB4
+      Dalian:
+        population: 159
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2B1DE2
+      Wuzhong:
+        population: 157
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2117DE
+      Qingdao:
+        population: 156
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2BCE5F
+      Yantai:
+        population: 156
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2B2A1F
+      Suzhou (Jiangsu):
+        population: 151
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2BB534
+      Zhengzhou:
+        population: 150
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x3A0F56
+      Nanning:
+        population: 142
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x3AD265
+      Kunming:
+        population: 142
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x39EE19
+      Shijiazhuang:
+        population: 139
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2CA2CC
+      Changchun:
+        population: 138
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2C9EC4
+      Pudong:
+        population: 138
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2BB6EE
+      Taiyuan:
+        population: 133
+        timezone: "Asia/Shanghai"
+        h3_encoded: 0x2CB313
+  Hong Kong:
+    country_code: "HK"
+    cities:
+      Hong Kong:
+        population: 159
+        timezone: "Asia/Hong_Kong"
+        h3_encoded: 0x3A7D35
+  India:
+    country_code: "IN"
+    cities:
+      Mumbai:
+        population: 202
+        timezone: "Asia/Kolkata"
+        h3_encoded: 0x56BBF9
+      Delhi:
+        population: 191
+        timezone: "Asia/Kolkata"
+        h3_encoded: 0x378BE7
+      Bengaluru:
+        population: 170
+        timezone: "Asia/Kolkata"
+        h3_encoded: 0x5643E1
+      Hyderabad:
+        population: 154
+        timezone: "Asia/Kolkata"
+        h3_encoded: 0x56D73D
+      Ahmedabad:
+        population: 147
+        timezone: "Asia/Kolkata"
+        h3_encoded: 0x3C1512
+  Indonesia:
+    country_code: "ID"
+    cities:
+      Jakarta:
+        population: 170
+        timezone: "Asia/Jakarta"
+        h3_encoded: 0x7DBD26
+  Iran:
+    country_code: "IR"
+    cities:
+      Tehran:
+        population: 156
+        timezone: "Asia/Tehran"
+        h3_encoded: 0x287FB9
+  Iraq:
+    country_code: "IQ"
+    cities:
+      Baghdad:
+        population: 157
+        timezone: "Asia/Baghdad"
+        h3_encoded: 0x282B10
+  Japan:
+    country_code: "JP"
+    cities:
+      Tokyo:
+        population: 181
+        timezone: "Asia/Tokyo"
+        h3_encoded: 0x2AB176
+  Pakistan:
+    country_code: "PK"
+    cities:
+      Lahore:
+        population: 204
+        timezone: "Asia/Karachi"
+        h3_encoded: 0x3B8F79
+      Karachi:
+        population: 195
+        timezone: "Asia/Karachi"
+        h3_encoded: 0x3C2DEF
+  Singapore:
+    country_code: "SG"
+    cities:
+      Singapore:
+        population: 137
+        timezone: "Asia/Singapore"
+        h3_encoded: 0x5AEFC9
+  South Korea:
+    country_code: "KR"
+    cities:
+      Seoul:
+        population: 186
+        timezone: "Asia/Seoul"
+        h3_encoded: 0x2C02BA
+  Taiwan:
+    country_code: "TW"
+    cities:
+      Taipei:
+        population: 164
+        timezone: "Asia/Taipei"
+        h3_encoded: 0x441C60
+  Thailand:
+    country_code: "TH"
+    cities:
+      Bangkok:
+        population: 130
+        timezone: "Asia/Bangkok"
+        h3_encoded: 0x5A7194
+  Turkey:
+    country_code: "TR"
+    cities:
+      Istanbul:
+        population: 219
+        timezone: "Europe/Istanbul"
+        h3_encoded: 0x1BBD4C
+  Vietnam:
+    country_code: "VN"
+    cities:
+      Ho Chi Minh City:
+        population: 209
+        timezone: "Asia/Ho_Chi_Minh"
+        h3_encoded: 0x5B8BD1
+      Hanoi:
+        population: 166
+        timezone: "Asia/Bangkok"
+        h3_encoded: 0x3ADCFC
+
+Europe:
+  Austria:
+    country_code: "AT"
+    cities:
+      Vienna:
+        population: 42
+        timezone: "Europe/Vienna"
+        h3_encoded: 0x1B0813
+  Belarus:
+    country_code: "BY"
+    cities:
+      Minsk:
+        population: 44
+        timezone: "Europe/Minsk"
+        h3_encoded: 0x1C4837
+  Belgium:
+    country_code: "BE"
+    cities:
+      Brussels:
+        population: 2
+        timezone: "Europe/Brussels"
+        h3_encoded: 0x1CA2AF
+  Bulgaria:
+    country_code: "BG"
+    cities:
+      Sofia:
+        population: 12
+        timezone: "Europe/Sofia"
+        h3_encoded: 0x1BB86E
+  Czechia:
+    country_code: "CZ"
+    cities:
+      Prague:
+        population: 13
+        timezone: "Europe/Prague"
+        h3_encoded: 0x1B2CDE
+  Denmark:
+    country_code: "DK"
+    cities:
+      Copenhagen:
+        population: 12
+        timezone: "Europe/Copenhagen"
+        h3_encoded: 0x1BFB99
+  France:
+    country_code: "FR"
+    cities:
+      Paris:
+        population: 61
+        timezone: "Europe/Paris"
+        h3_encoded: 0x1CB5AC
+  Germany:
+    country_code: "DE"
+    cities:
+      Berlin:
+        population: 98
+        timezone: "Europe/Berlin"
+        h3_encoded: 0x1C1763
+      Hamburg:
+        population: 54
+        timezone: "Europe/Berlin"
+        h3_encoded: 0x1C0E9D
+      Munich:
+        population: 33
+        timezone: "Europe/Berlin"
+        h3_encoded: 0x1C87E8
+      Köln:
+        population: 2
+        timezone: "Europe/Berlin"
+        h3_encoded: 0x1C9F36
+  Hungary:
+    country_code: "HU"
+    cities:
+      Budapest:
+        population: 44
+        timezone: "Europe/Budapest"
+        h3_encoded: 0x1AF242
+  Ireland:
+    country_code: "IE"
+    cities:
+      Dublin:
+        population: 2
+        timezone: "Europe/Dublin"
+        h3_encoded: 0x15BF37
+  Italy:
+    country_code: "IT"
+    cities:
+      Rome:
+        population: 67
+        timezone: "Europe/Rome"
+        h3_encoded: 0x1B714D
+      Milan:
+        population: 25
+        timezone: "Europe/Rome"
+        h3_encoded: 0x1C9622
+  Norway:
+    country_code: "NO"
+    cities:
+      Oslo:
+        population: 7
+        timezone: "Europe/Oslo"
+        h3_encoded: 0x08D604
+  Poland:
+    country_code: "PL"
+    cities:
+      Warsaw:
+        population: 43
+        timezone: "Europe/Warsaw"
+        h3_encoded: 0x1C4DC0
+  Romania:
+    country_code: "RO"
+    cities:
+      Bucharest:
+        population: 50
+        timezone: "Europe/Bucharest"
+        h3_encoded: 0x1BEA81
+  Russia:
+    country_code: "RU"
+    cities:
+      Moscow:
+        population: 186
+        timezone: "Europe/Moscow"
+        h3_encoded: 0x1018C8
+      Saint Petersburg:
+        population: 133
+        timezone: "Europe/Moscow"
+        h3_encoded: 0x0F6B3A
+      Novosibirsk:
+        population: 38
+        timezone: "Asia/Novosibirsk"
+        h3_encoded: 0x0ABC60
+      Yekaterinburg:
+        population: 32
+        timezone: "Asia/Yekaterinburg"
+        h3_encoded: 0x0F43E1
+      Nizhniy Novgorod:
+        population: 19
+        timezone: "Europe/Moscow"
+        h3_encoded: 0x0E7764
+      Kazan:
+        population: 18
+        timezone: "Europe/Moscow"
+        h3_encoded: 0x0F0ED8
+      Chelyabinsk:
+        population: 15
+        timezone: "Asia/Yekaterinburg"
+        h3_encoded: 0x0F45D7
+      Omsk:
+        population: 13
+        timezone: "Asia/Omsk"
+        h3_encoded: 0x1E039C
+      Samara:
+        population: 12
+        timezone: "Europe/Samara"
+        h3_encoded: 0x0EE195
+      Rostov-on-Don:
+        population: 10
+        timezone: "Europe/Moscow"
+        h3_encoded: 0x28CC30
+      Ufa:
+        population: 9
+        timezone: "Asia/Yekaterinburg"
+        h3_encoded: 0x0F3D2B
+      Krasnoyarsk:
+        population: 7
+        timezone: "Asia/Krasnoyarsk"
+        h3_encoded: 0x0AA348
+      Voronezh:
+        population: 4
+        timezone: "Europe/Moscow"
+        h3_encoded: 0x100BF1
+      Volgograd:
+        population: 1
+        timezone: "Europe/Volgograd"
+        h3_encoded: 0x28D13D
+  Serbia:
+    country_code: "RS"
+    cities:
+      Belgrade:
+        population: 20
+        timezone: "Europe/Belgrade"
+        h3_encoded: 0x1B0DE8
+  Spain:
+    country_code: "ES"
+    cities:
+      Madrid:
+        population: 94
+        timezone: "Europe/Madrid"
+        h3_encoded: 0x335A4A
+      Barcelona:
+        population: 42
+        timezone: "Europe/Madrid"
+        h3_encoded: 0x33920F
+  Sweden:
+    country_code: "SE"
+    cities:
+      Stockholm:
+        population: 33
+        timezone: "Europe/Stockholm"
+        h3_encoded: 0x07BA33
+  Ukraine:
+    country_code: "UA"
+    cities:
+      Kyiv:
+        population: 86
+        timezone: "Europe/Kyiv"
+        h3_encoded: 0x1B597C
+      Kharkiv:
+        population: 28
+        timezone: "Europe/Kyiv"
+        h3_encoded: 0x1001A1
+  United Kingdom:
+    country_code: "GB"
+    cities:
+      London:
+        population: 174
+        timezone: "Europe/London"
+        h3_encoded: 0x16F6E3
+      Birmingham:
+        population: 12
+        timezone: "Europe/London"
+        h3_encoded: 0x16F499
+
+North America:
+  Canada:
+    country_code: "CA"
+    cities:
+      Toronto:
+        population: 82
+        timezone: "America/Toronto"
+        h3_encoded: 0x275E25
+      Montréal:
+        population: 45
+        timezone: "America/Toronto"
+        h3_encoded: 0x276ECC
+      Calgary:
+        population: 22
+        timezone: "America/Edmonton"
+        h3_encoded: 0x10FD1B
+      Ottawa:
+        population: 2
+        timezone: "America/Toronto"
+        h3_encoded: 0x2741E7
+      Edmonton:
+        population: 1
+        timezone: "America/Edmonton"
+        h3_encoded: 0x112284
+  Cuba:
+    country_code: "CU"
+    cities:
+      Havana:
+        population: 62
+        timezone: "America/Havana"
+        h3_encoded: 0x3D449D
+  Dominican Republic:
+    country_code: "DO"
+    cities:
+      Santo Domingo:
+        population: 63
+        timezone: "America/Santo_Domingo"
+        h3_encoded: 0x4514E5
+      Santiago de los Caballeros:
+        population: 15
+        timezone: "America/Santo_Domingo"
+        h3_encoded: 0x44C685
+  Haiti:
+    country_code: "HT"
+    cities:
+      Port-au-Prince:
+        population: 17
+        timezone: "America/Port-au-Prince"
+        h3_encoded: 0x5CC1F8
+  Mexico:
+    country_code: "MX"
+    cities:
+      Mexico City:
+        population: 199
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x4244E9
+      Tijuana:
+        population: 52
+        timezone: "America/Tijuana"
+        h3_encoded: 0x259D4A
+      Iztapalapa:
+        population: 48
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x4244A2
+      Puebla:
+        population: 42
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x424379
+      Ecatepec de Morelos:
+        population: 40
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x4244C9
+      Santiago de Querétaro:
+        population: 37
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x422F8C
+      León de los Aldama:
+        population: 37
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x422C51
+      Ciudad Juárez:
+        population: 33
+        timezone: "America/Ciudad_Juarez"
+        h3_encoded: 0x416E38
+      Zapopan:
+        population: 31
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x425DAF
+      Guadalajara:
+        population: 26
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x4239F8
+      Mérida:
+        population: 15
+        timezone: "America/Merida"
+        h3_encoded: 0x3E1BA8
+      Gustavo Adolfo Madero:
+        population: 14
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x4244E6
+      Monterrey:
+        population: 10
+        timezone: "America/Monterrey"
+        h3_encoded: 0x414BF2
+      Ciudad Nezahualcoyotl:
+        population: 6
+        timezone: "America/Mexico_City"
+        h3_encoded: 0x42449E
+      Mexicali:
+        population: 3
+        timezone: "America/Tijuana"
+        h3_encoded: 0x41034A
+  United States:
+    country_code: "US"
+    cities:
+      New York City:
+        population: 173
+        timezone: "America/New_York"
+        h3_encoded: 0x25C65C
+      Los Angeles:
+        population: 107
+        timezone: "America/Los_Angeles"
+        h3_encoded: 0x259969
+      Brooklyn:
+        population: 80
+        timezone: "America/New_York"
+        h3_encoded: 0x25C662
+      Chicago:
+        population: 78
+        timezone: "America/Chicago"
+        h3_encoded: 0x22898C
+      Queens:
+        population: 67
+        timezone: "America/New_York"
+        h3_encoded: 0x25C5BE
+      Houston:
+        population: 67
+        timezone: "America/Chicago"
+        h3_encoded: 0x3D8031
+      Phoenix:
+        population: 40
+        timezone: "America/Phoenix"
+        h3_encoded: 0x25B2D7
+      Philadelphia:
+        population: 36
+        timezone: "America/New_York"
+        h3_encoded: 0x25CA26
+      San Antonio:
+        population: 34
+        timezone: "America/Chicago"
+        h3_encoded: 0x414561
+      Manhattan:
+        population: 32
+        timezone: "America/New_York"
+        h3_encoded: 0x25C5B7
+      San Diego:
+        population: 27
+        timezone: "America/Los_Angeles"
+        h3_encoded: 0x259C4E
+      The Bronx:
+        population: 26
+        timezone: "America/New_York"
+        h3_encoded: 0x25C5AA
+      Dallas:
+        population: 23
+        timezone: "America/Chicago"
+        h3_encoded: 0x22EF11
+      Jacksonville:
+        population: 1
+        timezone: "America/New_York"
+        h3_encoded: 0x3E068F
+      Fort Worth:
+        population: 1
+        timezone: "America/Chicago"
+        h3_encoded: 0x22EF74
+
+Oceania:
+  Australia:
+    country_code: "AU"
+    cities:
+      Sydney:
+        population: 137
+        timezone: "Australia/Sydney"
+        h3_encoded: 0xAA9C92
+      Melbourne:
+        population: 134
+        timezone: "Australia/Melbourne"
+        h3_encoded: 0xAAF689
+      Brisbane:
+        population: 81
+        timezone: "Australia/Brisbane"
+        h3_encoded: 0xAB1E4E
+      Perth:
+        population: 69
+        timezone: "Australia/Perth"
+        h3_encoded: 0x96356F
+      Adelaide:
+        population: 31
+        timezone: "Australia/Adelaide"
+        h3_encoded: 0xA64A4E
+  New Zealand:
+    country_code: "NZ"
+    cities:
+      Auckland:
+        population: 35
+        timezone: "Pacific/Auckland"
+        h3_encoded: 0xA84EB3
+
+South America:
+  Argentina:
+    country_code: "AR"
+    cities:
+      Buenos Aires:
+        population: 84
+        timezone: "America/Argentina/Buenos_Aires"
+        h3_encoded: 0xAF108E
+      Córdoba:
+        population: 59
+        timezone: "America/Argentina/Cordoba"
+        h3_encoded: 0xA00BC5
+  Bolivia:
+    country_code: "BO"
+    cities:
+      La Paz:
+        population: 55
+        timezone: "America/La_Paz"
+        h3_encoded: 0xA0F42E
+      Santa Cruz de la Sierra:
+        population: 48
+        timezone: "America/La_Paz"
+        h3_encoded: 0x7D0D12
+  Brazil:
+    country_code: "BR"
+    cities:
+      São Paulo:
+        population: 200
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x96DE6C
+      Rio de Janeiro:
+        population: 152
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x97750C
+      Belo Horizonte:
+        population: 80
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x975EF6
+      Salvador:
+        population: 79
+        timezone: "America/Bahia"
+        h3_encoded: 0x7406BD
+      Fortaleza:
+        population: 70
+        timezone: "America/Fortaleza"
+        h3_encoded: 0x72F77B
+      Manaus:
+        population: 64
+        timezone: "America/Manaus"
+        h3_encoded: 0x7CE439
+      Brasília:
+        population: 63
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x9793A9
+      Curitiba:
+        population: 53
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x97058B
+      Recife:
+        population: 40
+        timezone: "America/Recife"
+        h3_encoded: 0x74731E
+      Goiânia:
+        population: 34
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x9791C5
+      Belém:
+        population: 32
+        timezone: "America/Belem"
+        h3_encoded: 0x732BD0
+      Porto Alegre:
+        population: 32
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x97D3C8
+      Guarulhos:
+        population: 24
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x96DF07
+      Maceió:
+        population: 3
+        timezone: "America/Maceio"
+        h3_encoded: 0x747609
+      Campinas:
+        population: 3
+        timezone: "America/Sao_Paulo"
+        h3_encoded: 0x96E371
+  Chile:
+    country_code: "CL"
+    cities:
+      Santiago:
+        population: 125
+        timezone: "America/Santiago"
+        h3_encoded: 0xA09198
+  Colombia:
+    country_code: "CO"
+    cities:
+      Bogotá:
+        population: 162
+        timezone: "America/Bogota"
+        h3_encoded: 0x5C7942
+      Cali:
+        population: 69
+        timezone: "America/Bogota"
+        h3_encoded: 0x5C8DA6
+      Medellín:
+        population: 55
+        timezone: "America/Bogota"
+        h3_encoded: 0x5BACB0
+      Barranquilla:
+        population: 15
+        timezone: "America/Bogota"
+        h3_encoded: 0x5BB624
+  Ecuador:
+    country_code: "EC"
+    cities:
+      Quito:
+        population: 81
+        timezone: "America/Guayaquil"
+        h3_encoded: 0x5C69FC
+      Guayaquil:
+        population: 80
+        timezone: "America/Guayaquil"
+        h3_encoded: 0x80AFAD
+  Paraguay:
+    country_code: "PY"
+    cities:
+      Asunción:
+        population: 32
+        timezone: "America/Asuncion"
+        h3_encoded: 0x9825CB
+  Peru:
+    country_code: "PE"
+    cities:
+      Lima:
+        population: 162
+        timezone: "America/Lima"
+        h3_encoded: 0x7FE03C
+      Callao:
+        population: 17
+        timezone: "America/Lima"
+        h3_encoded: 0x7FE039
+      Arequipa:
+        population: 15
+        timezone: "America/Lima"
+        h3_encoded: 0xA10B74
+      Trujillo:
+        population: 6
+        timezone: "America/Lima"
+        h3_encoded: 0x80D54C
+  Uruguay:
+    country_code: "UY"
+    cities:
+      Montevideo:
+        population: 19
+        timezone: "America/Montevideo"
+        h3_encoded: 0xAF21C0
+  Venezuela:
+    country_code: "VE"
+    cities:
+      Caracas:
+        population: 87
+        timezone: "America/Caracas"
+        h3_encoded: 0x5CD7B8
+      Maracaibo:
+        population: 45
+        timezone: "America/Caracas"
+        h3_encoded: 0x5CEBDF
+      Valencia:
+        population: 39
+        timezone: "America/Caracas"
+        h3_encoded: 0x5CDA6C
+      Barquisimeto:
+        population: 17
+        timezone: "America/Caracas"
+        h3_encoded: 0x5CF812
