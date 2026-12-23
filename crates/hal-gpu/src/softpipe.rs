@@ -9,6 +9,65 @@ use ferrum_common::{FramebufferInfo, PixelFormat};
 
 use crate::planes::{CursorMode, DisplayPipeState, PlaneSoloMode};
 
+/// Ivy-Bridge-sicheres AVX-1.0 Non-Temporal-Streaming (`vmovntdq`) für WC-Framebuffer.
+///
+/// # Safety
+/// `dst` und `src` müssen für `len` `u32`-Elemente gültig sein und dürfen sich nicht überlappen.
+#[inline]
+#[cfg_attr(
+    not(all(target_arch = "x86_64", target_feature = "avx")),
+    allow(unused_mut)
+)]
+unsafe fn stream_span_nt(mut dst: *mut u32, mut src: *const u32, mut len: usize) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
+    {
+        use core::arch::x86_64::{_mm256_loadu_si256, _mm256_stream_si256};
+        while len > 0 && ((dst as usize) & 31) != 0 {
+            unsafe {
+                dst.write(src.read());
+                dst = dst.add(1);
+                src = src.add(1);
+            }
+            len -= 1;
+        }
+        while len >= 32 {
+            unsafe {
+                let v0 = _mm256_loadu_si256(src as *const _);
+                let v1 = _mm256_loadu_si256(src.add(8) as *const _);
+                let v2 = _mm256_loadu_si256(src.add(16) as *const _);
+                let v3 = _mm256_loadu_si256(src.add(24) as *const _);
+                _mm256_stream_si256(dst as *mut _, v0);
+                _mm256_stream_si256(dst.add(8) as *mut _, v1);
+                _mm256_stream_si256(dst.add(16) as *mut _, v2);
+                _mm256_stream_si256(dst.add(24) as *mut _, v3);
+                dst = dst.add(32);
+                src = src.add(32);
+            }
+            len -= 32;
+        }
+        while len >= 8 {
+            unsafe {
+                let v = _mm256_loadu_si256(src as *const _);
+                _mm256_stream_si256(dst as *mut _, v);
+                dst = dst.add(8);
+                src = src.add(8);
+            }
+            len -= 8;
+        }
+    }
+    if len > 0 {
+        unsafe { core::ptr::copy_nonoverlapping(src, dst, len) };
+    }
+}
+
+#[inline]
+fn flush_wc_fence() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::x86_64::_mm_sfence();
+    }
+}
+
 /// Packt `(r, g, b)` passend zum GOP-`PixelFormat`.
 #[inline]
 pub fn pack_rgb(fb: &FramebufferInfo, r: u8, g: u8, b: u8) -> u32 {
@@ -307,7 +366,7 @@ impl SoftwareDisplayPipeA {
         let vis_y0 = self.state.sprite.pos_y.max(0) as usize;
         let vis_y1 = (vis_y0 + self.state.sprite.height).min(fb.height);
 
-        // 1. Vom Panel verlassene Zeilen atomar aus dem RAM-Backbuffer restaurieren.
+        // 1. Vom Panel verlassene Zeilen atomar aus dem RAM-Backbuffer restaurieren (WC-Streaming).
         if prev_vis_y1 > prev_vis_y0 {
             for y in prev_vis_y0.min(fb.height)..prev_vis_y1.min(fb.height) {
                 if y >= vis_y0 && y < vis_y1 {
@@ -317,16 +376,17 @@ impl SoftwareDisplayPipeA {
                 if bb_row + w <= backbuffer.len() {
                     unsafe {
                         let dst = fb_ptr.add(y * fb.stride + px0);
-                        core::ptr::copy_nonoverlapping(backbuffer.as_ptr().add(bb_row), dst, w);
+                        stream_span_nt(dst, backbuffer.as_ptr().add(bb_row), w);
                     }
                 }
             }
         }
 
-        // 2. Sichtbare Panel-Zeilen in RAM-Zeilenpuffer mischen & einmalig schreiben.
+        // 2. Sichtbare Panel-Zeilen in RAM-Zeilenpuffer mischen & per `vmovntdq` streamen.
         let spr_stride_px = self.state.sprite.stride_bytes / 4;
         let spr_off_px = self.state.sprite.lin_offset_bytes / 4;
         let key_rgb = self.state.sprite.color_key_rgb & 0x00FF_FFFF;
+        let is_bgr = fb.format == PixelFormat::Bgr;
 
         for (rel_y, y) in (vis_y0..vis_y1).enumerate() {
             let bb_row = y * fb.width + px0;
@@ -335,22 +395,34 @@ impl SoftwareDisplayPipeA {
                 continue;
             }
             let row_out = &mut row_scratch[..w];
-            for x in 0..w {
-                let sp = sprite_buf[spr_row + x] & 0x00FF_FFFF;
-                if sp == key_rgb {
-                    row_out[x] = backbuffer[bb_row + x];
-                } else {
-                    let r = ((sp >> 16) & 0xFF) as u8;
-                    let g = ((sp >> 8) & 0xFF) as u8;
-                    let b = (sp & 0xFF) as u8;
-                    row_out[x] = pack_rgb(fb, r, g, b);
+            if is_bgr {
+                for x in 0..w {
+                    let sp = sprite_buf[spr_row + x] & 0x00FF_FFFF;
+                    row_out[x] = if sp == key_rgb {
+                        backbuffer[bb_row + x]
+                    } else {
+                        sp
+                    };
+                }
+            } else {
+                for x in 0..w {
+                    let sp = sprite_buf[spr_row + x] & 0x00FF_FFFF;
+                    if sp == key_rgb {
+                        row_out[x] = backbuffer[bb_row + x];
+                    } else {
+                        let r = ((sp >> 16) & 0xFF) as u8;
+                        let g = ((sp >> 8) & 0xFF) as u8;
+                        let b = (sp & 0xFF) as u8;
+                        row_out[x] = pack_rgb(fb, r, g, b);
+                    }
                 }
             }
             unsafe {
                 let dst = fb_ptr.add(y * fb.stride + px0);
-                core::ptr::copy_nonoverlapping(row_out.as_ptr(), dst, w);
+                stream_span_nt(dst, row_out.as_ptr(), w);
             }
         }
+        flush_wc_fence();
     }
 }
 

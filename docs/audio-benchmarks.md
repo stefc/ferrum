@@ -18,6 +18,9 @@ Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf
 | 2026-12-20 | `20261220-074304-boot.log` | v0.3.0 (D.T., AVX + Opt.) | AVX | `2502 MHz` | `17880 ms` | `19.540 µs` | `Block0: 3.459 µs / 500 ms` | ~`13,8 ms` (×4) |
 | 2026-12-20 | `A1278-20261220-131747-boot.log` | v0.3.0 (HAL + `EFI_PCI_IO_PROTOCOL`, **1/3 Vol.**) | AVX | `2557 MHz` | `17880 ms` | `19.928 µs` | `Block0: 3.422 µs / 500 ms` (`LPIB_2ms=24`) | ~`13,7 ms` (×4) |
 | 2026-12-20 | `A1278-20261220-133040-boot.log` | v0.3.0 (Grafik-Opt. + MTRR-Check) | AVX | `2555 MHz` | `17890 ms` | `19.856 µs` | `Block0: 3.364 µs / 500 ms` (`LPIB_2ms=28`) | ~`13,5 ms` (×4) |
+| 2026-12-23 | `A1278-20261223-054732-boot.log` | v0.4.27+e059eac (M4, noch Alt-NVRAM) | AVX | `2496 MHz` | `17962 ms` | `20.351 µs` | `Block0: 3.450 µs / 500 ms` (`LPIB_2ms=32`, `splash_init_ms=959 ms`) | ~`13,8 ms` (×4) |
+| 2026-12-23 | `A1278-20261223-075531-boot.log` | v0.4.29+f269e0a (M4 `PAT-WC`, 5-B-NVRAM) | AVX | `2549 MHz` | `3500 ms` *(Default, `n/a`)* | `20.132 µs` | `Block0: 3.434 µs / 500 ms` (`LPIB_2ms=20`, `splash_init_ms=939 ms`) | ~`13,7 ms` (×4) |
+| 2026-12-23 | `A1278-20261223-100127-boot.log` | v0.4.31+3c0b004 (FPS-/Boot-Opt. + `QueryVariableInfo`) | AVX | `2568 MHz` | `3500 ms` *(Default, `n/a`)* | `19.998 µs` | `Block0: 3.381 µs / 500 ms` (`LPIB_2ms=24`, **`splash_init_ms=429 ms`**) | ~`13,5 ms` (×4) |
 
 **Entwicklung auf dem A1278:**
 - **Soft-FP → AVX (v0.2.0):** `775–777 ms` → `41 ms` (~**19× schneller**).
@@ -35,11 +38,17 @@ Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf
 | A1425 (`MacBookPro10,2`) | `i7-3540M @ 3.00 GHz`, `2560×1600`, `CS4206` | `20261219-174527-boot.log` | v0.2.0 (D.T., AVX) | AVX | `2999 MHz` | `51787 ms` | `33 ms / 2000 ms` |
 | A1425 (`MacBookPro10,2`) | `i7-3540M @ 3.00 GHz`, `2560×1600`, `CS4206` | `A1425-20261220-132113-boot.log` | v0.3.0 (HAL + `EFI_PCI_IO_PROTOCOL`, **1/3 Vol.**) | AVX | `3056 MHz` | `51816 ms` | `Init 19.289 µs`, `Block0: 2.756 µs / 500 ms` (`LPIB_2ms=24`, ~`11,0 ms` ×4) |
 | A1425 (`MacBookPro10,2`) | `i7-3540M @ 3.00 GHz`, `2560×1600`, `CS4206` | `A1425-20261220-133204-boot.log` | v0.3.0 (Grafik-Opt. + MTRR-Check) | AVX | `3055 MHz` | `51891 ms` | `Init 19.395 µs`, `Block0: 2.752 µs / 500 ms` (`LPIB_2ms=24`, ~`11,0 ms` ×4) |
+| A1425 (`MacBookPro10,2`) | `i7-3540M @ 3.00 GHz`, `2560×1600`, `CS4206` | `A1425-20261223-054934-boot.log` | v0.4.27+e059eac (M4, noch Alt-NVRAM) | AVX | `3055 MHz` | `51891 ms` | `Init 19.360 µs`, `Block0: 2.745 µs / 500 ms` (`LPIB_2ms=24`, `splash_init_ms=1.497 ms`) |
+| A1425 (`MacBookPro10,2`) | `i7-3540M @ 3.00 GHz`, `2560×1600`, `CS4206` | `A1425-20261223-075122-boot.log` | v0.4.29+f269e0a (M4 `PAT-WC`, 5-B-NVRAM) | AVX | `3046 MHz` | `3500 ms` *(`BootConfig=0x40`)* | `Init 19.411 µs`, `Block0: 2.772 µs / 500 ms` (`LPIB_2ms=20`, `splash_init_ms=1.499 ms`) |
+| A1425 (`MacBookPro10,2`) | `i7-3540M @ 3.00 GHz`, `2560×1600`, `CS4206` | `A1425-20261223-100322-boot.log` | v0.4.31+3c0b004 (FPS-/Boot-Opt. + `QueryVariableInfo`) | AVX | `3001 MHz` | `3500 ms` *(`BootConfig=0x40`)* | `Init 19.353 µs`, `Block0: 2.843 µs / 500 ms` (`LPIB_2ms=24`, **`splash_init_ms=1.181 ms`**) |
 | A1502 (`MacBookPro12,1`) | `i5-5287U @ 2.90 GHz`, `2560×1600`, `CS4208` | `20261219-174201-boot.log` | v0.2.0 (D.T., AVX) | AVX | `3022 MHz` | `22160 ms` | `30 ms / 2000 ms` |
 | A1502 (`MacBookPro12,1`) | `i5-5287U @ 2.90 GHz`, `2560×1600`, `CS4208` | `20261220-103416-boot.log` | v0.3.0 (HAL, IC-Fallback, stumm) | AVX | `2940 MHz` | `22256 ms` | `Init 200.688 µs`, `Block0: 2.457 µs / 500 ms` (`LPIB_2ms=0`) |
 | A1502 (`MacBookPro12,1`) | `i5-5287U @ 2.90 GHz`, `2560×1600`, `CS4208` | `20261220-130150-boot.log` | v0.3.0 (HAL + `EFI_PCI_IO_PROTOCOL`, **Ton OK**) | AVX | `2954 MHz` | `22256 ms` | `Init 33.833 µs`, `Block0: 2.426 µs / 500 ms` (`LPIB_2ms=20`, ~`9,7 ms` ×4) |
 | A1502 (`MacBookPro12,1`) | `i5-5287U @ 2.90 GHz`, `2560×1600`, `CS4208` | `A1502-20261220-131750-boot.log` | v0.3.0 (HAL + `EFI_PCI_IO_PROTOCOL`, **1/3 Vol.**) | AVX | `2956 MHz` | `22263 ms` | `Init 31.776 µs`, `Block0: 2.412 µs / 500 ms` (`LPIB_2ms=20`, ~`9,6 ms` ×4) |
 | A1502 (`MacBookPro12,1`) | `i5-5287U @ 2.90 GHz`, `2560×1600`, `CS4208` | `A1502-20261220-133240-boot.log` | v0.3.0 (Grafik-Opt. + MTRR-Check) | AVX | `2962 MHz` | `22270 ms` | `Init 33.325 µs`, `Block0: 2.382 µs / 500 ms` (`LPIB_2ms=28`, ~`9,5 ms` ×4) |
+| A1502 (`MacBookPro12,1`) | `i5-5287U @ 2.90 GHz`, `2560×1600`, `CS4208` | `A1502-20261223-054819-boot.log` | v0.4.27+e059eac (M4, noch Alt-NVRAM) | AVX | `2965 MHz` | `11165 ms` | `Init 33.000 µs`, `Block0: 3.866 µs / 500 ms` (`LPIB_2ms=24`, `splash_init_ms=803 ms`) |
+| A1502 (`MacBookPro12,1`) | `i5-5287U @ 2.90 GHz`, `2560×1600`, `CS4208` | `A1502-20261223-075433-boot.log` | v0.4.29+f269e0a (M4 `PAT-WC`, **`BootConfig=0x63`**) | AVX | `2961 MHz` | **`3338 ms`** | `Init 34.576 µs`, `Block0: 2.422 µs / 500 ms` (`LPIB_2ms=24`, `splash_init_ms=804 ms`) |
+| A1502 (`MacBookPro12,1`) | `i5-5287U @ 2.90 GHz`, `2560×1600`, `CS4208` | `A1502-20261223-100423-boot.log` | v0.4.31+3c0b004 (FPS-/Boot-Opt. + `QueryVariableInfo`) | AVX | `2965 MHz` | **`3338 ms`** | `Init 31.742 µs`, `Block0: 2.476 µs / 500 ms` (`LPIB_2ms=24`, **`splash_init_ms=622 ms`**) |
 | A1502 (`MacBookPro11,1`) | `i5-4288U @ 2.60 GHz`, `2560×1600`, `CS4208` | `20261219-180059-boot.log` | v0.2.0 (D.T., AVX) | AVX | `2600 MHz` | `10000 ms` | `41 ms / 2000 ms` |
 | `MacBookPro14,1` | `i5-7360U @ 2.30 GHz`, `2880×1800`, `CS8409` | `20261219-180159-boot.log` | v0.2.0 (D.T., AVX) | AVX | `2304 MHz` | `10000 ms` | `26 ms / 2000 ms` |
 
@@ -77,5 +86,6 @@ Die neue MTRR-Diagnose (`ferrum_hal::video::inspect_framebuffer_caching`) zeigt 
 **Konsequenz:** Bei `UC` fallen auch Non-Temporal Streaming-Stores (`vmovntdq`) auf langsame, uncombinierte PCIe-Writes zurück. Der größte verbleibende Grafik-Sprung auf Retina (**A1425** `51,9 s`, **A1502** `22,3 s` Bootdauer-Ziel) liegt daher im **Umschalten des GOP-BARs auf `Write-Combining (WC)`** (spätestens über eigene PAT-Seitentabellen in Milestone 4).
 
 ## 6. Noch offen
-- `v0.3.0`-Messwerte (inkl. `EFI_PCI_IO_PROTOCOL`-DMA) für **A1502 (`MacBookPro11,1`)** und **A1708 (`MacBookPro14,1`)** fehlen noch.
+- **Hardware-Stand (`v0.4.31+3c0b004`):** Auf den drei getesteten MacBooks (**A1278**, **A1425**, **A1502**) wurden im Footer **`120 fps`** und **`~1,5 s` Bootdauer** beobachtet (vorher `~60 fps` / `3–4 s`). Exakte Einzelwerte pro Modell (`boot XXXXms` und `frame_us`) sowie der Gegentest mit den `#[inline(never)]`-Kernels (`a1278`: `479 KiB`, `a1425`: `475 KiB`, `a1502`: `471 KiB`) stehen noch aus.
+- `v0.3.0+`-Messwerte (inkl. `EFI_PCI_IO_PROTOCOL`-DMA) für **A1502 (`MacBookPro11,1`)** und **A1708 (`MacBookPro14,1`)** fehlen noch.
 - Direkte Messung der gesamten `2.000 ms`-Zeit auf echter Hardware (derzeit nur `Block0` über `500 ms` geloggt; dichtere Passagen können von der `×4`-Hochrechnung abweichen).

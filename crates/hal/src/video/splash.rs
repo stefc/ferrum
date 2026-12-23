@@ -2052,8 +2052,8 @@ struct PulseSample {
     env: f32,
 }
 
-/// Minimales Frame-Pacing-Intervall (~60 FPS).
-const MIN_FRAME_DT_S: f32 = 0.016;
+/// Minimales Frame-Pacing-Intervall (`0.0` = wird zentral vom Kernel-Deadline-Pacer gesteuert).
+const MIN_FRAME_DT_S: f32 = 0.0;
 /// Geschwindigkeit der synchronen `Ϝ`/`Ω`/`Σ`-Welle (LUT-Schritte pro Sekunde; 32 = 1 Periode).
 const HERO_PHASE_HZ: f32 = 8.0;
 
@@ -2575,12 +2575,9 @@ impl<'a> BootScreenRenderer<'a> {
         let line1 = core::str::from_utf8(&l1_buf[..l1_len]).unwrap_or("");
         let line2 = core::str::from_utf8(&l2_buf[..l2_len]).unwrap_or("");
 
-        // Auf Retina-Displays (`height >= 1200`) 2 statt 4 Alpha-Stufen → halbiert VRAM-Traffic.
-        let alphas: &[u32] = if self.height >= 1200 {
-            &[128u32, 255]
-        } else {
-            &[64u32, 128, 192, 255]
-        };
+        // Auf Non-Retina und Retina 2 Alpha-Stufen (`[128, 255]` mit schnellem SSE2-`pavgb`)
+        // → halbiert den langsamen UC-VRAM-Traffic im UEFI-Bootloader.
+        let alphas: &[u32] = &[128u32, 255];
         for &alpha in alphas {
             unsafe { self.fade_rows(prev, fb_ptr, stride, 0, logo_y0, alpha, on_pump) };
             for y in logo_y0..logo_y1 {
@@ -2644,17 +2641,23 @@ impl<'a> BootScreenRenderer<'a> {
             return;
         }
         let row_off = y * self.width + x0;
+        let bg_slice = &prev[row_off..row_off + len];
+        let fg_slice = &self.backbuffer[row_off..row_off + len];
+        // Unveränderte Zeilen/Spans auf langsamem UC-VRAM komplett überspringen.
+        if bg_slice == fg_slice {
+            return;
+        }
         let dst_ptr = unsafe { fb_ptr.add(y * stride + x0) };
         // Direktes Non-Temporal-Streaming bei voller Deckkraft (`alpha == 255`).
         if alpha >= 255 {
             unsafe {
-                blit_span_nt(dst_ptr, self.backbuffer.as_ptr().add(row_off), len);
+                blit_span_nt(dst_ptr, fg_slice.as_ptr(), len);
             }
             return;
         }
         // Schneller SSE2-/SWAR-Blend-Pfad im RAM (`hero_scratch`) -> danach `vmovntdq`-Burst.
-        let bg_ptr = unsafe { prev.as_ptr().add(row_off) };
-        let fg_ptr = unsafe { self.backbuffer.as_ptr().add(row_off) };
+        let bg_ptr = bg_slice.as_ptr();
+        let fg_ptr = fg_slice.as_ptr();
         let out_ptr = self.hero_scratch.as_mut_ptr();
         if alpha == 128 {
             unsafe { blend_half_row_sse2(out_ptr, bg_ptr, fg_ptr, len) };
@@ -2723,18 +2726,36 @@ impl<'a> BootScreenRenderer<'a> {
         self.hero_scratch[..band_px].fill(base_px);
         unsafe { self.compose_hero_into_scratch(0, (0, 0, 0, 0)) };
 
-        for alpha in [48u32, 96, 144, 192, 255] {
+        let mut chunk_buf = [0u32; 256];
+        for alpha in [96u32, 192, 255] {
             for row in 0..hr.h {
                 let dst_row = unsafe { fb_ptr.add((hr.y + row) * stride) };
                 let src_row = row * hr.w;
-                for x in 0..hr.w {
-                    let fg = self.hero_scratch[src_row + x];
-                    let out = if fg == base_px {
-                        base_px
+                let mut x = 0usize;
+                while x < hr.w {
+                    let n = (hr.w - x).min(chunk_buf.len());
+                    if alpha >= 255 {
+                        unsafe {
+                            blit_span_nt(
+                                dst_row.add(x),
+                                self.hero_scratch.as_ptr().add(src_row + x),
+                                n,
+                            );
+                        }
                     } else {
-                        blend_two_packed(base_px, fg, alpha, self.format, self.masks)
-                    };
-                    unsafe { *dst_row.add(x) = out };
+                        for i in 0..n {
+                            let fg = self.hero_scratch[src_row + x + i];
+                            chunk_buf[i] = if fg == base_px {
+                                base_px
+                            } else {
+                                blend_two_packed(base_px, fg, alpha, self.format, self.masks)
+                            };
+                        }
+                        unsafe {
+                            blit_span_nt(dst_row.add(x), chunk_buf.as_ptr(), n);
+                        }
+                    }
+                    x += n;
                 }
             }
             on_step();
@@ -2804,7 +2825,8 @@ impl<'a> BootScreenRenderer<'a> {
             renderer.set_status_text(fb_ptr, stride, stage_msgs[0].0, stage_msgs[0].1);
         }
 
-        // Layer 1 (schnell): Radialer Hintergrundverlauf smooth einblenden.
+        // Layer 1+2 kombiniert im schnellen Write-Back-RAM: Radialer Verlauf + PCB-Leiterbahnen
+        // → nur ein gemeinsamer UC-VRAM-Fade statt zweier Vollbild-Überblendungen.
         {
             let mut canvas = Canvas::new(
                 &mut renderer.backbuffer[..pixels],
@@ -2814,30 +2836,6 @@ impl<'a> BootScreenRenderer<'a> {
                 masks,
             );
             canvas.render_background(&mut on_pump);
-        }
-        unsafe {
-            renderer.fade_layer_in(
-                prev_buffer,
-                fb_ptr,
-                stride,
-                0.25 * ratio,
-                &mut on_step,
-                &mut on_pump,
-            )
-        };
-        unsafe {
-            renderer.set_status_text(fb_ptr, stride, stage_msgs[1].0, stage_msgs[1].1);
-        }
-
-        // Layer 2 (mittel): PCB-Leiterbahnen & Vias smooth einblenden.
-        {
-            let mut canvas = Canvas::new(
-                &mut renderer.backbuffer[..pixels],
-                width,
-                height,
-                format,
-                masks,
-            );
             canvas.render_pcb(&mut on_pump);
         }
         unsafe {
@@ -2856,12 +2854,8 @@ impl<'a> BootScreenRenderer<'a> {
 
         // Layer 3 (aufwendiger): 2 getrennte Rost-Logo-Sprites (Zahnrad + Krabbe) einblenden.
         renderer.render_logo_sprites(&mut on_pump);
-        // Auf Retina-Displays (`height >= 1200`) 2 statt 4 Alpha-Stufen → halbiert VRAM-Traffic.
-        let alphas: &[u32] = if height >= 1200 {
-            &[128u32, 255]
-        } else {
-            &[64u32, 128, 192, 255]
-        };
+        // 2 Alpha-Stufen → halbiert UC-VRAM-Traffic im UEFI-Bootloader.
+        let alphas: &[u32] = &[128u32, 255];
         for &alpha in alphas {
             renderer.logo_alpha = alpha;
             unsafe { renderer.blit_logo_upper(fb_ptr, stride, (0, 0, 0, 0), None) };

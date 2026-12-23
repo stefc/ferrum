@@ -20,6 +20,32 @@ pub fn paper_grain(x: usize, y: usize) -> f32 {
     (u - 0.5) * 0.024
 }
 
+/// Integer-Äquivalent zu [`paper_grain`] im 8-Bit-Wertebereich `[-3, +3]` (0 `f32`).
+#[inline]
+pub fn paper_grain_i32(x: usize, y: usize) -> i32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B9) ^ (y as u32).wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    // Skaliert (u - 0.5) * 0.024 * 255 ≈ (h_16 - 32768) * 6 / 65536.
+    (((h & 0xFFFF) as i32 - 32768) * 6 + 32768) >> 16
+}
+
+/// Reiner Integer-Fast-Path für das innere Smoked-Paper-Glass-Rechteck (0 `f32`, 0 SDF).
+#[inline]
+fn shade_smoked_glass_pixel_int(bg_rgb: (u8, u8, u8), x: usize, y: usize, key_rgb: u32) -> u32 {
+    let grain = paper_grain_i32(x, y);
+    // Obsidian #090C12 * 0.84 + bg * 0.16 + grain (Q8-Festpunkt: 214 + 41 = 255).
+    let r = (((9 * 214 + bg_rgb.0 as i32 * 41 + 128) >> 8) + grain).clamp(0, 255) as u32;
+    let g = (((12 * 214 + bg_rgb.1 as i32 * 41 + 128) >> 8) + grain).clamp(0, 255) as u32;
+    let b = (((18 * 214 + bg_rgb.2 as i32 * 41 + 128) >> 8) + grain).clamp(0, 255) as u32;
+    let mut packed = (r << 16) | (g << 8) | b;
+    if packed == key_rgb {
+        packed ^= 1;
+    }
+    packed
+}
+
 /// Entpackt einen GOP-Pixel aus dem RAM-Backbuffer in `(r, g, b)`.
 #[inline]
 fn unpack_bb_rgb(format: PixelFormat, px: u32) -> (u8, u8, u8) {
@@ -61,48 +87,109 @@ pub fn render_smoked_paper_glass(
     let base_g = 12.0f32 / 255.0;
     let base_b = 18.0f32 / 255.0;
     let inv_255 = 1.0f32 / 255.0;
+    let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
+    let r_cut = ((corner_radius_px as usize).saturating_add(2))
+        .min(panel_w / 2)
+        .min(panel_h / 2);
 
     for y in 0..panel_h {
         let row_dst = y * sprite_stride_px;
         let py = (y as f32 + 0.5) - hh;
         let bb_y = (panel_y + y).min(fb.height.saturating_sub(1));
         let row_bb = bb_y * fb.width;
+        let interior_y = y >= r_cut && y < panel_h.saturating_sub(r_cut);
 
-        for x in 0..panel_w {
-            if row_dst + x >= sprite_buf.len() {
-                break;
-            }
-            let px = (x as f32 + 0.5) - hw;
-            let d = sdf_apple_squircle_euclid(px, py, hw, hh, corner_radius_px);
+        let fast_x0 = if interior_y { 0 } else { r_cut };
+        let fast_x1 = if interior_y {
+            panel_w
+        } else {
+            panel_w.saturating_sub(r_cut)
+        };
 
-            if d > 0.5 {
-                // Außerhalb der Apple-Mac-mini-Squircle-Ecken: Color-Key (transparent).
-                sprite_buf[row_dst + x] = SPRITE_DEFAULT_COLOR_KEY;
-                continue;
-            }
-
-            let bb_x = (panel_x + x).min(fb.width.saturating_sub(1));
-            let (bg_r, bg_g, bg_b) = if row_bb + bb_x < backbuffer.len() {
-                let (r, g, b) = unpack_bb_rgb(fb.format, backbuffer[row_bb + bb_x]);
-                (r as f32 * inv_255, g as f32 * inv_255, b as f32 * inv_255)
+        // 1. Gerader Innenbereich (> 96 % auf Retina): reiner Integer-Fast-Path ohne SDF.
+        let bb_max_x = fb.width.saturating_sub(1);
+        if row_dst + fast_x1 <= sprite_buf.len()
+            && panel_x + fast_x1 <= fb.width
+            && row_bb + panel_x + fast_x1 <= backbuffer.len()
+        {
+            if fb.format != PixelFormat::Rgb {
+                for x in fast_x0..fast_x1 {
+                    let px_bb = backbuffer[row_bb + panel_x + x];
+                    let bg = (
+                        ((px_bb >> 16) & 0xFF) as u8,
+                        ((px_bb >> 8) & 0xFF) as u8,
+                        (px_bb & 0xFF) as u8,
+                    );
+                    sprite_buf[row_dst + x] = shade_smoked_glass_pixel_int(bg, x, y, key_rgb);
+                }
             } else {
-                (0.0, 0.0, 0.0)
-            };
-
-            // 16 % Rauchglas-Durchscheinen + Obsidian + Büttenpapier-Grain.
-            let grain = paper_grain(x, y);
-            let r = base_r * 0.84 + bg_r * 0.16 + grain;
-            let g = base_g * 0.84 + bg_g * 0.16 + grain;
-            let b = base_b * 0.84 + bg_b * 0.16 + grain;
-
-            let ir = (clamp_f32(r, 0.0, 1.0) * 255.0 + 0.5) as u32;
-            let ig = (clamp_f32(g, 0.0, 1.0) * 255.0 + 0.5) as u32;
-            let ib = (clamp_f32(b, 0.0, 1.0) * 255.0 + 0.5) as u32;
-            let mut packed = (ir << 16) | (ig << 8) | ib;
-            if packed == (SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF) {
-                packed ^= 1;
+                for x in fast_x0..fast_x1 {
+                    let px_bb = backbuffer[row_bb + panel_x + x];
+                    let bg = (
+                        (px_bb & 0xFF) as u8,
+                        ((px_bb >> 8) & 0xFF) as u8,
+                        ((px_bb >> 16) & 0xFF) as u8,
+                    );
+                    sprite_buf[row_dst + x] = shade_smoked_glass_pixel_int(bg, x, y, key_rgb);
+                }
             }
-            sprite_buf[row_dst + x] = packed;
+        } else {
+            for x in fast_x0..fast_x1 {
+                if row_dst + x >= sprite_buf.len() {
+                    break;
+                }
+                let bb_x = (panel_x + x).min(bb_max_x);
+                let bg = if row_bb + bb_x < backbuffer.len() {
+                    unpack_bb_rgb(fb.format, backbuffer[row_bb + bb_x])
+                } else {
+                    (0, 0, 0)
+                };
+                sprite_buf[row_dst + x] = shade_smoked_glass_pixel_int(bg, x, y, key_rgb);
+            }
+        }
+
+        if interior_y {
+            continue;
+        }
+
+        // 2. Nur die 4 kleinen Eckquadrate nutzen die exakte L4-Squircle-SDF.
+        for range in [0..fast_x0, fast_x1..panel_w] {
+            for x in range {
+                if row_dst + x >= sprite_buf.len() {
+                    break;
+                }
+                let px = (x as f32 + 0.5) - hw;
+                let d = sdf_apple_squircle_euclid(px, py, hw, hh, corner_radius_px);
+
+                if d > 0.5 {
+                    // Außerhalb der Apple-Mac-mini-Squircle-Ecken: Color-Key (transparent).
+                    sprite_buf[row_dst + x] = SPRITE_DEFAULT_COLOR_KEY;
+                    continue;
+                }
+
+                let bb_x = (panel_x + x).min(bb_max_x);
+                let (bg_r, bg_g, bg_b) = if row_bb + bb_x < backbuffer.len() {
+                    let (r, g, b) = unpack_bb_rgb(fb.format, backbuffer[row_bb + bb_x]);
+                    (r as f32 * inv_255, g as f32 * inv_255, b as f32 * inv_255)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+
+                // 16 % Rauchglas-Durchscheinen + Obsidian + Büttenpapier-Grain.
+                let grain = paper_grain(x, y);
+                let r = base_r * 0.84 + bg_r * 0.16 + grain;
+                let g = base_g * 0.84 + bg_g * 0.16 + grain;
+                let b = base_b * 0.84 + bg_b * 0.16 + grain;
+
+                let ir = (clamp_f32(r, 0.0, 1.0) * 255.0 + 0.5) as u32;
+                let ig = (clamp_f32(g, 0.0, 1.0) * 255.0 + 0.5) as u32;
+                let ib = (clamp_f32(b, 0.0, 1.0) * 255.0 + 0.5) as u32;
+                let mut packed = (ir << 16) | (ig << 8) | ib;
+                if packed == key_rgb {
+                    packed ^= 1;
+                }
+                sprite_buf[row_dst + x] = packed;
+            }
         }
     }
 }
@@ -146,6 +233,12 @@ pub fn rust_fbm_4oct(x: f32, y: f32) -> f32 {
         amp *= 0.50;
     }
     sum
+}
+
+/// Schnelles 2-Oktaven-FBM für Finite-Difference-Bump-Normalen (spart 50 % `value_noise`).
+#[inline]
+fn rust_fbm_2oct(x: f32, y: f32) -> f32 {
+    0.66 * value_noise(x, y) + 0.34 * value_noise(x * 2.07, y * 2.07)
 }
 
 #[inline]
@@ -267,12 +360,13 @@ pub fn render_rusty_forge_frame(
                 0.12 * (1.0 - (u_prof - 0.22) / 0.58)
             };
 
-            // 4-Oktaven-Rost-Patina + tangentiale Bürstenspuren.
+            // 4-Oktaven-Rost-Patina + schnelle 2-Oktaven-Bump-Ableitung.
             let tx = x as f32 * tex_scale;
             let ty = y as f32 * tex_scale;
             let fbm = rust_fbm_4oct(tx, ty);
-            let fbm_dx = rust_fbm_4oct(tx + 0.35, ty) - fbm;
-            let fbm_dy = rust_fbm_4oct(tx, ty + 0.35) - fbm;
+            let fbm_b = rust_fbm_2oct(tx, ty);
+            let fbm_dx = rust_fbm_2oct(tx + 0.35, ty) - fbm_b;
+            let fbm_dy = rust_fbm_2oct(tx, ty + 0.35) - fbm_b;
 
             let brush_coord = (px * ny2 - py * nx2) * (0.04 / max_f32(scale, 0.5));
             let brush = (value_noise(brush_coord, u_prof * 14.0) - 0.5) * 0.16;
@@ -950,6 +1044,60 @@ pub fn render_ember_cursor_argb(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoked_paper_glass_interior_fast_path_matches_float_ref() {
+        let w = 160usize;
+        let h = 128usize;
+        let fb = FramebufferInfo {
+            base: 0,
+            size: w * h * 4,
+            width: w,
+            height: h,
+            stride: w,
+            format: PixelFormat::Bgr,
+            red_mask: 0x00FF_0000,
+            green_mask: 0x0000_FF00,
+            blue_mask: 0x0000_00FF,
+        };
+        let mut bb = vec![0u32; w * h];
+        for (i, px) in bb.iter_mut().enumerate() {
+            *px = (((i * 3) & 0xFF) as u32) << 16
+                | (((i * 7) & 0xFF) as u32) << 8
+                | (((i * 11) & 0xFF) as u32);
+        }
+        let mut spr = vec![0u32; w * h];
+        render_smoked_paper_glass(&mut spr, w, w, h, 30.0, &bb, &fb, 0, 0);
+
+        for y in 36..(h - 36) {
+            for x in 36..(w - 36) {
+                let got = spr[y * w + x];
+                let (br, bg, bb_c) = unpack_bb_rgb(fb.format, bb[y * w + x]);
+                let g = paper_grain(x, y);
+                let exp_r = (clamp_f32(
+                    (9.0 / 255.0) * 0.84 + (br as f32 / 255.0) * 0.16 + g,
+                    0.0,
+                    1.0,
+                ) * 255.0
+                    + 0.5) as i32;
+                let exp_g = (clamp_f32(
+                    (12.0 / 255.0) * 0.84 + (bg as f32 / 255.0) * 0.16 + g,
+                    0.0,
+                    1.0,
+                ) * 255.0
+                    + 0.5) as i32;
+                let exp_b = (clamp_f32(
+                    (18.0 / 255.0) * 0.84 + (bb_c as f32 / 255.0) * 0.16 + g,
+                    0.0,
+                    1.0,
+                ) * 255.0
+                    + 0.5) as i32;
+                assert!((((got >> 16) & 0xFF) as i32 - exp_r).abs() <= 1);
+                assert!((((got >> 8) & 0xFF) as i32 - exp_g).abs() <= 1);
+                assert!(((got & 0xFF) as i32 - exp_b).abs() <= 1);
+            }
+        }
+    }
 
     #[test]
     fn smoked_paper_glass_cuts_out_squircle_corners() {

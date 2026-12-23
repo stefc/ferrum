@@ -5,7 +5,7 @@ use core::fmt::Write;
 
 use ferrum_common::FramebufferInfo;
 use ferrum_hal::gpu::math::{clamp_f32, max_f32, sqrt_f32};
-use ferrum_hal::gpu::shaders::{cos_2pi_01, paper_grain};
+use ferrum_hal::gpu::shaders::{cos_2pi_01, paper_grain_i32};
 use ferrum_hal::gpu::softpipe::pack_rgb;
 use ferrum_hal::gpu::LightingRig;
 use ferrum_hal::video::{blit_span_nt, flush_wc};
@@ -250,6 +250,74 @@ fn draw_day_night_icon(
     }
 }
 
+/// Zeichnet ein scharfes, anti-aliased `µ`-Zeichen (Mikro-Präfix) direkt in die
+/// Footer-Zelle, da `GlyphAtlas` aktuell nur ASCII `0x20..=0x7E` enthält.
+#[allow(clippy::too_many_arguments)]
+fn draw_micro_symbol(
+    buf: &mut [u32],
+    stride_px: usize,
+    band_h: usize,
+    cell_x: usize,
+    cell_y: usize,
+    fg_rgb: (u8, u8, u8),
+    scale: f32,
+) {
+    let f_x = cell_x as f32;
+    let f_y = cell_y as f32;
+    let x_l = f_x + 2.4 * scale;
+    let x_r = f_x + 8.6 * scale;
+    let y_top = f_y + 9.2 * scale;
+    let y_base = f_y + 18.8 * scale;
+    let y_desc = f_y + 23.2 * scale;
+    let half_w = 0.85 * scale;
+
+    let seg_dist = |px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32| -> f32 {
+        let vx = bx - ax;
+        let vy = by - ay;
+        let denom = vx * vx + vy * vy;
+        let t = if denom > 0.0 {
+            clamp_f32(((px - ax) * vx + (py - ay) * vy) / denom, 0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dx = px - (ax + t * vx);
+        let dy = py - (ay + t * vy);
+        sqrt_f32(dx * dx + dy * dy)
+    };
+
+    let x0 = cell_x;
+    let y0 = cell_y;
+    let x1 = (cell_x + CELL_W).min(stride_px);
+    let y1 = (cell_y + CELL_H).min(band_h);
+
+    for y in y0..y1 {
+        let row = y * stride_px;
+        let py = y as f32 + 0.5;
+        for x in x0..x1 {
+            if row + x >= buf.len() {
+                break;
+            }
+            let px = x as f32 + 0.5;
+            // Linker Stamm mit Unterlänge + rechter Stamm + untere Rundung.
+            let d_l = seg_dist(px, py, x_l, y_top, x_l, y_desc);
+            let d_r = seg_dist(px, py, x_r, y_top, x_r, y_base);
+            let d_b = seg_dist(px, py, x_l + 0.6 * scale, y_base, x_r - 0.5 * scale, y_base);
+            let d_foot = seg_dist(px, py, x_r, y_base - 0.4 * scale, x_r + 1.1 * scale, y_base);
+            let d = d_l.min(d_r).min(d_b).min(d_foot);
+            let cov = clamp_f32((half_w + 0.55) - d, 0.0, 1.0);
+            if cov <= 0.01 {
+                continue;
+            }
+            let bg = buf[row + x];
+            let inv = 1.0 - cov;
+            let r = (fg_rgb.0 as f32 * cov + ((bg >> 16) & 0xFF) as f32 * inv + 0.5) as u32;
+            let g = (fg_rgb.1 as f32 * cov + ((bg >> 8) & 0xFF) as f32 * inv + 0.5) as u32;
+            let b = (fg_rgb.2 as f32 * cov + (bg & 0xFF) as f32 * inv + 0.5) as u32;
+            buf[row + x] = (r.min(255) << 16) | (g.min(255) << 8) | b.min(255);
+        }
+    }
+}
+
 /// Rendert den Live-Telemetrie-Footer in einen kompakten RAM-Streifen und streamt
 /// ihn **einmalig** per `blit_span_nt` in den GOP-Framebuffer (**0 VRAM-Reads, 0 Flackern**).
 ///
@@ -287,14 +355,15 @@ pub unsafe fn render_telemetry_footer(
         return;
     }
 
-    // 1. Sauberer Obsidian-Papierglas-Grund im Footer-Streifen (RAM).
+    // 1. Sauberer Obsidian-Papierglas-Grund im Footer-Streifen (RAM, 0 f32).
     for y in 0..band_h {
         let row = y * band_w;
+        let gy = band_y_rel + y;
         for x in 0..band_w {
-            let grain = paper_grain(x, band_y_rel + y);
-            let r = (clamp_f32(9.0 / 255.0 + grain * 0.6, 0.0, 1.0) * 255.0) as u32;
-            let g = (clamp_f32(12.0 / 255.0 + grain * 0.6, 0.0, 1.0) * 255.0) as u32;
-            let b = (clamp_f32(18.0 / 255.0 + grain * 0.6, 0.0, 1.0) * 255.0) as u32;
+            let grain = (paper_grain_i32(x, gy) * 3) / 5;
+            let r = (9 + grain).clamp(0, 255) as u32;
+            let g = (12 + grain).clamp(0, 255) as u32;
+            let b = (18 + grain).clamp(0, 255) as u32;
             band_buf[row + x] = (r << 16) | (g << 8) | b;
         }
     }
@@ -315,28 +384,36 @@ pub unsafe fn render_telemetry_footer(
         pulse,
     );
 
-    // 3. Kompakte 95-Zeichen-Telemetrie-Zeile (~15 pt, genau passend in die Footer-Leiste).
+    // 3. Kompakte Telemetrie-Zeile (~15 pt, genau passend in die Footer-Leiste).
     let total_s = tel.uptime_ms / 1000;
     let hh = (total_s / 3600) % 100;
     let mm = (total_s / 60) % 60;
     let ss = total_s % 60;
+    let boot_ds = (tel.boot_duration_5ms + 50) / 100;
     let tsc_ghz_t = (tel.tsc_mhz + 50) / 100;
     let mut geo_buf = FooterBuf::<24>::new();
     fmt_compact_geo(&mut geo_buf, tel.geo_coord);
-    let mut prefix = FooterBuf::<96>::new();
+    let mut before_mu = FooterBuf::<64>::new();
     let _ = write!(
-        prefix,
-        "{:02}:{:02}:{:02} {}ms {}.{}GHz | {}M H:{}K | {}fps {}us {} | {} {:02}:{:02} {} ",
+        before_mu,
+        "{:02}:{:02}:{:02} {}.{}s {}.{}GHz | {}M H:{}K | {}fps {}",
         hh,
         mm,
         ss,
-        tel.boot_duration_5ms,
+        boot_ds / 10,
+        boot_ds % 10,
         tsc_ghz_t / 10,
         tsc_ghz_t % 10,
         tel.free_ram_mib,
         tel.heap_used_kib,
-        tel.fps.min(99),
+        tel.fps.min(9999),
         tel.frame_us.min(9999),
+    );
+    let mut prefix = FooterBuf::<96>::new();
+    let _ = write!(
+        prefix,
+        "{} s {} | {} {:02}:{:02} {} ",
+        before_mu.as_str(),
         if tel.is_wc { "WC" } else { "UC" },
         tel.weekday,
         tel.rtc_hour,
@@ -372,6 +449,18 @@ pub unsafe fn render_telemetry_footer(
         light,
         scale,
     );
+    // `µ`-Symbol exakt in die 1-Zeichen-Lücke vor `s` setzen.
+    if before_mu.as_str().len() < max_chars {
+        draw_micro_symbol(
+            band_buf,
+            band_w,
+            band_h,
+            text_x + before_mu.as_str().len() * CELL_W,
+            text_y,
+            (0xB8, 0xC4, 0xD4),
+            scale,
+        );
+    }
     // Sonnen- oder Mondsichel-Symbol direkt in die 3-Zeichen-Lücke nach `Mon HH:MM `.
     let icon_cx = (text_x + prefix.as_str().len() * CELL_W) as f32 + (CELL_W as f32 * 1.15);
     draw_day_night_icon(
@@ -388,24 +477,29 @@ pub unsafe fn render_telemetry_footer(
     let fb_ptr = fb.base as *mut u32;
     let dst_x0 = panel_x + x_pad;
     let dst_y0 = panel_y + band_y_rel;
+    let is_bgr = fb.format == ferrum_common::PixelFormat::Bgr;
     for y in 0..band_h {
         let sy = dst_y0 + y;
         if sy >= fb.height {
             break;
         }
         let src_row = y * band_w;
-        for x in 0..band_w {
-            let p = band_buf[src_row + x];
-            row_scratch[x] = pack_rgb(
-                fb,
-                ((p >> 16) & 0xFF) as u8,
-                ((p >> 8) & 0xFF) as u8,
-                (p & 0xFF) as u8,
-            );
-        }
         unsafe {
             let dst = fb_ptr.add(sy * fb.stride + dst_x0);
-            blit_span_nt(dst, row_scratch.as_ptr(), band_w);
+            if is_bgr {
+                blit_span_nt(dst, band_buf.as_ptr().add(src_row), band_w);
+            } else {
+                for x in 0..band_w {
+                    let p = band_buf[src_row + x];
+                    row_scratch[x] = pack_rgb(
+                        fb,
+                        ((p >> 16) & 0xFF) as u8,
+                        ((p >> 8) & 0xFF) as u8,
+                        (p & 0xFF) as u8,
+                    );
+                }
+                blit_span_nt(dst, row_scratch.as_ptr(), band_w);
+            }
         }
     }
     flush_wc();

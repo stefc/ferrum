@@ -127,6 +127,7 @@ fn measure_utf8_px(text: &str, cap_h_px: i32, tracking_units: i32) -> i32 {
 }
 
 /// Rendert den kompletten `[E3]`-HUD-Header in `sprite_buf`.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn render_hud_header(
     sprite_buf: &mut [u32],

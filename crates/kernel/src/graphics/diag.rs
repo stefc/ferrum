@@ -224,6 +224,7 @@ fn draw_kv_row(
 }
 
 /// Rendert beide nebeneinanderliegenden Rex-Split-Cards (`[E5]`) in `spr`.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn render_split_cards(
     atlas: &GlyphAtlas,

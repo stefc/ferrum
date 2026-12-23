@@ -21,6 +21,35 @@ use ferrum_hal::nvram::{
 use crate::graphics::diag::{fmt_u64_commas, read_control_regs, MemoryMapSummary};
 use crate::mm::buddy::{BuddyStats, NUM_ORDERS};
 
+/// Einstellbarer Ziel-Bildratenmodus des Kernel-Deadline-Pacers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FpsPacingMode {
+    Hz60,
+    Hz120,
+    Hz240,
+    Uncapped,
+}
+
+impl FpsPacingMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hz60 => "60",
+            Self::Hz120 => "120",
+            Self::Hz240 => "240",
+            Self::Uncapped => "max",
+        }
+    }
+
+    pub const fn target_us(self) -> u64 {
+        match self {
+            Self::Hz60 => 16_667,
+            Self::Hz120 => 8_333,
+            Self::Hz240 => 4_167,
+            Self::Uncapped => 0,
+        }
+    }
+}
+
 /// Aktion, die der Hauptloop nach einem Diagnose-Befehl ausführen soll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellAction {
@@ -29,6 +58,8 @@ pub enum ShellAction {
     ReplaySlide,
     /// Setzt eine feste Tageszeit (`Some((h, m))`) oder kehrt zu CMOS-RTC zurück (`None`).
     SetLightOverride(Option<(u8, u8)>),
+    /// Schaltet das Frame-Pacing der Hauptschleife um.
+    SetFpsMode(FpsPacingMode),
     /// Leert den unteren Log-Bereich / zeichnet KPI-Split-Card neu.
     Clear,
     /// Zeichnet die Split-Card mit aktualisierten Live-KPIs neu.
@@ -85,6 +116,8 @@ fn parse_hh_mm(s: &str) -> Option<(u8, u8)> {
 }
 
 /// Führt eine Befehlszeile aus und gibt die Ausgabe über `serial_write_str` (ASCII `FerrumOS`) aus.
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn execute_command<F: FnMut(&str)>(
     raw_line: &str,
@@ -99,6 +132,9 @@ pub fn execute_command<F: FnMut(&str)>(
     boot_duration_5ms: u64,
     nvram_commit_msg: &str,
     light_override: Option<(u8, u8)>,
+    fps_mode: FpsPacingMode,
+    current_fps: u32,
+    current_frame_us: u64,
     mut serial_write_str: F,
 ) -> ShellAction {
     let cmd = raw_line.trim();
@@ -110,9 +146,37 @@ pub fn execute_command<F: FnMut(&str)>(
     match cmd {
         "help" => {
             serial_write_str(
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | clear\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
+        }
+        "fps" => {
+            let _ = writeln!(
+                out,
+                "[FPS] mode={} ({} us budget) | live={} fps | work={} us",
+                fps_mode.label(),
+                fps_mode.target_us(),
+                current_fps,
+                current_frame_us
+            );
+            serial_write_str(out.as_str());
+            ShellAction::None
+        }
+        "fps 60" => {
+            serial_write_str("[FPS] mode=60 (16667 us deadline)\n");
+            ShellAction::SetFpsMode(FpsPacingMode::Hz60)
+        }
+        "fps 120" => {
+            serial_write_str("[FPS] mode=120 (8333 us deadline)\n");
+            ShellAction::SetFpsMode(FpsPacingMode::Hz120)
+        }
+        "fps 240" => {
+            serial_write_str("[FPS] mode=240 (4167 us deadline)\n");
+            ShellAction::SetFpsMode(FpsPacingMode::Hz240)
+        }
+        "fps max" => {
+            serial_write_str("[FPS] mode=max (uncapped)\n");
+            ShellAction::SetFpsMode(FpsPacingMode::Uncapped)
         }
         "nvram" => {
             let mut hx_bc = [0u8; 4];

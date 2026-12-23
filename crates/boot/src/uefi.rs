@@ -342,7 +342,7 @@ pub struct EfiTime {
     pub _pad2: u8,
 }
 
-/// Minimales `EFI_RUNTIME_SERVICES`-Layout bis inkl. `SetVariable` (Offset `0x58`).
+/// Minimales `EFI_RUNTIME_SERVICES`-Layout bis inkl. `QueryVariableInfo` (Offset `0x80`).
 #[repr(C)]
 pub struct RuntimeServices {
     pub hdr: TableHeader,
@@ -364,6 +364,28 @@ pub struct RuntimeServices {
         data_size: usize,
         data: *const c_void,
     ) -> Status,
+    _reserved_after_set_variable: [usize; 4],
+    pub query_variable_info: extern "efiapi" fn(
+        attributes: u32,
+        maximum_variable_storage_size: *mut u64,
+        remaining_variable_storage_size: *mut u64,
+        maximum_variable_size: *mut u64,
+    ) -> Status,
+}
+
+/// Ergebnis von `EFI_RUNTIME_SERVICES::QueryVariableInfo`.
+#[derive(Clone, Copy, Debug)]
+pub enum QueryVarInfoResult {
+    /// Service vorhanden und erfolgreich abgefragt (Werte in Bytes).
+    Ok {
+        max_storage: u64,
+        remaining_storage: u64,
+        max_variable: u64,
+    },
+    /// Nicht verfügbar (z. B. `UEFI < 2.0` / Apple EFI `0x0001000A` oder zu kleine Tabelle).
+    Unavailable,
+    /// Service vorhanden, lieferte aber einen Fehlerstatus (z. B. `EFI_UNSUPPORTED`).
+    Failed(Status),
 }
 
 /// Minimales `EFI_LOADED_IMAGE_PROTOCOL` bis inkl. `DeviceHandle` (Offset `0x18`).
@@ -580,7 +602,8 @@ const _: () = {
     assert!(offset_of!(RuntimeServices, get_variable) == 72);
     assert!(offset_of!(RuntimeServices, get_next_variable_name) == 80);
     assert!(offset_of!(RuntimeServices, set_variable) == 88);
-    assert!(core::mem::size_of::<RuntimeServices>() == 96);
+    assert!(offset_of!(RuntimeServices, query_variable_info) == 128);
+    assert!(core::mem::size_of::<RuntimeServices>() == 136);
 
     assert!(offset_of!(LoadedImageProtocol, device_handle) == 24);
     assert!(offset_of!(SimpleFileSystemProtocol, open_volume) == 8);
@@ -918,13 +941,16 @@ pub unsafe fn wait_for_keypress(
 
 /// Liefert die Roh-Adresse von `EFI_RUNTIME_SERVICES::GetVariable` (`0`, falls nicht verfügbar).
 ///
+/// Prüft bewusst gegen `0x60` (Ende von `SetVariable`), damit auch ältere
+/// Apple-EFIs (`UEFI 0x0001000A` ohne `QueryVariableInfo`) weiter funktionieren.
+///
 /// # Safety
 /// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
 pub unsafe fn runtime_get_variable_addr(runtime_services: *mut RuntimeServices) -> u64 {
     let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
         return 0;
     };
-    if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
+    if (rt.hdr.header_size as usize) < 96 {
         return 0;
     }
     rt.get_variable as usize as u64
@@ -932,16 +958,57 @@ pub unsafe fn runtime_get_variable_addr(runtime_services: *mut RuntimeServices) 
 
 /// Liefert die Roh-Adresse von `EFI_RUNTIME_SERVICES::SetVariable` (`0`, falls nicht verfügbar).
 ///
+/// Prüft bewusst gegen `0x60` (Ende von `SetVariable`), damit auch ältere
+/// Apple-EFIs (`UEFI 0x0001000A` ohne `QueryVariableInfo`) weiter funktionieren.
+///
 /// # Safety
 /// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
 pub unsafe fn runtime_set_variable_addr(runtime_services: *mut RuntimeServices) -> u64 {
     let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
         return 0;
     };
-    if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
+    if (rt.hdr.header_size as usize) < 96 {
         return 0;
     }
     rt.set_variable as usize as u64
+}
+
+/// Fragt über `EFI_RUNTIME_SERVICES::QueryVariableInfo` (UEFI 2.0+) Kapazität und
+/// freien Speicher des NVRAM-Variable-Stores für die angegebenen `attributes` ab.
+///
+/// # Safety
+/// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
+pub unsafe fn query_variable_info(
+    runtime_services: *mut RuntimeServices,
+    attributes: u32,
+) -> QueryVarInfoResult {
+    let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
+        return QueryVarInfoResult::Unavailable;
+    };
+    // `QueryVariableInfo` existiert erst ab UEFI 2.0 (`header_size >= 136`, Offset `0x80`).
+    if rt.hdr.revision < 0x0002_0000
+        || (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>()
+    {
+        return QueryVarInfoResult::Unavailable;
+    }
+    let mut max_storage: u64 = 0;
+    let mut remaining_storage: u64 = 0;
+    let mut max_variable: u64 = 0;
+    let status = (rt.query_variable_info)(
+        attributes,
+        &mut max_storage,
+        &mut remaining_storage,
+        &mut max_variable,
+    );
+    if status == EFI_SUCCESS {
+        QueryVarInfoResult::Ok {
+            max_storage,
+            remaining_storage,
+            max_variable,
+        }
+    } else {
+        QueryVarInfoResult::Failed(status)
+    }
 }
 
 /// Liest die aktuelle Firmware-Uhrzeit (`EFI_RUNTIME_SERVICES::GetTime`).
@@ -1536,7 +1603,7 @@ pub unsafe fn read_boot_file_to_pages(
     };
 
     let mut total_read = 0usize;
-    const CHUNK: usize = 64 * 1024;
+    const CHUNK: usize = 512 * 1024;
     while total_read < file_size {
         on_pump();
         let remaining = file_size - total_read;

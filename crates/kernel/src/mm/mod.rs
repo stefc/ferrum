@@ -145,6 +145,7 @@ pub fn free_pages(phys: u64, pages: usize) {
 }
 
 /// Führt einen echten `alloc`-Selbsttest mit `Box`, `Vec` (inkl. Realloc) und `String` aus.
+#[inline(never)]
 pub fn verify_alloc_primitives() -> bool {
     let boxed = Box::new(0xF388_0500_A127_4040u64);
     if *boxed != 0xF388_0500_A127_4040u64 {
@@ -192,6 +193,8 @@ pub(crate) fn read_tsc() -> u64 {
 }
 
 /// Interaktiver Benchmark für `heap --bench` (misst gemischte `Box`/`Vec`/`String`-Zyklen).
+#[cold]
+#[inline(never)]
 pub fn run_heap_bench(iterations: u32) -> HeapBenchResult {
     let n = iterations.clamp(16, 4096);
     let t0 = read_tsc();
@@ -280,6 +283,7 @@ fn current_kernel_layout() -> KernelLayout {
 /// # Safety
 /// Darf genau einmalig beim frühen Kernel-Start mit gültigem `boot_info` aufgerufen werden.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
 pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitReport {
     TSC_HZ_CACHED.store(tsc_hz, Ordering::Relaxed);
     let max_phys_bits = detect_max_phys_bits();

@@ -55,7 +55,7 @@ pub fn try_read_com1_byte() -> Option<u8> {
             in("dx") 0x3FDu16,
             options(nomem, nostack, preserves_flags)
         );
-        if (lsr & 0x01) == 0 {
+        if (lsr & 0x01) == 0 || lsr == 0xFF {
             return None;
         }
         let data: u8;

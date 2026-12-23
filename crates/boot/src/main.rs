@@ -32,7 +32,7 @@ use ferrum_hal::bus::pci::X86PortPciBus;
 use ferrum_hal::nvram::{
     chime_muted, chime_volume, compute_boot_progress, decode_boot_time_ms, fmt_hex_u8_or_na,
     get_chime, should_play_available_asset, volume_to_gain_q15, EfiGetVariableReader, NvramReader,
-    DEFAULT_FIRST_BOOT_EST_MS,
+    DEFAULT_FIRST_BOOT_EST_MS, EFI_VAR_NV_BS_RT,
 };
 use ferrum_hal::video::splash::{BootScreenRenderer, ColorMasks};
 use ferrum_hal::HalPlatform;
@@ -41,9 +41,10 @@ use sysinfo::{detect_hardware_target, kernel_filename, read_cpu_info, read_smbio
 use uefi::{
     allocate_pages_any, allocate_pages_at, color, ensure_graphics_console, ensure_text_console,
     find_acpi_rsdp, find_smbios_table, get_memory_map_raw, locate_gop, poll_boot_key,
-    query_memory_stats, read_boot_file_to_pages, read_efi_time, runtime_get_variable_addr,
-    runtime_set_variable_addr, stall_us, write_boot_log, BootKeyEvent, BootLogStatus, Console,
-    ConsoleControlResult, GopFramebuffer, Handle, Status, SystemTable, EFI_SUCCESS,
+    query_memory_stats, query_variable_info, read_boot_file_to_pages, read_efi_time,
+    runtime_get_variable_addr, runtime_set_variable_addr, stall_us, write_boot_log, BootKeyEvent,
+    BootLogStatus, Console, ConsoleControlResult, GopFramebuffer, Handle, QueryVarInfoResult,
+    Status, SystemTable, EFI_SUCCESS,
 };
 
 /// Kleiner Stack-Textpuffer für `no_std`-Formatierung ohne Heap.
@@ -438,7 +439,7 @@ unsafe fn try_load_and_jump_kernel(
     nvram_handoff: &NvramBootHandoff,
     bg_audio: &mut Option<BackgroundAudio>,
     log_name_utf16: &[u16; 48],
-    boot_log: &mut StackBuf<2048>,
+    boot_log: &mut StackBuf<2560>,
 ) -> &'static str {
     let kname = kernel_filename(target);
     let path_efi = encode_utf16_path::<64>("\\EFI\\BOOT\\", kname);
@@ -661,8 +662,8 @@ unsafe fn run_gop_bootscreen(
     tsc_hz: u64,
     bg_audio: &mut Option<BackgroundAudio>,
     log_name_utf16: &[u16; 48],
-    boot_log: &mut StackBuf<2048>,
-) -> Option<()> {
+    boot_log: &mut StackBuf<2560>,
+) -> Option<BootKeyEvent> {
     let width = gop.info.width;
     let height = gop.info.height;
     let stride = gop.info.stride;
@@ -714,6 +715,8 @@ unsafe fn run_gop_bootscreen(
         BOOT_STAGES[4],
     ];
     let bg_audio_ptr: *mut Option<BackgroundAudio> = bg_audio;
+    let mut polled_key = BootKeyEvent::None;
+    let polled_key_ptr: *mut BootKeyEvent = &mut polled_key;
     let mut renderer = unsafe {
         BootScreenRenderer::init_layered(
             backbuffer,
@@ -744,11 +747,23 @@ unsafe fn run_gop_bootscreen(
                 if let Some(ref mut player) = *bg_audio_ptr {
                     player.pump();
                 }
-                stall_us(st.boot_services, 6_000);
+                if *polled_key_ptr == BootKeyEvent::None {
+                    let k = poll_boot_key(st.con_in);
+                    if k != BootKeyEvent::None {
+                        *polled_key_ptr = k;
+                    }
+                }
+                stall_us(st.boot_services, 3_000);
             },
             || {
                 if let Some(ref mut player) = *bg_audio_ptr {
                     player.pump();
+                }
+                if *polled_key_ptr == BootKeyEvent::None {
+                    let k = poll_boot_key(st.con_in);
+                    if k != BootKeyEvent::None {
+                        *polled_key_ptr = k;
+                    }
                 }
             },
         )
@@ -773,6 +788,52 @@ unsafe fn run_gop_bootscreen(
         "splash_init_ms: {} ms (prev_buffer {} KiB freigegeben)",
         splash_init_ms, prev_freed_kib
     );
+
+    // Shared State (`#[repr(C)]`) für nahtlose Übergabe über `ExitBootServices()` (M3).
+    let mut anim_state = renderer.initial_anim_state(boot_start_tsc, tsc_hz, expected_duration_ms);
+    let now_after_init = read_tsc();
+    if let Some(ms) = anim_state.elapsed_ms(now_after_init) {
+        let est = compute_boot_progress(ms, splash_target_ms);
+        anim_state.progress = anim_state.progress.max(est).clamp(0.0, 1.0);
+    }
+    let frame_step_us: usize = 16_000;
+    let mut logged_ticks = false;
+    let mut done_msg = StackBuf::<64>::new();
+
+    // Späte Boot-Tastenabfrage (kombiniert mit während `init_layered` gepollter Taste).
+    if polled_key == BootKeyEvent::None {
+        polled_key = unsafe { poll_boot_key(st.con_in) };
+    }
+    if boot_mode == BootMode::Graphics && polled_key == BootKeyEvent::Esc {
+        return Some(BootKeyEvent::Esc);
+    }
+    let mut final_boot_mode = boot_mode;
+    if final_boot_mode == BootMode::Graphics {
+        final_boot_mode = match polled_key {
+            BootKeyEvent::FaultBp => BootMode::FaultTestBp,
+            BootKeyEvent::FaultPanic => BootMode::FaultTestPanic,
+            BootKeyEvent::FaultPf => BootMode::FaultTestPf,
+            BootKeyEvent::Esc | BootKeyEvent::None => final_boot_mode,
+        };
+    }
+
+    // Einmaliger Versuch: modellspezifischen ELF64-Kernel laden, ExitBootServices ausführen
+    // und in den Kernel springen (Log wird darin genau einmalig geflusht).
+    let kernel_err = unsafe {
+        try_load_and_jump_kernel(
+            image_handle,
+            st,
+            target,
+            final_boot_mode,
+            &gop,
+            &anim_state,
+            nvram_handoff,
+            bg_audio,
+            log_name_utf16,
+            boot_log,
+        )
+    };
+    let _ = writeln!(boot_log, "Fallback auf Bootscreen-Loop: {}", kernel_err);
     let _ = unsafe {
         write_boot_log(
             image_handle,
@@ -782,7 +843,8 @@ unsafe fn run_gop_bootscreen(
         )
     };
 
-    // Optionaler Zone-3-Cache (statischer Glow + statische `errum`-Fills) für schnellen Live-Loop.
+    // Zone-3-Cache (statischer Glow + statische `errum`-Fills) nur im UEFI-Fallback-Loop aufbauen,
+    // damit im normalen Kernel-Boot weder ~150-250 ms Rechenzeit noch mehrere MiB RAM anfallen.
     let title_cache_px = BootScreenRenderer::title_cache_pixels(width, height);
     if title_cache_px > 0 {
         if let Some(cache_pages) = title_cache_px.checked_mul(4).map(|b| b.div_ceil(4096)) {
@@ -812,54 +874,6 @@ unsafe fn run_gop_bootscreen(
             }
         }
     }
-
-    // Shared State (`#[repr(C)]`) für nahtlose Übergabe über `ExitBootServices()` (M3).
-    let mut anim_state = renderer.initial_anim_state(boot_start_tsc, tsc_hz, expected_duration_ms);
-    let now_after_init = read_tsc();
-    if let Some(ms) = anim_state.elapsed_ms(now_after_init) {
-        let est = compute_boot_progress(ms, splash_target_ms);
-        anim_state.progress = anim_state.progress.max(est).clamp(0.0, 1.0);
-    }
-    let frame_step_us: usize = 16_000;
-    let mut logged_ticks = false;
-    let mut done_msg = StackBuf::<64>::new();
-
-    // Späte Boot-Tastenabfrage nach dem Splash-Init (gibt dem Nutzer mehr Zeit für `F8`/`F9`/`Del`).
-    let mut final_boot_mode = boot_mode;
-    if final_boot_mode == BootMode::Graphics {
-        final_boot_mode = match unsafe { poll_boot_key(st.con_in) } {
-            BootKeyEvent::FaultBp => BootMode::FaultTestBp,
-            BootKeyEvent::FaultPanic => BootMode::FaultTestPanic,
-            BootKeyEvent::FaultPf => BootMode::FaultTestPf,
-            BootKeyEvent::Esc | BootKeyEvent::None => final_boot_mode,
-        };
-    }
-
-    // Einmaliger Versuch: modellspezifischen ELF64-Kernel laden, ExitBootServices ausführen
-    // und in den Kernel springen (Krabbe oben links + Animation + Audio laufen weiter).
-    let kernel_err = unsafe {
-        try_load_and_jump_kernel(
-            image_handle,
-            st,
-            target,
-            final_boot_mode,
-            &gop,
-            &anim_state,
-            nvram_handoff,
-            bg_audio,
-            log_name_utf16,
-            boot_log,
-        )
-    };
-    let _ = writeln!(boot_log, "Fallback auf Bootscreen-Loop: {}", kernel_err);
-    let _ = unsafe {
-        write_boot_log(
-            image_handle,
-            st.boot_services,
-            log_name_utf16.as_ptr(),
-            boot_log.as_bytes(),
-        )
-    };
 
     // Phase 2: Endlose deterministische `RDTSC`-Animation (Funken, Swirl-Pulse,
     // Ladebalken-Schimmer sowie synchrone, dezente Transformation auf `Ϝ`, `Ω`, `Σ`).
@@ -1005,17 +1019,8 @@ pub unsafe extern "efiapi" fn efi_main(
     if let Some(ref mut player) = bg_audio {
         player.pump();
     }
-
-    // Kooperatives Erkennungsfenster (5 × 25 ms = 125 ms) für Boot-Tasten (`Esc`/`F8`/`F9`/`Del`);
-    // parallel dazu füllt `bg_audio.pump()` die Ringblöcke 1..3 auf volle 2.000 ms Pufferreserve auf.
-    for _ in 0..5 {
-        if let Some(ref mut player) = bg_audio {
-            player.pump();
-        }
-        if boot_key != BootKeyEvent::None {
-            break;
-        }
-        unsafe { stall_us(st.boot_services, 25_000) };
+    // Nicht-blockierender Tastencheck (das eigentliche Polling läuft überlappt in `init_layered`).
+    if boot_key == BootKeyEvent::None {
         let k = unsafe { poll_boot_key(st.con_in) };
         if k != BootKeyEvent::None {
             boot_key = k;
@@ -1025,7 +1030,7 @@ pub unsafe extern "efiapi" fn efi_main(
         }
     }
 
-    let mut boot_log = StackBuf::<2048>::new();
+    let mut boot_log = StackBuf::<2560>::new();
     let (log_name, log_name_utf16) = format_log_filename(st.runtime_services, smbios.as_ref());
 
     // SAFETY: `st.con_out` stammt aus dem aktiven `EFI_SYSTEM_TABLE` vor `ExitBootServices`.
@@ -1131,7 +1136,7 @@ pub unsafe extern "efiapi" fn efi_main(
         }
 
         out.set_attribute(color::attribute(color::LIGHT_CYAN, color::BG_BLACK));
-        let _ = writeln!(out, "--- Grafik (GOP) & NVRAM ---");
+        let _ = writeln!(out, "--- Grafik (GOP) ---");
         out.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
 
         if let Some(fb) = gop {
@@ -1168,6 +1173,34 @@ pub unsafe extern "efiapi" fn efi_main(
             let _ = writeln!(out, "GOP:    nicht verfuegbar");
         }
 
+        let (cr0, cr4, xcr0) = read_fp_control_regs();
+        let fp_label = if cfg!(target_feature = "avx") {
+            "AVX (Hardware-FP)"
+        } else if cfg!(target_feature = "sse2") {
+            "SSE2 (Hardware-FP)"
+        } else {
+            "Soft-Float"
+        };
+        let _ = writeln!(
+            out,
+            "FP-Modus:         {} | CR0=0x{:X} CR4=0x{:X} XCR0=0x{:X}",
+            fp_label, cr0, cr4, xcr0
+        );
+        if tsc_hz > 0 {
+            let _ = writeln!(
+                out,
+                "TSC-Zeitbasis:    {} MHz ({} Hz)",
+                tsc_hz / 1_000_000,
+                tsc_hz
+            );
+        } else {
+            let _ = writeln!(out, "TSC-Zeitbasis:    Fallback (nicht kalibriert)");
+        }
+
+        out.set_attribute(color::attribute(color::LIGHT_CYAN, color::BG_BLACK));
+        let _ = writeln!(out, "--- NVRAM ---");
+        out.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
+
         let mut hex_bc = [0u8; 4];
         let mut hex_vol = [0u8; 4];
         let bc_hex = fmt_hex_u8_or_na(
@@ -1198,28 +1231,52 @@ pub unsafe extern "efiapi" fn efi_main(
             },
             chime_volume(nvram_handoff.chime_volume)
         );
-        let (cr0, cr4, xcr0) = read_fp_control_regs();
-        let fp_label = if cfg!(target_feature = "avx") {
-            "AVX (Hardware-FP)"
-        } else if cfg!(target_feature = "sse2") {
-            "SSE2 (Hardware-FP)"
-        } else {
-            "Soft-Float"
-        };
-        let _ = writeln!(
-            out,
-            "FP-Modus:         {} | CR0=0x{:X} CR4=0x{:X} XCR0=0x{:X}",
-            fp_label, cr0, cr4, xcr0
-        );
-        if tsc_hz > 0 {
-            let _ = writeln!(
-                out,
-                "TSC-Zeitbasis:    {} MHz ({} Hz)",
-                tsc_hz / 1_000_000,
-                tsc_hz
-            );
-        } else {
-            let _ = writeln!(out, "TSC-Zeitbasis:    Fallback (nicht kalibriert)");
+        match unsafe { query_variable_info(st.runtime_services, EFI_VAR_NV_BS_RT) } {
+            QueryVarInfoResult::Ok {
+                max_storage,
+                remaining_storage,
+                max_variable,
+            } => {
+                let _ = writeln!(out, "QueryVariableInfo (0x{:X}):", EFI_VAR_NV_BS_RT);
+                let _ = writeln!(
+                    out,
+                    "  MaximumVariableStorageSize:   {} Bytes ({} KiB)",
+                    max_storage,
+                    max_storage / 1024
+                );
+                let _ = writeln!(
+                    out,
+                    "  RemainingVariableStorageSize: {} Bytes ({} KiB)",
+                    remaining_storage,
+                    remaining_storage / 1024
+                );
+                let _ = writeln!(
+                    out,
+                    "  MaximumVariableSize:          {} Bytes ({} KiB)",
+                    max_variable,
+                    max_variable / 1024
+                );
+            }
+            QueryVarInfoResult::Unavailable => {
+                let _ = writeln!(
+                    out,
+                    "QueryVariableInfo (0x{:X}): n/a (UEFI 0x{:08X} < 2.0)",
+                    EFI_VAR_NV_BS_RT, st.hdr.revision
+                );
+                let _ = writeln!(out, "  MaximumVariableStorageSize:   n/a");
+                let _ = writeln!(out, "  RemainingVariableStorageSize: n/a");
+                let _ = writeln!(out, "  MaximumVariableSize:          n/a");
+            }
+            QueryVarInfoResult::Failed(code) => {
+                let _ = writeln!(
+                    out,
+                    "QueryVariableInfo (0x{:X}): n/a (Status 0x{:X})",
+                    EFI_VAR_NV_BS_RT, code
+                );
+                let _ = writeln!(out, "  MaximumVariableStorageSize:   n/a");
+                let _ = writeln!(out, "  RemainingVariableStorageSize: n/a");
+                let _ = writeln!(out, "  MaximumVariableSize:          n/a");
+            }
         }
 
         out.set_attribute(color::attribute(color::LIGHT_CYAN, color::BG_BLACK));
@@ -1357,14 +1414,19 @@ pub unsafe extern "efiapi" fn efi_main(
         };
     }
 
-    // Boot-Log auf dem gebooteten FAT32-Volume ablegen.
-    let log_status = unsafe {
-        write_boot_log(
-            image_handle,
-            st.boot_services,
-            log_name_utf16.as_ptr(),
-            boot_log.as_bytes(),
-        )
+    // Boot-Log im Konsolenmodus sofort auf das FAT32-Volume schreiben;
+    // im Grafikpfad erfolgt genau ein einzelner Flush kurz vor `ExitBootServices`.
+    let log_status = if console_mode {
+        unsafe {
+            write_boot_log(
+                image_handle,
+                st.boot_services,
+                log_name_utf16.as_ptr(),
+                boot_log.as_bytes(),
+            )
+        }
+    } else {
+        BootLogStatus::Unavailable
     };
     if let Some(ref mut player) = bg_audio {
         player.pump();
@@ -1376,6 +1438,14 @@ pub unsafe extern "efiapi" fn efi_main(
         if k == BootKeyEvent::Esc {
             boot_key = k;
             console_mode = true;
+            let _ = unsafe {
+                write_boot_log(
+                    image_handle,
+                    st.boot_services,
+                    log_name_utf16.as_ptr(),
+                    boot_log.as_bytes(),
+                )
+            };
             if let Some(ref mut con) = maybe_console {
                 con.reset(false);
                 con.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
@@ -1440,13 +1510,43 @@ pub unsafe extern "efiapi" fn efi_main(
                 &mut boot_log,
             )
         };
-        if result.is_none() {
-            let _ = unsafe { ensure_text_console(st.boot_services) };
-            if let Some(ref mut con) = maybe_console {
-                con.enable_cursor(true);
-                let _ = con.write_str(boot_log.as_str());
-                let _ = writeln!(con, "Fehler: Backbuffer-Allokation fehlgeschlagen.");
+        match result {
+            Some(BootKeyEvent::Esc) => {
+                let _ = unsafe { ensure_text_console(st.boot_services) };
+                let _ = unsafe {
+                    write_boot_log(
+                        image_handle,
+                        st.boot_services,
+                        log_name_utf16.as_ptr(),
+                        boot_log.as_bytes(),
+                    )
+                };
+                if let Some(ref mut con) = maybe_console {
+                    con.reset(false);
+                    con.set_attribute(color::attribute(color::LIGHT_GRAY, color::BG_BLACK));
+                    con.clear();
+                    con.enable_cursor(true);
+                    let _ = con.write_str(boot_log.as_str());
+                    let _ = writeln!(con, "Konsolen-Bootmodus aktiv (Esc beim Start erkannt).");
+                }
             }
+            None => {
+                let _ = unsafe { ensure_text_console(st.boot_services) };
+                let _ = unsafe {
+                    write_boot_log(
+                        image_handle,
+                        st.boot_services,
+                        log_name_utf16.as_ptr(),
+                        boot_log.as_bytes(),
+                    )
+                };
+                if let Some(ref mut con) = maybe_console {
+                    con.enable_cursor(true);
+                    let _ = con.write_str(boot_log.as_str());
+                    let _ = writeln!(con, "Fehler: Backbuffer-Allokation fehlgeschlagen.");
+                }
+            }
+            Some(_) => {}
         }
     }
 

@@ -59,17 +59,18 @@ impl Default for GlyphAtlas {
     }
 }
 
-/// Even-Odd-Punkt-in-Polygon-Test in echten JetBrains-Mono-Font-Einheiten.
+/// Sammelt alle Even-Odd-Schnittpunkte `x_hit` einer horizontalen Scanline `py`
+/// (nur 1 Division pro schneidender Kante statt pro Pixel/Subsample).
 #[inline]
-fn point_in_glyph_evenodd(
-    px: f32,
+fn collect_scanline_hits(
     py: f32,
     points: &[[i16; 2]],
     contours: &[[u32; 2]],
     c_start: usize,
     c_len: usize,
-) -> bool {
-    let mut inside = false;
+    out: &mut [f32; 48],
+) -> usize {
+    let mut n = 0usize;
     for &[p_start, p_len] in &contours[c_start..c_start + c_len] {
         let ps = p_start as usize;
         let pl = p_len as usize;
@@ -80,21 +81,21 @@ fn point_in_glyph_evenodd(
         for i in 0..pl {
             let [x0i, y0i] = points[ps + i];
             let [x1i, y1i] = points[ps + j];
-            let x0 = x0i as f32;
             let y0 = y0i as f32;
-            let x1 = x1i as f32;
             let y1 = y1i as f32;
-            let crosses_y = (y0 > py) != (y1 > py);
-            if crosses_y {
+            if (y0 > py) != (y1 > py) {
+                let x0 = x0i as f32;
+                let x1 = x1i as f32;
                 let x_hit = x0 + (py - y0) * (x1 - x0) / (y1 - y0);
-                if px < x_hit {
-                    inside = !inside;
+                if n < out.len() {
+                    out[n] = x_hit;
+                    n += 1;
                 }
             }
             j = i;
         }
     }
-    inside
+    n
 }
 
 impl GlyphAtlas {
@@ -122,9 +123,10 @@ impl GlyphAtlas {
     }
 
     /// Rasterisiert alle ASCII-Glyphen (`0x20..=0x7E`) aus **JetBrains Mono Regular & Bold**
-    /// mit SSAA Even-Odd-Fill (Non-Retina 4×4, Retina 2×2 für ~4× schnelleren Start).
+    /// mit SSAA Even-Odd-Fill (Non-Retina 4×4, Retina 2×2) und Scanline-Y-Vorfilterung.
     /// `on_slice` wird regelmäßig aufgerufen, damit der Audio-Ring-DMA auf Retina-Macs
     /// (z. B. A1425) während des Backens niemals leerläuft.
+    #[inline(never)]
     pub fn bake_ascii_with_pump<F: FnMut()>(&mut self, scale: f32, mut on_slice: F) {
         if self.initialized {
             return;
@@ -142,6 +144,7 @@ impl GlyphAtlas {
 
         let mut cov_tmp = [0u8; SLOT_W * SLOT_H];
         let mut dist_tmp = [0u8; SLOT_W * SLOT_H];
+        let mut hits_buf = [0.0f32; 48];
 
         for bold in [false, true] {
             let (points, contours, glyphs) = if bold {
@@ -165,29 +168,46 @@ impl GlyphAtlas {
                     continue;
                 }
 
-                // 1. 4×4-SSAA Even-Odd-Fill in den Slot-Puffer.
+                // 1. Scanline-vorgefilterter SSAA Even-Odd-Fill (0 Divisionen in der X-Schleife).
+                cov_tmp.fill(0);
                 for ly in 0..SLOT_H {
-                    for lx in 0..SLOT_W {
-                        let mut hits = 0u32;
-                        for sy in 0..ss {
-                            let py_px = ly as f32 + (sy as f32 + 0.5) * inv_ss;
-                            let fy = (baseline_y - py_px) * inv_scale;
+                    let row_off = ly * SLOT_W;
+                    for sy in 0..ss {
+                        let py_px = ly as f32 + (sy as f32 + 0.5) * inv_ss;
+                        let fy = (baseline_y - py_px) * inv_scale;
+                        let n_hits = collect_scanline_hits(
+                            fy,
+                            points,
+                            contours,
+                            c_start as usize,
+                            c_len as usize,
+                            &mut hits_buf,
+                        );
+                        if n_hits == 0 {
+                            continue;
+                        }
+                        let active = &hits_buf[..n_hits];
+                        for lx in 0..SLOT_W {
+                            let mut row_hits = 0u8;
                             for sx in 0..ss {
                                 let px_px = lx as f32 + (sx as f32 + 0.5) * inv_ss;
                                 let fx = (px_px - origin_x) * inv_scale;
-                                if point_in_glyph_evenodd(
-                                    fx,
-                                    fy,
-                                    points,
-                                    contours,
-                                    c_start as usize,
-                                    c_len as usize,
-                                ) {
-                                    hits += 1;
+                                let mut inside = false;
+                                for &xh in active {
+                                    if fx < xh {
+                                        inside = !inside;
+                                    }
+                                }
+                                if inside {
+                                    row_hits += 1;
                                 }
                             }
+                            cov_tmp[row_off + lx] = cov_tmp[row_off + lx].saturating_add(row_hits);
                         }
-                        cov_tmp[ly * SLOT_W + lx] = ((hits * 255) / ss_total) as u8;
+                    }
+                    for lx in 0..SLOT_W {
+                        let h = cov_tmp[row_off + lx] as u32;
+                        cov_tmp[row_off + lx] = ((h * 255) / ss_total) as u8;
                     }
                 }
 
