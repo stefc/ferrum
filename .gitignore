@@ -19,6 +19,7 @@
 
 # Disk, VM & firmware images
 *.img
+kernel.a[0-9][0-9][0-9][0-9]
 *.iso
 *.raw
 *.qcow2
@@ -33,6 +34,10 @@ SHA256SUMS.txt
 # Generierte Icon-Artefakte
 assets/Ferrum.iconset/
 *.icns
+
+# Python
+__pycache__/
+*.py[cod]
 
 # OS / Editor
 .DS_Store

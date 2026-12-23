@@ -1,0 +1,530 @@
+//! 4-Level-Paging (`PML4 -> PDPT -> PD -> PT`), `IA32_PAT` Write-Combining (`WC`)
+//! und `W^X`-Speicherschutz für `ferrum-kernel`.
+//!
+//! Hardware-Besonderheiten unserer Zielgeräte:
+//! - **A1278 / A1425 (Ivy Bridge):** `MAXPHYADDR = 36` Bit (`CPUID.80000008H:EAX[7:0]`).
+//!   Bits `36..51` in Page-Table-Einträgen müssen `0` bleiben (`#PF RSVD`).
+//! - **A1502 (Broadwell):** `MAXPHYADDR = 39` Bit.
+//! - **2-MiB-HugePages:** Architektonisch immer verfügbar (`PDE.PS = 1`), reduziert
+//!   den Seitentabellenbedarf für 16 GiB RAM auf ~64 KiB.
+//! - **GOP-Framebuffer `UC -> WC`:** Auf allen drei MacBooks und in QEMU ist der
+//!   Framebuffer per MTRR als `UC` markiert. `IA32_PAT` Eintrag `PA4 = WC (0x01)`
+//!   überschreibt `MTRR = UC` effektiv zu **`Write-Combining (WC)`** (Intel SDM
+//!   Vol. 3A, Tab. 11-7). Achtung: `PAT` liegt bei 4-KiB-PTEs auf **Bit 7**, bei
+//!   2-MiB-PDEs jedoch auf **Bit 12**!
+
+use crate::mm::buddy::{PhysRegion, PAGE_SIZE};
+
+pub const HUGE_PAGE_2M: u64 = 2 * 1024 * 1024;
+
+// x86_64 Page-Table-Flags.
+pub const PTE_PRESENT: u64 = 1 << 0;
+pub const PTE_WRITABLE: u64 = 1 << 1;
+pub const PTE_PWT: u64 = 1 << 3;
+pub const PTE_PCD: u64 = 1 << 4;
+/// Bei 4-KiB-PTE: PAT-Index Bit 2. Bei 2-MiB-PDE: `PS` (HugePage).
+pub const PTE_PAT_4K: u64 = 1 << 7;
+pub const PDE_PS_2M: u64 = 1 << 7;
+pub const PTE_GLOBAL: u64 = 1 << 8;
+/// Bei 2-MiB-PDE: PAT-Index Bit 2 (`PS` belegt Bit 7!).
+pub const PDE_PAT_2M: u64 = 1 << 12;
+pub const PTE_NX: u64 = 1 << 63;
+
+/// `IA32_PAT` (`MSR 0x277`) Konfiguration:
+/// `PA0=WB(06)`, `PA1=WT(04)`, `PA2=UC-(07)`, `PA3=UC(00)`,
+/// `PA4=WC(01)`, `PA5=WP(05)`, `PA6=UC-(07)`, `PA7=UC(00)`.
+pub const PAT_MSR_VALUE: u64 = 0x0007_0501_0007_0406;
+
+/// Abstrahierte Caching-Attribute (werden für 4-KiB- und 2-MiB-Einträge korrekt kodiert).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheMode {
+    /// `PA0`: Write-Back (`PAT=0, PCD=0, PWT=0`).
+    Wb,
+    /// `PA3`: Strong Uncacheable (`PAT=0, PCD=1, PWT=1`) für MMIO-Register.
+    Uc,
+    /// `PA4`: Write-Combining (`PAT=1, PCD=0, PWT=0`) für den GOP-Framebuffer.
+    Wc,
+}
+
+impl CacheMode {
+    #[inline]
+    pub const fn to_4k_flags(self) -> u64 {
+        match self {
+            Self::Wb => 0,
+            Self::Uc => PTE_PWT | PTE_PCD,
+            Self::Wc => PTE_PAT_4K,
+        }
+    }
+
+    #[inline]
+    pub const fn to_2m_flags(self) -> u64 {
+        match self {
+            Self::Wb => 0,
+            Self::Uc => PTE_PWT | PTE_PCD,
+            Self::Wc => PDE_PAT_2M,
+        }
+    }
+
+    /// Übersetzt die Cache-Bits eines 2-MiB-PDE beim Split in 4-KiB-PTE-Bits.
+    #[inline]
+    pub const fn translate_2m_to_4k(pde: u64) -> u64 {
+        let mut out = pde & (PTE_PWT | PTE_PCD);
+        if (pde & PDE_PAT_2M) != 0 {
+            out |= PTE_PAT_4K;
+        }
+        out
+    }
+}
+
+/// Berechnet die gültige physische Adressmaske (`MAXPHYADDR..51` = `0`).
+#[inline]
+pub const fn phys_addr_mask(max_phys_bits: u8) -> u64 {
+    let bits = if max_phys_bits < 36 {
+        36
+    } else if max_phys_bits > 52 {
+        52
+    } else {
+        max_phys_bits
+    };
+    if bits >= 52 {
+        0x000F_FFFF_FFFF_F000
+    } else {
+        ((1u64 << bits) - 1) & !0xFFF
+    }
+}
+
+/// Ermittelt `MAXPHYADDR` über `CPUID.80000008H:EAX[7:0]` (Fallback `36`).
+pub fn detect_max_phys_bits() -> u8 {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    {
+        let max_ext = core::arch::x86_64::__cpuid(0x8000_0000).eax;
+        if max_ext >= 0x8000_0008 {
+            let bits = (core::arch::x86_64::__cpuid(0x8000_0008).eax & 0xFF) as u8;
+            if (36..=52).contains(&bits) {
+                return bits;
+            }
+        }
+        36
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    {
+        36
+    }
+}
+
+/// Statistik des aktivierten 4-Level-Paging-Setups.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PagingStats {
+    pub active: bool,
+    pub cr3: u64,
+    pub max_phys_bits: u8,
+    pub mapped_2m_pages: u64,
+    pub mapped_4k_pages: u64,
+    pub pt_frames_used: u64,
+    pub fb_pat_wc_active: bool,
+    pub wx_active: bool,
+    pub null_guard_unmapped: bool,
+    pub stack_guard_unmapped: bool,
+}
+
+/// Ein 4-KiB-Seitenrahmen als Array aus 512 64-Bit-Einträgen.
+#[repr(C, align(4096))]
+struct PageTable {
+    entries: [u64; 512],
+}
+
+/// Beschreibt eine Kernel-ELF-Sektion für W^X-Paging.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct KernelLayout {
+    pub text: PhysRegion,
+    pub rodata: PhysRegion,
+    pub data_bss: PhysRegion,
+    pub stack_guard: PhysRegion,
+}
+
+/// Minimaler 4-Level-Page-Table-Builder (testbar auf Host und Bare-Metal).
+pub struct PageTableBuilder<F> {
+    pml4_phys: u64,
+    virt_base: usize,
+    addr_mask: u64,
+    alloc_frame: F,
+    pub mapped_2m_pages: u64,
+    pub mapped_4k_pages: u64,
+    pub pt_frames_used: u64,
+}
+
+impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
+    pub fn new(virt_base: usize, max_phys_bits: u8, mut alloc_frame: F) -> Option<Self> {
+        let pml4_phys = alloc_frame()?;
+        let ptr = virt_base.wrapping_add(pml4_phys as usize) as *mut u8;
+        unsafe { core::ptr::write_bytes(ptr, 0, PAGE_SIZE) };
+        Some(Self {
+            pml4_phys,
+            virt_base,
+            addr_mask: phys_addr_mask(max_phys_bits),
+            alloc_frame,
+            mapped_2m_pages: 0,
+            mapped_4k_pages: 0,
+            pt_frames_used: 1,
+        })
+    }
+
+    #[inline]
+    pub const fn pml4_phys(&self) -> u64 {
+        self.pml4_phys
+    }
+
+    #[inline]
+    fn table_ref(&self, phys: u64) -> &PageTable {
+        let p = self
+            .virt_base
+            .wrapping_add((phys & self.addr_mask) as usize) as *const PageTable;
+        unsafe { &*p }
+    }
+
+    #[inline]
+    fn table_mut(&mut self, phys: u64) -> &mut PageTable {
+        let p = self
+            .virt_base
+            .wrapping_add((phys & self.addr_mask) as usize) as *mut PageTable;
+        unsafe { &mut *p }
+    }
+
+    fn alloc_zero_table(&mut self) -> Option<u64> {
+        let f = (self.alloc_frame)()?;
+        let ptr = self.virt_base.wrapping_add(f as usize) as *mut u8;
+        unsafe { core::ptr::write_bytes(ptr, 0, PAGE_SIZE) };
+        self.pt_frames_used = self.pt_frames_used.saturating_add(1);
+        Some(f)
+    }
+
+    fn ensure_next_table(&mut self, parent_phys: u64, idx: usize) -> Option<u64> {
+        let entry = self.table_mut(parent_phys).entries[idx];
+        if (entry & PTE_PRESENT) != 0 {
+            return Some(entry & self.addr_mask);
+        }
+        let next = self.alloc_zero_table()?;
+        // Zwischenebenen sind RW + Present ohne NX, damit Blatteinträge die Rechte genau steuern.
+        self.table_mut(parent_phys).entries[idx] =
+            (next & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE;
+        Some(next)
+    }
+
+    fn ensure_pt_for_4k(&mut self, pd_phys: u64, pd_idx: usize) -> Option<u64> {
+        let entry = self.table_mut(pd_phys).entries[pd_idx];
+        if (entry & PTE_PRESENT) == 0 {
+            let pt = self.alloc_zero_table()?;
+            self.table_mut(pd_phys).entries[pd_idx] =
+                (pt & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE;
+            return Some(pt);
+        }
+        if (entry & PDE_PS_2M) == 0 {
+            return Some(entry & self.addr_mask);
+        }
+        // Bestehende 2-MiB-HugePage exakt in 512 × 4-KiB-PTEs splitten (inkl. PAT-Bit 12 -> 7!).
+        let pt = self.alloc_zero_table()?;
+        let base_phys = entry & self.addr_mask & !(HUGE_PAGE_2M - 1);
+        let kept_flags = entry & (PTE_PRESENT | PTE_WRITABLE | PTE_GLOBAL | PTE_NX);
+        let cache_4k = CacheMode::translate_2m_to_4k(entry);
+        let pt_tbl = self.table_mut(pt);
+        for (i, slot) in pt_tbl.entries.iter_mut().enumerate() {
+            *slot = (base_phys + (i as u64) * PAGE_SIZE as u64) | kept_flags | cache_4k;
+        }
+        self.table_mut(pd_phys).entries[pd_idx] =
+            (pt & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE;
+        if self.mapped_2m_pages > 0 {
+            self.mapped_2m_pages -= 1;
+            self.mapped_4k_pages = self.mapped_4k_pages.saturating_add(512);
+        }
+        Some(pt)
+    }
+
+    /// Mappt eine einzelne 4-KiB-Seite `1:1` (`virt == phys`).
+    pub fn map_4k(&mut self, phys: u64, base_flags: u64, cache: CacheMode) -> Option<()> {
+        let addr = phys & !0xFFF;
+        let i4 = ((addr >> 39) & 0x1FF) as usize;
+        let i3 = ((addr >> 30) & 0x1FF) as usize;
+        let i2 = ((addr >> 21) & 0x1FF) as usize;
+        let i1 = ((addr >> 12) & 0x1FF) as usize;
+
+        let pdpt = self.ensure_next_table(self.pml4_phys, i4)?;
+        let pd = self.ensure_next_table(pdpt, i3)?;
+        let pt = self.ensure_pt_for_4k(pd, i2)?;
+        let old = self.table_mut(pt).entries[i1];
+        self.table_mut(pt).entries[i1] = (addr & self.addr_mask) | base_flags | cache.to_4k_flags();
+        if (old & PTE_PRESENT) == 0 {
+            self.mapped_4k_pages = self.mapped_4k_pages.saturating_add(1);
+        }
+        Some(())
+    }
+
+    /// Mappt eine einzelne 2-MiB-HugePage `1:1` (`virt == phys`).
+    pub fn map_2m(&mut self, phys: u64, base_flags: u64, cache: CacheMode) -> Option<()> {
+        let addr = phys & !(HUGE_PAGE_2M - 1);
+        let i4 = ((addr >> 39) & 0x1FF) as usize;
+        let i3 = ((addr >> 30) & 0x1FF) as usize;
+        let i2 = ((addr >> 21) & 0x1FF) as usize;
+
+        let pdpt = self.ensure_next_table(self.pml4_phys, i4)?;
+        let pd = self.ensure_next_table(pdpt, i3)?;
+        let old = self.table_mut(pd).entries[i2];
+        // Prüfen, ob schon eine 4-KiB-Untertabelle existiert → dann fein granular aktualisieren.
+        if (old & PTE_PRESENT) != 0 && (old & PDE_PS_2M) == 0 {
+            for k in 0..512 {
+                self.map_4k(addr + k * PAGE_SIZE as u64, base_flags, cache)?;
+            }
+            return Some(());
+        }
+        self.table_mut(pd).entries[i2] =
+            (addr & self.addr_mask) | base_flags | PDE_PS_2M | cache.to_2m_flags();
+        if (old & PTE_PRESENT) == 0 {
+            self.mapped_2m_pages = self.mapped_2m_pages.saturating_add(1);
+        }
+        Some(())
+    }
+
+    /// Mappt ein beliebiges Intervall `[start, end)` `1:1` mit automatischen 2-MiB-HugePages.
+    pub fn map_range(
+        &mut self,
+        region: PhysRegion,
+        base_flags: u64,
+        cache: CacheMode,
+    ) -> Option<()> {
+        let aligned = region.align_outward_page();
+        if aligned.is_empty() {
+            return Some(());
+        }
+        let mut cur = aligned.start;
+        while cur < aligned.end {
+            let rem = aligned.end - cur;
+            if (cur & (HUGE_PAGE_2M - 1)) == 0 && rem >= HUGE_PAGE_2M {
+                self.map_2m(cur, base_flags, cache)?;
+                cur += HUGE_PAGE_2M;
+            } else {
+                self.map_4k(cur, base_flags, cache)?;
+                cur += PAGE_SIZE as u64;
+            }
+        }
+        Some(())
+    }
+
+    /// Entmappt explizit eine 4-KiB-Seite (z. B. Null-Guard-Page oder Stack-Guard-Page).
+    pub fn unmap_4k(&mut self, phys: u64) -> Option<()> {
+        let addr = phys & !0xFFF;
+        let i4 = ((addr >> 39) & 0x1FF) as usize;
+        let i3 = ((addr >> 30) & 0x1FF) as usize;
+        let i2 = ((addr >> 21) & 0x1FF) as usize;
+        let i1 = ((addr >> 12) & 0x1FF) as usize;
+
+        let e4 = self.table_mut(self.pml4_phys).entries[i4];
+        if (e4 & PTE_PRESENT) == 0 {
+            return Some(());
+        }
+        let pdpt = e4 & self.addr_mask;
+        let e3 = self.table_mut(pdpt).entries[i3];
+        if (e3 & PTE_PRESENT) == 0 {
+            return Some(());
+        }
+        let pd = e3 & self.addr_mask;
+        let e2 = self.table_mut(pd).entries[i2];
+        if (e2 & PTE_PRESENT) == 0 {
+            return Some(());
+        }
+        let pt = self.ensure_pt_for_4k(pd, i2)?;
+        self.table_mut(pt).entries[i1] = 0;
+        Some(())
+    }
+
+    /// Liest den effektiven Leaf-Eintrag einer Adresse (`(entry, is_2m)`), nützlich für Verifikation & Tests.
+    #[allow(dead_code)]
+    pub fn lookup(&self, addr: u64) -> Option<(u64, bool)> {
+        let i4 = ((addr >> 39) & 0x1FF) as usize;
+        let i3 = ((addr >> 30) & 0x1FF) as usize;
+        let i2 = ((addr >> 21) & 0x1FF) as usize;
+        let i1 = ((addr >> 12) & 0x1FF) as usize;
+
+        let e4 = self.table_ref(self.pml4_phys).entries[i4];
+        if (e4 & PTE_PRESENT) == 0 {
+            return None;
+        }
+        let e3 = self.table_ref(e4 & self.addr_mask).entries[i3];
+        if (e3 & PTE_PRESENT) == 0 {
+            return None;
+        }
+        let e2 = self.table_ref(e3 & self.addr_mask).entries[i2];
+        if (e2 & PTE_PRESENT) == 0 {
+            return None;
+        }
+        if (e2 & PDE_PS_2M) != 0 {
+            return Some((e2, true));
+        }
+        let e1 = self.table_ref(e2 & self.addr_mask).entries[i1];
+        if (e1 & PTE_PRESENT) == 0 {
+            None
+        } else {
+            Some((e1, false))
+        }
+    }
+}
+
+/// Aktiviert `IA32_EFER.NXE`, programmiert `IA32_PAT` (`PA4 = WC`), lädt `CR3` und setzt `CR0.WP`.
+///
+/// # Safety
+/// `pml4_phys` muss ein vollständiges 1:1-Mapping für den laufenden Code, Stack,
+/// alle Daten und MMIO-/Firmware-Zugriffe enthalten.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn activate_paging(pml4_phys: u64) {
+    const IA32_EFER: u32 = 0xC000_0080;
+    const IA32_PAT: u32 = 0x0277;
+
+    unsafe {
+        // 1. EFER.NXE (Bit 11) aktivieren, bevor CR3 auf Seiten mit NX=1 umgestellt wird.
+        let mut efer_lo: u32;
+        let mut efer_hi: u32;
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") IA32_EFER,
+            out("eax") efer_lo,
+            out("edx") efer_hi,
+            options(nomem, nostack, preserves_flags)
+        );
+        efer_lo |= 1 << 11;
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") IA32_EFER,
+            in("eax") efer_lo,
+            in("edx") efer_hi,
+            options(nomem, nostack, preserves_flags)
+        );
+
+        // 2. IA32_PAT schreiben (PA4 = 0x01 Write-Combining).
+        let pat_lo = PAT_MSR_VALUE as u32;
+        let pat_hi = (PAT_MSR_VALUE >> 32) as u32;
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") IA32_PAT,
+            in("eax") pat_lo,
+            in("edx") pat_hi,
+            options(nomem, nostack, preserves_flags)
+        );
+
+        // 3. Neue PML4 in CR3 laden.
+        core::arch::asm!(
+            "mov cr3, {0}",
+            in(reg) pml4_phys,
+            options(nostack, preserves_flags)
+        );
+
+        // 4. CR0.WP (Bit 16) aktivieren, damit Ring 0 W^X/RO-Seiten respektiert.
+        let mut cr0: u64;
+        core::arch::asm!("mov {0}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        cr0 |= 1 << 16;
+        core::arch::asm!("mov cr0, {0}", in(reg) cr0, options(nostack, preserves_flags));
+    }
+}
+
+/// Host-Stub für `activate_paging`.
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub unsafe fn activate_paging(_pml4_phys: u64) {}
+
+/// Liest das aktuelle `CR3`-Register.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline]
+pub fn read_cr3() -> u64 {
+    let val: u64;
+    unsafe {
+        core::arch::asm!("mov {0}, cr3", out(reg) val, options(nomem, nostack, preserves_flags));
+    }
+    val
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[inline]
+pub fn read_cr3() -> u64 {
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[repr(align(4096))]
+    #[allow(dead_code)]
+    struct TableFrame([u8; PAGE_SIZE]);
+
+    #[test]
+    fn pat_bits_differ_between_4k_pte_and_2m_pde() {
+        assert_eq!(CacheMode::Wc.to_4k_flags(), 1 << 7);
+        assert_eq!(CacheMode::Wc.to_2m_flags(), 1 << 12);
+        assert_eq!(
+            CacheMode::translate_2m_to_4k(PDE_PS_2M | PDE_PAT_2M),
+            PTE_PAT_4K
+        );
+        assert_eq!(phys_addr_mask(36), 0x0000_000F_FFFF_F000);
+        assert_eq!(phys_addr_mask(39), 0x0000_007F_FFFF_F000);
+        assert_eq!((PAT_MSR_VALUE >> 32) & 0xFF, 0x01); // PA4 == WC
+    }
+
+    #[test]
+    fn hugepage_split_preserves_wc_pat_and_wx_unmap() {
+        let mut frames: alloc::vec::Vec<TableFrame> =
+            (0..32).map(|_| TableFrame([0u8; PAGE_SIZE])).collect();
+        let base = frames.as_mut_ptr() as usize;
+        let mut next = 0usize;
+
+        let mut builder = PageTableBuilder::new(base, 36, || {
+            if next >= frames.len() {
+                return None;
+            }
+            let off = (next * PAGE_SIZE) as u64;
+            next += 1;
+            Some(off)
+        })
+        .unwrap();
+
+        // 2-MiB-Framebuffer als WC mappen.
+        builder
+            .map_range(
+                PhysRegion::from_start_len(0x9000_0000, HUGE_PAGE_2M),
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wc,
+            )
+            .unwrap();
+        let (e2, is_2m) = builder.lookup(0x9000_1000).unwrap();
+        assert!(is_2m);
+        assert_ne!(e2 & PDE_PAT_2M, 0);
+
+        // Eine 4-KiB-Seite darin auf UC ummappen → löst Split auf 4 KiB aus.
+        builder
+            .map_4k(
+                0x9000_0000,
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Uc,
+            )
+            .unwrap();
+        let (uc_leaf, is_2m_uc) = builder.lookup(0x9000_0000).unwrap();
+        assert!(!is_2m_uc);
+        assert_ne!(uc_leaf & (PTE_PWT | PTE_PCD), 0);
+        assert_eq!(uc_leaf & PTE_PAT_4K, 0);
+
+        // Nachbarseite behält WC via PTE_PAT_4K (Bit 7)!
+        let (wc_leaf, is_2m_wc) = builder.lookup(0x9000_1000).unwrap();
+        assert!(!is_2m_wc);
+        assert_ne!(wc_leaf & PTE_PAT_4K, 0);
+
+        // Null-Page explizit entmappen.
+        builder
+            .map_range(
+                PhysRegion::from_start_len(0, HUGE_PAGE_2M),
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        builder.unmap_4k(0).unwrap();
+        assert!(builder.lookup(0).is_none());
+        assert!(builder.lookup(0x1000).is_some());
+    }
+}

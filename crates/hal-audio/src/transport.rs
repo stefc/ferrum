@@ -252,6 +252,7 @@ pub struct AudioOutput {
     primed_blocks: usize,
     refill_count: u64,
     strategy: AudioStrategyKind,
+    volume_q15: u16,
     active: bool,
     pub last_render_us: u64,
     pub max_render_us: u64,
@@ -286,14 +287,27 @@ impl AudioOutput {
     }
 
     /// Initialisiert den besten HDA-Controller über die passende Strategie, rendert
-    /// initial Block `0` (`500 ms`), startet den DMA-Ringpuffer und prüft bis zu `2 ms`
-    /// lang, ob `SD_LPIB > 0` anläuft.
+    /// initial Block `0` (`500 ms`) mit voller Q15-Lautstärke (`32768` = `1.0`),
+    /// startet den DMA-Ringpuffer und prüft bis zu `2 ms` lang, ob `SD_LPIB > 0` anläuft.
     pub fn start(
         platform: &mut dyn HalPlatform,
         pci: &mut dyn PciConfigBus,
         source: &mut dyn PcmSource,
-        mut tsc_hz: u64,
+        tsc_hz: u64,
     ) -> (AudioDiagReport, Option<Self>) {
+        Self::start_with_volume(platform, pci, source, tsc_hz, 32_768)
+    }
+
+    /// Wie [`AudioOutput::start`], skaliert alle gerenderten Samples jedoch zusätzlich
+    /// mit einem Q15-Festkomma-Gain (`0..=32768`, z. B. aus NVRAM `ChimeVolume`).
+    pub fn start_with_volume(
+        platform: &mut dyn HalPlatform,
+        pci: &mut dyn PciConfigBus,
+        source: &mut dyn PcmSource,
+        mut tsc_hz: u64,
+        volume_q15: u16,
+    ) -> (AudioDiagReport, Option<Self>) {
+        let volume_q15 = volume_q15.min(32_768);
         let init_start_tsc = platform.read_tsc();
         let mut report = AudioDiagReport::empty(tsc_hz);
 
@@ -488,6 +502,7 @@ impl AudioOutput {
         let pcm_block0 =
             unsafe { core::slice::from_raw_parts_mut(pcm_cpu as *mut i16, RING_BLOCK_SAMPLES) };
         source.render_i16(pcm_block0);
+        scale_pcm_q15(pcm_block0, volume_q15);
         unsafe {
             core::ptr::write_bytes(
                 (pcm_cpu + RING_BLOCK_BYTES as u64) as *mut u8,
@@ -591,6 +606,7 @@ impl AudioOutput {
                 primed_blocks: 1,
                 refill_count: 1,
                 strategy: active_strategy.kind(),
+                volume_q15,
                 active: true,
                 last_render_us: first_block_us,
                 max_render_us: first_block_us / SUB_SLICES_PER_BLOCK as u64,
@@ -620,6 +636,7 @@ impl AudioOutput {
             primed_blocks: (state.primed_blocks as usize).min(RING_BLOCKS),
             refill_count: state.refill_count,
             strategy: state.strategy,
+            volume_q15: state.volume_q15.min(32_768),
             active: true,
             last_render_us: 0,
             max_render_us: 0,
@@ -646,6 +663,8 @@ impl AudioOutput {
             refill_count: self.refill_count,
             tsc_hz: self.tsc_hz,
             strategy: self.strategy,
+            volume_q15: self.volume_q15,
+            _pad: 0,
             pci_bus: self.pci_bus,
             pci_dev: self.pci_dev,
             pci_func: self.pci_func,
@@ -716,6 +735,7 @@ impl AudioOutput {
 
             let t0 = platform.read_tsc();
             source.render_i16(dst);
+            scale_pcm_q15(dst, self.volume_q15);
             unsafe { flush_cache_range(dst_ptr as *const u8, SUB_SLICE_BYTES) };
             fence(Ordering::SeqCst);
             let dt_us = Self::ticks_to_us(platform.read_tsc().wrapping_sub(t0), self.tsc_hz);
@@ -1552,6 +1572,8 @@ mod tests {
             refill_count: 7,
             tsc_hz: 2_000_000_000,
             strategy: AudioStrategyKind::IntelHda,
+            volume_q15: 20_000,
+            _pad: 0,
             pci_bus: 0,
             pci_dev: 0x1B,
             pci_func: 0,
@@ -1561,5 +1583,22 @@ mod tests {
         assert_eq!(out.refills(), 7);
         assert_eq!(out.handoff_state().write_block, 2);
         assert_eq!(out.handoff_state().strategy, AudioStrategyKind::IntelHda);
+        assert_eq!(out.handoff_state().volume_q15, 20_000);
+    }
+}
+
+/// Skaliert einen 16-Bit-PCM-Puffer mit einem Q15-Festkommafaktor (`0..=32768`).
+#[inline]
+fn scale_pcm_q15(samples: &mut [i16], volume_q15: u16) {
+    if volume_q15 >= 32_768 {
+        return;
+    }
+    if volume_q15 == 0 {
+        samples.fill(0);
+        return;
+    }
+    let gain = volume_q15 as i32;
+    for s in samples.iter_mut() {
+        *s = ((*s as i32 * gain) >> 15) as i16;
     }
 }

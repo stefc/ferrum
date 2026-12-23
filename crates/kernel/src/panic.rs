@@ -546,10 +546,21 @@ pub fn handle_exception(frame: &ExceptionFrame, cr2: u64) -> ! {
     );
     if frame.vector == 14 {
         let e = frame.error_code;
+        let cr3 = crate::mm::paging::read_cr3();
+        let (sg_start, sg_end) = crate::mm::stack_guard_range();
+        let guard_tag = if cr2 < 0x1000 {
+            "NULL-GUARD"
+        } else if sg_start != 0 && cr2 >= sg_start && cr2 < sg_end {
+            "STACK-GUARD"
+        } else {
+            "none"
+        };
         let _ = writeln!(
             out,
-            "CR2=0x{:016X} [P={} W/R={} U/S={} RSVD={} I/D={}]",
+            "CR2=0x{:016X} CR3=0x{:016X} guard={} [P={} W/R={} U/S={} RSVD={} I/D={}]",
             cr2,
+            cr3,
+            guard_tag,
             e & 1,
             (e >> 1) & 1,
             (e >> 2) & 1,

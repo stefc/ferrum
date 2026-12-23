@@ -9,6 +9,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 #[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 mod arch;
 #[cfg_attr(
@@ -24,11 +26,11 @@ mod arch;
     allow(dead_code)
 )]
 mod graphics;
+mod mm;
 mod panic;
 mod platform;
 mod tty;
 
-use core::ffi::c_void;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
@@ -38,9 +40,12 @@ use core::panic::PanicInfo;
     feature = "target-a1502"
 ))]
 use ferrum_common::audio_dt::Song;
-use ferrum_common::{
-    BootInfo, BootMode, HalPlatform, HardwareTarget, FERRUM_BOOT_DURATION_VAR_UTF16,
-    FERRUM_BOOT_RATIO_VAR_UTF16, FERRUM_NVRAM_GUID_RAW,
+use ferrum_common::{BootInfo, BootMode, HalPlatform, HardwareTarget};
+use ferrum_hal::clock::{format_hhmm_utc, CmosRtc, RealtimeClock, SolarDayState, SolarRamCache};
+use ferrum_hal::nvram::{
+    boot_time_code, chime_muted, chime_volume, compute_boot_progress, decode_boot_time_ms,
+    geo::fmt_hex_geo_or_na, get_chime, round_up_5ms, BootTimeCommitOutcome, EfiGetVariableReader,
+    EfiRuntimeNvramBackend, NvramKernelStore, NvramReader,
 };
 use ferrum_hal::video::inspect_framebuffer_caching;
 use ferrum_hal::video::splash::BootScreenRenderer;
@@ -199,110 +204,54 @@ const fn kernel_profile_name() -> &'static str {
     }
 }
 
-/// Geplante Kernel-Bootstufen (7.–15.) mit realistischen Zeitschätzungen (ms).
-const KERNEL_STAGES: [(&str, &str, u64); 9] = [
-    (
-        "7. CPU protection & exceptions (arch, M3)",
-        "Loading GDT, TSS (IST1) and IDT handlers...",
-        800,
-    ),
-    (
-        "8. Memory management (mm, M4)",
-        "Building frame allocator, paging and heap...",
-        1_200,
-    ),
-    (
-        "9. ACPI, interrupts & timer (arch, M5)",
-        "Parsing MADT/FADT, starting APIC and timer...",
-        1_000,
-    ),
-    (
-        "10. PCI & USB foundation (drivers, M6)",
-        "Enumerating PCI devices and EHCI controllers...",
-        1_400,
-    ),
-    (
-        "11. Input & keyboard (drivers, M7)",
-        "Probing internal USB hubs and HID keyboard...",
-        1_100,
-    ),
-    (
-        "12. Storage & GPT (drivers/fs, M8)",
-        "Initializing AHCI/SATA and reading GPT...",
-        1_500,
-    ),
-    (
-        "13. Filesystem (fs, M9)",
-        "Mounting FAT32 volume for fonts and audio...",
-        1_000,
-    ),
-    (
-        "14. Audio & boot sound (audio, M10-M11)",
-        "HDA ring-DMA active, WAV stream ready...",
-        900,
-    ),
-    (
-        "15. Terminal & shell (terminal/shell, M12-M14)",
-        "Preparing font rasterizer, VTE and shell...",
-        1_200,
-    ),
-];
+/// Dauer der sanften Ausblend-Transition nach den echten Bootsteps (ms).
+const FADE_OUT_DURATION_MS: u64 = 250;
 
-/// Dauer der sanften Ausblend-Transition nach Stufe 15 (ms).
-const FADE_OUT_DURATION_MS: u64 = 1_500;
+// Reiner ASM-Einstiegspunkt: wechselt sofort auf den dedizierten 64-KiB-Kernel-Stack
+// (`__stack_top`, geschützt durch ungemappte `__stack_guard_page`) und springt nach
+// `kernel_main(boot_info_ptr)` (System V AMD64 ABI, `rdi` bleibt erhalten).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+core::arch::global_asm!(
+    ".section .text.entry, \"ax\"",
+    ".global _kernel_start",
+    "_kernel_start:",
+    "cli",
+    "lea rsp, [rip + __stack_top]",
+    "and rsp, -16",
+    "call kernel_main",
+    "2:",
+    "cli",
+    "hlt",
+    "jmp 2b",
+);
 
-/// UEFI-GUID-Layout passend zu `EFI_RUNTIME_SERVICES::SetVariable`.
-#[repr(C)]
-struct EfiGuid {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-/// Speichert die gemessene Gesamtbootdauer (`u64` ms) und die Bootloader-Quote
-/// (`f32`, `0.02..=0.95`) in den NVRAM-Variablen `"ferrum_boot_duration"` und
-/// `"ferrum_boot_ratio"` über `EFI_RUNTIME_SERVICES::SetVariable`.
-unsafe fn save_boot_metrics_nvram(
-    set_variable_addr: u64,
-    duration_ms: u64,
-    boot_ratio: f32,
-) -> Option<(usize, usize)> {
-    if set_variable_addr == 0 {
-        return None;
+/// Wählt das aktive `LightingRig` aus manuellem Override, H3-Solarfenster oder UTC-Fallback.
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+fn select_lighting_rig(
+    rtc_now: ferrum_hal::clock::UtcDateTime,
+    solar_state: Option<SolarDayState>,
+    light_override: Option<(u8, u8)>,
+) -> LightingRig {
+    if let Some((h, m)) = light_override {
+        return LightingRig::from_hm(h, m);
     }
-    type SetVariableFn =
-        extern "efiapi" fn(*const u16, *const EfiGuid, u32, usize, *const c_void) -> usize;
-    let set_var: SetVariableFn = unsafe { core::mem::transmute(set_variable_addr as usize) };
-    let guid = EfiGuid {
-        data1: FERRUM_NVRAM_GUID_RAW.0,
-        data2: FERRUM_NVRAM_GUID_RAW.1,
-        data3: FERRUM_NVRAM_GUID_RAW.2,
-        data4: FERRUM_NVRAM_GUID_RAW.3,
-    };
-    let clamped_ms = duration_ms.clamp(500, 600_000);
-    let clamped_ratio = if boot_ratio.is_finite() {
-        boot_ratio.clamp(0.02, 0.95)
-    } else {
-        ferrum_common::DEFAULT_BOOT_RATIO
-    };
-    // EFI_VARIABLE_NON_VOLATILE | BOOTSERVICE_ACCESS | RUNTIME_ACCESS
-    const ATTRS: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
-    let st_dur = set_var(
-        FERRUM_BOOT_DURATION_VAR_UTF16.as_ptr(),
-        &guid,
-        ATTRS,
-        core::mem::size_of::<u64>(),
-        (&clamped_ms as *const u64) as *const c_void,
-    );
-    let st_ratio = set_var(
-        FERRUM_BOOT_RATIO_VAR_UTF16.as_ptr(),
-        &guid,
-        ATTRS,
-        core::mem::size_of::<f32>(),
-        (&clamped_ratio as *const f32) as *const c_void,
-    );
-    Some((st_dur, st_ratio))
+    let now_m = rtc_now.minutes_of_day();
+    match solar_state {
+        Some(SolarDayState::Regular {
+            sunrise_utc_min,
+            sunset_utc_min,
+            ..
+        }) => LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min),
+        Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
+            LightingRig::polar_day(now_m, solar_noon_utc_min)
+        }
+        Some(SolarDayState::PolarNight) => LightingRig::polar_night(),
+        None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
+    }
 }
 
 /// Name des erkannten `HardwareTarget`.
@@ -316,14 +265,13 @@ const fn target_name(target: HardwareTarget) -> &'static str {
     }
 }
 
-/// Zentraler ELF64-Einstiegspunkt nach `ExitBootServices()`.
+/// Zentraler Rust-Einstiegspunkt nach Stack-Wechsel in `_kernel_start`.
 ///
 /// # Safety
-/// Darf nur vom Bootloader mit einem gültigen, dauerhaft gemappten `BootInfo`-Zeiger
-/// aufgerufen werden.
+/// Darf nur von `_kernel_start` mit einem gültigen, dauerhaft gemappten
+/// `BootInfo`-Zeiger aufgerufen werden.
 #[no_mangle]
-#[link_section = ".text.entry"]
-pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! {
+pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     // Sofortiges Lebenszeichen auf COM1 noch vor jeder Formatierung.
     serial_write_byte(b'K');
 
@@ -339,16 +287,130 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         halt_forever();
     }
 
-    // BootInfo ist geprüft: Crash-Kontext registrieren und GDT/TSS(IST1)/IDT aktivieren.
+    let tsc_hz = if boot_info.anim.tsc_hz != 0 {
+        boot_info.anim.tsc_hz
+    } else {
+        boot_info.audio.tsc_hz
+    };
+    let mut anim_state = boot_info.anim;
+    let handoff_tsc = read_tsc();
+    let expected_ms = anim_state.expected_duration_ms.max(1);
+    let splash_target_ms = expected_ms.saturating_sub(1_050).max(250);
+    let handoff_elapsed_ms = anim_state.elapsed_ms(handoff_tsc).unwrap_or(0);
+    let fb_ptr = boot_info.framebuffer.base as *mut u32;
+    let stride = boot_info.framebuffer.stride;
+
+    // Bootscreen-Renderer vorab übernehmen, damit die echten Bootsteps sofort sichtbar sind.
+    let mut renderer = if boot_info.has_framebuffer {
+        unsafe {
+            BootScreenRenderer::from_shared_state(
+                &anim_state,
+                &boot_info.framebuffer,
+                ferrum_common::FERRUM_VERSION_LABEL,
+            )
+        }
+    } else {
+        None
+    };
+
+    // Hilfsclosure: zeigt einen echten Bootstep in Echtzeit ohne künstliche Wartezeit an.
+    let mut report_step =
+        |header: &str, detail: &str, frac: f32, r: &mut Option<BootScreenRenderer>| {
+            let now = read_tsc();
+            let step_ms = if tsc_hz > 0 {
+                ((now.wrapping_sub(handoff_tsc) as u128).saturating_mul(1_000) / tsc_hz as u128)
+                    as u64
+            } else {
+                0
+            };
+            let mut line = StackBuf::<160>::new();
+            let _ = writeln!(line, "[STAGE] {} ({} ms)", header, step_ms);
+            serial_write_str(line.as_str());
+            if let Some(ref mut ren) = r {
+                let total_ms = anim_state
+                    .elapsed_ms(now)
+                    .unwrap_or(handoff_elapsed_ms.saturating_add(step_ms));
+                let est = compute_boot_progress(total_ms, splash_target_ms);
+                // Monoton steigend und hart auf 100 % (1.0) begrenzt, kein Rücksprung/Ruckeln.
+                let target = est.max(frac.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                anim_state.progress = anim_state.progress.max(target).clamp(0.0, 1.0);
+                unsafe {
+                    ren.tick(fb_ptr, stride, &mut anim_state, now, header, detail);
+                }
+            }
+        };
+
+    // ---- Bootstep 6 (M3): CPU-Schutz, GDT/TSS(IST1)/IDT ----
+    report_step(
+        "6. CPU protection & exception gates (M3)",
+        "Loading GDT, TSS (IST1) and IDT handlers...",
+        0.35,
+        &mut renderer,
+    );
     unsafe {
         panic::register_context(boot_info);
         arch::init_protection(panic::handle_exception);
     }
-    serial_write_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv\n");
+    serial_write_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv (64-KiB-Stack + Guard)\n");
 
-    // Rex-TTY-Backend bereits vor Phase A starten, damit alle Boot-Logs gepuffert werden.
+    // Rex-TTY-Backend sofort starten, damit alle folgenden Logs gepuffert werden.
     let tty_srv = unsafe { &mut *core::ptr::addr_of_mut!(TTY_SERVER) };
     tty_srv.push_log_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv\n");
+
+    // ---- Bootstep 7 (M4 – vorgezogen!): Buddy, 4-Level-Paging (PAT-WC) & SLUB-Heap ----
+    report_step(
+        "7. Memory, PAT-WC paging & SLUB heap (M4)",
+        "Building zoned buddy, CR3/PAT-WC and SLUB...",
+        0.55,
+        &mut renderer,
+    );
+
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let gpu_probe_early = {
+        let mut pci = X86PortPciBus;
+        probe_display_adapter(&mut pci)
+    };
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let gpu_bar0_early = gpu_probe_early.bar0;
+    #[cfg(not(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )))]
+    let gpu_bar0_early = 0u64;
+
+    let mm_report = unsafe { mm::init(boot_info, tsc_hz, gpu_bar0_early) };
+    let mut mm_diag = StackBuf::<256>::new();
+    let _ = writeln!(
+        mm_diag,
+        "[MM] buddy={} (free={} / {} MiB, DMA32={} MiB, NORM={} MiB) paging={} CR3=0x{:X} ({}b PA, 2M={} 4K={}) FB_PAT_WC={} W^X={} | SLUB={} (avg={} cyc, {} ns)",
+        mm_report.buddy_ok,
+        mm::buddy::BuddyStats::pages_to_mib(mm_report.kpi.buddy.free_pages()),
+        mm::buddy::BuddyStats::pages_to_mib(mm_report.kpi.buddy.total_pages()),
+        mm::buddy::BuddyStats::pages_to_mib(mm_report.kpi.buddy.dma32_free_pages),
+        mm::buddy::BuddyStats::pages_to_mib(mm_report.kpi.buddy.normal_free_pages),
+        mm_report.paging_ok,
+        mm_report.kpi.paging.cr3,
+        mm_report.kpi.paging.max_phys_bits,
+        mm_report.kpi.paging.mapped_2m_pages,
+        mm_report.kpi.paging.mapped_4k_pages,
+        mm_report.kpi.paging.fb_pat_wc_active,
+        mm_report.kpi.paging.wx_active,
+        if mm_report.selftest_ok { "PASS" } else { "FAIL" },
+        mm_report.kpi.slub.avg_alloc_cycles,
+        mm_report.kpi.avg_alloc_ns()
+    );
+    serial_write_str(mm_diag.as_str());
+    tty_srv.push_log_str(mm_diag.as_str());
+
     let serial_client = tty::SerialTtyClient::probe();
     #[cfg_attr(
         not(any(
@@ -358,12 +420,32 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         )),
         allow(unused_mut)
     )]
-    let mut rtc_now = graphics::cmos_rtc::read_cmos_rtc();
-    let mut diag_buf = StackBuf::<160>::new();
+    // NVRAM-Kernel-Store (Read/Write) & GeoPosition erst hier im Kernel über `GetVariable` lesen.
+    let mut nvram_store = NvramKernelStore::new(
+        EfiRuntimeNvramBackend::new(boot_info.get_variable_addr, boot_info.set_variable_addr),
+        boot_info.nvram,
+    );
+    let geo_info = NvramReader::new(EfiGetVariableReader::new(boot_info.get_variable_addr))
+        .read_geo_position();
+    let mut solar_cache = SolarRamCache::new();
+    let mut rtc_now = CmosRtc.read_utc();
+    let mut solar_state = solar_cache.get_or_compute(
+        rtc_now.year,
+        rtc_now.month,
+        rtc_now.day,
+        geo_info.raw_bytes,
+        geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
+    );
+    let mut diag_buf = StackBuf::<192>::new();
+    let mut hx_geo = [0u8; 14];
     let _ = writeln!(
         diag_buf,
-        "[TTY] com1_present={} | [RTC] {:02}:{:02}:{:02}",
-        serial_client.present, rtc_now.hour, rtc_now.minute, rtc_now.second
+        "[TTY] com1_present={} | [RTC] {:02}:{:02}:{:02} UTC | [NVRAM] GeoPosition={}",
+        serial_client.present,
+        rtc_now.hour,
+        rtc_now.minute,
+        rtc_now.second,
+        fmt_hex_geo_or_na(geo_info.status, geo_info.raw_bytes, &mut hx_geo)
     );
     serial_write_str(diag_buf.as_str());
     tty_srv.push_log_str(diag_buf.as_str());
@@ -376,7 +458,7 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         )),
         allow(unused_variables, unused_assignments)
     )]
-    let mut fb_is_wc = false;
+    let mut fb_is_wc = mm_report.kpi.paging.fb_pat_wc_active;
     if boot_info.has_framebuffer {
         let fb = &boot_info.framebuffer;
         diag_buf.clear();
@@ -391,25 +473,31 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                     allow(unused_assignments)
                 )]
                 {
-                    fb_is_wc = ci.fb_type == ferrum_hal::video::MtrrMemType::Wc;
+                    fb_is_wc = mm_report.kpi.paging.fb_pat_wc_active
+                        || ci.fb_type == ferrum_hal::video::MtrrMemType::Wc;
                 }
                 let _ = writeln!(
                     diag_buf,
-                    "[MTRR] fb=0x{:X} type={} (matched={})",
+                    "[MTRR] fb=0x{:X} mtrr={} pat_wc={} (matched={})",
                     fb.base,
                     ci.fb_type.as_str(),
+                    mm_report.kpi.paging.fb_pat_wc_active,
                     ci.matched_var_range
                 );
             }
             None => {
-                let _ = writeln!(diag_buf, "[MTRR] n/v");
+                let _ = writeln!(
+                    diag_buf,
+                    "[MTRR] n/v (pat_wc={})",
+                    mm_report.kpi.paging.fb_pat_wc_active
+                );
             }
         }
         serial_write_str(diag_buf.as_str());
         tty_srv.push_log_str(diag_buf.as_str());
     }
 
-    // Option-A-Fault-Tests (F8 -> #BP blau, F9 -> panic! gelb, Del/Backspace -> #PF/#GP lila).
+    // Option-A-Fault-Tests (F8 -> #BP blau, F9 -> panic! gelb, Del/Backspace -> #GP lila).
     match boot_info.boot_mode {
         BootMode::FaultTestBp => {
             serial_write_str("[FAULT-TEST] F8 -> loese #BP (blaue Krabbe) aus\n");
@@ -433,7 +521,13 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         BootMode::Graphics | BootMode::Console => {}
     }
 
-    // Audio- und Grafik-Handoff starten unmittelbar danach.
+    // ---- Bootstep 8 (M2/M3): Audio-DMA-Handoff & 3-Plane-GPU-Probe ----
+    report_step(
+        "8. Audio DMA & 3-plane GPU probe (M2-M3)",
+        "Resuming HDA stream and validating Pipe A...",
+        0.80,
+        &mut renderer,
+    );
 
     serial_write_str(" FerrumOS Kernel aktiv: ");
     serial_write_str(kernel_profile_name());
@@ -441,11 +535,6 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
     serial_write_str(target_name(boot_info.target));
     serial_write_str(")\n");
 
-    let tsc_hz = if boot_info.anim.tsc_hz != 0 {
-        boot_info.anim.tsc_hz
-    } else {
-        boot_info.audio.tsc_hz
-    };
     let mut plat = KernelHalPlatform::new(tsc_hz);
 
     // Laufenden Audio-Ring-DMA-Stream samt `Song`-Instanz nahtlos übernehmen.
@@ -473,29 +562,11 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         }
     };
 
-    // Gemeinsamen Bootscreen-Renderer aus `BootAnimState` rekonstruieren.
-    let mut anim_state = boot_info.anim;
-    let handoff_tsc = read_tsc();
-    let expected_ms = anim_state.expected_duration_ms.max(1);
-    let handoff_elapsed_ms = anim_state.elapsed_ms(handoff_tsc).unwrap_or(0);
-
-    let mut renderer = if boot_info.has_framebuffer {
-        unsafe {
-            BootScreenRenderer::from_shared_state(
-                &anim_state,
-                &boot_info.framebuffer,
-                concat!("v", env!("CARGO_PKG_VERSION")),
-            )
-        }
-    } else {
-        None
-    };
-
     if renderer.is_some() {
         serial_write_str("[KERNEL] Grafik-Handoff aktiv (BootScreenRenderer)\n");
     }
 
-    // Stufe 1: GPU-PCI-Probe, Panel-Dimensionen, MagneticSpringDamper & Gen7-Dry-Run.
+    // GPU-Panel-Dimensionen, MagneticSpringDamper & Gen7-Dry-Run.
     #[cfg(any(
         feature = "target-a1278",
         feature = "target-a1425",
@@ -512,8 +583,7 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         panel_corner_r,
         mut slide_spring,
     ) = {
-        let mut pci = X86PortPciBus;
-        let gpu_info = probe_display_adapter(&mut pci);
+        let gpu_info = gpu_probe_early;
         let mut gpu_msg = StackBuf::<160>::new();
         let _ = writeln!(
             gpu_msg,
@@ -587,6 +657,12 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
+    let mut refresh_in_place = false;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
     let mut prev_panel_vis: (usize, usize) = (0, 0);
     #[cfg(any(
         feature = "target-a1278",
@@ -635,7 +711,7 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
-    let mut usable_ram_mib: u64 = 0;
+    let mut usable_ram_mib: u64;
     #[cfg(any(
         feature = "target-a1278",
         feature = "target-a1425",
@@ -684,20 +760,47 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         feature = "target-a1502"
     ))]
     let mut light_override: Option<(u8, u8)> = None;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut fps_mode = graphics::shell_cmd::FpsPacingMode::Hz120;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut last_breath_step: Option<u8> = None;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut last_rtc_sec: u64 = u64::MAX;
+    #[cfg(any(
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let mut nvram_row_xy: (usize, usize) = (0, 0);
+    let mut next_deadline_tsc: u64 = 0;
 
-    let fb_ptr = boot_info.framebuffer.base as *mut u32;
-    let stride = boot_info.framebuffer.stride;
-    let mut status_buf = StackBuf::<80>::new();
+    // ---- Bootstep 9 (M3/M4): Forge Glass Console & Echtzeit-Übergang ----
+    report_step(
+        "9. Forge Glass console ready",
+        "Starting fade-out to live KPI terminal...",
+        1.0,
+        &mut renderer,
+    );
+
     let mut fallback_ms: u64 = 0;
-
-    // Zeitbasis für die Kernel-Bootstufen 7.–15. und die anschließende Ausblend-Transition.
-    let mut total_stage_ms: u64 = 0;
-    for &(_, _, dur_ms) in &KERNEL_STAGES {
-        total_stage_ms = total_stage_ms.saturating_add(dur_ms);
-    }
-    let stage_start_tsc = handoff_tsc;
-    let mut last_stage_logged: usize = 0;
-    let mut saved_boot_duration = false;
+    let fade_start_tsc = read_tsc();
+    let mut boot_duration_raw_ms: u64 = 0;
+    let mut boot_duration_5ms: u64 = 0;
+    let mut nvram_commit_msg = StackBuf::<96>::new();
+    let _ = write!(nvram_commit_msg, "pending");
+    let mut fade_start_progress = anim_state.progress.clamp(0.0, 1.0);
     let mut logged_fade_start = false;
     let mut logged_ambient_start = false;
     // Trackt das Song-Ende, damit der Boot-Sound im Kernel nur genau einmal durchläuft.
@@ -720,6 +823,7 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
     // Hauptschleife: Audio-DMA weiterfüttern, Bootstufen 7.–15. durchlaufen,
     // Vordergrund sanft ausblenden und Funken/Swirls im Hintergrund weiterlaufen lassen.
     loop {
+        let work_start_tsc = read_tsc();
         #[cfg(any(
             feature = "target-a1278",
             feature = "target-a1425",
@@ -762,130 +866,30 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
         }
 
         let now_tsc = read_tsc();
-        let stage_elapsed_ms = if tsc_hz > 0 {
-            let ticks = now_tsc.wrapping_sub(stage_start_tsc);
+        let fade_elapsed_ms = if tsc_hz > 0 {
+            let ticks = now_tsc.wrapping_sub(fade_start_tsc);
             ((ticks as u128).saturating_mul(1_000) / tsc_hz as u128) as u64
         } else {
             fallback_ms
         };
 
         if let Some(ref mut r) = renderer {
-            if stage_elapsed_ms < total_stage_ms {
-                // Phase A: Bootstufen 7.–15. nacheinander mit realistischer Wartezeit anzeigen.
-                let mut acc: u64 = 0;
-                let mut idx = KERNEL_STAGES.len() - 1;
-                for (i, &(_, _, dur_ms)) in KERNEL_STAGES.iter().enumerate() {
-                    if stage_elapsed_ms < acc.saturating_add(dur_ms) {
-                        idx = i;
-                        break;
-                    }
-                    acc = acc.saturating_add(dur_ms);
-                }
-                let (header, detail, _) = KERNEL_STAGES[idx];
-                if idx + 1 > last_stage_logged {
-                    last_stage_logged = idx + 1;
-                    serial_write_str("[STAGE] ");
-                    serial_write_str(header);
-                    serial_write_str("\n");
-                }
-                // Realistischer Gesamtfortschritt gegen die im NVRAM gespeicherte Bootdauer.
-                let total_elapsed_ms = anim_state
-                    .elapsed_ms(now_tsc)
-                    .unwrap_or(handoff_elapsed_ms.saturating_add(stage_elapsed_ms));
-                anim_state.progress =
-                    (total_elapsed_ms as f32 / expected_ms as f32).clamp(0.0, 1.0);
-
-                status_buf.clear();
-                #[cfg(any(
-                    feature = "target-a1278",
-                    feature = "target-a1425",
-                    feature = "target-a1502"
-                ))]
-                if let Some((ref audio_out, _)) = audio_ctx {
-                    let _ = write!(
-                        status_buf,
-                        "{} | ctl=0x{:X} rf={}",
-                        detail,
-                        audio_out.sd_ctl(),
-                        audio_out.refills()
-                    );
-                } else {
-                    let _ = write!(status_buf, "{}", detail);
-                }
-                #[cfg(not(any(
-                    feature = "target-a1278",
-                    feature = "target-a1425",
-                    feature = "target-a1502"
-                )))]
-                {
-                    let _ = write!(status_buf, "{}", detail);
-                }
-
-                // SAFETY: Framebuffer wurde vom Bootloader validiert.
-                unsafe {
-                    r.tick(
-                        fb_ptr,
-                        stride,
-                        &mut anim_state,
-                        now_tsc,
-                        header,
-                        status_buf.as_str(),
-                    );
-                }
-            } else if stage_elapsed_ms < total_stage_ms.saturating_add(FADE_OUT_DURATION_MS) {
-                // Phase B: Sanftes Ausblenden von Text, FerrumOS, Ladebalken und zentralem Logo.
-                if !saved_boot_duration {
-                    saved_boot_duration = true;
-                    let total_boot_ms = anim_state
-                        .elapsed_ms(now_tsc)
-                        .unwrap_or(handoff_elapsed_ms.saturating_add(total_stage_ms));
-                    let boot_ratio =
-                        (handoff_elapsed_ms as f32 / total_boot_ms.max(1) as f32).clamp(0.02, 0.95);
-                    let ratio_pct = (boot_ratio * 100.0 + 0.5) as u32;
-                    let mut nv_msg = StackBuf::<96>::new();
-                    match unsafe {
-                        save_boot_metrics_nvram(
-                            boot_info.set_variable_addr,
-                            total_boot_ms,
-                            boot_ratio,
-                        )
-                    } {
-                        Some((0, 0)) => {
-                            let _ = writeln!(
-                                nv_msg,
-                                "[NVRAM] duration={} ms ratio={}% gespeichert",
-                                total_boot_ms, ratio_pct
-                            );
-                        }
-                        Some((e1, e2)) => {
-                            let _ = writeln!(
-                                nv_msg,
-                                "[NVRAM] duration={} ms ratio={}% status=(0x{:X}, 0x{:X})",
-                                total_boot_ms, ratio_pct, e1, e2
-                            );
-                        }
-                        None => {
-                            let _ = writeln!(
-                                nv_msg,
-                                "[NVRAM] set_variable n/v (duration={} ms ratio={}%)",
-                                total_boot_ms, ratio_pct
-                            );
-                        }
-                    }
-                    serial_write_str(nv_msg.as_str());
-                }
+            if fade_elapsed_ms < FADE_OUT_DURATION_MS {
+                // Kurzes sanftes Ausblenden des Splash-Vordergrunds nach den echten Bootsteps.
                 if !logged_fade_start {
                     logged_fade_start = true;
-                    serial_write_str(
-                        "[KERNEL] Alle Stufen abgeschlossen – blende Vordergrund aus\n",
-                    );
+                    fade_start_progress = anim_state.progress.clamp(0.0, 1.0);
+                    serial_write_str("[KERNEL] Echte Bootsteps fertig – blende Vordergrund aus\n");
                 }
-                let fade_ms = stage_elapsed_ms - total_stage_ms;
-                let rem = 1.0 - (fade_ms as f32 / FADE_OUT_DURATION_MS.max(1) as f32);
-                // Sanfter Smoothstep-Abfall (`255 -> 0`).
+                let t_fade =
+                    (fade_elapsed_ms as f32 / FADE_OUT_DURATION_MS.max(1) as f32).clamp(0.0, 1.0);
+                // Sanftes Ease-Out auf exakt 1.0 (100 %), ohne Sprung oder Ruckeln.
+                let smooth_t = 1.0 - (1.0 - t_fade) * (1.0 - t_fade);
+                let target_p = fade_start_progress + (1.0 - fade_start_progress) * smooth_t;
+                anim_state.progress = anim_state.progress.max(target_p).clamp(0.0, 1.0);
+                let rem = 1.0 - t_fade;
                 let eased = (rem * rem * (3.0 - 2.0 * rem)).clamp(0.0, 1.0);
                 let fg_alpha = (eased * 255.0) as u8;
-                let (last_h, last_d, _) = KERNEL_STAGES[KERNEL_STAGES.len() - 1];
                 unsafe {
                     r.tick_fade_out(
                         fb_ptr,
@@ -893,8 +897,8 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                         &mut anim_state,
                         now_tsc,
                         fg_alpha,
-                        last_h,
-                        last_d,
+                        "9. Forge Glass console ready",
+                        "Entering live KPI terminal...",
                     );
                 }
             } else {
@@ -922,10 +926,7 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
 
                         if !panel_rendered_once {
                             panel_rendered_once = true;
-                            let light = match light_override {
-                                Some((h, m)) => LightingRig::from_hm(h, m),
-                                None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
-                            };
+                            let light = select_lighting_rig(rtc_now, solar_state, light_override);
                             let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
                             let mut pump_now = || {
                                 if let Some((ref mut ao, sp)) = audio_ctx {
@@ -992,15 +993,17 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                 graphics::diag::MemoryMapSummary::from_boot_info(boot_info)
                             };
                             last_memmap = memmap;
+                            let mm_kpi = mm::kpi_snapshot();
                             usable_ram_mib =
-                                graphics::diag::MemoryMapSummary::pages_to_mib(memmap.usable_pages);
+                                mm::buddy::BuddyStats::pages_to_mib(mm_kpi.buddy.free_pages());
                             let mut mm_msg = StackBuf::<112>::new();
                             let _ = writeln!(
                                 mm_msg,
-                                "[MEMMAP] total={} MiB usable={} MiB descriptors={}",
+                                "[MEMMAP] total={} MiB usable={} MiB descriptors={} | buddy_free={} MiB",
                                 graphics::diag::MemoryMapSummary::pages_to_mib(memmap.total_pages),
                                 graphics::diag::MemoryMapSummary::pages_to_mib(memmap.usable_pages),
-                                memmap.descriptors
+                                memmap.descriptors,
+                                usable_ram_mib
                             );
                             serial_write_str(mm_msg.as_str());
                             tty_srv.push_log_str(mm_msg.as_str());
@@ -1014,6 +1017,7 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                 boot_info,
                                 &gpu_info,
                                 &memmap,
+                                &mm_kpi,
                                 &light,
                                 scale,
                             );
@@ -1028,31 +1032,87 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                 + (256.0 * scale) as usize
                                 + (24.0 * scale) as usize;
                             let row_gap = cell_h + (6.0 * scale) as usize;
-                            let mut rtc_line = StackBuf::<64>::new();
+                            let mut mm_line = StackBuf::<72>::new();
+                            let _ = write!(
+                                mm_line,
+                                "Buddy+SLUB (11 cls) | alloc={} free={} | Vec/String/Box: {}",
+                                mm_kpi.slub.alloc_count,
+                                mm_kpi.slub.free_count,
+                                if mm_kpi.selftest_ok { "PASS" } else { "FAIL" }
+                            );
+                            let mut nvram_line = StackBuf::<96>::new();
+                            let bc = boot_info.nvram.boot_config;
+                            let vol = boot_info.nvram.chime_volume;
+                            let _ = write!(
+                                nvram_line,
+                                "{} Vol {}{} | est ",
+                                get_chime(bc).label(),
+                                chime_volume(vol),
+                                if chime_muted(vol) { " (mute)" } else { "/127" },
+                            );
+                            if let Some(est_ms) = decode_boot_time_ms(bc) {
+                                let _ = write!(nvram_line, "{}ms", est_ms);
+                            } else {
+                                let _ = write!(nvram_line, "unknown");
+                            }
+                            let _ = write!(
+                                nvram_line,
+                                " -> boot {}ms (q={})",
+                                boot_duration_5ms,
+                                boot_time_code(nvram_store.handoff().boot_config)
+                            );
+                            let mut rtc_line = StackBuf::<96>::new();
                             let _ = write!(
                                 rtc_line,
-                                "CMOS RTC {} {:04}-{:02}-{:02} {:02}:{:02}:{:02} | mode={}",
-                                rtc_now.weekday_short(),
+                                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
                                 rtc_now.year,
                                 rtc_now.month,
                                 rtc_now.day,
                                 rtc_now.hour,
                                 rtc_now.minute,
                                 rtc_now.second,
-                                light.mode_label()
                             );
-                            let rows: [(&str, (u8, u8, u8), &str); 3] = [
+                            if let Some(c) = geo_info.coord {
+                                let _ = write!(rtc_line, " | {:.2}N,{:.2}E", c.lat_deg, c.lng_deg);
+                            } else {
+                                let _ = write!(rtc_line, " | no-geo");
+                            }
+                            match solar_state {
+                                Some(SolarDayState::Regular {
+                                    sunrise_utc_min,
+                                    sunset_utc_min,
+                                    ..
+                                }) => {
+                                    let mut sr = [0u8; 5];
+                                    let mut ss = [0u8; 5];
+                                    let _ = write!(
+                                        rtc_line,
+                                        " | {}-{} UTC ({})",
+                                        format_hhmm_utc(sunrise_utc_min, &mut sr),
+                                        format_hhmm_utc(sunset_utc_min, &mut ss),
+                                        light.mode_label()
+                                    );
+                                }
+                                Some(SolarDayState::PolarDay { .. }) => {
+                                    let _ = write!(rtc_line, " | polar day");
+                                }
+                                Some(SolarDayState::PolarNight) => {
+                                    let _ = write!(rtc_line, " | polar night");
+                                }
+                                None => {
+                                    let _ =
+                                        write!(rtc_line, " | 06-18 UTC ({})", light.mode_label());
+                                }
+                            }
+                            let rows: [(&str, (u8, u8, u8), &str); 4] = [
+                                ("[MM   ] ", (0x78, 0xE8, 0xA8), mm_line.as_str()),
                                 (
-                                    "[GPU ] ",
+                                    "[GPU  ] ",
                                     (0x8E, 0xC6, 0xFF),
                                     "3-Plane Pipe A ready | Gen7 dry-run: PASS",
                                 ),
-                                ("[RTC ] ", (0xFF, 0xB8, 0x80), rtc_line.as_str()),
-                                (
-                                    "[FONT] ",
-                                    (0xE8, 0xD2, 0xFF),
-                                    "RG8Unorm Atlas ~15pt (12x26px) | BOLD = 3D acrylic",
-                                ),
+                                ("[NVRAM] ", (0xD8, 0xA8, 0xFF), nvram_line.as_str()),
+                                ("[RTC  ] ", (0xFF, 0xB8, 0x80), rtc_line.as_str()),
                             ];
                             for (i, &(tag, tag_rgb, msg)) in rows.iter().enumerate() {
                                 let y = log_y0 + i * row_gap;
@@ -1082,6 +1142,9 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                     &light,
                                     scale,
                                 );
+                                if i == 2 {
+                                    nvram_row_xy = (body_x, y);
+                                }
                             }
 
                             // Stufe 6 [E7]: Zweifarbiger Prompt `ferrum@a1278 / > ` – der
@@ -1132,23 +1195,44 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                 h = h.wrapping_mul(0x0100_0000_01B3);
                             }
                             sprite_hash_at_lock = h;
-                            slide_spring.reset();
-                            last_slide_tsc = now_tsc;
-                            // Sicherstellen, dass die Cursor-Plane für spätere Stufen initialisiert ist.
-                            let _ = core::ptr::addr_of!(CURSOR_PLANE_BUF);
-                            let mut s_msg = StackBuf::<160>::new();
-                            let _ = writeln!(
-                                s_msg,
-                                "[SLIDE] start panel={}x{} target_y={} r={} | [LIGHT] {:02}:{:02} mode={}",
-                                panel_w,
-                                panel_h,
-                                panel_y_target,
-                                panel_corner_r as u32,
-                                rtc_now.hour,
-                                rtc_now.minute,
-                                light.mode_label()
-                            );
-                            serial_write_str(s_msg.as_str());
+                            if refresh_in_place {
+                                refresh_in_place = false;
+                                slide_spring.settled = true;
+                                soft_pipe.state.sprite.enabled = true;
+                                soft_pipe.state.sprite.pos_y = panel_y_target as i32;
+                                soft_pipe.state.sprite.height = panel_h;
+                                soft_pipe.state.sprite.lin_offset_bytes = 0;
+                                unsafe {
+                                    soft_pipe.blit_sprite_panel_ram(
+                                        fb,
+                                        backbuffer,
+                                        spr,
+                                        row_scratch,
+                                        prev_panel_vis.0,
+                                        prev_panel_vis.1,
+                                    );
+                                    ferrum_hal::video::flush_wc();
+                                }
+                                prev_panel_vis = (panel_y_target, panel_y_target + panel_h);
+                            } else {
+                                slide_spring.reset();
+                                last_slide_tsc = now_tsc;
+                                // Sicherstellen, dass die Cursor-Plane für spätere Stufen initialisiert ist.
+                                let _ = core::ptr::addr_of!(CURSOR_PLANE_BUF);
+                                let mut s_msg = StackBuf::<160>::new();
+                                let _ = writeln!(
+                                    s_msg,
+                                    "[SLIDE] start panel={}x{} target_y={} r={} | [LIGHT] {:02}:{:02} mode={}",
+                                    panel_w,
+                                    panel_h,
+                                    panel_y_target,
+                                    panel_corner_r as u32,
+                                    rtc_now.hour,
+                                    rtc_now.minute,
+                                    light.mode_label()
+                                );
+                                serial_write_str(s_msg.as_str());
+                            }
                         }
 
                         if !slide_spring.settled {
@@ -1209,6 +1293,218 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
 
                             if slide_spring.settled && !logged_slide_locked {
                                 logged_slide_locked = true;
+                                if boot_duration_raw_ms == 0 {
+                                    boot_duration_raw_ms =
+                                        anim_state.elapsed_ms(now_tsc).unwrap_or(
+                                            handoff_elapsed_ms.saturating_add(fade_elapsed_ms),
+                                        );
+                                    boot_duration_5ms = round_up_5ms(boot_duration_raw_ms);
+                                    nvram_commit_msg.len = 0;
+                                    match nvram_store
+                                        .commit_boot_duration_once(boot_duration_raw_ms)
+                                    {
+                                        BootTimeCommitOutcome::Written {
+                                            old_q,
+                                            new_q,
+                                            new_byte,
+                                        } => {
+                                            let _ = write!(
+                                                nvram_commit_msg,
+                                                "written BootConfig=0x{:02X} (old_q={} -> q={})",
+                                                new_byte, old_q, new_q
+                                            );
+                                        }
+                                        BootTimeCommitOutcome::SkippedWithinThreshold {
+                                            old_q,
+                                            new_q,
+                                        } => {
+                                            let _ = write!(
+                                                nvram_commit_msg,
+                                                "skip (<2 steps: old_q={} new_q={})",
+                                                old_q, new_q
+                                            );
+                                        }
+                                        BootTimeCommitOutcome::AlreadyCommitted => {
+                                            let _ = write!(nvram_commit_msg, "already committed");
+                                        }
+                                        BootTimeCommitOutcome::WriteFailed(err) => {
+                                            let _ =
+                                                write!(nvram_commit_msg, "write err: {:?}", err);
+                                        }
+                                    }
+                                    let mut nv_msg = StackBuf::<160>::new();
+                                    let _ = writeln!(
+                                        nv_msg,
+                                        "[NVRAM] boot={}ms (ui={}ms) -> {}",
+                                        boot_duration_raw_ms,
+                                        boot_duration_5ms,
+                                        nvram_commit_msg.as_str()
+                                    );
+                                    serial_write_str(nv_msg.as_str());
+                                    // Nur die einzelne `[NVRAM]`-Zeile in-place aktualisieren (kein 2. Voll-Panel-Render!).
+                                    if nvram_row_xy.1 > 0 {
+                                        let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
+                                        let bezel_px = (11.5 * scale) as usize;
+                                        let row_x = nvram_row_xy.0;
+                                        let row_y = nvram_row_xy.1;
+                                        let row_h = (graphics::atlas::CELL_H + 4)
+                                            .min(panel_h.saturating_sub(row_y));
+                                        let row_w = panel_w
+                                            .saturating_sub(bezel_px + 2)
+                                            .saturating_sub(row_x);
+                                        if row_w > 0 && row_h > 0 {
+                                            let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
+                                            for dy in 0..row_h {
+                                                let py = row_y + dy;
+                                                let bb_y = (panel_y_target + py).min(fb.height - 1);
+                                                let bb_row = bb_y * fb.width;
+                                                let spr_row = py * panel_stride_px;
+                                                for dx in 0..row_w {
+                                                    let px = row_x + dx;
+                                                    let bb_x = (panel_x + px).min(fb.width - 1);
+                                                    let bb_px = backbuffer[bb_row + bb_x];
+                                                    let (br, bg_g, bb_b) = if fb.format
+                                                        == ferrum_common::PixelFormat::Rgb
+                                                    {
+                                                        (
+                                                            (bb_px & 0xFF) as i32,
+                                                            ((bb_px >> 8) & 0xFF) as i32,
+                                                            ((bb_px >> 16) & 0xFF) as i32,
+                                                        )
+                                                    } else {
+                                                        (
+                                                            ((bb_px >> 16) & 0xFF) as i32,
+                                                            ((bb_px >> 8) & 0xFF) as i32,
+                                                            (bb_px & 0xFF) as i32,
+                                                        )
+                                                    };
+                                                    let gr =
+                                                        ferrum_hal::gpu::shaders::paper_grain_i32(
+                                                            px, py,
+                                                        );
+                                                    let r = (((9 * 214 + br * 41 + 128) >> 8) + gr)
+                                                        .clamp(0, 255)
+                                                        as u32;
+                                                    let g = (((12 * 214 + bg_g * 41 + 128) >> 8)
+                                                        + gr)
+                                                        .clamp(0, 255)
+                                                        as u32;
+                                                    let b = (((18 * 214 + bb_b * 41 + 128) >> 8)
+                                                        + gr)
+                                                        .clamp(0, 255)
+                                                        as u32;
+                                                    let mut p = (r << 16) | (g << 8) | b;
+                                                    if p == key_rgb {
+                                                        p ^= 1;
+                                                    }
+                                                    spr[spr_row + px] = p;
+                                                }
+                                            }
+                                            let mut nvram_line = StackBuf::<96>::new();
+                                            let bc = boot_info.nvram.boot_config;
+                                            let vol = boot_info.nvram.chime_volume;
+                                            let _ = write!(
+                                                nvram_line,
+                                                "{} Vol {}{} | est ",
+                                                get_chime(bc).label(),
+                                                chime_volume(vol),
+                                                if chime_muted(vol) { " (mute)" } else { "/127" },
+                                            );
+                                            if let Some(est_ms) = decode_boot_time_ms(bc) {
+                                                let _ = write!(nvram_line, "{}ms", est_ms);
+                                            } else {
+                                                let _ = write!(nvram_line, "unknown");
+                                            }
+                                            let _ = write!(
+                                                nvram_line,
+                                                " -> boot {}ms (q={})",
+                                                boot_duration_5ms,
+                                                boot_time_code(nvram_store.handoff().boot_config)
+                                            );
+                                            let light = select_lighting_rig(
+                                                rtc_now,
+                                                solar_state,
+                                                light_override,
+                                            );
+                                            let atlas =
+                                                unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
+                                            let tag = "[NVRAM] ";
+                                            atlas.draw_text(
+                                                spr,
+                                                panel_stride_px,
+                                                panel_w,
+                                                panel_h,
+                                                tag,
+                                                row_x,
+                                                row_y,
+                                                (0xD8, 0xA8, 0xFF),
+                                                true,
+                                                &light,
+                                                scale,
+                                            );
+                                            atlas.draw_text(
+                                                spr,
+                                                panel_stride_px,
+                                                panel_w,
+                                                panel_h,
+                                                nvram_line.as_str(),
+                                                row_x + tag.len() * graphics::atlas::CELL_W,
+                                                row_y,
+                                                (0xD8, 0xDF, 0xE8),
+                                                false,
+                                                &light,
+                                                scale,
+                                            );
+                                            for dy in 0..row_h {
+                                                let py = row_y + dy;
+                                                let sy = panel_y_target + py;
+                                                if sy >= fb.height {
+                                                    break;
+                                                }
+                                                let spr_row = py * panel_stride_px + row_x;
+                                                let dst = unsafe {
+                                                    fb_ptr.add(sy * stride + panel_x + row_x)
+                                                };
+                                                if fb.format == ferrum_common::PixelFormat::Bgr {
+                                                    unsafe {
+                                                        ferrum_hal::video::blit_span_nt(
+                                                            dst,
+                                                            spr.as_ptr().add(spr_row),
+                                                            row_w,
+                                                        );
+                                                    }
+                                                } else {
+                                                    for dx in 0..row_w {
+                                                        let p = spr[spr_row + dx];
+                                                        row_scratch[dx] =
+                                                            ferrum_hal::gpu::softpipe::pack_rgb(
+                                                                fb,
+                                                                ((p >> 16) & 0xFF) as u8,
+                                                                ((p >> 8) & 0xFF) as u8,
+                                                                (p & 0xFF) as u8,
+                                                            );
+                                                    }
+                                                    unsafe {
+                                                        ferrum_hal::video::blit_span_nt(
+                                                            dst,
+                                                            row_scratch.as_ptr(),
+                                                            row_w,
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            ferrum_hal::video::flush_wc();
+                                            // FNV-1a-Hash nach dem legitimen In-Place-NVRAM-Update aktualisieren,
+                                            // damit `[CURSOR]` weiter 0 Bytes Mutation durch den Cursor belegt.
+                                            let mut h = 0xCBF2_9CE4_8422_2325u64;
+                                            for &px in spr.iter().step_by(8) {
+                                                h ^= px as u64;
+                                                h = h.wrapping_mul(0x0100_0000_01B3);
+                                            }
+                                            sprite_hash_at_lock = h;
+                                        }
+                                    }
+                                }
                                 let mut lock_msg = StackBuf::<112>::new();
                                 let _ = writeln!(
                                     lock_msg,
@@ -1221,9 +1517,11 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                 serial_write_str("[SHELL] Ready on COM1 (type 'help')\nferrum> ");
                             }
                         } else {
-                            // Stufe 8 [E6]: Nicht-blockierende COM1-Eingabe in den Rex-TTY-Server.
-                            while let Some(rx_b) = tty::serial_client::try_read_com1_byte() {
-                                tty_srv.ldisc.push_rx_byte(rx_b);
+                            // Stufe 8 [E6]: Nicht-blockierende COM1-Eingabe nur bei vorhandenem UART pollen.
+                            if serial_client.present {
+                                while let Some(rx_b) = tty::serial_client::try_read_com1_byte() {
+                                    tty_srv.ldisc.push_rx_byte(rx_b);
+                                }
                             }
                             loop {
                                 match tty_srv.ldisc.process_next() {
@@ -1253,7 +1551,15 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                             &last_memmap,
                                             &soft_pipe.state,
                                             rtc_now,
+                                            &geo_info,
+                                            solar_state,
+                                            boot_duration_raw_ms,
+                                            boot_duration_5ms,
+                                            nvram_commit_msg.as_str(),
                                             light_override,
+                                            fps_mode,
+                                            measured_fps,
+                                            last_frame_us,
                                             serial_write_str,
                                         );
                                         match act {
@@ -1269,7 +1575,16 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                                 light_override = ov;
                                                 panel_rendered_once = false;
                                             }
+                                            graphics::shell_cmd::ShellAction::SetFpsMode(m) => {
+                                                fps_mode = m;
+                                                next_deadline_tsc = 0;
+                                            }
                                             graphics::shell_cmd::ShellAction::Clear => {
+                                                refresh_in_place = true;
+                                                panel_rendered_once = false;
+                                            }
+                                            graphics::shell_cmd::ShellAction::RefreshPanel => {
+                                                refresh_in_place = true;
                                                 panel_rendered_once = false;
                                             }
                                             graphics::shell_cmd::ShellAction::None => {}
@@ -1306,12 +1621,16 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                             let cell_w = graphics::atlas::CELL_W;
                             let cell_h = graphics::atlas::CELL_H;
                             let breath = 0.5 + 0.5 * cos_2pi_01(anim_state.last_t * 0.55);
+                            let breath_step = (breath * 63.0 + 0.5) as u8;
 
                             let cur_buf =
                                 unsafe { &mut (*core::ptr::addr_of_mut!(CURSOR_PLANE_BUF)).0 };
-                            render_ember_cursor_argb(
-                                cur_buf, cur_sz, cell_w, cell_h, breath, scale,
-                            );
+                            if last_breath_step != Some(breath_step) {
+                                last_breath_step = Some(breath_step);
+                                render_ember_cursor_argb(
+                                    cur_buf, cur_sz, cell_w, cell_h, breath, scale,
+                                );
+                            }
 
                             let cur_center_x = panel_x + cursor_panel_xy.0 + cell_w / 2;
                             let cur_center_y = panel_y_target + cursor_panel_xy.1 + cell_h / 2;
@@ -1411,25 +1730,43 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                             if last_footer_ms == 0
                                 || uptime_ms.saturating_sub(last_footer_ms) >= 100
                             {
-                                let f_start_tsc = read_tsc();
                                 last_footer_ms = uptime_ms;
-                                // RTC-Uhrzeit live aktualisieren, damit Uhr & Wochentag im Footer mitlaufen.
-                                rtc_now = graphics::cmos_rtc::read_cmos_rtc();
-                                let light = match light_override {
-                                    Some((h, m)) => LightingRig::from_hm(h, m),
-                                    None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
-                                };
+                                // CMOS-RTC nur 1× pro Sekunde pollen (spart 90 % langsame Port-I/O).
+                                let cur_sec = uptime_ms / 1_000;
+                                if cur_sec != last_rtc_sec {
+                                    last_rtc_sec = cur_sec;
+                                    rtc_now = CmosRtc.read_utc();
+                                    solar_state = solar_cache.get_or_compute(
+                                        rtc_now.year,
+                                        rtc_now.month,
+                                        rtc_now.day,
+                                        geo_info.raw_bytes,
+                                        geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
+                                    );
+                                }
+                                let light =
+                                    select_lighting_rig(rtc_now, solar_state, light_override);
                                 let hda_playing = audio_ctx.is_some();
+                                let live_mm = mm::kpi_snapshot();
+                                usable_ram_mib =
+                                    mm::buddy::BuddyStats::pages_to_mib(live_mm.buddy.free_pages());
+                                let heap_used_kib =
+                                    (live_mm.slub.allocated_bytes as u64).div_ceil(1024);
                                 let tel = graphics::footer::FooterTelemetry {
                                     uptime_ms,
+                                    boot_duration_5ms,
                                     tsc_mhz: tsc_hz / 1_000_000,
                                     free_ram_mib: usable_ram_mib,
+                                    heap_used_kib,
                                     fps: measured_fps,
                                     frame_us: last_frame_us,
-                                    is_wc: fb_is_wc,
+                                    is_wc: fb_is_wc || live_mm.paging.fb_pat_wc_active,
                                     weekday: rtc_now.weekday_short(),
                                     rtc_hour: rtc_now.hour,
                                     rtc_min: rtc_now.minute,
+                                    geo_coord: geo_info
+                                        .coord
+                                        .map(|c| (c.lat_deg as f32, c.lng_deg as f32)),
                                     is_day: light.is_day,
                                     hda_playing,
                                     com1_ready: serial_client.present,
@@ -1454,24 +1791,18 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
                                         row_scratch,
                                     );
                                 }
-                                let f_ticks = read_tsc().wrapping_sub(f_start_tsc);
-                                last_frame_us = if tsc_hz > 0 {
-                                    ((f_ticks as u128).saturating_mul(1_000_000) / tsc_hz as u128)
-                                        as u64
-                                } else {
-                                    0
-                                };
                                 if footer_logged_count == 0
                                     || (footer_logged_count == 1 && cursor_frames >= 100)
                                 {
                                     footer_logged_count += 1;
-                                    let mut fmsg = StackBuf::<112>::new();
+                                    let mut fmsg = StackBuf::<128>::new();
                                     let _ = writeln!(
                                         fmsg,
-                                        "[FOOTER] UP={}ms RAM={}MiB frame={}us LIGHT={} HDA={}",
+                                        "[FOOTER] UP={}ms RAM={}MiB fps={} frame={}us LIGHT={} HDA={}",
                                         tel.uptime_ms,
                                         tel.free_ram_mib,
-                                        last_frame_us,
+                                        tel.fps,
+                                        tel.frame_us,
                                         if tel.is_day { "SUN" } else { "NIGHT" },
                                         if tel.hda_playing { "PLAY" } else { "IDLE" }
                                     );
@@ -1484,8 +1815,57 @@ pub unsafe extern "sysv64" fn kernel_entry(boot_info_ptr: *const BootInfo) -> ! 
             }
         }
 
-        plat.stall_us(16_000);
-        fallback_ms = fallback_ms.saturating_add(16);
+        // Echte Frame-Arbeitszeit messen (ohne Pacing-Stall).
+        let work_end_tsc = read_tsc();
+        let work_ticks = work_end_tsc.wrapping_sub(work_start_tsc);
+        #[cfg(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        {
+            if tsc_hz > 0 {
+                last_frame_us =
+                    ((work_ticks as u128).saturating_mul(1_000_000) / tsc_hz as u128) as u64;
+            }
+        }
+        #[cfg(not(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )))]
+        let _ = work_ticks;
+
+        // Driftfreier RDTSC-Deadline-Pacer (Standard: 120 Hz = 8.333 us, per `fps`-Befehl umschaltbar).
+        #[cfg(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        let target_us = fps_mode.target_us();
+        #[cfg(not(any(
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )))]
+        let target_us = 8_333u64;
+
+        if target_us > 0 && tsc_hz > 0 {
+            let period_ticks =
+                ((tsc_hz as u128).saturating_mul(target_us as u128) / 1_000_000) as u64;
+            if next_deadline_tsc == 0 || work_end_tsc.wrapping_sub(next_deadline_tsc) < (1u64 << 63)
+            {
+                next_deadline_tsc = work_end_tsc.saturating_add(period_ticks);
+            } else {
+                next_deadline_tsc = next_deadline_tsc.wrapping_add(period_ticks);
+            }
+            while next_deadline_tsc.wrapping_sub(read_tsc()) < (1u64 << 63) {
+                core::hint::spin_loop();
+            }
+        } else if target_us > 0 {
+            plat.stall_us(target_us);
+        }
+        fallback_ms = fallback_ms.saturating_add(target_us.max(1_000) / 1_000);
     }
 }
 

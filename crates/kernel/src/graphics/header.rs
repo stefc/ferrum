@@ -127,6 +127,7 @@ fn measure_utf8_px(text: &str, cap_h_px: i32, tracking_units: i32) -> i32 {
 }
 
 /// Rendert den kompletten `[E3]`-HUD-Header in `sprite_buf`.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn render_hud_header(
     sprite_buf: &mut [u32],
@@ -164,7 +165,7 @@ pub fn render_hud_header(
         );
     }
 
-    // 2. Wortmarke `ϜerrumΩΣ` (nur GOP/GPU!) + `Kernel Console v0.3.0` –
+    // 2. Wortmarke `ϜerrumΩΣ` (nur GOP/GPU!) + `Kernel Console v<version>` –
     //    bewusst leichter, nicht-fetter Strich mit luftigem Tracking für Retina & Non-Retina.
     let text_x = (icon_x + icon_sz + (14.0 * scale) as usize) as i32;
     let brand_h = (20.0 * scale) as i32;
@@ -200,12 +201,20 @@ pub fn render_hud_header(
 
     let sub_h = (9.0 * scale) as i32;
     let sub_stroke = (sub_h * 16 * 50 / 1000).max(7);
+    let mut sub_buf = [0u8; 64];
+    let prefix = b"KERNEL CONSOLE ";
+    let ver = ferrum_common::FERRUM_VERSION_LABEL.as_bytes();
+    let p_len = prefix.len().min(sub_buf.len());
+    sub_buf[..p_len].copy_from_slice(&prefix[..p_len]);
+    let v_len = ver.len().min(sub_buf.len() - p_len);
+    sub_buf[p_len..p_len + v_len].copy_from_slice(&ver[..v_len]);
+    let sub_text = core::str::from_utf8(&sub_buf[..p_len + v_len]).unwrap_or("KERNEL CONSOLE");
     let _ = draw_spline_text_on_sprite(
         sprite_buf,
         sprite_stride_px,
         panel_w,
         panel_h,
-        "KERNEL CONSOLE v0.3.0",
+        sub_text,
         text_x,
         header_cy + (12.0 * scale) as i32,
         sub_h,

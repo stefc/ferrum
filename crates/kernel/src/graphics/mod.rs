@@ -4,7 +4,6 @@
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod atlas;
-pub mod cmos_rtc;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod diag;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

@@ -85,16 +85,17 @@ impl HalPlatform for KernelHalPlatform {
         }
     }
 
-    fn alloc_dma_pages(&mut self, _pages: usize) -> Option<u64> {
-        // Physischer Frame-Allocator folgt in Milestone M4.
-        None
+    fn alloc_dma_pages(&mut self, pages: usize) -> Option<u64> {
+        crate::mm::alloc_dma_pages(pages)
     }
 
-    fn alloc_pages(&mut self, _pages: usize) -> Option<u64> {
-        None
+    fn alloc_pages(&mut self, pages: usize) -> Option<u64> {
+        crate::mm::alloc_pages(pages)
     }
 
-    fn free_pages(&mut self, _phys: u64, _pages: usize) {}
+    fn free_pages(&mut self, phys: u64, pages: usize) {
+        crate::mm::free_pages(phys, pages);
+    }
 
     fn read_tsc(&self) -> u64 {
         read_tsc()

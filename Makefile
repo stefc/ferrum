@@ -6,7 +6,7 @@ KERNEL_IVY_TARGET := targets/x86_64-unknown-none-ivy.json
 KERNEL_IVY_NAME   := x86_64-unknown-none-ivy
 KERNEL_BDW_TARGET := targets/x86_64-unknown-none-broadwell.json
 KERNEL_BDW_NAME   := x86_64-unknown-none-broadwell
-BUILD_STD         := -Z json-target-spec -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem
+BUILD_STD         := -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem
 PROFILE           ?= debug
 CARGO_FLAGS       := $(if $(filter release,$(PROFILE)),--release,)
 ESP_DIR           := target/esp
@@ -24,7 +24,7 @@ help:
 	@echo "  make release         - Baut ferrumOs.efi64 im Release-Profil"
 	@echo "  make kernels         - Baut alle ELF64-Kernel ($(PROFILE)) nach $(KERNELS_DIR)/"
 	@echo "  make kernels-release - Baut alle ELF64-Kernel im Release-Profil"
-	@echo "  make esp             - Erstellt $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI + *-kernel.img"
+	@echo "  make esp             - Erstellt $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI + kernel.<modell>"
 	@echo "  make esp-release     - Wie esp, im Release-Profil"
 	@echo "  make image           - Erstellt bootfähiges GPT/FAT32-Image ($(IMG_OUT))"
 	@echo "  make image-release   - Erstellt bootfähiges GPT/FAT32-Image (release)"
@@ -45,20 +45,22 @@ release:
 
 kernels:
 	mkdir -p $(KERNELS_DIR)
+	rm -f $(KERNELS_DIR)/*-kernel.img
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 $(CARGO_FLAGS)
-	cp target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1278-kernel.img
+	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1278
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
-	cp target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1425-kernel.img
+	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1425
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 $(CARGO_FLAGS)
-	cp target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1502-kernel.img
+	python3 scripts/pack-kernel.py target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1502
 
 kernels-release:
 	$(MAKE) PROFILE=release kernels
 
 esp: build kernels
 	mkdir -p $(ESP_DIR)/EFI/BOOT
+	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
-	cp $(KERNELS_DIR)/*-kernel.img $(ESP_DIR)/EFI/BOOT/
+	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 
 esp-release:
 	$(MAKE) PROFILE=release esp
@@ -76,7 +78,9 @@ run-debug: esp
 	./scripts/run-qemu.sh $(ESP_DIR)
 
 test:
-	cargo test -p ferrum-common -p ferrum-hal
+	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock
+	cargo test -p ferrum-hal-nvram --no-default-features
+	cargo test -p ferrum-hal-nvram --no-default-features --features "write,geo"
 	cargo test -p ferrum-kernel --lib
 	cargo test -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo test -p ferrum-hal-audio --no-default-features --features cirrus
@@ -90,7 +94,9 @@ test:
 
 check:
 	cargo fmt --all -- --check
-	cargo check -p ferrum-common -p ferrum-hal
+	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock
+	cargo check -p ferrum-hal-nvram --no-default-features
+	cargo check -p ferrum-hal-nvram --no-default-features --features "write,geo"
 	cargo check -p ferrum-kernel --lib
 	cargo check -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo check -p ferrum-hal-audio --no-default-features --features cirrus
@@ -107,7 +113,9 @@ fmt:
 	cargo fmt --all
 
 clippy:
-	cargo clippy -p ferrum-common -p ferrum-hal -- -D warnings
+	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -- -D warnings
+	cargo clippy -p ferrum-hal-nvram --no-default-features -- -D warnings
+	cargo clippy -p ferrum-hal-nvram --no-default-features --features "write,geo" -- -D warnings
 	cargo clippy -p ferrum-kernel --lib -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features intel-hda -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features cirrus -- -D warnings

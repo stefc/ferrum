@@ -17,7 +17,8 @@ use super::font::{
     tessellate_glyph, Glyph, SegI32, TITLE_GREEK_GLYPHS, TITLE_IS_GREEK,
 };
 use super::{
-    add_glow_pixel_swar, blend_alpha_row_swar, blend_half_row_sse2, blit_span_nt, flush_wc,
+    add_glow_pixel_swar, add_glow_row_sse2, blend_alpha_row_swar, blend_half_row_sse2,
+    blit_span_nt, flush_wc,
 };
 use ferrum_common::{BootAnimState, FramebufferInfo, PixelFormat};
 
@@ -2051,8 +2052,8 @@ struct PulseSample {
     env: f32,
 }
 
-/// Minimales Frame-Pacing-Intervall (~60 FPS).
-const MIN_FRAME_DT_S: f32 = 0.016;
+/// Minimales Frame-Pacing-Intervall (`0.0` = wird zentral vom Kernel-Deadline-Pacer gesteuert).
+const MIN_FRAME_DT_S: f32 = 0.0;
 /// Geschwindigkeit der synchronen `Ϝ`/`Ω`/`Σ`-Welle (LUT-Schritte pro Sekunde; 32 = 1 Periode).
 const HERO_PHASE_HZ: f32 = 8.0;
 
@@ -2117,6 +2118,14 @@ pub struct BootScreenRenderer<'a> {
     title_glow_cache: Option<&'a mut [u32]>,
     /// Optionaler Cache für die statischen `errum`-Fills (`0xAARRGGBB`, Alpha-Blend).
     title_static_cache: Option<&'a mut [u32]>,
+    /// Optionaler Phasen-Cache für die zuletzt gerasterte Phase von `Ϝ`, `Ω`, `Σ` (`0xAARRGGBB`).
+    greek_phase_cache: Option<&'a mut [u32]>,
+    /// Zuletzt in `greek_phase_cache` gerasterte diskrete Phase (`style_phase & 31`).
+    greek_phase_key: Option<u32>,
+    /// Aktive X-Spannen `(x0, x1)` der drei gecachten Glyphen `[Ϝ, Ω, Σ]` in `title_rect`.
+    greek_cache_spans: [(usize, usize); 3],
+    /// Vertikaler Bereich `(y0, y1)` der gecachten Glyphen in `title_rect`.
+    greek_cache_y: (usize, usize),
     last_bar_key: Option<(u32, i32)>,
     swirl_curves: [SwirlCurveAnim; 4],
     last_hero_phase: Option<u32>,
@@ -2368,6 +2377,22 @@ impl<'a> BootScreenRenderer<'a> {
         self.title_static_cache = Some(&mut static_buf[..band_px]);
     }
 
+    /// Aktiviert den optionalen Phasen-Cache für die drei animierten Titel-Glyphen `Ϝ`, `Ω`, `Σ`.
+    /// Ändert sich in einem Frame nur der Logo-Parallax-Versatz, nicht aber `(style_phase & 31)`,
+    /// werden `Ϝ`, `Ω`, `Σ` ohne Tessellierung und ohne Segment-Distanztests direkt geblendet.
+    pub fn enable_greek_cache(&mut self, greek_buf: &'a mut [u32]) {
+        let tr = self.title_rect;
+        let band_px = tr.w.saturating_mul(tr.h);
+        if band_px == 0 || greek_buf.len() < band_px {
+            return;
+        }
+        greek_buf[..band_px].fill(0);
+        self.greek_phase_cache = Some(&mut greek_buf[..band_px]);
+        self.greek_phase_key = None;
+        self.greek_cache_spans = [(0, 0); 3];
+        self.greek_cache_y = (0, 0);
+    }
+
     /// Berechnet die benötigte Pixelanzahl für den flackerfreien RAM-Scratch-Puffer.
     pub fn hero_scratch_pixels(width: usize, height: usize) -> usize {
         let half_h = height as f32 * 0.5;
@@ -2550,12 +2575,9 @@ impl<'a> BootScreenRenderer<'a> {
         let line1 = core::str::from_utf8(&l1_buf[..l1_len]).unwrap_or("");
         let line2 = core::str::from_utf8(&l2_buf[..l2_len]).unwrap_or("");
 
-        // Auf Retina-Displays (`height >= 1200`) 2 statt 4 Alpha-Stufen → halbiert VRAM-Traffic.
-        let alphas: &[u32] = if self.height >= 1200 {
-            &[128u32, 255]
-        } else {
-            &[64u32, 128, 192, 255]
-        };
+        // Auf Non-Retina und Retina 2 Alpha-Stufen (`[128, 255]` mit schnellem SSE2-`pavgb`)
+        // → halbiert den langsamen UC-VRAM-Traffic im UEFI-Bootloader.
+        let alphas: &[u32] = &[128u32, 255];
         for &alpha in alphas {
             unsafe { self.fade_rows(prev, fb_ptr, stride, 0, logo_y0, alpha, on_pump) };
             for y in logo_y0..logo_y1 {
@@ -2619,17 +2641,23 @@ impl<'a> BootScreenRenderer<'a> {
             return;
         }
         let row_off = y * self.width + x0;
+        let bg_slice = &prev[row_off..row_off + len];
+        let fg_slice = &self.backbuffer[row_off..row_off + len];
+        // Unveränderte Zeilen/Spans auf langsamem UC-VRAM komplett überspringen.
+        if bg_slice == fg_slice {
+            return;
+        }
         let dst_ptr = unsafe { fb_ptr.add(y * stride + x0) };
         // Direktes Non-Temporal-Streaming bei voller Deckkraft (`alpha == 255`).
         if alpha >= 255 {
             unsafe {
-                blit_span_nt(dst_ptr, self.backbuffer.as_ptr().add(row_off), len);
+                blit_span_nt(dst_ptr, fg_slice.as_ptr(), len);
             }
             return;
         }
         // Schneller SSE2-/SWAR-Blend-Pfad im RAM (`hero_scratch`) -> danach `vmovntdq`-Burst.
-        let bg_ptr = unsafe { prev.as_ptr().add(row_off) };
-        let fg_ptr = unsafe { self.backbuffer.as_ptr().add(row_off) };
+        let bg_ptr = bg_slice.as_ptr();
+        let fg_ptr = fg_slice.as_ptr();
         let out_ptr = self.hero_scratch.as_mut_ptr();
         if alpha == 128 {
             unsafe { blend_half_row_sse2(out_ptr, bg_ptr, fg_ptr, len) };
@@ -2698,18 +2726,36 @@ impl<'a> BootScreenRenderer<'a> {
         self.hero_scratch[..band_px].fill(base_px);
         unsafe { self.compose_hero_into_scratch(0, (0, 0, 0, 0)) };
 
-        for alpha in [48u32, 96, 144, 192, 255] {
+        let mut chunk_buf = [0u32; 256];
+        for alpha in [96u32, 192, 255] {
             for row in 0..hr.h {
                 let dst_row = unsafe { fb_ptr.add((hr.y + row) * stride) };
                 let src_row = row * hr.w;
-                for x in 0..hr.w {
-                    let fg = self.hero_scratch[src_row + x];
-                    let out = if fg == base_px {
-                        base_px
+                let mut x = 0usize;
+                while x < hr.w {
+                    let n = (hr.w - x).min(chunk_buf.len());
+                    if alpha >= 255 {
+                        unsafe {
+                            blit_span_nt(
+                                dst_row.add(x),
+                                self.hero_scratch.as_ptr().add(src_row + x),
+                                n,
+                            );
+                        }
                     } else {
-                        blend_two_packed(base_px, fg, alpha, self.format, self.masks)
-                    };
-                    unsafe { *dst_row.add(x) = out };
+                        for i in 0..n {
+                            let fg = self.hero_scratch[src_row + x + i];
+                            chunk_buf[i] = if fg == base_px {
+                                base_px
+                            } else {
+                                blend_two_packed(base_px, fg, alpha, self.format, self.masks)
+                            };
+                        }
+                        unsafe {
+                            blit_span_nt(dst_row.add(x), chunk_buf.as_ptr(), n);
+                        }
+                    }
+                    x += n;
                 }
             }
             on_step();
@@ -2779,7 +2825,8 @@ impl<'a> BootScreenRenderer<'a> {
             renderer.set_status_text(fb_ptr, stride, stage_msgs[0].0, stage_msgs[0].1);
         }
 
-        // Layer 1 (schnell): Radialer Hintergrundverlauf smooth einblenden.
+        // Layer 1+2 kombiniert im schnellen Write-Back-RAM: Radialer Verlauf + PCB-Leiterbahnen
+        // → nur ein gemeinsamer UC-VRAM-Fade statt zweier Vollbild-Überblendungen.
         {
             let mut canvas = Canvas::new(
                 &mut renderer.backbuffer[..pixels],
@@ -2789,30 +2836,6 @@ impl<'a> BootScreenRenderer<'a> {
                 masks,
             );
             canvas.render_background(&mut on_pump);
-        }
-        unsafe {
-            renderer.fade_layer_in(
-                prev_buffer,
-                fb_ptr,
-                stride,
-                0.25 * ratio,
-                &mut on_step,
-                &mut on_pump,
-            )
-        };
-        unsafe {
-            renderer.set_status_text(fb_ptr, stride, stage_msgs[1].0, stage_msgs[1].1);
-        }
-
-        // Layer 2 (mittel): PCB-Leiterbahnen & Vias smooth einblenden.
-        {
-            let mut canvas = Canvas::new(
-                &mut renderer.backbuffer[..pixels],
-                width,
-                height,
-                format,
-                masks,
-            );
             canvas.render_pcb(&mut on_pump);
         }
         unsafe {
@@ -2831,12 +2854,8 @@ impl<'a> BootScreenRenderer<'a> {
 
         // Layer 3 (aufwendiger): 2 getrennte Rost-Logo-Sprites (Zahnrad + Krabbe) einblenden.
         renderer.render_logo_sprites(&mut on_pump);
-        // Auf Retina-Displays (`height >= 1200`) 2 statt 4 Alpha-Stufen → halbiert VRAM-Traffic.
-        let alphas: &[u32] = if height >= 1200 {
-            &[128u32, 255]
-        } else {
-            &[64u32, 128, 192, 255]
-        };
+        // 2 Alpha-Stufen → halbiert UC-VRAM-Traffic im UEFI-Bootloader.
+        let alphas: &[u32] = &[128u32, 255];
         for &alpha in alphas {
             renderer.logo_alpha = alpha;
             unsafe { renderer.blit_logo_upper(fb_ptr, stride, (0, 0, 0, 0), None) };
@@ -3096,6 +3115,10 @@ impl<'a> BootScreenRenderer<'a> {
             sub_ver_rect,
             title_glow_cache: None,
             title_static_cache: None,
+            greek_phase_cache: None,
+            greek_phase_key: None,
+            greek_cache_spans: [(0, 0); 3],
+            greek_cache_y: (0, 0),
             last_bar_key: None,
             swirl_curves,
             last_hero_phase: None,
@@ -4236,73 +4259,242 @@ impl<'a> BootScreenRenderer<'a> {
         };
         let scratch_ptr = self.hero_scratch.as_mut_ptr();
 
-        // Schneller Pfad: statischer Glow + statische `errum`-Fills aus dem Zone-3-Cache,
-        // danach werden nur noch die 3 animierten Glyphen `Ϝ`, `Ω`, `Σ` (ohne Glow!) gerastert.
+        // Schneller Pfad: statischer Glow (SSE2 `paddusb` bei BGR) + statische `errum`-Fills
+        // aus dem Zone-3-Cache, danach werden `Ϝ`, `Ω`, `Σ` aus dem Phasen-Cache geblendet
+        // (bzw. nur bei Wechsel von `style_phase & 31` einmalig ohne Glow neu gerastert).
         if let (Some(glow_cache), Some(static_cache)) = (
             self.title_glow_cache.as_deref(),
             self.title_static_cache.as_deref(),
         ) {
-            for i in 0..band_px {
-                let mut px = self.hero_scratch[i];
-                let g = glow_cache[i];
-                if g != 0 {
-                    px = add_packed_rgb(
-                        px,
-                        [(g >> 16) as u8, (g >> 8) as u8, g as u8],
-                        255,
-                        self.format,
-                        self.masks,
-                    );
+            if self.format == PixelFormat::Bgr {
+                unsafe {
+                    add_glow_row_sse2(scratch_ptr, glow_cache.as_ptr(), band_px);
                 }
-                let f = static_cache[i];
-                if f != 0 {
-                    px = blend_sprite_over(px, f, 255, self.format, self.masks);
-                }
-                self.hero_scratch[i] = px;
-            }
-            let total_w = measure_glyphs_px(TITLE_GREEK_GLYPHS, title_cap_h, 2);
-            let mut pen_x_q4 = ((tr.w as i32 - total_w) / 2) * 16;
-            let cap_h_q4 = title_cap_h * 16;
-            let top_y = title_cy - (title_cap_h * 6) / 14;
-            let box_h_px = (title_cap_h * 16) / 14;
-            let bold_wave = sin_lut(style_phase).max(0);
-            let italic_wave = sin_lut(style_phase.wrapping_add(10)).max(0);
-            let greek_bold_r = stroke_r_q4 + (stroke_r_q4 * 8 * bold_wave) / (127 * 100);
-            let greek_slant = (italic_wave * 12) / 127;
-            for (idx, &glyph) in TITLE_GREEK_GLYPHS.iter().enumerate() {
-                if TITLE_IS_GREEK[idx] {
-                    unsafe {
-                        draw_one_spline_glyph(
-                            scratch_ptr,
-                            tr.w,
-                            scratch_ptr as *const u32,
-                            tr.w,
-                            tr.w,
-                            tr.h,
+            } else {
+                for i in 0..band_px {
+                    let g = glow_cache[i];
+                    if g != 0 {
+                        self.hero_scratch[i] = add_packed_rgb(
+                            self.hero_scratch[i],
+                            [(g >> 16) as u8, (g >> 8) as u8, g as u8],
+                            255,
                             self.format,
                             self.masks,
-                            glyph,
-                            pen_x_q4,
-                            top_y,
-                            title_cap_h,
-                            box_h_px,
-                            greek_bold_r,
-                            0,
-                            5,
-                            [255, 244, 232],
-                            [238, 198, 166],
-                            [245, 98, 24],
-                            0,
-                            false,
-                            true,
-                            TextAnim {
-                                slant_q8: greek_slant,
-                                ..static_anim
-                            },
                         );
                     }
                 }
-                pen_x_q4 += ((glyph.advance as i32 + 2) * cap_h_q4) / 14;
+            }
+            for (dst_px, &f) in self.hero_scratch[..band_px]
+                .iter_mut()
+                .zip(static_cache[..band_px].iter())
+            {
+                if f != 0 {
+                    *dst_px = blend_sprite_over(*dst_px, f, 255, self.format, self.masks);
+                }
+            }
+
+            let total_w = measure_glyphs_px(TITLE_GREEK_GLYPHS, title_cap_h, 2);
+            let start_x_q4 = ((tr.w as i32 - total_w) / 2) * 16;
+            let cap_h_q4 = title_cap_h * 16;
+            let top_y = title_cy - (title_cap_h * 6) / 14;
+            let box_h_px = (title_cap_h * 16) / 14;
+            let cache_phase = style_phase & 31;
+            let bold_wave = sin_lut(cache_phase).max(0);
+            let italic_wave = sin_lut(cache_phase.wrapping_add(10)).max(0);
+            let greek_bold_r = stroke_r_q4 + (stroke_r_q4 * 8 * bold_wave) / (127 * 100);
+            let greek_slant = (italic_wave * 12) / 127;
+
+            if let Some(greek_cache) = self.greek_phase_cache.as_deref_mut() {
+                if self.greek_phase_key != Some(cache_phase) {
+                    // Vorherige 3 Glyphen-Boxen gezielt löschen (kein `fill(0)` über ganzes Band).
+                    let (oy0, oy1) = self.greek_cache_y;
+                    for &(sx0, sx1) in &self.greek_cache_spans {
+                        if sx1 > sx0 {
+                            for y in oy0..oy1 {
+                                let row_off = y * tr.w;
+                                greek_cache[row_off + sx0..row_off + sx1].fill(0);
+                            }
+                        }
+                    }
+
+                    let aa_half_q4 = 8;
+                    let outer_edge_q4 = greek_bold_r + aa_half_q4;
+                    let inner_edge_q4 = (greek_bold_r - aa_half_q4).max(0);
+                    let outer_sq = (outer_edge_q4 as u32).saturating_mul(outer_edge_q4 as u32);
+                    let max_reach_q4 = outer_edge_q4;
+                    let slant_pad_px = ((title_cap_h * greek_slant.abs()) >> 8) + 2;
+                    let pad_px = (max_reach_q4 + 15) / 16 + 2;
+                    let origin_y_q4 = top_y * 16;
+                    let color_top = [255u8, 244, 232];
+                    let color_bot = [238u8, 198, 166];
+
+                    let mut new_spans = [(0usize, 0usize); 3];
+                    let mut new_y0 = tr.h;
+                    let mut new_y1 = 0usize;
+                    let mut g_slot = 0usize;
+                    let mut pen_x_q4 = start_x_q4;
+                    for (idx, &glyph) in TITLE_GREEK_GLYPHS.iter().enumerate() {
+                        if TITLE_IS_GREEK[idx] && g_slot < 3 && !glyph.ops.is_empty() {
+                            let mut segs = [SegI32::default(); 64];
+                            let n_segs = tessellate_glyph(
+                                glyph,
+                                pen_x_q4,
+                                origin_y_q4,
+                                cap_h_q4,
+                                5,
+                                0,
+                                0,
+                                greek_slant,
+                                &mut segs,
+                            );
+                            if n_segs > 0 {
+                                let glyph_w_px = (glyph.advance as i32 * title_cap_h + 13) / 14;
+                                let gx0 = (pen_x_q4 / 16 - pad_px - 2).max(0) as usize;
+                                let gy0 = (top_y - pad_px).max(0) as usize;
+                                let gx1 = (pen_x_q4 / 16 + glyph_w_px + pad_px + slant_pad_px + 1)
+                                    .min(tr.w as i32)
+                                    .max(gx0 as i32)
+                                    as usize;
+                                let gy1 = (top_y + box_h_px + pad_px + 2)
+                                    .min(tr.h as i32)
+                                    .max(gy0 as i32)
+                                    as usize;
+                                new_spans[g_slot] = (gx0, gx1);
+                                new_y0 = new_y0.min(gy0);
+                                new_y1 = new_y1.max(gy1);
+                                let mut row_segs = [SegI32::default(); 64];
+                                for y in gy0..gy1 {
+                                    let py_q4 = y as i32 * 16 + 8;
+                                    let mut n_row = 0usize;
+                                    let mut rmin_x = i32::MAX;
+                                    let mut rmax_x = i32::MIN;
+                                    for seg in &segs[..n_segs] {
+                                        if py_q4 >= seg.min_y - max_reach_q4
+                                            && py_q4 <= seg.max_y + max_reach_q4
+                                        {
+                                            row_segs[n_row] = *seg;
+                                            n_row += 1;
+                                            if seg.min_x < rmin_x {
+                                                rmin_x = seg.min_x;
+                                            }
+                                            if seg.max_x > rmax_x {
+                                                rmax_x = seg.max_x;
+                                            }
+                                        }
+                                    }
+                                    if n_row == 0 {
+                                        continue;
+                                    }
+                                    let rx0 =
+                                        ((rmin_x - max_reach_q4) / 16 - 1).max(gx0 as i32) as usize;
+                                    let rx1 = ((rmax_x + max_reach_q4) / 16 + 2)
+                                        .min(gx1 as i32)
+                                        .max(rx0 as i32)
+                                        as usize;
+                                    let gt = ((y as i32 - top_y).clamp(0, box_h_px) as u32 * 255)
+                                        / box_h_px.max(1) as u32;
+                                    let r = blend_channel(color_top[0], color_bot[0], gt) as u32;
+                                    let g = blend_channel(color_top[1], color_bot[1], gt) as u32;
+                                    let b = blend_channel(color_top[2], color_bot[2], gt) as u32;
+                                    let row_off = y * tr.w;
+                                    for x in rx0..rx1 {
+                                        let px_q4 = x as i32 * 16 + 8;
+                                        let mut min_d2 = u32::MAX;
+                                        for seg in &row_segs[..n_row] {
+                                            let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
+                                            if d2 < min_d2 {
+                                                min_d2 = d2;
+                                            }
+                                        }
+                                        if min_d2 <= outer_sq {
+                                            let d = fast_isqrt_u32(min_d2) as i32;
+                                            let alpha = if d <= inner_edge_q4 {
+                                                255u32
+                                            } else {
+                                                (((outer_edge_q4 - d) * 255)
+                                                    / (outer_edge_q4 - inner_edge_q4).max(1))
+                                                    as u32
+                                            };
+                                            if alpha > (greek_cache[row_off + x] >> 24) {
+                                                greek_cache[row_off + x] =
+                                                    (alpha << 24) | (r << 16) | (g << 8) | b;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            g_slot += 1;
+                        }
+                        pen_x_q4 += ((glyph.advance as i32 + 2) * cap_h_q4) / 14;
+                    }
+                    self.greek_cache_spans = new_spans;
+                    self.greek_cache_y = if new_y1 > new_y0 {
+                        (new_y0, new_y1)
+                    } else {
+                        (0, 0)
+                    };
+                    self.greek_phase_key = Some(cache_phase);
+                }
+
+                // Schnelles Blenden nur der 3 kompakten Glyphen-Boxen (0 Tessellierung!).
+                let (cy0, cy1) = self.greek_cache_y;
+                for &(sx0, sx1) in &self.greek_cache_spans {
+                    if sx1 <= sx0 {
+                        continue;
+                    }
+                    for y in cy0..cy1 {
+                        let row_off = y * tr.w;
+                        for x in sx0..sx1 {
+                            let f = greek_cache[row_off + x];
+                            if f != 0 {
+                                self.hero_scratch[row_off + x] = blend_sprite_over(
+                                    self.hero_scratch[row_off + x],
+                                    f,
+                                    255,
+                                    self.format,
+                                    self.masks,
+                                );
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mut pen_x_q4 = start_x_q4;
+                for (idx, &glyph) in TITLE_GREEK_GLYPHS.iter().enumerate() {
+                    if TITLE_IS_GREEK[idx] {
+                        unsafe {
+                            draw_one_spline_glyph(
+                                scratch_ptr,
+                                tr.w,
+                                scratch_ptr as *const u32,
+                                tr.w,
+                                tr.w,
+                                tr.h,
+                                self.format,
+                                self.masks,
+                                glyph,
+                                pen_x_q4,
+                                top_y,
+                                title_cap_h,
+                                box_h_px,
+                                greek_bold_r,
+                                0,
+                                5,
+                                [255, 244, 232],
+                                [238, 198, 166],
+                                [245, 98, 24],
+                                0,
+                                false,
+                                true,
+                                TextAnim {
+                                    slant_q8: greek_slant,
+                                    ..static_anim
+                                },
+                            );
+                        }
+                    }
+                    pen_x_q4 += ((glyph.advance as i32 + 2) * cap_h_q4) / 14;
+                }
             }
         } else {
             unsafe {
@@ -4622,6 +4814,7 @@ impl<'a> BootScreenRenderer<'a> {
         let half_h = self.height as f32 * 0.5;
         let inv_half_h = if half_h > 0.0 { 1.0 / half_h } else { 1.0 };
 
+        let progress = clamp01(progress);
         let fill_left = self.bar_cx - self.bar_hw + 0.004;
         let fill_max_w = (self.bar_hw - 0.004) * 2.0;
         let fill_right = fill_left + fill_max_w * progress;
@@ -4635,20 +4828,110 @@ impl<'a> BootScreenRenderer<'a> {
         let tip_glow = Rgb::new(1.0, 0.72, 0.34);
 
         let r = self.bar_rect;
+        const MAX_BAR_COLS: usize = 1024;
+        #[derive(Clone, Copy)]
+        struct BarColEntry {
+            u: f32,
+            qx: f32,
+            fill_r: f32,
+            fill_g: f32,
+            fill_b: f32,
+            fill_aa: f32,
+        }
+        let mut col_lut = [BarColEntry {
+            u: 0.0,
+            qx: 0.0,
+            fill_r: 0.0,
+            fill_g: 0.0,
+            fill_b: 0.0,
+            fill_aa: 0.0,
+        }; MAX_BAR_COLS];
+        let use_lut = r.w <= MAX_BAR_COLS;
+        let hw_m_r = self.bar_hw - self.bar_r;
+        let hh_m_r = self.bar_hh - self.bar_r;
+        let inv_fill_max_w = 1.0 / fill_max_w.max(1e-4);
+        let draw_tip_bloom = progress > 0.01 && progress < 0.999;
+
+        if use_lut {
+            for (col_i, entry) in col_lut[..r.w].iter_mut().enumerate() {
+                let x = r.x + col_i;
+                let u = (x as f32 - half_w) * inv_half_h;
+                let qx = abs_f(u - self.bar_cx) - hw_m_r;
+                if u <= fill_right && progress > 0.002 {
+                    let frac = clamp01((u - fill_left) * inv_fill_max_w);
+                    let mut fcol = if frac < 0.55 {
+                        fill_start.lerp(fill_mid, frac / 0.55)
+                    } else {
+                        fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
+                    };
+                    // Wanderndes Highlight (rein spaltenabhängig).
+                    let sd = abs_f(u - shimmer_u);
+                    if sd < 0.09 {
+                        let s = (1.0 - sd / 0.09) * 0.22;
+                        fcol = fcol.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
+                    }
+                    // Helle Kante ganz rechts an der Fortschrittsspitze.
+                    if progress < 0.999 {
+                        let tip_d = abs_f(u - fill_right);
+                        if tip_d < 0.024 {
+                            fcol = fcol
+                                .add(Rgb::new(1.0, 0.95, 0.78).scale((1.0 - tip_d / 0.024) * 0.75));
+                        }
+                    }
+                    let fill_aa = 1.0 - smoothstep(-0.002, 0.002, u - fill_right);
+                    *entry = BarColEntry {
+                        u,
+                        qx,
+                        fill_r: fcol.r,
+                        fill_g: fcol.g,
+                        fill_b: fcol.b,
+                        fill_aa,
+                    };
+                } else {
+                    *entry = BarColEntry {
+                        u,
+                        qx,
+                        fill_r: 0.0,
+                        fill_g: 0.0,
+                        fill_b: 0.0,
+                        fill_aa: 0.0,
+                    };
+                }
+            }
+        }
+
         for row in 0..r.h {
             let y = r.y + row;
             let v = (y as f32 - half_h) * inv_half_h;
+            let dy_bar = v - self.bar_cy;
+            let dy_bar2 = dy_bar * dy_bar;
+            let qy = abs_f(dy_bar) - hh_m_r;
+            // Vertikale Glanzrundung ist für alle Spalten derselben Zeile konstant.
+            let vy = dy_bar / self.bar_hh;
+            let bevel = 1.0 - vy * vy * 0.35 + (if vy < 0.0 { -vy * 0.25 } else { 0.0 });
+
             for col_i in 0..r.w {
                 let x = r.x + col_i;
-                let u = (x as f32 - half_w) * inv_half_h;
+                let (u, qx, pre_fill_rgb, pre_fill_aa) = if use_lut {
+                    let e = col_lut[col_i];
+                    (e.u, e.qx, Rgb::new(e.fill_r, e.fill_g, e.fill_b), e.fill_aa)
+                } else {
+                    let u = (x as f32 - half_w) * inv_half_h;
+                    let qx = abs_f(u - self.bar_cx) - hw_m_r;
+                    let aa = if u <= fill_right && progress > 0.002 {
+                        1.0 - smoothstep(-0.002, 0.002, u - fill_right)
+                    } else {
+                        0.0
+                    };
+                    (u, qx, Rgb::new(0.0, 0.0, 0.0), aa)
+                };
 
-                let d = sd_rounded_box(
-                    u - self.bar_cx,
-                    v - self.bar_cy,
-                    self.bar_hw,
-                    self.bar_hh,
-                    self.bar_r,
-                );
+                // `sqrt_f`-freier Schnellpfad auf der geraden Mittelstrecke (> 95 % der Balkenbreite).
+                let d = if qx <= 0.0 || qy <= 0.0 {
+                    max_f(qx, qy) - self.bar_r
+                } else {
+                    sqrt_f(qx * qx + qy * qy) - self.bar_r
+                };
                 let bg_packed = match blend {
                     Some((alpha, prev_bg)) => blend_two_packed(
                         prev_bg[y * self.width + x],
@@ -4663,10 +4946,9 @@ impl<'a> BootScreenRenderer<'a> {
                 let mut col = bg;
 
                 // Subtiler Energie-Bloom rund um die aktuelle Fortschrittsspitze.
-                if progress > 0.01 && progress < 0.999 {
+                if draw_tip_bloom {
                     let dx = u - fill_right;
-                    let dy = v - self.bar_cy;
-                    let d2 = dx * dx + dy * dy;
+                    let d2 = dx * dx + dy_bar2;
                     if d2 < 0.0042 {
                         let bloom = 0.000_24 / (d2 + 0.000_32);
                         let fade = 1.0 - d2 / 0.0042;
@@ -4684,39 +4966,34 @@ impl<'a> BootScreenRenderer<'a> {
                     let box_aa = 1.0 - smoothstep(-0.0025, 0.0025, d);
                     let mut inside = track_col;
 
-                    // Füllung innerhalb der abgerundeten Schiene.
-                    if u <= fill_right && progress > 0.002 {
-                        let frac = clamp01((u - fill_left) / fill_max_w.max(1e-4));
-                        let mut fcol = if frac < 0.55 {
-                            fill_start.lerp(fill_mid, frac / 0.55)
+                    // Füllung innerhalb der abgerundeten Schiene (Farbe kommt aus Spalten-LUT).
+                    if pre_fill_aa > 0.0 {
+                        let fcol = if use_lut {
+                            pre_fill_rgb.scale(bevel)
                         } else {
-                            fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
-                        };
-                        // Vertikale Glanzrundung.
-                        let vy = (v - self.bar_cy) / self.bar_hh;
-                        let bevel =
-                            1.0 - vy * vy * 0.35 + (if vy < 0.0 { -vy * 0.25 } else { 0.0 });
-                        fcol = fcol.scale(bevel);
-
-                        // Wanderndes Highlight.
-                        let sd = abs_f(u - shimmer_u);
-                        if sd < 0.09 {
-                            let s = (1.0 - sd / 0.09) * 0.22;
-                            fcol = fcol.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
-                        }
-
-                        // Helle Kante ganz rechts an der Fortschrittsspitze.
-                        if progress < 0.999 {
-                            let tip_d = abs_f(u - fill_right);
-                            if tip_d < 0.024 {
-                                fcol = fcol.add(
-                                    Rgb::new(1.0, 0.95, 0.78).scale((1.0 - tip_d / 0.024) * 0.75),
-                                );
+                            let frac = clamp01((u - fill_left) * inv_fill_max_w);
+                            let mut c = if frac < 0.55 {
+                                fill_start.lerp(fill_mid, frac / 0.55)
+                            } else {
+                                fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
+                            };
+                            let sd = abs_f(u - shimmer_u);
+                            if sd < 0.09 {
+                                let s = (1.0 - sd / 0.09) * 0.22;
+                                c = c.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
                             }
-                        }
-
-                        let fill_aa = 1.0 - smoothstep(-0.002, 0.002, u - fill_right);
-                        inside = inside.lerp(fcol, fill_aa);
+                            if progress < 0.999 {
+                                let tip_d = abs_f(u - fill_right);
+                                if tip_d < 0.024 {
+                                    c = c.add(
+                                        Rgb::new(1.0, 0.95, 0.78)
+                                            .scale((1.0 - tip_d / 0.024) * 0.75),
+                                    );
+                                }
+                            }
+                            c.scale(bevel)
+                        };
+                        inside = inside.lerp(fcol, pre_fill_aa);
                     }
 
                     // Feine Metall-/Bronze-Outline.

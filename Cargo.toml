@@ -4,13 +4,15 @@ members = [
     "crates/common",
     "crates/hal",
     "crates/hal-audio",
+    "crates/hal-clock",
     "crates/hal-gpu",
+    "crates/hal-nvram",
     "crates/boot",
     "crates/kernel",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

@@ -1,20 +1,54 @@
-//! Interaktiver Diagnose-Befehlsinterpreter für das Rex-TTY-Backend (Stufe 8).
+//! Interaktiver Diagnose-Befehlsinterpreter für das Rex-TTY-Backend (Stufe 8 + M4-KPIs).
 //!
 //! Unterstützt Eingaben über `COM1` (und später USB-HID-Tastatur über M6/M7):
-//! - `help`, `sys`, `mem`, `mem --top`, `idt`, `audio`, `tty`, `clear`
+//! - `help`, `sys`, `mem`, `mem --top`, `heap`, `heap --bench`, `idt`, `audio`, `tty`, `clear`
 //! - `gpu`, `gpu slide`, `gpu plane status`, `gpu --test-gen7`
-//! - `light`, `light time HH:MM`, `light auto`
+//! - `light`, `light time HH:MM`, `light auto`, `nvram`, `clock`
 //! - `trap bp` (blau), `trap panic` (gelb), `trap gp` / `trap pf` (lila)
 
 use core::fmt::Write;
 
 use ferrum_common::BootInfo;
+use ferrum_hal::clock::{format_hhmm_utc, SolarDayState, UtcDateTime};
 #[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
 use ferrum_hal::gpu::Gen7BatchValidator;
 use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
+use ferrum_hal::nvram::{
+    boot_time_code, chime_muted, chime_volume, decode_boot_time_ms, fmt_hex_u8_or_na,
+    geo::fmt_hex_geo_or_na, get_chime, GeoReadResult,
+};
 
-use crate::graphics::cmos_rtc::RtcTime;
 use crate::graphics::diag::{fmt_u64_commas, read_control_regs, MemoryMapSummary};
+use crate::mm::buddy::{BuddyStats, NUM_ORDERS};
+
+/// Einstellbarer Ziel-Bildratenmodus des Kernel-Deadline-Pacers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FpsPacingMode {
+    Hz60,
+    Hz120,
+    Hz240,
+    Uncapped,
+}
+
+impl FpsPacingMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hz60 => "60",
+            Self::Hz120 => "120",
+            Self::Hz240 => "240",
+            Self::Uncapped => "max",
+        }
+    }
+
+    pub const fn target_us(self) -> u64 {
+        match self {
+            Self::Hz60 => 16_667,
+            Self::Hz120 => 8_333,
+            Self::Hz240 => 4_167,
+            Self::Uncapped => 0,
+        }
+    }
+}
 
 /// Aktion, die der Hauptloop nach einem Diagnose-Befehl ausführen soll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,8 +58,12 @@ pub enum ShellAction {
     ReplaySlide,
     /// Setzt eine feste Tageszeit (`Some((h, m))`) oder kehrt zu CMOS-RTC zurück (`None`).
     SetLightOverride(Option<(u8, u8)>),
-    /// Leert den unteren Log-Bereich.
+    /// Schaltet das Frame-Pacing der Hauptschleife um.
+    SetFpsMode(FpsPacingMode),
+    /// Leert den unteren Log-Bereich / zeichnet KPI-Split-Card neu.
     Clear,
+    /// Zeichnet die Split-Card mit aktualisierten Live-KPIs neu.
+    RefreshPanel,
 }
 
 struct CmdBuf<const N: usize> {
@@ -78,6 +116,8 @@ fn parse_hh_mm(s: &str) -> Option<(u8, u8)> {
 }
 
 /// Führt eine Befehlszeile aus und gibt die Ausgabe über `serial_write_str` (ASCII `FerrumOS`) aus.
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn execute_command<F: FnMut(&str)>(
     raw_line: &str,
@@ -85,55 +125,256 @@ pub fn execute_command<F: FnMut(&str)>(
     gpu_info: &GpuProbeInfo,
     memmap: &MemoryMapSummary,
     pipe_state: &ferrum_hal::gpu::DisplayPipeState,
-    rtc_now: RtcTime,
+    rtc_now: UtcDateTime,
+    geo_info: &GeoReadResult,
+    solar_state: Option<SolarDayState>,
+    boot_duration_raw_ms: u64,
+    boot_duration_5ms: u64,
+    nvram_commit_msg: &str,
     light_override: Option<(u8, u8)>,
+    fps_mode: FpsPacingMode,
+    current_fps: u32,
+    current_frame_us: u64,
     mut serial_write_str: F,
 ) -> ShellAction {
     let cmd = raw_line.trim();
     if cmd.is_empty() {
         return ShellAction::None;
     }
-    let mut out = CmdBuf::<512>::new();
+    let mut out = CmdBuf::<1024>::new();
 
     match cmd {
         "help" => {
             serial_write_str(
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | idt | audio | tty | clear\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
+            ShellAction::None
+        }
+        "fps" => {
+            let _ = writeln!(
+                out,
+                "[FPS] mode={} ({} us budget) | live={} fps | work={} us",
+                fps_mode.label(),
+                fps_mode.target_us(),
+                current_fps,
+                current_frame_us
+            );
+            serial_write_str(out.as_str());
+            ShellAction::None
+        }
+        "fps 60" => {
+            serial_write_str("[FPS] mode=60 (16667 us deadline)\n");
+            ShellAction::SetFpsMode(FpsPacingMode::Hz60)
+        }
+        "fps 120" => {
+            serial_write_str("[FPS] mode=120 (8333 us deadline)\n");
+            ShellAction::SetFpsMode(FpsPacingMode::Hz120)
+        }
+        "fps 240" => {
+            serial_write_str("[FPS] mode=240 (4167 us deadline)\n");
+            ShellAction::SetFpsMode(FpsPacingMode::Hz240)
+        }
+        "fps max" => {
+            serial_write_str("[FPS] mode=max (uncapped)\n");
+            ShellAction::SetFpsMode(FpsPacingMode::Uncapped)
+        }
+        "nvram" => {
+            let mut hx_bc = [0u8; 4];
+            let mut hx_vol = [0u8; 4];
+            let mut hx_geo = [0u8; 14];
+            let bc = boot_info.nvram.boot_config;
+            let vol = boot_info.nvram.chime_volume;
+            let _ = writeln!(
+                out,
+                "[NVRAM] BootConfig={} ({}, q={}, est={:?}ms) | ChimeVolume={} ({}, Vol={}/127)",
+                fmt_hex_u8_or_na(boot_info.nvram.boot_config_status, bc, &mut hx_bc),
+                get_chime(bc).label(),
+                boot_time_code(bc),
+                decode_boot_time_ms(bc),
+                fmt_hex_u8_or_na(boot_info.nvram.chime_volume_status, vol, &mut hx_vol),
+                if chime_muted(vol) { "muted" } else { "active" },
+                chime_volume(vol),
+            );
+            let _ = writeln!(
+                out,
+                "[NVRAM] GeoPosition={} | boot={}ms (ui={}ms) | {}",
+                fmt_hex_geo_or_na(geo_info.status, geo_info.raw_bytes, &mut hx_geo),
+                boot_duration_raw_ms,
+                boot_duration_5ms,
+                nvram_commit_msg
+            );
+            serial_write_str(out.as_str());
+            ShellAction::None
+        }
+        "clock" => {
+            let _ = write!(
+                out,
+                "[CLOCK] {} {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                rtc_now.weekday_short(),
+                rtc_now.year,
+                rtc_now.month,
+                rtc_now.day,
+                rtc_now.hour,
+                rtc_now.minute,
+                rtc_now.second
+            );
+            if let Some(c) = geo_info.coord {
+                let _ = write!(out, " | pos={:.2}deg,{:.2}deg", c.lat_deg, c.lng_deg);
+            } else {
+                let _ = write!(out, " | pos=unknown");
+            }
+            match solar_state {
+                Some(SolarDayState::Regular {
+                    sunrise_utc_min,
+                    sunset_utc_min,
+                    solar_noon_utc_min,
+                }) => {
+                    let mut b1 = [0u8; 5];
+                    let mut b2 = [0u8; 5];
+                    let mut b3 = [0u8; 5];
+                    let _ = writeln!(
+                        out,
+                        " | rise={} noon={} set={} UTC",
+                        format_hhmm_utc(sunrise_utc_min, &mut b1),
+                        format_hhmm_utc(solar_noon_utc_min, &mut b2),
+                        format_hhmm_utc(sunset_utc_min, &mut b3),
+                    );
+                }
+                Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
+                    let mut b = [0u8; 5];
+                    let _ = writeln!(
+                        out,
+                        " | polar day (noon={} UTC)",
+                        format_hhmm_utc(solar_noon_utc_min, &mut b)
+                    );
+                }
+                Some(SolarDayState::PolarNight) => {
+                    let _ = writeln!(out, " | polar night");
+                }
+                None => {
+                    let _ = writeln!(out, " | solar=fallback 06:00-18:00 UTC");
+                }
+            }
+            serial_write_str(out.as_str());
             ShellAction::None
         }
         "sys" => {
             let (cr0, cr4, xcr0) = read_control_regs();
+            let kpi = crate::mm::kpi_snapshot();
             let _ = writeln!(
                 out,
-                "[SYS] CR0=0x{:X} CR4=0x{:X} XCR0=0x{:X} RSDP=0x{:X} SMBIOS=0x{:X}",
-                cr0, cr4, xcr0, boot_info.rsdp_addr, boot_info.smbios_addr
+                "[SYS] CR0=0x{:X} CR3=0x{:X} CR4=0x{:X} XCR0=0x{:X} MAXPHY={}b RSDP=0x{:X} SMBIOS=0x{:X}",
+                cr0,
+                kpi.paging.cr3,
+                cr4,
+                xcr0,
+                kpi.paging.max_phys_bits,
+                boot_info.rsdp_addr,
+                boot_info.smbios_addr
             );
             serial_write_str(out.as_str());
             ShellAction::None
         }
         "mem" | "mem --top" => {
+            let kpi = crate::mm::kpi_snapshot();
             let mut b1 = [0u8; 32];
             let mut b2 = [0u8; 32];
             let mut b3 = [0u8; 32];
             let mut b4 = [0u8; 32];
             let mut b5 = [0u8; 32];
-            let mut b6 = [0u8; 32];
-            let mut b7 = [0u8; 32];
             let _ = writeln!(
                 out,
-                "[MEM] total={} MiB usable={} MiB loader={} MiB bootsrv={} MiB runtime={} MiB acpi={} MiB rsvd={} MiB ({} desc)",
+                "[MEM] uefi_total={} MiB usable={} MiB bootsrv={} MiB ({} desc)",
                 fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.total_pages), &mut b1),
                 fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.usable_pages), &mut b2),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.loader_pages), &mut b3),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.boot_services_pages), &mut b4),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.runtime_pages), &mut b5),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.acpi_pages), &mut b6),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.reserved_pages), &mut b7),
+                fmt_u64_commas(
+                    MemoryMapSummary::pages_to_mib(memmap.boot_services_pages),
+                    &mut b3
+                ),
                 memmap.descriptors
+            );
+            let _ = writeln!(
+                out,
+                "[BUDDY] free={}/{} MiB | DMA32={}/{} MiB | NORM={}/{} MiB | bitmap={} KiB splits={} merges={}",
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.free_pages()), &mut b1),
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.total_pages()), &mut b2),
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.dma32_free_pages), &mut b3),
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.dma32_total_pages), &mut b4),
+                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.normal_free_pages), &mut b5),
+                BuddyStats::pages_to_mib(kpi.buddy.normal_total_pages),
+                kpi.buddy.bitmap_bytes / 1024,
+                kpi.buddy.splits,
+                kpi.buddy.merges
+            );
+            let _ = write!(out, "[ORDERS]");
+            for (o, cnt) in kpi
+                .buddy
+                .order_free_blocks
+                .iter()
+                .enumerate()
+                .take(NUM_ORDERS)
+            {
+                let _ = write!(out, " O{}={}", o, cnt);
+            }
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "[PAGING] active={} CR3=0x{:X} 2M={} 4K={} pt_frames={} FB_PAT_WC={} W^X={} null_guard={} stack_guard={}",
+                kpi.paging.active,
+                kpi.paging.cr3,
+                kpi.paging.mapped_2m_pages,
+                kpi.paging.mapped_4k_pages,
+                kpi.paging.pt_frames_used,
+                kpi.paging.fb_pat_wc_active,
+                kpi.paging.wx_active,
+                kpi.paging.null_guard_unmapped,
+                kpi.paging.stack_guard_unmapped
             );
             serial_write_str(out.as_str());
             ShellAction::None
+        }
+        "heap" => {
+            let kpi = crate::mm::kpi_snapshot();
+            let s = &kpi.slub;
+            let _ = writeln!(
+                out,
+                "[HEAP] SLUB used={} B res={} B large={} B peak={} B | alloc={} free={} O(1)={}% frag={}% avg={} cyc (~{} ns) selftest={}",
+                s.allocated_bytes,
+                s.slub_reserved_bytes,
+                s.large_alloc_bytes,
+                s.peak_allocated_bytes,
+                s.alloc_count,
+                s.free_count,
+                s.fast_hit_pct(),
+                s.frag_pct(),
+                s.avg_alloc_cycles,
+                kpi.avg_alloc_ns(),
+                kpi.selftest_ok
+            );
+            for c in &s.classes {
+                let _ = writeln!(
+                    out,
+                    "  class {:>4} B: slabs={} used={}/{}",
+                    c.size, c.active_slabs, c.used_slots, c.total_slots
+                );
+            }
+            serial_write_str(out.as_str());
+            ShellAction::None
+        }
+        "heap --bench" => {
+            let res = crate::mm::run_heap_bench(1000);
+            let _ = writeln!(
+                out,
+                "[HEAP-BENCH] iters={} ops={} total={} cyc | avg={} cyc/op (~{} ns/op) csum=0x{:X}",
+                res.iterations,
+                res.iterations as u64 * 3,
+                res.total_cycles,
+                res.avg_cycles_per_op,
+                res.avg_ns_per_op,
+                res.checksum
+            );
+            serial_write_str(out.as_str());
+            ShellAction::RefreshPanel
         }
         "idt" => {
             serial_write_str(
@@ -201,13 +442,36 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         "light" => {
-            let (h, m) = light_override.unwrap_or((rtc_now.hour, rtc_now.minute));
-            let l = LightingRig::from_hm(h, m);
+            let (l, src) = if let Some((h, m)) = light_override {
+                (LightingRig::from_hm(h, m), "override")
+            } else {
+                let now_m = rtc_now.minutes_of_day();
+                match solar_state {
+                    Some(SolarDayState::Regular {
+                        sunrise_utc_min,
+                        sunset_utc_min,
+                        ..
+                    }) => (
+                        LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min),
+                        "geo-solar",
+                    ),
+                    Some(SolarDayState::PolarDay { solar_noon_utc_min }) => (
+                        LightingRig::polar_day(now_m, solar_noon_utc_min),
+                        "polar-day",
+                    ),
+                    Some(SolarDayState::PolarNight) => (LightingRig::polar_night(), "polar-night"),
+                    None => (
+                        LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
+                        "fallback-utc",
+                    ),
+                }
+            };
             let _ = writeln!(
                 out,
-                "[LIGHT] {:02}:{:02} mode={} dir=({:.2},{:.2},{:.2})",
-                h,
-                m,
+                "[LIGHT] {:02}:{:02} UTC src={} mode={} dir=({:.2},{:.2},{:.2})",
+                rtc_now.hour,
+                rtc_now.minute,
+                src,
                 l.mode_label(),
                 l.dir[0],
                 l.dir[1],
@@ -232,12 +496,21 @@ pub fn execute_command<F: FnMut(&str)>(
             serial_write_str("[TRAP] Triggering panic! (yellow 256x256 cursor crab)...\n");
             panic!("Manueller TTY-Befehl: trap panic");
         }
-        "trap gp" | "trap pf" => {
+        "trap gp" => {
             serial_write_str("[TRAP] Triggering #GP (purple 256x256 cursor crab)...\n");
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             unsafe {
                 let bad_ptr = 0xDEAD_BEEF_0000_0000u64 as *const u64;
                 let _ = core::ptr::read_volatile(bad_ptr);
+            }
+            ShellAction::None
+        }
+        "trap pf" => {
+            serial_write_str("[TRAP] Triggering #PF NULL-GUARD (purple 256x256 cursor crab)...\n");
+            #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+            unsafe {
+                let null_ptr = core::ptr::null::<u64>();
+                let _ = core::ptr::read_volatile(null_ptr);
             }
             ShellAction::None
         }

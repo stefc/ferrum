@@ -1,12 +1,8 @@
-//! Ring-0-CMOS-RTC-Reader (`0x70`/`0x71`, MC146818-kompatibel).
-//!
-//! Liest die Hardware-Uhrzeit samt Datum & Wochentag (berechnet über
-//! Sakamotos Algorithmus, da manche Firmwares Register `0x06` nicht pflegen)
-//! ohne `BootInfo`-ABI-Änderung.
+//! CMOS-RTC-Reader (`0x70`/`0x71`, MC146818-kompatibel) mit UTC-Zeitdarstellung.
 
-/// Ausgelesene CMOS-RTC-Uhrzeit (24-Stunden-Format) samt Datum & Wochentag.
+/// Ausgelesene CMOS-RTC-Uhrzeit (24-Stunden-Format, UTC) samt Datum & Wochentag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RtcTime {
+pub struct UtcDateTime {
     pub year: u16,
     pub month: u8,
     pub day: u8,
@@ -17,7 +13,7 @@ pub struct RtcTime {
     pub second: u8,
 }
 
-impl RtcTime {
+impl UtcDateTime {
     /// Kurzer englischer Wochentag für Konsole & Footer.
     pub const fn weekday_short(self) -> &'static str {
         match self.weekday {
@@ -30,6 +26,85 @@ impl RtcTime {
             6 => "Sat",
             _ => "???",
         }
+    }
+
+    /// Minuten seit `00:00 UTC` (inkl. Sekundenbruchteil).
+    #[inline]
+    pub fn minutes_of_day(self) -> f32 {
+        (self.hour as f32) * 60.0 + (self.minute as f32) + (self.second as f32) / 60.0
+    }
+}
+
+/// Plattformunabhängige Schnittstelle zum Auslesen der UTC-Echtzeituhr.
+pub trait RealtimeClock {
+    fn read_utc(&self) -> UtcDateTime;
+}
+
+/// Ring-0-CMOS-RTC-Implementierung über x86-Ports `0x70`/`0x71`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CmosRtc;
+
+impl RealtimeClock for CmosRtc {
+    fn read_utc(&self) -> UtcDateTime {
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        {
+            let mut s1 = 0u8;
+            let mut m1 = 0u8;
+            let mut h1 = 0u8;
+            let mut d1 = 1u8;
+            let mut mon1 = 1u8;
+            let mut y1 = 26u8;
+            let mut status_b = 0x02u8;
+
+            for _ in 0..8 {
+                for _ in 0..10_000 {
+                    if unsafe { read_cmos(0x0A) } & 0x80 == 0 {
+                        break;
+                    }
+                }
+                s1 = unsafe { read_cmos(0x00) };
+                m1 = unsafe { read_cmos(0x02) };
+                h1 = unsafe { read_cmos(0x04) };
+                d1 = unsafe { read_cmos(0x07) };
+                mon1 = unsafe { read_cmos(0x08) };
+                y1 = unsafe { read_cmos(0x09) };
+                status_b = unsafe { read_cmos(0x0B) };
+
+                let s2 = unsafe { read_cmos(0x00) };
+                let m2 = unsafe { read_cmos(0x02) };
+                let h2 = unsafe { read_cmos(0x04) };
+                let d2 = unsafe { read_cmos(0x07) };
+                let mon2 = unsafe { read_cmos(0x08) };
+                let y2 = unsafe { read_cmos(0x09) };
+                if s1 == s2 && m1 == m2 && h1 == h2 && d1 == d2 && mon1 == mon2 && y1 == y2 {
+                    break;
+                }
+            }
+
+            decode_rtc_datetime(y1, mon1, d1, h1, m1, s1, status_b)
+        }
+        #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+        {
+            UtcDateTime {
+                year: 2026,
+                month: 12,
+                day: 23,
+                weekday: calc_weekday(2026, 12, 23),
+                hour: 12,
+                minute: 0,
+                second: 0,
+            }
+        }
+    }
+}
+
+/// Feste Mock-Uhr für deterministische Host-Unit-Tests.
+#[derive(Clone, Copy, Debug)]
+pub struct FixedClock(pub UtcDateTime);
+
+impl RealtimeClock for FixedClock {
+    fn read_utc(&self) -> UtcDateTime {
+        self.0
     }
 }
 
@@ -48,7 +123,7 @@ const fn bcd_to_bin(v: u8) -> u8 {
 }
 
 /// Konvertiert rohe RTC-Registerwerte unter Berücksichtigung von `Status B` (`0x0B`).
-pub const fn decode_rtc_time(raw_h: u8, raw_m: u8, raw_s: u8, status_b: u8) -> RtcTime {
+pub const fn decode_rtc_time(raw_h: u8, raw_m: u8, raw_s: u8, status_b: u8) -> UtcDateTime {
     let is_bcd = (status_b & 0x04) == 0;
     let is_24h = (status_b & 0x02) != 0;
 
@@ -70,7 +145,7 @@ pub const fn decode_rtc_time(raw_h: u8, raw_m: u8, raw_s: u8, status_b: u8) -> R
         }
     }
 
-    RtcTime {
+    UtcDateTime {
         year: 2026,
         month: 1,
         day: 1,
@@ -90,7 +165,7 @@ pub const fn decode_rtc_datetime(
     raw_m: u8,
     raw_s: u8,
     status_b: u8,
-) -> RtcTime {
+) -> UtcDateTime {
     let is_bcd = (status_b & 0x04) == 0;
     let base = decode_rtc_time(raw_h, raw_m, raw_s, status_b);
     let y2 = if is_bcd { bcd_to_bin(raw_y) } else { raw_y } as u16;
@@ -107,7 +182,7 @@ pub const fn decode_rtc_datetime(
     } else {
         1
     };
-    RtcTime {
+    UtcDateTime {
         year,
         month,
         day,
@@ -139,67 +214,12 @@ unsafe fn read_cmos(reg: u8) -> u8 {
     val
 }
 
-/// Liest die aktuelle Hardware-Uhrzeit samt Datum/Wochentag per doppelter
-/// Konsistenzprüfung aus `0x70`/`0x71`.
-pub fn read_cmos_rtc() -> RtcTime {
-    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-    {
-        let mut s1 = 0u8;
-        let mut m1 = 0u8;
-        let mut h1 = 0u8;
-        let mut d1 = 1u8;
-        let mut mon1 = 1u8;
-        let mut y1 = 26u8;
-        let mut status_b = 0x02u8;
-
-        for _ in 0..8 {
-            for _ in 0..10_000 {
-                if unsafe { read_cmos(0x0A) } & 0x80 == 0 {
-                    break;
-                }
-            }
-            s1 = unsafe { read_cmos(0x00) };
-            m1 = unsafe { read_cmos(0x02) };
-            h1 = unsafe { read_cmos(0x04) };
-            d1 = unsafe { read_cmos(0x07) };
-            mon1 = unsafe { read_cmos(0x08) };
-            y1 = unsafe { read_cmos(0x09) };
-            status_b = unsafe { read_cmos(0x0B) };
-
-            let s2 = unsafe { read_cmos(0x00) };
-            let m2 = unsafe { read_cmos(0x02) };
-            let h2 = unsafe { read_cmos(0x04) };
-            let d2 = unsafe { read_cmos(0x07) };
-            let mon2 = unsafe { read_cmos(0x08) };
-            let y2 = unsafe { read_cmos(0x09) };
-            if s1 == s2 && m1 == m2 && h1 == h2 && d1 == d2 && mon1 == mon2 && y1 == y2 {
-                break;
-            }
-        }
-
-        decode_rtc_datetime(y1, mon1, d1, h1, m1, s1, status_b)
-    }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
-    {
-        RtcTime {
-            year: 2026,
-            month: 12,
-            day: 21,
-            weekday: calc_weekday(2026, 12, 21),
-            hour: 12,
-            minute: 0,
-            second: 0,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn decodes_bcd_24h_12h_and_weekday() {
-        // 2026-12-21 ist ein Montag (1).
         assert_eq!(calc_weekday(2026, 12, 21), 1);
         let t1 = decode_rtc_datetime(0x26, 0x12, 0x21, 0x14, 0x35, 0x09, 0x02);
         assert_eq!(t1.year, 2026);
@@ -213,5 +233,8 @@ mod tests {
         // 07:15:30 PM BCD 12h -> 19:15:30
         let t2 = decode_rtc_time(0x87, 0x15, 0x30, 0x00);
         assert_eq!((t2.hour, t2.minute, t2.second), (19, 15, 30));
+
+        let fixed = FixedClock(t1);
+        assert_eq!(fixed.read_utc(), t1);
     }
 }

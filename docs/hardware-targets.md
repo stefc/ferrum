@@ -29,6 +29,19 @@ Für die geplante Hybrid-Anzeige (z. B. Tiling-Window-Manager mit dynamischem CP
 - **Sprite / Overlay Plane:** Eine gemeinsame Ebene für nebeneinanderliegende Kachelfenster (GPU/Blitter). Auf **A1278–A1502** werden transparente Gaps zum Hintergrund über **Source Color Keying** realisiert; halbtransparente Fenster über dem Wallpaper erfordern dort Compositing.
 - **Cursor Plane:** Unterstützt auf allen Haupt-Targets (`A1278`–`A1708`) echtes 32-Bit **`ARGB8888` mit Pre-multiplied Alpha** (`MCURSOR_MODE_*_ARGB_AX`). Im reinen Tastaturbetrieb (ohne Maus) kann sie direkt für einen **Glowing Text-Cursor** genutzt werden (Positionierung via `CURPOS`, Puls-Animation via `CURBASE`-Wechsel, additive Leuchteffekte durch niedrige Alpha-Werte bei hellen RGB-Werten).
 
+## Speicher- & MMU-Spezifikationen (Milestone M4+)
+
+Für Frame-Allocator (`Zoned Binary Buddy`), 4-Level-Paging (`IA32_PAT` `WC`, `W^X`) und den `SLUB`-Kernel-Heap gelten folgende Plattform-Parameter:
+
+| Target | Architektur | `MAXPHYADDR` | `SMEP` / `SMAP` | Typischer RAM (Serienausstattung) | Besonderheiten für `mm/` |
+|---|---|---|---|---|---|
+| **A1278** | Ivy Bridge (`i5-3210M`) | **`36 Bit`** (`64 GiB`) | `SMEP` ✅ / `SMAP` ❌ | `4–16 GiB` (Referenz: `16 GiB`) | MMIO-Hole ab `0x9000_0000`, `CR0.WP` ab EFI `0` → aktivieren; GOP `UC` → `PAT-WC` |
+| **A1425** | Ivy Bridge (`i7-3540M`) | **`36 Bit`** (`64 GiB`) | `SMEP` ✅ / `SMAP` ❌ | `8 GiB` | Retina `2560×1600` (`16 MiB` GOP `UC` → `PAT-WC`); ~4 GiB+ in `ZoneNormal` |
+| **A1502** | Broadwell (`i5-5287U`) | **`39 Bit`** (`512 GiB`) | `SMEP` ✅ / `SMAP` ✅ | `8–16 GiB` (Referenz: `16 GiB`) | **VT-d aktiv:** HDA-DMA in `EfiBootServicesData` (Typ 4) muss geschützt bleiben; GOP @ `0xB000_0000` `UC` → `PAT-WC` |
+| **QEMU/OVMF** | Host-KVM / `qemu64` | variabel (z. B. `39 Bit`) | hostabhängig | `512 MiB` – `6 GiB` (Tests) | `< 4 GiB`: `NormalPreferred` fällt automatisch auf `ZoneDma32` zurück |
+
+- **Minimal-RAM-Ausstattung (vgl. [`console-heap-plan.md`](console-heap-plan.md)):** Empfohlenes Minimum **`512 MiB`** (Non-Retina, netto `~18–22 MiB`) bzw. **`1 GiB`** (Retina, netto `~65–80 MiB`). Es sind **keine 9 GiB RAM** erforderlich; `ZoneNormal` (`>= 4 GiB`) wird automatisch genutzt, sobald verfügbar.
+
 ## Reihenfolge der Erweiterung
 
 1. **A1278 (v1.0):** Vollständiger Durchstich bis M14 (Bootscreen, Boot-Sound, USB-Tastatur, AHCI + FAT32, Nerd-Font-Terminal, Shell).

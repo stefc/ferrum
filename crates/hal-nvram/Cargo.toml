@@ -1,0 +1,19 @@
+[package]
+name = "ferrum-hal-nvram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read/write-separated EFI NVRAM configuration HAL for FerrumOS (NVRAM_SPEC v1.0)"
+
+[features]
+default = []
+write = []
+geo = ["dep:h3o"]
+
+[dependencies]
+ferrum-common = { path = "../common" }
+libm = { version = "0.2", default-features = false }
+h3o = { version = "0.12", default-features = false, optional = true }
+
+[lints]
+workspace = true

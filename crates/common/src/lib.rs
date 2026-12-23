@@ -6,8 +6,18 @@
 
 #![cfg_attr(not(test), no_std)]
 
+/// Anzahl der Git-Commits bis `HEAD` (aus `crates/common/build.rs`).
+pub const FERRUM_GIT_HEIGHT: &str = env!("FERRUM_GIT_HEIGHT");
+/// Kurzer Git-Commit-Hash (7 Zeichen, aus `crates/common/build.rs`).
+pub const FERRUM_GIT_HASH: &str = env!("FERRUM_GIT_HASH");
+/// Vollständige Anzeige-Version ohne `v`-Präfix (z. B. `0.4.21+6f3f795`).
+pub const FERRUM_VERSION: &str = env!("FERRUM_VERSION");
+/// Vollständige Anzeige-Version mit `v`-Präfix (z. B. `v0.4.21+6f3f795`).
+pub const FERRUM_VERSION_LABEL: &str = concat!("v", env!("FERRUM_VERSION"));
+
 #[rustfmt::skip]
 pub mod audio_dt;
+pub mod kimg;
 pub mod synth;
 
 /// Plattform-Abstraktion für den Hardware Abstraction Layer (`ferrum-hal`).
@@ -95,7 +105,7 @@ pub const FERRUM_BOOT_MAGIC: u64 = 0x534F_4D55_5252_4546;
 /// **Regel:** Bei jeder Layout-Änderung an einem `#[repr(C)]`-Handoff-Struct
 /// in `ferrum-common` diese Konstante erhöhen und die `offset_of!`/`size_of`-Tests
 /// unten aktualisieren.
-pub const FERRUM_BOOT_ABI_VERSION: u32 = 4;
+pub const FERRUM_BOOT_ABI_VERSION: u32 = 5;
 
 /// Vom Bootloader übergebener Start- bzw. Fault-Test-Modus.
 #[repr(C)]
@@ -113,64 +123,55 @@ pub enum BootMode {
     FaultTestPf = 4,
 }
 
-/// Vendor-GUID für FerrumOS-NVRAM-Variablen (`ferrum_boot_duration`) als Roh-Felder
-/// `(data1, data2, data3, data4)`, damit Bootloader und Kernel denselben Schlüssel nutzen.
-pub const FERRUM_NVRAM_GUID_RAW: (u32, u16, u16, [u8; 8]) = (
-    0xF388_0500,
-    0xA127,
-    0x4F32,
-    [0x8A, 0x19, 0x46, 0x45, 0x52, 0x52, 0x55, 0x4D],
-);
+/// Validierungsstatus einer vom Bootloader aus dem UEFI-NVRAM gelesenen Variable.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NvramVarStatus {
+    /// Variable nicht im NVRAM vorhanden (`EFI_NOT_FOUND`), In-Memory-Default aktiv.
+    MissingDefault = 0,
+    /// Variable gültig gelesen und validiert.
+    Valid = 1,
+    /// Variable vorhanden, aber falsche Byte-Länge oder ungültiger Inhalt.
+    Malformed = 2,
+    /// UEFI-Lesefehler oder `RuntimeServices` nicht verfügbar.
+    ReadError = 3,
+}
 
-/// UTF-16LE-Name der NVRAM-Variable `"ferrum_boot_duration"`.
-pub const FERRUM_BOOT_DURATION_VAR_UTF16: [u16; 21] = [
-    b'f' as u16,
-    b'e' as u16,
-    b'r' as u16,
-    b'r' as u16,
-    b'u' as u16,
-    b'm' as u16,
-    b'_' as u16,
-    b'b' as u16,
-    b'o' as u16,
-    b'o' as u16,
-    b't' as u16,
-    b'_' as u16,
-    b'd' as u16,
-    b'u' as u16,
-    b'r' as u16,
-    b'a' as u16,
-    b't' as u16,
-    b'i' as u16,
-    b'o' as u16,
-    b'n' as u16,
-    0,
-];
+/// ABI-stabiler Handoff der beiden vom Bootloader gelesenen NVRAM-Variablen
+/// (`BootConfig`, `ChimeVolume`).
+///
+/// `GeoPosition` wird vom Bootloader bewusst **nicht** ausgelesen und erst im
+/// Kernel direkt über `GetVariable` geladen.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NvramBootHandoff {
+    /// Effektives `BootConfig`-Byte (Default `0x40`).
+    pub boot_config: u8,
+    /// Im NVRAM persistiertes `BootConfig`-Byte (`0x40` mit `BootTimeCode = 0`, falls nicht `Valid`).
+    pub persisted_boot_config: u8,
+    /// Effektives `ChimeVolume`-Byte (Default `0x40`).
+    pub chime_volume: u8,
+    /// Status von `BootConfig`.
+    pub boot_config_status: NvramVarStatus,
+    /// Status von `ChimeVolume`.
+    pub chime_volume_status: NvramVarStatus,
+    /// Explizites Padding / Reserve für künftige Flags.
+    pub reserved: [u8; 3],
+}
 
-/// UTF-16LE-Name der NVRAM-Variable `"ferrum_boot_ratio"` (`f32`: Bootloader-Anteil an der Gesamtbootzeit).
-pub const FERRUM_BOOT_RATIO_VAR_UTF16: [u16; 18] = [
-    b'f' as u16,
-    b'e' as u16,
-    b'r' as u16,
-    b'r' as u16,
-    b'u' as u16,
-    b'm' as u16,
-    b'_' as u16,
-    b'b' as u16,
-    b'o' as u16,
-    b'o' as u16,
-    b't' as u16,
-    b'_' as u16,
-    b'r' as u16,
-    b'a' as u16,
-    b't' as u16,
-    b'i' as u16,
-    b'o' as u16,
-    0,
-];
-
-/// Standard-Bootloader-Quote beim allerersten Start (ohne NVRAM-Eintrag).
-pub const DEFAULT_BOOT_RATIO: f32 = 0.15;
+impl NvramBootHandoff {
+    /// Standard-In-Memory-Zustand ohne persistierte NVRAM-Werte.
+    pub const fn defaults() -> Self {
+        Self {
+            boot_config: 0x40,
+            persisted_boot_config: 0x40,
+            chime_volume: 0x40,
+            boot_config_status: NvramVarStatus::MissingDefault,
+            chime_volume_status: NvramVarStatus::MissingDefault,
+            reserved: [0; 3],
+        }
+    }
+}
 
 /// ABI-stabiler Handoff-Zustand eines laufenden Audio-Ring-DMA-Streams
 /// für die Übergabe zwischen Bootloader und Kernel über `ExitBootServices()`.
@@ -201,6 +202,10 @@ pub struct AudioHandoffState {
     pub tsc_hz: u64,
     /// Aktive Audio-HAL-Strategie.
     pub strategy: AudioStrategyKind,
+    /// Q15-Lautstärkefaktor (`0..=32768`, `32768` = 1.0) aus NVRAM `ChimeVolume`.
+    pub volume_q15: u16,
+    /// Explizites Padding für stabiles `#[repr(C)]`-Layout.
+    pub _pad: u16,
     /// PCI-Bus des HDA-Controllers.
     pub pci_bus: u8,
     /// PCI-Device des HDA-Controllers.
@@ -227,6 +232,8 @@ impl AudioHandoffState {
             refill_count: 0,
             tsc_hz: 0,
             strategy: AudioStrategyKind::None,
+            volume_q15: 32_768,
+            _pad: 0,
             pci_bus: 0,
             pci_dev: 0,
             pci_func: 0,
@@ -299,7 +306,7 @@ pub struct BootAnimState {
     pub boot_start_tsc: u64,
     /// Kalibrierte TSC-Frequenz in Hertz (`0` = nicht kalibriert).
     pub tsc_hz: u64,
-    /// Erwartete Bootdauer in Millisekunden (aus NVRAM `"ferrum_boot_duration"`).
+    /// Erwartete Gesamtbootdauer in Millisekunden (aus NVRAM `"BootConfig"` bzw. Erstboot-Schätzwert).
     pub expected_duration_ms: u64,
     /// Zeitstempel des zuletzt gezeichneten dynamischen Frames in Sekunden (`< 0.0` = keiner).
     pub last_t: f32,
@@ -409,8 +416,12 @@ pub struct BootInfo {
     pub kernel_load_end: u64,
     /// Physische Adresse von `EFI_RUNTIME_SERVICES` (`0` = nicht verfügbar, z. B. `ResetSystem`).
     pub runtime_services_addr: u64,
+    /// Funktionszeiger auf `EFI_RUNTIME_SERVICES::GetVariable` (`0` = nicht verfügbar).
+    pub get_variable_addr: u64,
     /// Funktionszeiger auf `EFI_RUNTIME_SERVICES::SetVariable` (`0` = nicht verfügbar).
     pub set_variable_addr: u64,
+    /// Vom Bootloader gelesene NVRAM-Konfiguration (`BootConfig`, `ChimeVolume`).
+    pub nvram: NvramBootHandoff,
     /// Erkanntes oder konfiguriertes Zielgerät.
     pub target: HardwareTarget,
     /// Vom Bootloader ermittelter Start- bzw. Fault-Test-Modus.
@@ -502,16 +513,27 @@ mod tests {
             kernel_load_start: 0,
             kernel_load_end: 0,
             runtime_services_addr: 0,
+            get_variable_addr: 0,
             set_variable_addr: 0,
+            nvram: NvramBootHandoff::defaults(),
             target: HardwareTarget::A1278,
             boot_mode: BootMode::Graphics,
             reserved: [0; 4],
         };
         assert!(info.is_valid());
+        assert_eq!(core::mem::size_of::<NvramBootHandoff>(), 8);
         assert_eq!(core::mem::offset_of!(BootInfo, magic), 0);
         assert_eq!(core::mem::offset_of!(BootInfo, abi_version), 8);
         assert_eq!(core::mem::offset_of!(BootInfo, struct_size), 12);
         assert_eq!(info.struct_size as usize, core::mem::size_of::<BootInfo>());
+        assert_eq!(
+            core::mem::offset_of!(BootInfo, nvram),
+            core::mem::offset_of!(BootInfo, set_variable_addr) + 8
+        );
+        assert_eq!(
+            core::mem::offset_of!(AudioHandoffState, volume_q15),
+            core::mem::offset_of!(AudioHandoffState, strategy) + 4
+        );
         info.magic ^= 1;
         assert!(!info.is_valid());
         info.magic = FERRUM_BOOT_MAGIC;

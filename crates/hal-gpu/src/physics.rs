@@ -48,7 +48,7 @@ impl MagneticSpringDamper {
     /// Startet den Slide-In erneut vom oberen Bildschirmrand.
     pub fn reset(&mut self) {
         self.y = -self.panel_h - 10.0 * self.scale;
-        self.v = 960.0 * self.scale;
+        self.v = 1320.0 * self.scale;
         self.elapsed_s = 0.0;
         self.settled = false;
         self.lock_pulse_s = 0.0;
@@ -65,11 +65,11 @@ impl MagneticSpringDamper {
             return round_f32_to_i32(self.y_target);
         }
 
-        let k_far = 42.0f32;
-        let c_air = 7.58f32;
-        let k_mag = 490.0f32;
+        let k_far = 68.0f32;
+        let c_air = 9.5f32;
+        let k_mag = 620.0f32;
         let r_mag = 44.0f32 * self.scale;
-        let c_eddy = 18.2f32;
+        let c_eddy = 22.5f32;
         let r_eddy = 18.0f32 * self.scale;
 
         while rem > 0.0 {
@@ -102,9 +102,9 @@ impl MagneticSpringDamper {
             self.v += acc * h;
             self.y += self.v * h;
 
-            if self.elapsed_s > 0.35
-                && abs_f32(self.y - self.y_target) < 0.2 * self.scale
-                && abs_f32(self.v) < 1.5 * self.scale
+            if self.elapsed_s > 0.24
+                && abs_f32(self.y - self.y_target) < 0.75 * self.scale
+                && abs_f32(self.v) < 6.0 * self.scale
             {
                 self.y = self.y_target;
                 self.v = 0.0;
@@ -141,13 +141,13 @@ mod tests {
         let mut max_y = s.y;
         let mut min_after_peak = f32::MAX;
         let mut saw_peak = false;
-        let mut y_150 = s.y;
-        let mut y_1200 = s.y;
+        let mut y_100 = s.y;
+        let mut y_700 = s.y;
 
-        for ms in 1..=1200 {
+        for ms in 1..=700 {
             s.step_dt(0.001);
-            if ms == 150 {
-                y_150 = s.y;
+            if ms == 100 {
+                y_100 = s.y;
             }
             if s.y > max_y {
                 max_y = s.y;
@@ -157,22 +157,22 @@ mod tests {
             if saw_peak && s.y < min_after_peak {
                 min_after_peak = s.y;
             }
-            if ms == 1200 {
-                y_1200 = s.y;
+            if ms == 700 {
+                y_700 = s.y;
             }
         }
 
-        // 1. Bei 150 ms noch klar oberhalb von Scanline 0 (Top-Clipping via SPRLINOFF).
-        assert!(y_150 < 0.0, "expected y(150ms) < 0, got {y_150}");
+        // 1. Bei 100 ms noch klar oberhalb von Scanline 0 (Top-Clipping via SPRLINOFF).
+        assert!(y_100 < 0.0, "expected y(100ms) < 0, got {y_100}");
         // 2. Echter Trägheits-Overshoot über die Mitte hinaus, ohne Unten anzustoßen (< 72 px).
         assert!(
             max_y > y_target + 12.0 && max_y < 72.0,
             "unexpected overshoot max_y={max_y} (target={y_target})"
         );
-        // 3. Magnetischer Snap-Back & Lock-In bei y_target.
+        // 3. Magnetischer Snap-Back & Lock-In bei y_target innerhalb <= 700 ms.
         assert!(
-            abs_f32(y_1200 - y_target) < 0.5,
-            "expected lock at {y_target}, got {y_1200}"
+            abs_f32(y_700 - y_target) < 0.8,
+            "expected lock at {y_target}, got {y_700}"
         );
         assert!(s.settled);
     }

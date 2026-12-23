@@ -8,6 +8,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ICON_SRC="${SCRIPT_DIR}/../assets/ferrum.png"
 VOLUME_ICON="${SCRIPT_DIR}/../assets/VolumeIcon.icns"
 ICON_SCRIPT="${SCRIPT_DIR}/make-volume-icon.sh"
+LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
+BOOT_LABEL="${BOOT_LABEL:-v0.3.0}"
 
 EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
@@ -51,15 +53,19 @@ mmd -i "${PART_IMG}" ::/EFI
 mmd -i "${PART_IMG}" ::/EFI/BOOT
 mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/EFI/BOOT/BOOTX64.EFI
 
-# Alle modellspezifischen ELF64-Kernel mit in ::/EFI/BOOT/ ablegen
+# Alle modellspezifischen Kernel-Images (kernel.<modell>) mit in ::/EFI/BOOT/ ablegen
 KERNEL_COUNT=0
 if [[ -d "${KERNELS_DIR}" ]]; then
   shopt -s nullglob
-  for kimg in "${KERNELS_DIR}"/*-kernel.img; do
+  for kimg in "${KERNELS_DIR}"/kernel.a*; do
     mcopy -i "${PART_IMG}" "${kimg}" "::/EFI/BOOT/$(basename "${kimg}")"
     KERNEL_COUNT=$((KERNEL_COUNT + 1))
   done
   shopt -u nullglob
+fi
+if [[ "${KERNEL_COUNT}" -eq 0 ]]; then
+  echo "Fehler: Keine 'kernel.a*' in '${KERNELS_DIR}' gefunden." >&2
+  exit 1
 fi
 
 # Optional kleine Kennungsdatei mit Version ablegen
@@ -86,6 +92,26 @@ elif [[ -f "${VOLUME_ICON}" ]]; then
   mcopy -i "${PART_IMG}" "${VOLUME_ICON}" ::/.VolumeIcon.icns
 else
   echo "Hinweis: Kein Volume-Icon eingebunden (benötigt assets/ferrum.png + ImageMagick + python3)." >&2
+fi
+
+# Apple-EFI-Boot-Label (.disk_label / .disk_label_2x) neben BOOTX64.EFI ablegen
+LABEL_1X=""
+LABEL_2X=""
+LABEL_TXT=""
+trap 'rm -f "${PART_IMG}" "${INFO_FILE}" ${GEN_ICON:+"${GEN_ICON}"} ${LABEL_1X:+"${LABEL_1X}"} ${LABEL_2X:+"${LABEL_2X}"} ${LABEL_TXT:+"${LABEL_TXT}"}' EXIT
+
+if [[ -x "${LABEL_SCRIPT}" ]] && \
+   (command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1) && \
+   command -v python3 >/dev/null 2>&1; then
+  LABEL_1X="$(mktemp --tmpdir ferrum-disk-label-XXXXXX.bin)"
+  LABEL_2X="$(mktemp --tmpdir ferrum-disk-label-2x-XXXXXX.bin)"
+  LABEL_TXT="$(mktemp --tmpdir ferrum-disk-label-XXXXXX.txt)"
+  "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_1X}" 1
+  "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_2X}" 2
+  printf "%s\n" "${BOOT_LABEL}" > "${LABEL_TXT}"
+  mcopy -i "${PART_IMG}" "${LABEL_1X}" ::/EFI/BOOT/.disk_label
+  mcopy -i "${PART_IMG}" "${LABEL_2X}" ::/EFI/BOOT/.disk_label_2x
+  mcopy -i "${PART_IMG}" "${LABEL_TXT}" ::/EFI/BOOT/.disk_label.contentDetails
 fi
 
 # 2. GPT-Gesamtimage erzeugen und ESP-Partition an Sektor 2048 einfügen

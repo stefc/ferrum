@@ -17,7 +17,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 | **M1** | UEFI-„Hello World“ läuft in QEMU und auf dem A1278 *(zusätzlich A1425, A1502)* | 1 ✅ |
 | **M2** | Prozeduraler GOP-Splash läuft auf A1278 *(zusätzlich A1425, A1502)* | 2 ✅ |
 | **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` *(inkl. „Forge Glass“-Konsole auf A1278, A1425, A1502)* | 3 ✅ |
-| **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) | 4 |
+| **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) *(Zoned Binary Buddy + 4-Level-Paging/`PAT-WC` + SLUB-Heap in QEMU verifiziert; echte Hardware offen)* | 4 |
 | **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen | 5 |
 | **M6** | PCI-Geräteliste wird auf dem Bildschirm angezeigt | 6 |
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen | 7 |
@@ -82,12 +82,15 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 
 **Ziel:** Dynamischer Speicher steht zur Verfügung.
 
-- [ ] Physischen Frame-Allocator bauen (aus der Memory Map)
-- [ ] Paging: eigene Seitentabellen, Mapping des Kernels und des Framebuffers
-- [ ] Heap-Allocator (`linked_list_allocator` oder eigener)
-- [ ] `alloc`-Crate nutzbar machen
+- [x] Physischen Frame-Allocator bauen (Linux-Zoned-Binary-Buddy: `ZoneDma32 < 4 GiB`, `ZoneNormal >= 4 GiB`, Orders `0..=10`, Schutz von `EfiBootServicesData`/A1502-VT-d-DMA)
+- [x] Paging: eigene 4-Level-Seitentabellen (`2 MiB` + `4 KiB`, `MAXPHYADDR` 36/39 Bit), `W^X` (`CR0.WP` + `EFER.NXE`), Null-/Stack-Guard-Pages, `IA32_PAT` `WC` für GOP-Framebuffer, `UC` für MMIO
+- [x] Heap-Allocator (Linux-SLUB: 11 Größenklassen `8..2048 B`, $O(1)$ headerfrei + Direct-Buddy für Großobjekte, ohne externe Crates)
+- [x] `alloc`-Crate nutzbar machen (`Box`, `Vec`, `String` + Selbsttest & Live-KPIs in Split-Card, 10-Hz-Footer und `mem`/`heap`/`heap --bench`-Shell)
+- [x] Bootsteps in Echtzeit vorgezogen (`10,1-s`-Simulationszeit entfernt, Boot-Sound auf `5 %` Hintergrundpegel)
+- [ ] Echter Hardware-Test auf A1278, A1425 und A1502 (inkl. `PAT-WC`-Durchsatz, `DMA32`/`NORM`-Split & VT-d-Handoff)
+- [ ] Follow-up gemäß [`docs/console-heap-plan.md`](console-heap-plan.md): TTY-Scrollback/History (`VecDeque<String>`), `String`/`format!`, Heap-Glyphen-Atlas sowie `FOOTER_BAND_BUF`/`SPRITE_OVERLAY_BUF` in `ZoneNormal` (`MAX_ORDER = 12`, `.bss` → `~370 KiB`)
 
-**Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel.
+**Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel *(in QEMU/OVMF-KVM `-m 512M` & `-m 6144M` inkl. `NULL-GUARD`-`#PF` verifiziert; echte MacBook-Hardware noch offen)*.
 
 ## Sprint 5 – Interrupts, Timer, ACPI (Woche 13–15)
 
