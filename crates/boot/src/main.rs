@@ -783,6 +783,14 @@ unsafe fn run_gop_bootscreen(
                         player.pump();
                     }
                 });
+                if let Some(greek_addr) =
+                    unsafe { allocate_pages_any(st.boot_services, cache_pages) }
+                {
+                    let greek_buf = unsafe {
+                        core::slice::from_raw_parts_mut(greek_addr as *mut u32, title_cache_px)
+                    };
+                    renderer.enable_greek_cache(greek_buf);
+                }
             }
         }
     }
