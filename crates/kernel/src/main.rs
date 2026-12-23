@@ -85,9 +85,9 @@ use ferrum_hal::gpu::{
 /// Statischer `.bss`-Puffer für das Rex-TTY-Backend (0 Bytes Heap).
 static mut TTY_SERVER: tty::TtySessionServer = tty::TtySessionServer::new();
 
-/// Modellspezifische `.bss`-Puffergröße für die `SpriteOverlay Plane` (64-Byte-Stride).
-/// - A1278 / QEMU (`1280×800`): `1216×728` (~3,38 MiB `.bss`, 0 B auf Disk)
-/// - A1425 / A1502 Retina (`2560×1600`): `2432×1456` (~13,5 MiB `.bss`, 0 B auf Disk)
+/// Maximale Abmessungen für die `SpriteOverlay Plane` (64-Byte-Stride).
+/// - A1278 / QEMU (`1280×800`): `1216×728` (~3,38 MiB Heap in `ZoneNormal`)
+/// - A1425 / A1502 Retina (`2560×1600`): `2432×1456` (~13,5 MiB Heap in `ZoneNormal`)
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 const SPRITE_MAX_W: usize = 1216;
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
@@ -97,22 +97,11 @@ const SPRITE_MAX_W: usize = 2432;
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
 const SPRITE_MAX_H: usize = 1456;
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-#[repr(align(4096))]
-struct AlignedSpriteBuf([u32; SPRITE_MAX_W * SPRITE_MAX_H]);
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-static mut SPRITE_OVERLAY_BUF: AlignedSpriteBuf =
-    AlignedSpriteBuf([0; SPRITE_MAX_W * SPRITE_MAX_H]);
+/// Maximale Pixelzahl des RAM-Streifenpuffers für das 10-Hz-Footer-Update.
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
+const FOOTER_MAX_PIXELS: usize = 1200 * 40;
+#[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
+const FOOTER_MAX_PIXELS: usize = 2400 * 72;
 
 /// RAM-Zeilenpuffer für flackerfreies Zero-VRAM-Read-Compositing (`<= 2560 px` breit).
 #[cfg(any(
@@ -124,6 +113,7 @@ static mut SPRITE_OVERLAY_BUF: AlignedSpriteBuf =
 static mut ROW_SCRATCH_BUF: [u32; 2560] = [0; 2560];
 
 /// `Cursor Plane` (`256×256` Premultiplied `ARGB8888`, 16-KiB-aligned für Exception-Morph).
+/// Muss für den lock- und heap-freien Crash-/IST1-Pfad zwingend statisch in `.bss` bleiben.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -141,20 +131,34 @@ struct AlignedCursorBuf([u32; 256 * 256]);
 ))]
 static mut CURSOR_PLANE_BUF: AlignedCursorBuf = AlignedCursorBuf([0; 256 * 256]);
 
-/// Statischer 2-Kanal-`RG8Unorm`-Glyphen-Atlas in `.bss` (0 Bytes Heap).
+/// Kompakter Header für den heap-basierten 2-Kanal-`RG8Unorm`-Glyphen-Atlas.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
-static mut GLYPH_ATLAS: graphics::atlas::GlyphAtlas = graphics::atlas::GlyphAtlas::new();
+static mut GLYPH_ATLAS: graphics::atlas::GlyphAtlas = graphics::atlas::GlyphAtlas::empty();
 
-/// RAM-Streifenpuffer für das 10-Hz-Live-Telemetrie-Footer-Update (0 VRAM-Reads, 0 Flackern).
-#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
-static mut FOOTER_BAND_BUF: [u32; 1200 * 40] = [0; 1200 * 40];
-#[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
-static mut FOOTER_BAND_BUF: [u32; 2400 * 72] = [0; 2400 * 72];
+/// Alloziert die großen Phase-C-Offscreen-Puffer einmalig nach `mm::init()` in `ZoneNormal`
+/// (Fallback `ZoneDma32`), außerhalb von `kernel_main` für einen sauberen L1I-Cache.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn alloc_phase_c_buffers(
+    atlas: &mut graphics::atlas::GlyphAtlas,
+    sprite_pixels: usize,
+    footer_pixels: usize,
+) -> (alloc::vec::Vec<u32>, alloc::vec::Vec<u32>) {
+    let _ = atlas.allocate_storage();
+    let sprite_buf = alloc::vec![0u32; sprite_pixels];
+    let footer_buf = alloc::vec![0u32; footer_pixels];
+    (sprite_buf, footer_buf)
+}
 
 #[cfg(any(
     feature = "target-a1181",
@@ -370,10 +374,6 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     }
     serial_write_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv (64-KiB-Stack + Guard)\n");
 
-    // Rex-TTY-Backend sofort starten, damit alle folgenden Logs gepuffert werden.
-    let tty_srv = unsafe { &mut *core::ptr::addr_of_mut!(TTY_SERVER) };
-    tty_srv.push_log_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv\n");
-
     // ---- Bootstep 7 (M4 – vorgezogen!): Buddy, 4-Level-Paging (PAT-WC) & SLUB-Heap ----
     report_step(
         "7. Memory, PAT-WC paging & SLUB heap (M4)",
@@ -429,6 +429,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         mm_report.kpi.avg_alloc_ns()
     );
     serial_write_str(mm_diag.as_str());
+    // Rex-TTY-Backend erst nach `mm::init()` befüllen, da der Scrollback auf dem Heap liegt.
+    let tty_srv = unsafe { &mut *core::ptr::addr_of_mut!(TTY_SERVER) };
+    tty_srv.push_log_str("[KERNEL] GDT/TSS(IST1)/IDT & MM/SLUB aktiv\n");
     tty_srv.push_log_str(mm_diag.as_str());
 
     let serial_client = tty::SerialTtyClient::probe();
@@ -679,6 +682,26 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         (
             pipe, gpu_info, px, py_target, pw, ph, pstride_px, corner_r, spring,
         )
+    };
+    #[cfg(any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let (mut sprite_overlay_buf, mut footer_band_buf) = {
+        let atlas = unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS) };
+        let sprite_pixels = if boot_info.has_framebuffer {
+            panel_stride_px * panel_h
+        } else {
+            0
+        };
+        let footer_pixels = if boot_info.has_framebuffer {
+            FOOTER_MAX_PIXELS
+        } else {
+            0
+        };
+        alloc_phase_c_buffers(atlas, sprite_pixels, footer_pixels)
     };
     #[cfg(any(
         feature = "target-a1181",
@@ -986,7 +1009,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                     let bb_ptr = anim_state.backbuffer_addr as *const u32;
                     if !bb_ptr.is_null() && fb.base != 0 {
                         let backbuffer = unsafe { core::slice::from_raw_parts(bb_ptr, bb_len) };
-                        let spr = unsafe { &mut (*core::ptr::addr_of_mut!(SPRITE_OVERLAY_BUF)).0 };
+                        let spr: &mut [u32] = &mut sprite_overlay_buf;
                         let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
 
                         if !panel_rendered_once {
@@ -1618,11 +1641,10 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     }
                                     tty::LdiscEvent::LineReady(_) => {
                                         serial_write_str("\n");
-                                        let line_bytes = tty_srv.ldisc.take_line();
                                         let line_str =
-                                            core::str::from_utf8(line_bytes).unwrap_or("");
+                                            alloc::string::String::from(tty_srv.ldisc.take_line());
                                         let act = graphics::shell_cmd::execute_command(
-                                            line_str,
+                                            &line_str,
                                             boot_info,
                                             &gpu_info,
                                             &last_memmap,
@@ -1637,6 +1659,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                             fps_mode,
                                             measured_fps,
                                             last_frame_us,
+                                            tty_srv,
                                             serial_write_str,
                                         );
                                         match act {
@@ -1863,8 +1886,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     session_state: tty_srv.session_state(),
                                 };
                                 let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
-                                let band_buf =
-                                    unsafe { &mut *core::ptr::addr_of_mut!(FOOTER_BAND_BUF) };
+                                let band_buf: &mut [u32] = &mut footer_band_buf;
                                 unsafe {
                                     graphics::footer::render_telemetry_footer(
                                         atlas,
