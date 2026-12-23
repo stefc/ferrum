@@ -17,8 +17,40 @@ pub const FERRUM_VERSION_LABEL: &str = concat!("v", env!("FERRUM_VERSION"));
 
 #[rustfmt::skip]
 pub mod audio_dt;
+#[cfg(feature = "font")]
+pub mod font;
 pub mod kimg;
+pub mod pixel;
+#[cfg(feature = "splash")]
+pub mod splash;
 pub mod synth;
+
+/// Sichere Ausgabe-Senke für zeigerfreie Grafik-Renderer (z. B. `splash`).
+///
+/// Implementierungen sind [`LinearFramebuffer`] (WC-VRAM via Non-Temporal-Stores)
+/// sowie `RamSurfaceMut` (WB-RAM für Offscreen-Tests und Backbuffer).
+pub trait FrameSink {
+    /// Sichtbare Breite in Pixeln.
+    fn width(&self) -> usize;
+
+    /// Sichtbare Höhe in Pixeln.
+    fn height(&self) -> usize;
+
+    /// Pixelformat der Oberfläche.
+    fn format(&self) -> PixelFormat;
+
+    /// Effektive Farbkanalmasken (relevant für `PixelFormat::Bitmask`).
+    fn color_masks(&self) -> pixel::ColorMasks;
+
+    /// Schreibt einen gepackten 32-Bit-Pixel-Span an Position `(x, y)` (mit Clipping).
+    fn write_span(&mut self, x: usize, y: usize, src: &[u32]);
+
+    /// Füllt `len` Pixel ab `(x, y)` mit einem gepackten 32-Bit-Farbwert (mit Clipping).
+    fn fill_span(&mut self, x: usize, y: usize, len: usize, packed_px: u32);
+
+    /// Schließt ausstehende Schreibvorgänge (z. B. WC-`sfence`) sichtbar ab.
+    fn flush(&mut self);
+}
 
 /// Plattform-Abstraktion für den Hardware Abstraction Layer (`ferrum-hal`).
 ///

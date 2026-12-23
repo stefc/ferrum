@@ -43,15 +43,17 @@ use core::panic::PanicInfo;
     feature = "target-a1502"
 ))]
 use ferrum_common::audio_dt::Song;
+use ferrum_common::splash::BootScreenRenderer;
 use ferrum_common::{BootInfo, BootMode, HalPlatform, HardwareTarget};
 use ferrum_hal::clock::{format_hhmm_utc, CmosRtc, RealtimeClock, SolarDayState, SolarRamCache};
+use ferrum_hal::framebuf::{
+    inspect_framebuffer_caching, reconstruct_splash_buffers, LinearFramebuffer,
+};
 use ferrum_hal::nvram::{
     boot_time_code, chime_muted, chime_volume, compute_boot_progress, decode_boot_time_ms,
     geo::fmt_hex_geo_or_na, get_chime, round_up_5ms, BootTimeCommitOutcome, EfiGetVariableReader,
     EfiRuntimeNvramBackend, NvramKernelStore, NvramReader,
 };
-use ferrum_hal::video::inspect_framebuffer_caching;
-use ferrum_hal::video::splash::BootScreenRenderer;
 use platform::{read_tsc, serial_write_byte, serial_write_str, KernelHalPlatform};
 
 #[cfg(any(
@@ -318,14 +320,24 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     let stride = boot_info.framebuffer.stride as usize;
 
     // Bootscreen-Renderer vorab übernehmen, damit die echten Bootsteps sofort sichtbar sind.
-    let mut renderer = if boot_info.has_framebuffer {
-        unsafe {
-            BootScreenRenderer::from_shared_state(
-                &anim_state,
-                &boot_info.framebuffer,
-                ferrum_common::FERRUM_VERSION_LABEL,
-            )
-        }
+    let mut fb_sink = if boot_info.has_framebuffer {
+        unsafe { LinearFramebuffer::from_info(boot_info.framebuffer) }
+    } else {
+        None
+    };
+    let mut renderer = if boot_info.has_framebuffer && anim_state.active {
+        unsafe { reconstruct_splash_buffers(&anim_state, &boot_info.framebuffer) }.and_then(
+            |bufs| {
+                BootScreenRenderer::from_handoff_slices(
+                    bufs.backbuffer,
+                    bufs.scratch,
+                    bufs.logo_gear,
+                    bufs.logo_crab,
+                    &boot_info.framebuffer,
+                    ferrum_common::FERRUM_VERSION_LABEL,
+                )
+            },
+        )
     } else {
         None
     };
@@ -343,7 +355,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             let mut line = StackBuf::<160>::new();
             let _ = writeln!(line, "[STAGE] {} ({} ms)", header, step_ms);
             serial_write_str(line.as_str());
-            if let Some(ref mut ren) = r {
+            if let (Some(ref mut ren), Some(ref mut sink)) = (r, fb_sink.as_mut()) {
                 let total_ms = anim_state
                     .elapsed_ms(now)
                     .unwrap_or(handoff_elapsed_ms.saturating_add(step_ms));
@@ -351,9 +363,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                 // Monoton steigend und hart auf 100 % (1.0) begrenzt, kein Rücksprung/Ruckeln.
                 let target = est.max(frac.clamp(0.0, 1.0)).clamp(0.0, 1.0);
                 anim_state.progress = anim_state.progress.max(target).clamp(0.0, 1.0);
-                unsafe {
-                    ren.tick(fb_ptr, stride, &mut anim_state, now, header, detail);
-                }
+                ren.tick(*sink, &mut anim_state, now, header, detail);
             }
         };
 
@@ -504,7 +514,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                 )]
                 {
                     fb_is_wc = mm_report.kpi.paging.fb_pat_wc_active
-                        || ci.fb_type == ferrum_hal::video::MtrrMemType::Wc;
+                        || ci.fb_type == ferrum_hal::framebuf::MtrrMemType::Wc;
                 }
                 let _ = writeln!(
                     diag_buf,
@@ -952,10 +962,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                 let rem = 1.0 - t_fade;
                 let eased = (rem * rem * (3.0 - 2.0 * rem)).clamp(0.0, 1.0);
                 let fg_alpha = (eased * 255.0) as u8;
-                unsafe {
+                if let Some(ref mut sink) = fb_sink {
                     r.tick_fade_out(
-                        fb_ptr,
-                        stride,
+                        sink,
                         &mut anim_state,
                         now_tsc,
                         fg_alpha,
@@ -970,7 +979,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                     serial_write_str(
                         "[KERNEL] Phase C aktiv (Stufe 1: Smoked-Glass + Magnet-Slide-In)\n",
                     );
-                    unsafe { r.clear_foreground_once(fb_ptr, stride) };
+                    if let Some(ref mut sink) = fb_sink {
+                        r.clear_foreground_once(sink);
+                    }
                 }
                 #[cfg(any(
                     feature = "target-a1181",
@@ -1288,7 +1299,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                         prev_panel_vis.0,
                                         prev_panel_vis.1,
                                     );
-                                    ferrum_hal::video::flush_wc();
+                                    ferrum_hal::framebuf::flush_wc();
                                 }
                                 prev_panel_vis = (panel_y_target, panel_y_target + panel_h);
                             } else {
@@ -1364,7 +1375,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     prev_panel_vis.0,
                                     prev_panel_vis.1,
                                 );
-                                ferrum_hal::video::flush_wc();
+                                ferrum_hal::framebuf::flush_wc();
                             }
                             prev_panel_vis = (cur_y0, cur_y1);
 
@@ -1544,7 +1555,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                                 };
                                                 if fb.format == ferrum_common::PixelFormat::Bgr {
                                                     unsafe {
-                                                        ferrum_hal::video::blit_span_nt(
+                                                        ferrum_hal::framebuf::blit_span_nt(
                                                             dst,
                                                             spr.as_ptr().add(spr_row),
                                                             row_w,
@@ -1554,7 +1565,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                                     for dx in 0..row_w {
                                                         let p = spr[spr_row + dx];
                                                         row_scratch[dx] =
-                                                            ferrum_hal::gpu::softpipe::pack_rgb(
+                                                            ferrum_common::pixel::pack_rgb(
                                                                 fb,
                                                                 ((p >> 16) & 0xFF) as u8,
                                                                 ((p >> 8) & 0xFF) as u8,
@@ -1562,7 +1573,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                                             );
                                                     }
                                                     unsafe {
-                                                        ferrum_hal::video::blit_span_nt(
+                                                        ferrum_hal::framebuf::blit_span_nt(
                                                             dst,
                                                             row_scratch.as_ptr(),
                                                             row_w,
@@ -1570,7 +1581,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                                     }
                                                 }
                                             }
-                                            ferrum_hal::video::flush_wc();
+                                            ferrum_hal::framebuf::flush_wc();
                                             // FNV-1a-Hash nach dem legitimen In-Place-NVRAM-Update aktualisieren,
                                             // damit `[CURSOR]` weiter 0 Bytes Mutation durch den Cursor belegt.
                                             let mut h = 0xCBF2_9CE4_8422_2325u64;
@@ -1673,10 +1684,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
                             // Eingerastet: Hintergrund-Funken & Swirls scheinen weich durch das
                             // 22-%-Rauchglas (0 VRAM-Reads, 0 Flackern durch RAM-Patch-Blits).
-                            unsafe {
+                            if let Some(ref mut sink) = fb_sink {
                                 r.tick_background_through_sprite(
-                                    fb_ptr,
-                                    stride,
+                                    sink,
                                     &mut anim_state,
                                     now_tsc,
                                     panel_x,
@@ -1750,7 +1760,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                         base_rgb,
                                         cur_buf[cy * cur_sz + cx],
                                     );
-                                    row_scratch[cx] = ferrum_hal::gpu::softpipe::pack_rgb(
+                                    row_scratch[cx] = ferrum_common::pixel::pack_rgb(
                                         fb, mixed.0, mixed.1, mixed.2,
                                     );
                                     w_out = cx + 1;
@@ -1758,7 +1768,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 if w_out > 0 {
                                     unsafe {
                                         let dst = fb_ptr.add(sy * stride + cur_x0);
-                                        ferrum_hal::video::blit_span_nt(
+                                        ferrum_hal::framebuf::blit_span_nt(
                                             dst,
                                             row_scratch.as_ptr(),
                                             w_out,
@@ -1766,7 +1776,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     }
                                 }
                             }
-                            ferrum_hal::video::flush_wc();
+                            ferrum_hal::framebuf::flush_wc();
 
                             cursor_frames = cursor_frames.saturating_add(1);
                             if cursor_frames == 60 && !logged_cursor_verify {

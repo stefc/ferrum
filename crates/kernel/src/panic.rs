@@ -5,7 +5,7 @@
 //!    helligkeitserhaltendem Tint umgefärbt (**blau** = leicht/diagnostisch,
 //!    **gelb** = Warnung/`panic!`, **lila** = kritisch/fatal wie `#PF`/`#GP`/`#DF`).
 //! 2. Im unteren Bildschirmbereich ein großer, scharfer Exception-/Panic-Text
-//!    über die vorhandene prozedurale Spline-Font (`ferrum_hal::video::font`) gerendert.
+//!    über die vorhandene prozedurale Spline-Font (`ferrum_common::font`) gerendert.
 //! 3. Ein vollständiger Diagnose-Dump auf `COM1` (`0x3F8`) ausgegeben.
 //! 4. Ein laufender Intel-HDA-Stream (`SDCTL.RUN = 0`) sauber gestoppt.
 //! 5. Die CPU dauerhaft angehalten (`cli; hlt`).
@@ -14,10 +14,12 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use ferrum_common::{BootInfo, FramebufferInfo, PixelFormat};
-use ferrum_hal::video::font::{
+use ferrum_common::font::{
     dist_sq_seg_fast, fast_isqrt_u32, lookup_glyph, measure_text_px, tessellate_glyph, SegI32,
 };
+use ferrum_common::pixel::{pack_rgb, unpack_rgb};
+use ferrum_common::{BootInfo, FrameSink, FramebufferInfo, PixelFormat};
+use ferrum_hal::framebuf::{flush_wc, LinearFramebuffer};
 
 use crate::arch::exceptions::{exception_name, exception_severity, ErrorSeverity, ExceptionFrame};
 use crate::platform::{read_tsc, serial_write_str};
@@ -132,47 +134,21 @@ impl<const N: usize> Write for StackBuf<N> {
     }
 }
 
-#[inline]
-fn pack_channel(val: u8, mask: u32) -> u32 {
-    if mask == 0 {
-        return 0;
-    }
-    let shift = mask.trailing_zeros();
-    let max_val = mask >> shift;
-    (((val as u32) * max_val) / 255) << shift
-}
-
-#[inline]
-fn pack_rgb(fb: &FramebufferInfo, r: u8, g: u8, b: u8) -> u32 {
-    match fb.format {
-        PixelFormat::Rgb => ((b as u32) << 16) | ((g as u32) << 8) | (r as u32),
-        PixelFormat::Bgr => ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
-        PixelFormat::Bitmask => {
-            pack_channel(r, fb.red_mask)
-                | pack_channel(g, fb.green_mask)
-                | pack_channel(b, fb.blue_mask)
-        }
-    }
-}
-
 /// Füllt ein dunkles Banner-Band im unteren Bildschirmbereich als lesbaren Hintergrund
 /// für den großen Spline-Fehlertext (überdeckt den alten Titel-/Statusbereich).
 fn clear_banner_band(fb: &FramebufferInfo, y0: usize, y1: usize, bg_rgb: (u8, u8, u8)) {
-    let fb_w = fb.width as usize;
-    let fb_h = fb.height as usize;
-    let fb_stride = fb.stride as usize;
-    if fb.base == 0 || y0 >= fb_h {
+    let Some(mut fb_sink) = (unsafe { LinearFramebuffer::from_info(*fb) }) else {
+        return;
+    };
+    let fb_w = fb_sink.width();
+    let fb_h = fb_sink.height();
+    if y0 >= fb_h {
         return;
     }
     let ye = y1.min(fb_h);
     let color = pack_rgb(fb, bg_rgb.0, bg_rgb.1, bg_rgb.2);
-    let ptr = fb.base as *mut u32;
-    for py in y0..ye {
-        let row = py * fb_stride;
-        for px in 0..fb_w {
-            unsafe { *ptr.add(row + px) = color };
-        }
-    }
+    fb_sink.fill_rect_nt(0, y0, fb_w, ye - y0, color);
+    fb_sink.flush();
 }
 
 /// Zeichnet eine horizontal zentrierte Textzeile mit der prozeduralen Spline-Font
@@ -284,14 +260,16 @@ fn tint_central_crab(ctx: &CrashContext, severity: ErrorSeverity) {
     // 1. Primary Plane sauber auf den dunklen Hintergrund zurücksetzen (Sprite aus!).
     let fb_w = fb.width as usize;
     let fb_h = fb.height as usize;
-    let fb_stride = fb.stride as usize;
-    if ctx.backbuffer_addr != 0 {
-        let bb = ctx.backbuffer_addr as *const u32;
-        for py in 0..fb_h {
-            unsafe {
-                core::ptr::copy_nonoverlapping(bb.add(py * fb_w), dst.add(py * fb_stride), fb_w);
-            }
-        }
+    let bb_slice = if ctx.backbuffer_addr != 0 {
+        // SAFETY: `backbuffer_addr` zeigt auf den statischen RAM-Backbuffer mit `fb_w * fb_h` Pixeln.
+        Some(unsafe { core::slice::from_raw_parts(ctx.backbuffer_addr as *const u32, fb_w * fb_h) })
+    } else {
+        None
+    };
+    if let (Some(mut fb_sink), Some(bb)) = (unsafe { LinearFramebuffer::from_info(*fb) }, bb_slice)
+    {
+        fb_sink.restore_from_backbuffer_nt(bb, 0, 0, fb_w, fb_h);
+        fb_sink.flush();
     } else {
         clear_banner_band(fb, 0, fb_h, (0x08, 0x09, 0x0E));
     }
@@ -343,14 +321,14 @@ fn tint_central_crab(ctx: &CrashContext, severity: ErrorSeverity) {
                         *dst.add(drow + px as usize) = pack_rgb(fb, nr as u8, ng as u8, nb as u8);
                     }
                 } else {
-                    let bg_px = unsafe { *dst.add(drow + px as usize) };
-                    let (br, bg_g, bb) = match fb.format {
-                        PixelFormat::Rgb => {
-                            (bg_px & 0xFF, (bg_px >> 8) & 0xFF, (bg_px >> 16) & 0xFF)
+                    // Zero-VRAM-Read: Hintergrund ausschließlich aus dem RAM-Backbuffer lesen.
+                    let (br, bg_g, bb) = match bb_slice {
+                        Some(bb_ram) => {
+                            let (r, g, b) =
+                                unpack_rgb(fb, bb_ram[py as usize * fb_w + px as usize]);
+                            (r as u32, g as u32, b as u32)
                         }
-                        PixelFormat::Bgr | PixelFormat::Bitmask => {
-                            ((bg_px >> 16) & 0xFF, (bg_px >> 8) & 0xFF, bg_px & 0xFF)
-                        }
+                        None => (0x08u32, 0x09u32, 0x0Eu32),
                     };
                     let inv = 255 - a;
                     let r = ((nr * a + br * inv) / 255) as u8;
@@ -360,6 +338,7 @@ fn tint_central_crab(ctx: &CrashContext, severity: ErrorSeverity) {
                 }
             }
         }
+        flush_wc();
     }
 
     let mut msg = StackBuf::<96>::new();
@@ -393,12 +372,9 @@ fn render_crash_banner(
     // Feine farbige Trennlinie am oberen Rand des Fehler-Banners.
     let bar_h = (h / 200).max(2);
     let bar_color = pack_rgb(fb, accent.0, accent.1, accent.2);
-    let ptr = fb.base as *mut u32;
-    for py in band_y0..(band_y0 + bar_h).min(h) {
-        let row = py * (fb.stride as usize);
-        for px in 0..(fb.width as usize) {
-            unsafe { *ptr.add(row + px) = bar_color };
-        }
+    if let Some(mut fb_sink) = unsafe { LinearFramebuffer::from_info(*fb) } {
+        fb_sink.fill_rect_nt(0, band_y0, fb_sink.width(), bar_h, bar_color);
+        fb_sink.flush();
     }
 
     let head_h = (h as i32 * 85 / 1000).max(24);

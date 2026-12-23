@@ -6,188 +6,11 @@
 //! - `Cursor (Z = 2)`: Quadrat (`64×64`/`128×128`/`256×256`) Premultiplied `ARGB8888`
 
 use ferrum_common::{FramebufferInfo, PixelFormat};
+use ferrum_hal_framebuf::{blit_span_nt, flush_wc};
+
+pub use ferrum_common::pixel::{blend_premul_argb_over, pack_rgb, unpack_rgb};
 
 use crate::planes::{CursorMode, DisplayPipeState, PlaneSoloMode};
-
-/// Non-Temporal-Streaming für WC-Framebuffer: AVX 1.0 (`vmovntdq`) oder SSE2 (`movntdq`).
-///
-/// # Safety
-/// `dst` und `src` müssen für `len` `u32`-Elemente gültig sein und dürfen sich nicht überlappen.
-#[inline]
-#[cfg_attr(
-    not(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        any(target_feature = "avx", target_feature = "sse2")
-    )),
-    allow(unused_mut)
-)]
-unsafe fn stream_span_nt(mut dst: *mut u32, mut src: *const u32, mut len: usize) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
-    {
-        use core::arch::x86_64::{_mm256_loadu_si256, _mm256_stream_si256};
-        while len > 0 && ((dst as usize) & 31) != 0 {
-            unsafe {
-                dst.write(src.read());
-                dst = dst.add(1);
-                src = src.add(1);
-            }
-            len -= 1;
-        }
-        while len >= 32 {
-            unsafe {
-                let v0 = _mm256_loadu_si256(src as *const _);
-                let v1 = _mm256_loadu_si256(src.add(8) as *const _);
-                let v2 = _mm256_loadu_si256(src.add(16) as *const _);
-                let v3 = _mm256_loadu_si256(src.add(24) as *const _);
-                _mm256_stream_si256(dst as *mut _, v0);
-                _mm256_stream_si256(dst.add(8) as *mut _, v1);
-                _mm256_stream_si256(dst.add(16) as *mut _, v2);
-                _mm256_stream_si256(dst.add(24) as *mut _, v3);
-                dst = dst.add(32);
-                src = src.add(32);
-            }
-            len -= 32;
-        }
-        while len >= 8 {
-            unsafe {
-                let v = _mm256_loadu_si256(src as *const _);
-                _mm256_stream_si256(dst as *mut _, v);
-                dst = dst.add(8);
-                src = src.add(8);
-            }
-            len -= 8;
-        }
-    }
-    #[cfg(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        target_feature = "sse2",
-        not(target_feature = "avx")
-    ))]
-    {
-        #[cfg(target_arch = "x86")]
-        use core::arch::x86::{__m128i, _mm_loadu_si128, _mm_stream_si128};
-        #[cfg(target_arch = "x86_64")]
-        use core::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_stream_si128};
-        while len > 0 && ((dst as usize) & 15) != 0 {
-            unsafe {
-                dst.write(src.read());
-                dst = dst.add(1);
-                src = src.add(1);
-            }
-            len -= 1;
-        }
-        while len >= 16 {
-            unsafe {
-                let v0 = _mm_loadu_si128(src as *const __m128i);
-                let v1 = _mm_loadu_si128(src.add(4) as *const __m128i);
-                let v2 = _mm_loadu_si128(src.add(8) as *const __m128i);
-                let v3 = _mm_loadu_si128(src.add(12) as *const __m128i);
-                _mm_stream_si128(dst as *mut __m128i, v0);
-                _mm_stream_si128(dst.add(4) as *mut __m128i, v1);
-                _mm_stream_si128(dst.add(8) as *mut __m128i, v2);
-                _mm_stream_si128(dst.add(12) as *mut __m128i, v3);
-                dst = dst.add(16);
-                src = src.add(16);
-            }
-            len -= 16;
-        }
-        while len >= 4 {
-            unsafe {
-                let v = _mm_loadu_si128(src as *const __m128i);
-                _mm_stream_si128(dst as *mut __m128i, v);
-                dst = dst.add(4);
-                src = src.add(4);
-            }
-            len -= 4;
-        }
-    }
-    if len > 0 {
-        unsafe { core::ptr::copy_nonoverlapping(src, dst, len) };
-    }
-}
-
-#[inline]
-fn flush_wc_fence() {
-    #[cfg(target_arch = "x86_64")]
-    unsafe {
-        core::arch::x86_64::_mm_sfence();
-    }
-    #[cfg(all(target_arch = "x86", target_feature = "sse2"))]
-    unsafe {
-        core::arch::x86::_mm_sfence();
-    }
-}
-
-/// Packt `(r, g, b)` passend zum GOP-`PixelFormat`.
-#[inline]
-pub fn pack_rgb(fb: &FramebufferInfo, r: u8, g: u8, b: u8) -> u32 {
-    match fb.format {
-        PixelFormat::Rgb => ((b as u32) << 16) | ((g as u32) << 8) | (r as u32),
-        PixelFormat::Bgr => ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
-        PixelFormat::Bitmask => {
-            let ch = |val: u8, mask: u32| -> u32 {
-                if mask == 0 {
-                    return 0;
-                }
-                let shift = mask.trailing_zeros();
-                let max_val = mask >> shift;
-                (((val as u32) * max_val) / 255) << shift
-            };
-            ch(r, fb.red_mask) | ch(g, fb.green_mask) | ch(b, fb.blue_mask)
-        }
-    }
-}
-
-/// Entpackt einen GOP-Pixel in `(r, g, b)`.
-#[inline]
-fn unpack_rgb(fb: &FramebufferInfo, px: u32) -> (u8, u8, u8) {
-    match fb.format {
-        PixelFormat::Rgb => (
-            (px & 0xFF) as u8,
-            ((px >> 8) & 0xFF) as u8,
-            ((px >> 16) & 0xFF) as u8,
-        ),
-        PixelFormat::Bgr => (
-            ((px >> 16) & 0xFF) as u8,
-            ((px >> 8) & 0xFF) as u8,
-            (px & 0xFF) as u8,
-        ),
-        PixelFormat::Bitmask => {
-            let un = |mask: u32| -> u8 {
-                if mask == 0 {
-                    return 0;
-                }
-                let shift = mask.trailing_zeros();
-                let max_val = mask >> shift;
-                if max_val == 0 {
-                    return 0;
-                }
-                ((((px & mask) >> shift) * 255) / max_val) as u8
-            };
-            (un(fb.red_mask), un(fb.green_mask), un(fb.blue_mask))
-        }
-    }
-}
-
-/// Mischt Premultiplied `ARGB8888` (`0xAARRGGBB`) über einen vorhandenen `(r, g, b)`-Zielpixel.
-#[inline]
-pub fn blend_premul_argb_over(bg_rgb: (u8, u8, u8), src_argb: u32) -> (u8, u8, u8) {
-    let a = ((src_argb >> 24) & 0xFF) as u16;
-    if a == 0 {
-        return bg_rgb;
-    }
-    let sr = ((src_argb >> 16) & 0xFF) as u16;
-    let sg = ((src_argb >> 8) & 0xFF) as u16;
-    let sb = (src_argb & 0xFF) as u16;
-    if a == 255 {
-        return (sr as u8, sg as u8, sb as u8);
-    }
-    let inv = 255 - a;
-    let r = (sr + (bg_rgb.0 as u16 * inv) / 255).min(255) as u8;
-    let g = (sg + (bg_rgb.1 as u16 * inv) / 255).min(255) as u8;
-    let b = (sb + (bg_rgb.2 as u16 * inv) / 255).min(255) as u8;
-    (r, g, b)
-}
 
 /// Software-Display-Pipe-A-Compositor für die drei Display-Planes.
 pub struct SoftwareDisplayPipeA {
@@ -432,7 +255,7 @@ impl SoftwareDisplayPipeA {
                 if bb_row + w <= backbuffer.len() {
                     unsafe {
                         let dst = fb_ptr.add(y * fb_stride + px0);
-                        stream_span_nt(dst, backbuffer.as_ptr().add(bb_row), w);
+                        blit_span_nt(dst, backbuffer.as_ptr().add(bb_row), w);
                     }
                 }
             }
@@ -475,10 +298,10 @@ impl SoftwareDisplayPipeA {
             }
             unsafe {
                 let dst = fb_ptr.add(y * fb_stride + px0);
-                stream_span_nt(dst, row_out.as_ptr(), w);
+                blit_span_nt(dst, row_out.as_ptr(), w);
             }
         }
-        flush_wc_fence();
+        flush_wc();
     }
 }
 

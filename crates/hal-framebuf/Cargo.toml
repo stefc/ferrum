@@ -1,0 +1,15 @@
+[package]
+name = "ferrum-hal-framebuf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Linear 32-bit framebuffer, WC-streaming, RAM surface, and MTRR caching HAL for FerrumOS"
+
+[dependencies]
+ferrum-common = { path = "../common" }
+
+[dev-dependencies]
+ferrum-common = { path = "../common", features = ["splash"] }
+
+[lints]
+workspace = true

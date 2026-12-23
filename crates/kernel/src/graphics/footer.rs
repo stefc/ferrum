@@ -3,12 +3,12 @@
 
 use core::fmt::Write;
 
+use ferrum_common::pixel::pack_rgb;
 use ferrum_common::FramebufferInfo;
+use ferrum_hal::framebuf::{blit_span_nt, flush_wc};
 use ferrum_hal::gpu::math::{clamp_f32, max_f32, sqrt_f32};
 use ferrum_hal::gpu::shaders::{cos_2pi_01, paper_grain_i32};
-use ferrum_hal::gpu::softpipe::pack_rgb;
 use ferrum_hal::gpu::LightingRig;
-use ferrum_hal::video::{blit_span_nt, flush_wc};
 
 use crate::graphics::atlas::{GlyphAtlas, CELL_H, CELL_W};
 use crate::tty::TtySessionState;
