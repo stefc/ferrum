@@ -4820,6 +4820,7 @@ impl<'a> BootScreenRenderer<'a> {
         let half_h = self.height as f32 * 0.5;
         let inv_half_h = if half_h > 0.0 { 1.0 / half_h } else { 1.0 };
 
+        let progress = clamp01(progress);
         let fill_left = self.bar_cx - self.bar_hw + 0.004;
         let fill_max_w = (self.bar_hw - 0.004) * 2.0;
         let fill_right = fill_left + fill_max_w * progress;

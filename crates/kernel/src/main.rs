@@ -31,7 +31,6 @@ mod panic;
 mod platform;
 mod tty;
 
-use core::ffi::c_void;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
@@ -41,9 +40,12 @@ use core::panic::PanicInfo;
     feature = "target-a1502"
 ))]
 use ferrum_common::audio_dt::Song;
-use ferrum_common::{
-    BootInfo, BootMode, HalPlatform, HardwareTarget, FERRUM_BOOT_DURATION_VAR_UTF16,
-    FERRUM_BOOT_RATIO_VAR_UTF16, FERRUM_NVRAM_GUID_RAW,
+use ferrum_common::{BootInfo, BootMode, HalPlatform, HardwareTarget};
+use ferrum_hal::clock::{format_hhmm_utc, CmosRtc, RealtimeClock, SolarDayState, SolarRamCache};
+use ferrum_hal::nvram::{
+    boot_time_code, chime_muted, chime_volume, compute_boot_progress, decode_boot_time_ms,
+    geo::fmt_hex_geo_or_na, get_chime, round_up_5ms, BootTimeCommitOutcome, EfiGetVariableReader,
+    EfiRuntimeNvramBackend, NvramKernelStore, NvramReader,
 };
 use ferrum_hal::video::inspect_framebuffer_caching;
 use ferrum_hal::video::splash::BootScreenRenderer;
@@ -223,58 +225,33 @@ core::arch::global_asm!(
     "jmp 2b",
 );
 
-/// UEFI-GUID-Layout passend zu `EFI_RUNTIME_SERVICES::SetVariable`.
-#[repr(C)]
-struct EfiGuid {
-    data1: u32,
-    data2: u16,
-    data3: u16,
-    data4: [u8; 8],
-}
-
-/// Speichert die gemessene Gesamtbootdauer (`u64` ms) und die Bootloader-Quote
-/// (`f32`, `0.02..=0.95`) in den NVRAM-Variablen `"ferrum_boot_duration"` und
-/// `"ferrum_boot_ratio"` über `EFI_RUNTIME_SERVICES::SetVariable`.
-unsafe fn save_boot_metrics_nvram(
-    set_variable_addr: u64,
-    duration_ms: u64,
-    boot_ratio: f32,
-) -> Option<(usize, usize)> {
-    if set_variable_addr == 0 {
-        return None;
+/// Wählt das aktive `LightingRig` aus manuellem Override, H3-Solarfenster oder UTC-Fallback.
+#[cfg(any(
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+fn select_lighting_rig(
+    rtc_now: ferrum_hal::clock::UtcDateTime,
+    solar_state: Option<SolarDayState>,
+    light_override: Option<(u8, u8)>,
+) -> LightingRig {
+    if let Some((h, m)) = light_override {
+        return LightingRig::from_hm(h, m);
     }
-    type SetVariableFn =
-        extern "efiapi" fn(*const u16, *const EfiGuid, u32, usize, *const c_void) -> usize;
-    let set_var: SetVariableFn = unsafe { core::mem::transmute(set_variable_addr as usize) };
-    let guid = EfiGuid {
-        data1: FERRUM_NVRAM_GUID_RAW.0,
-        data2: FERRUM_NVRAM_GUID_RAW.1,
-        data3: FERRUM_NVRAM_GUID_RAW.2,
-        data4: FERRUM_NVRAM_GUID_RAW.3,
-    };
-    let clamped_ms = duration_ms.clamp(500, 600_000);
-    let clamped_ratio = if boot_ratio.is_finite() {
-        boot_ratio.clamp(0.02, 0.95)
-    } else {
-        ferrum_common::DEFAULT_BOOT_RATIO
-    };
-    // EFI_VARIABLE_NON_VOLATILE | BOOTSERVICE_ACCESS | RUNTIME_ACCESS
-    const ATTRS: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
-    let st_dur = set_var(
-        FERRUM_BOOT_DURATION_VAR_UTF16.as_ptr(),
-        &guid,
-        ATTRS,
-        core::mem::size_of::<u64>(),
-        (&clamped_ms as *const u64) as *const c_void,
-    );
-    let st_ratio = set_var(
-        FERRUM_BOOT_RATIO_VAR_UTF16.as_ptr(),
-        &guid,
-        ATTRS,
-        core::mem::size_of::<f32>(),
-        (&clamped_ratio as *const f32) as *const c_void,
-    );
-    Some((st_dur, st_ratio))
+    let now_m = rtc_now.minutes_of_day();
+    match solar_state {
+        Some(SolarDayState::Regular {
+            sunrise_utc_min,
+            sunset_utc_min,
+            ..
+        }) => LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min),
+        Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
+            LightingRig::polar_day(now_m, solar_noon_utc_min)
+        }
+        Some(SolarDayState::PolarNight) => LightingRig::polar_night(),
+        None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
+    }
 }
 
 /// Name des erkannten `HardwareTarget`.
@@ -318,6 +295,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     let mut anim_state = boot_info.anim;
     let handoff_tsc = read_tsc();
     let expected_ms = anim_state.expected_duration_ms.max(1);
+    let splash_target_ms = expected_ms.saturating_sub(1_050).max(250);
     let handoff_elapsed_ms = anim_state.elapsed_ms(handoff_tsc).unwrap_or(0);
     let fb_ptr = boot_info.framebuffer.base as *mut u32;
     let stride = boot_info.framebuffer.stride;
@@ -352,8 +330,10 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                 let total_ms = anim_state
                     .elapsed_ms(now)
                     .unwrap_or(handoff_elapsed_ms.saturating_add(step_ms));
-                let est = (total_ms as f32 / expected_ms as f32).clamp(0.0, 1.0);
-                anim_state.progress = est.max(frac.clamp(0.0, 1.0));
+                let est = compute_boot_progress(total_ms, splash_target_ms);
+                // Monoton steigend und hart auf 100 % (1.0) begrenzt, kein Rücksprung/Ruckeln.
+                let target = est.max(frac.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                anim_state.progress = anim_state.progress.max(target).clamp(0.0, 1.0);
                 unsafe {
                     ren.tick(fb_ptr, stride, &mut anim_state, now, header, detail);
                 }
@@ -440,12 +420,32 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         )),
         allow(unused_mut)
     )]
-    let mut rtc_now = graphics::cmos_rtc::read_cmos_rtc();
-    let mut diag_buf = StackBuf::<160>::new();
+    // NVRAM-Kernel-Store (Read/Write) & GeoPosition erst hier im Kernel über `GetVariable` lesen.
+    let mut nvram_store = NvramKernelStore::new(
+        EfiRuntimeNvramBackend::new(boot_info.get_variable_addr, boot_info.set_variable_addr),
+        boot_info.nvram,
+    );
+    let geo_info = NvramReader::new(EfiGetVariableReader::new(boot_info.get_variable_addr))
+        .read_geo_position();
+    let mut solar_cache = SolarRamCache::new();
+    let mut rtc_now = CmosRtc.read_utc();
+    let mut solar_state = solar_cache.get_or_compute(
+        rtc_now.year,
+        rtc_now.month,
+        rtc_now.day,
+        geo_info.raw_bytes,
+        geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
+    );
+    let mut diag_buf = StackBuf::<192>::new();
+    let mut hx_geo = [0u8; 14];
     let _ = writeln!(
         diag_buf,
-        "[TTY] com1_present={} | [RTC] {:02}:{:02}:{:02}",
-        serial_client.present, rtc_now.hour, rtc_now.minute, rtc_now.second
+        "[TTY] com1_present={} | [RTC] {:02}:{:02}:{:02} UTC | [NVRAM] GeoPosition={}",
+        serial_client.present,
+        rtc_now.hour,
+        rtc_now.minute,
+        rtc_now.second,
+        fmt_hex_geo_or_na(geo_info.status, geo_info.raw_bytes, &mut hx_geo)
     );
     serial_write_str(diag_buf.as_str());
     tty_srv.push_log_str(diag_buf.as_str());
@@ -771,7 +771,11 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
     let mut fallback_ms: u64 = 0;
     let fade_start_tsc = read_tsc();
-    let mut saved_boot_duration = false;
+    let mut boot_duration_raw_ms: u64 = 0;
+    let mut boot_duration_5ms: u64 = 0;
+    let mut nvram_commit_msg = StackBuf::<96>::new();
+    let _ = write!(nvram_commit_msg, "pending");
+    let mut fade_start_progress = anim_state.progress.clamp(0.0, 1.0);
     let mut logged_fade_start = false;
     let mut logged_ambient_start = false;
     // Trackt das Song-Ende, damit der Boot-Sound im Kernel nur genau einmal durchläuft.
@@ -846,54 +850,20 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         if let Some(ref mut r) = renderer {
             if fade_elapsed_ms < FADE_OUT_DURATION_MS {
                 // Kurzes sanftes Ausblenden des Splash-Vordergrunds nach den echten Bootsteps.
-                if !saved_boot_duration {
-                    saved_boot_duration = true;
-                    let total_boot_ms = anim_state
-                        .elapsed_ms(now_tsc)
-                        .unwrap_or(handoff_elapsed_ms.saturating_add(fade_elapsed_ms));
-                    let boot_ratio =
-                        (handoff_elapsed_ms as f32 / total_boot_ms.max(1) as f32).clamp(0.02, 0.95);
-                    let ratio_pct = (boot_ratio * 100.0 + 0.5) as u32;
-                    let mut nv_msg = StackBuf::<96>::new();
-                    match unsafe {
-                        save_boot_metrics_nvram(
-                            boot_info.set_variable_addr,
-                            total_boot_ms,
-                            boot_ratio,
-                        )
-                    } {
-                        Some((0, 0)) => {
-                            let _ = writeln!(
-                                nv_msg,
-                                "[NVRAM] duration={} ms ratio={}% gespeichert (echte Laufzeit)",
-                                total_boot_ms, ratio_pct
-                            );
-                        }
-                        Some((e1, e2)) => {
-                            let _ = writeln!(
-                                nv_msg,
-                                "[NVRAM] duration={} ms ratio={}% status=(0x{:X}, 0x{:X})",
-                                total_boot_ms, ratio_pct, e1, e2
-                            );
-                        }
-                        None => {
-                            let _ = writeln!(
-                                nv_msg,
-                                "[NVRAM] set_variable n/v (duration={} ms ratio={}%)",
-                                total_boot_ms, ratio_pct
-                            );
-                        }
-                    }
-                    serial_write_str(nv_msg.as_str());
-                }
                 if !logged_fade_start {
                     logged_fade_start = true;
+                    fade_start_progress = anim_state.progress.clamp(0.0, 1.0);
                     serial_write_str("[KERNEL] Echte Bootsteps fertig – blende Vordergrund aus\n");
                 }
-                let rem = 1.0 - (fade_elapsed_ms as f32 / FADE_OUT_DURATION_MS.max(1) as f32);
+                let t_fade =
+                    (fade_elapsed_ms as f32 / FADE_OUT_DURATION_MS.max(1) as f32).clamp(0.0, 1.0);
+                // Sanftes Ease-Out auf exakt 1.0 (100 %), ohne Sprung oder Ruckeln.
+                let smooth_t = 1.0 - (1.0 - t_fade) * (1.0 - t_fade);
+                let target_p = fade_start_progress + (1.0 - fade_start_progress) * smooth_t;
+                anim_state.progress = anim_state.progress.max(target_p).clamp(0.0, 1.0);
+                let rem = 1.0 - t_fade;
                 let eased = (rem * rem * (3.0 - 2.0 * rem)).clamp(0.0, 1.0);
                 let fg_alpha = (eased * 255.0) as u8;
-                anim_state.progress = 1.0;
                 unsafe {
                     r.tick_fade_out(
                         fb_ptr,
@@ -930,10 +900,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
                         if !panel_rendered_once {
                             panel_rendered_once = true;
-                            let light = match light_override {
-                                Some((h, m)) => LightingRig::from_hm(h, m),
-                                None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
-                            };
+                            let light = select_lighting_rig(rtc_now, solar_state, light_override);
                             let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
                             let mut pump_now = || {
                                 if let Some((ref mut ao, sp)) = audio_ctx {
@@ -1047,27 +1014,79 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 mm_kpi.slub.free_count,
                                 if mm_kpi.selftest_ok { "PASS" } else { "FAIL" }
                             );
-                            let mut rtc_line = StackBuf::<64>::new();
+                            let mut nvram_line = StackBuf::<96>::new();
+                            let bc = boot_info.nvram.boot_config;
+                            let vol = boot_info.nvram.chime_volume;
+                            let _ = write!(
+                                nvram_line,
+                                "{} Vol {}{} | est ",
+                                get_chime(bc).label(),
+                                chime_volume(vol),
+                                if chime_muted(vol) { " (mute)" } else { "/127" },
+                            );
+                            if let Some(est_ms) = decode_boot_time_ms(bc) {
+                                let _ = write!(nvram_line, "{}ms", est_ms);
+                            } else {
+                                let _ = write!(nvram_line, "unknown");
+                            }
+                            let _ = write!(
+                                nvram_line,
+                                " -> boot {}ms (q={})",
+                                boot_duration_5ms,
+                                boot_time_code(nvram_store.handoff().boot_config)
+                            );
+                            let mut rtc_line = StackBuf::<96>::new();
                             let _ = write!(
                                 rtc_line,
-                                "CMOS RTC {} {:04}-{:02}-{:02} {:02}:{:02}:{:02} | mode={}",
-                                rtc_now.weekday_short(),
+                                "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
                                 rtc_now.year,
                                 rtc_now.month,
                                 rtc_now.day,
                                 rtc_now.hour,
                                 rtc_now.minute,
                                 rtc_now.second,
-                                light.mode_label()
                             );
-                            let rows: [(&str, (u8, u8, u8), &str); 3] = [
-                                ("[MM  ] ", (0x78, 0xE8, 0xA8), mm_line.as_str()),
+                            if let Some(c) = geo_info.coord {
+                                let _ = write!(rtc_line, " | {:.2}N,{:.2}E", c.lat_deg, c.lng_deg);
+                            } else {
+                                let _ = write!(rtc_line, " | no-geo");
+                            }
+                            match solar_state {
+                                Some(SolarDayState::Regular {
+                                    sunrise_utc_min,
+                                    sunset_utc_min,
+                                    ..
+                                }) => {
+                                    let mut sr = [0u8; 5];
+                                    let mut ss = [0u8; 5];
+                                    let _ = write!(
+                                        rtc_line,
+                                        " | {}-{} UTC ({})",
+                                        format_hhmm_utc(sunrise_utc_min, &mut sr),
+                                        format_hhmm_utc(sunset_utc_min, &mut ss),
+                                        light.mode_label()
+                                    );
+                                }
+                                Some(SolarDayState::PolarDay { .. }) => {
+                                    let _ = write!(rtc_line, " | polar day");
+                                }
+                                Some(SolarDayState::PolarNight) => {
+                                    let _ = write!(rtc_line, " | polar night");
+                                }
+                                None => {
+                                    let _ =
+                                        write!(rtc_line, " | 06-18 UTC ({})", light.mode_label());
+                                }
+                            }
+                            let rows: [(&str, (u8, u8, u8), &str); 4] = [
+                                ("[MM   ] ", (0x78, 0xE8, 0xA8), mm_line.as_str()),
                                 (
-                                    "[GPU ] ",
+                                    "[GPU  ] ",
                                     (0x8E, 0xC6, 0xFF),
                                     "3-Plane Pipe A ready | Gen7 dry-run: PASS",
                                 ),
-                                ("[RTC ] ", (0xFF, 0xB8, 0x80), rtc_line.as_str()),
+                                ("[NVRAM] ", (0xD8, 0xA8, 0xFF), nvram_line.as_str()),
+                                ("[RTC  ] ", (0xFF, 0xB8, 0x80), rtc_line.as_str()),
                             ];
                             for (i, &(tag, tag_rgb, msg)) in rows.iter().enumerate() {
                                 let y = log_y0 + i * row_gap;
@@ -1245,6 +1264,58 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
                             if slide_spring.settled && !logged_slide_locked {
                                 logged_slide_locked = true;
+                                if boot_duration_raw_ms == 0 {
+                                    boot_duration_raw_ms =
+                                        anim_state.elapsed_ms(now_tsc).unwrap_or(
+                                            handoff_elapsed_ms.saturating_add(fade_elapsed_ms),
+                                        );
+                                    boot_duration_5ms = round_up_5ms(boot_duration_raw_ms);
+                                    nvram_commit_msg.len = 0;
+                                    match nvram_store
+                                        .commit_boot_duration_once(boot_duration_raw_ms)
+                                    {
+                                        BootTimeCommitOutcome::Written {
+                                            old_q,
+                                            new_q,
+                                            new_byte,
+                                        } => {
+                                            let _ = write!(
+                                                nvram_commit_msg,
+                                                "written BootConfig=0x{:02X} (old_q={} -> q={})",
+                                                new_byte, old_q, new_q
+                                            );
+                                        }
+                                        BootTimeCommitOutcome::SkippedWithinThreshold {
+                                            old_q,
+                                            new_q,
+                                        } => {
+                                            let _ = write!(
+                                                nvram_commit_msg,
+                                                "skip (<2 steps: old_q={} new_q={})",
+                                                old_q, new_q
+                                            );
+                                        }
+                                        BootTimeCommitOutcome::AlreadyCommitted => {
+                                            let _ = write!(nvram_commit_msg, "already committed");
+                                        }
+                                        BootTimeCommitOutcome::WriteFailed(err) => {
+                                            let _ =
+                                                write!(nvram_commit_msg, "write err: {:?}", err);
+                                        }
+                                    }
+                                    let mut nv_msg = StackBuf::<160>::new();
+                                    let _ = writeln!(
+                                        nv_msg,
+                                        "[NVRAM] boot={}ms (ui={}ms) -> {}",
+                                        boot_duration_raw_ms,
+                                        boot_duration_5ms,
+                                        nvram_commit_msg.as_str()
+                                    );
+                                    serial_write_str(nv_msg.as_str());
+                                    // Panel einmalig aktualisieren, damit die `[NVRAM]`-Zeile die finale Bootdauer zeigt.
+                                    refresh_in_place = true;
+                                    panel_rendered_once = false;
+                                }
                                 let mut lock_msg = StackBuf::<112>::new();
                                 let _ = writeln!(
                                     lock_msg,
@@ -1289,6 +1360,11 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                             &last_memmap,
                                             &soft_pipe.state,
                                             rtc_now,
+                                            &geo_info,
+                                            solar_state,
+                                            boot_duration_raw_ms,
+                                            boot_duration_5ms,
+                                            nvram_commit_msg.as_str(),
                                             light_override,
                                             serial_write_str,
                                         );
@@ -1454,12 +1530,17 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                             {
                                 let f_start_tsc = read_tsc();
                                 last_footer_ms = uptime_ms;
-                                // RTC-Uhrzeit live aktualisieren, damit Uhr & Wochentag im Footer mitlaufen.
-                                rtc_now = graphics::cmos_rtc::read_cmos_rtc();
-                                let light = match light_override {
-                                    Some((h, m)) => LightingRig::from_hm(h, m),
-                                    None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
-                                };
+                                // RTC-Uhrzeit live aktualisieren, damit Uhr, Wochentag & Solar-Zustand im Footer mitlaufen.
+                                rtc_now = CmosRtc.read_utc();
+                                solar_state = solar_cache.get_or_compute(
+                                    rtc_now.year,
+                                    rtc_now.month,
+                                    rtc_now.day,
+                                    geo_info.raw_bytes,
+                                    geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
+                                );
+                                let light =
+                                    select_lighting_rig(rtc_now, solar_state, light_override);
                                 let hda_playing = audio_ctx.is_some();
                                 let live_mm = mm::kpi_snapshot();
                                 usable_ram_mib =
@@ -1468,6 +1549,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     (live_mm.slub.allocated_bytes as u64).div_ceil(1024);
                                 let tel = graphics::footer::FooterTelemetry {
                                     uptime_ms,
+                                    boot_duration_5ms,
                                     tsc_mhz: tsc_hz / 1_000_000,
                                     free_ram_mib: usable_ram_mib,
                                     heap_used_kib,
@@ -1477,6 +1559,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     weekday: rtc_now.weekday_short(),
                                     rtc_hour: rtc_now.hour,
                                     rtc_min: rtc_now.minute,
+                                    geo_coord: geo_info
+                                        .coord
+                                        .map(|c| (c.lat_deg as f32, c.lng_deg as f32)),
                                     is_day: light.is_day,
                                     hda_playing,
                                     com1_ready: serial_client.present,

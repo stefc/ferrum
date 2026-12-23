@@ -4,7 +4,9 @@ members = [
     "crates/common",
     "crates/hal",
     "crates/hal-audio",
+    "crates/hal-clock",
     "crates/hal-gpu",
+    "crates/hal-nvram",
     "crates/boot",
     "crates/kernel",
 ]

@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "either"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
 name = "ferrum-boot"
 version = "0.4.0"
 dependencies = [
@@ -21,7 +27,9 @@ version = "0.4.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-audio",
+ "ferrum-hal-clock",
  "ferrum-hal-gpu",
+ "ferrum-hal-nvram",
 ]
 
 [[package]]
@@ -32,10 +40,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-hal-clock"
+version = "0.4.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "ferrum-hal-gpu"
 version = "0.4.0"
 dependencies = [
  "ferrum-common",
+]
+
+[[package]]
+name = "ferrum-hal-nvram"
+version = "0.4.0"
+dependencies = [
+ "ferrum-common",
+ "h3o",
+ "libm",
 ]
 
 [[package]]
@@ -45,6 +69,36 @@ dependencies = [
  "ferrum-common",
  "ferrum-hal",
 ]
+
+[[package]]
+name = "float_eq"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28a80e3145d8ad11ba0995949bbcf48b9df2be62772b3d351ef017dff6ecb853"
+
+[[package]]
+name = "h3o"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be934f91d65c49f22cb3260f4fa4eb7980f59769f2181c312e929047101e34f2"
+dependencies = [
+ "either",
+ "float_eq",
+ "h3o-bit",
+ "libm",
+]
+
+[[package]]
+name = "h3o-bit"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b42eb4efef1f96510ae1a33b2682562a677d504641e9903a77bf5c666b9013e"
+
+[[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "xmas-elf"

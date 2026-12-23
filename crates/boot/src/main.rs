@@ -24,11 +24,16 @@ use core::panic::PanicInfo;
 
 use ferrum_common::audio_dt::Song;
 use ferrum_common::{
-    AudioHandoffState, BootInfo, BootMode, HardwareTarget, PixelFormat, FERRUM_BOOT_ABI_VERSION,
-    FERRUM_BOOT_MAGIC, FERRUM_VERSION, FERRUM_VERSION_LABEL,
+    AudioHandoffState, BootInfo, BootMode, HardwareTarget, NvramBootHandoff, PixelFormat,
+    FERRUM_BOOT_ABI_VERSION, FERRUM_BOOT_MAGIC, FERRUM_VERSION, FERRUM_VERSION_LABEL,
 };
 use ferrum_hal::audio::{codec_description, AudioOutput, AudioStatus};
 use ferrum_hal::bus::pci::X86PortPciBus;
+use ferrum_hal::nvram::{
+    chime_muted, chime_volume, compute_boot_progress, decode_boot_time_ms, fmt_hex_u8_or_na,
+    get_chime, should_play_available_asset, volume_to_gain_q15, EfiGetVariableReader, NvramReader,
+    DEFAULT_FIRST_BOOT_EST_MS,
+};
 use ferrum_hal::video::splash::{BootScreenRenderer, ColorMasks};
 use ferrum_hal::HalPlatform;
 use hal_platform::UefiHalPlatform;
@@ -36,10 +41,9 @@ use sysinfo::{detect_hardware_target, kernel_filename, read_cpu_info, read_smbio
 use uefi::{
     allocate_pages_any, allocate_pages_at, color, ensure_graphics_console, ensure_text_console,
     find_acpi_rsdp, find_smbios_table, get_memory_map_raw, locate_gop, poll_boot_key,
-    query_memory_stats, read_boot_duration_ms, read_boot_file_to_pages, read_boot_ratio,
-    read_efi_time, stall_us, write_boot_duration_ms, write_boot_log, BootDurationSource,
-    BootKeyEvent, BootLogStatus, Console, ConsoleControlResult, GopFramebuffer, Handle, Status,
-    SystemTable, EFI_SUCCESS,
+    query_memory_stats, read_boot_file_to_pages, read_efi_time, runtime_get_variable_addr,
+    runtime_set_variable_addr, stall_us, write_boot_log, BootKeyEvent, BootLogStatus, Console,
+    ConsoleControlResult, GopFramebuffer, Handle, Status, SystemTable, EFI_SUCCESS,
 };
 
 /// Kleiner Stack-Textpuffer für `no_std`-Formatierung ohne Heap.
@@ -362,6 +366,7 @@ unsafe fn start_background_audio(
     boot_services: *mut uefi::BootServices,
     tsc_hz: u64,
     prefer_direct_dma: bool,
+    volume_q15: u16,
 ) -> (
     ferrum_hal::audio::AudioDiagReport,
     Option<BackgroundAudio>,
@@ -381,7 +386,8 @@ unsafe fn start_background_audio(
         (*song_ptr).seek_initial_hit();
     }
     let song_ref = unsafe { &mut *song_ptr };
-    let (report, maybe_out) = AudioOutput::start(&mut platform, &mut pci, song_ref, tsc_hz);
+    let (report, maybe_out) =
+        AudioOutput::start_with_volume(&mut platform, &mut pci, song_ref, tsc_hz, volume_q15);
     let pci_io_diag = (
         platform.pci_io_found,
         platform.last_alloc_status,
@@ -429,6 +435,7 @@ unsafe fn try_load_and_jump_kernel(
     boot_mode: BootMode,
     gop: &GopFramebuffer,
     anim_state: &ferrum_common::BootAnimState,
+    nvram_handoff: &NvramBootHandoff,
     bg_audio: &mut Option<BackgroundAudio>,
     log_name_utf16: &[u16; 48],
     boot_log: &mut StackBuf<2048>,
@@ -575,11 +582,8 @@ unsafe fn try_load_and_jump_kernel(
     let rsdp_addr = unsafe { find_acpi_rsdp(st) };
     let smbios_addr = unsafe { find_smbios_table(st) };
     let runtime_services_addr = st.runtime_services as usize as u64;
-    let set_variable_addr = if !st.runtime_services.is_null() {
-        unsafe { (*st.runtime_services).set_variable as usize as u64 }
-    } else {
-        0
-    };
+    let get_variable_addr = unsafe { runtime_get_variable_addr(st.runtime_services) };
+    let set_variable_addr = unsafe { runtime_set_variable_addr(st.runtime_services) };
 
     let _ = writeln!(
         boot_log,
@@ -606,7 +610,9 @@ unsafe fn try_load_and_jump_kernel(
             kernel_load_start: loaded.load_start,
             kernel_load_end: loaded.load_end,
             runtime_services_addr,
+            get_variable_addr,
             set_variable_addr,
+            nvram: *nvram_handoff,
             target,
             boot_mode,
             reserved: [0; 4],
@@ -649,8 +655,9 @@ unsafe fn run_gop_bootscreen(
     target: HardwareTarget,
     boot_mode: BootMode,
     gop: GopFramebuffer,
+    boot_entry_tsc: u64,
     expected_duration_ms: u64,
-    boot_ratio: f32,
+    nvram_handoff: &NvramBootHandoff,
     tsc_hz: u64,
     bg_audio: &mut Option<BackgroundAudio>,
     log_name_utf16: &[u16; 48],
@@ -681,9 +688,10 @@ unsafe fn run_gop_bootscreen(
     let logo_crab = unsafe { core::slice::from_raw_parts_mut(crab_addr as *mut u32, logo_pixels) };
     let fb_ptr = gop.info.base as *mut u32;
 
-    // Referenzzeitpunkt `t = 0.0` für die gemeinsame `RDTSC`-Zeitbasis.
-    let boot_start_tsc = read_tsc();
-    let splash_init_t0 = boot_start_tsc;
+    // Referenzzeitpunkt `t = 0.0` für die gemeinsame `RDTSC`-Zeitbasis (Eintritt in `efi_main`).
+    let boot_start_tsc = boot_entry_tsc;
+    let splash_init_t0 = read_tsc();
+    let splash_target_ms = expected_duration_ms.saturating_sub(1_050).max(250);
     let mut fallback_ms: u64 = 0;
 
     // Apple EFI: in den Grafikmodus wechseln, damit kein Text-Cursor den Framebuffer übermalt.
@@ -721,7 +729,17 @@ unsafe fn run_gop_bootscreen(
             masks,
             FERRUM_VERSION_LABEL,
             &init_stages,
-            boot_ratio,
+            compute_boot_progress(
+                if tsc_hz > 0 {
+                    ((splash_init_t0.wrapping_sub(boot_start_tsc) as u128 * 1_000) / tsc_hz as u128)
+                        as u64
+                } else {
+                    0
+                }
+                .saturating_add(160),
+                splash_target_ms,
+            )
+            .min(0.65),
             || {
                 if let Some(ref mut player) = *bg_audio_ptr {
                     player.pump();
@@ -797,9 +815,12 @@ unsafe fn run_gop_bootscreen(
 
     // Shared State (`#[repr(C)]`) für nahtlose Übergabe über `ExitBootServices()` (M3).
     let mut anim_state = renderer.initial_anim_state(boot_start_tsc, tsc_hz, expected_duration_ms);
-    let denom_ms = expected_duration_ms.max(1);
+    let now_after_init = read_tsc();
+    if let Some(ms) = anim_state.elapsed_ms(now_after_init) {
+        let est = compute_boot_progress(ms, splash_target_ms);
+        anim_state.progress = anim_state.progress.max(est).clamp(0.0, 1.0);
+    }
     let frame_step_us: usize = 16_000;
-    let mut saved_nvram = false;
     let mut logged_ticks = false;
     let mut done_msg = StackBuf::<64>::new();
 
@@ -824,6 +845,7 @@ unsafe fn run_gop_bootscreen(
             final_boot_mode,
             &gop,
             &anim_state,
+            nvram_handoff,
             bg_audio,
             log_name_utf16,
             boot_log,
@@ -847,23 +869,10 @@ unsafe fn run_gop_bootscreen(
         }
         let now_tsc = read_tsc();
         let now_ms = anim_state.elapsed_ms(now_tsc).unwrap_or(fallback_ms);
-        anim_state.progress = (now_ms as f32 / denom_ms as f32).clamp(0.0, 1.0);
+        let target_p = compute_boot_progress(now_ms, splash_target_ms);
+        anim_state.progress = anim_state.progress.max(target_p).clamp(0.0, 1.0);
 
-        if !saved_nvram && now_ms >= denom_ms {
-            let nvram_status = unsafe { write_boot_duration_ms(st.runtime_services, now_ms) };
-            if nvram_status == EFI_SUCCESS {
-                let _ = write!(done_msg, "NVRAM ferrum_boot_duration: {} ms saved", now_ms);
-            } else {
-                let _ = write!(
-                    done_msg,
-                    "Boot: {} ms (NVRAM error 0x{:X})",
-                    now_ms, nvram_status
-                );
-            }
-            saved_nvram = true;
-        }
-
-        let (line1, line2) = if saved_nvram {
+        let (line1, line2) = if now_ms >= splash_target_ms {
             done_msg.len = 0;
             let avg_us = renderer.avg_tick_us(tsc_hz);
             let max_us = renderer.max_tick_us(tsc_hz);
@@ -885,7 +894,10 @@ unsafe fn run_gop_bootscreen(
                     now_ms, splash_init_ms, avg_us, max_us
                 );
             }
-            ("6. Continuing with memory map in kernel", done_msg.as_str())
+            (
+                "6. Kernel fallback loop (no NVRAM write)",
+                done_msg.as_str(),
+            )
         } else {
             progress_messages(anim_state.progress)
         };
@@ -937,6 +949,9 @@ pub unsafe extern "efiapi" fn efi_main(
         halt_forever();
     }
 
+    // Frühester Messstart der gesamten Bootdauer (Eintritt in `efi_main`).
+    let boot_entry_tsc = read_tsc();
+
     // SAFETY: Die UEFI-Firmware übergibt einen gültigen `EFI_SYSTEM_TABLE`-Pointer.
     let st = unsafe { &*system_table };
 
@@ -951,10 +966,27 @@ pub unsafe extern "efiapi" fn efi_main(
     let target = detect_hardware_target(smbios.as_ref());
     let prefer_direct_dma = matches!(target, HardwareTarget::A1278 | HardwareTarget::A1425);
 
-    // Sofortiger Start von Intel HDA (Early-DMA + überlappte TSC-Kalibrierung im 10-ms-AFG-Wait).
+    // Einmaliges Read-Only-Lesen von `BootConfig` und `ChimeVolume` (kein `GeoPosition`!).
+    let get_var_addr = unsafe { runtime_get_variable_addr(st.runtime_services) };
+    let nvram_handoff =
+        NvramReader::new(EfiGetVariableReader::new(get_var_addr)).read_boot_settings();
+    let expected_duration_ms =
+        decode_boot_time_ms(nvram_handoff.boot_config).unwrap_or(DEFAULT_FIRST_BOOT_EST_MS);
+    let play_boot_audio =
+        should_play_available_asset(nvram_handoff.boot_config, nvram_handoff.chime_volume);
+    let audio_volume_q15 = volume_to_gain_q15(nvram_handoff.chime_volume);
+
+    // Sofortiger Start von Intel HDA nur bei aktivem Chime1 + unmuted + Volume > 0.
     // SAFETY: `st.boot_services` ist vor `ExitBootServices` gültig.
-    let (chime, mut bg_audio, pci_io_diag) =
-        unsafe { start_background_audio(st.boot_services, 0, prefer_direct_dma) };
+    let (chime, mut bg_audio, pci_io_diag) = if play_boot_audio {
+        unsafe { start_background_audio(st.boot_services, 0, prefer_direct_dma, audio_volume_q15) }
+    } else {
+        (
+            ferrum_hal::audio::AudioDiagReport::empty(0),
+            None,
+            (false, 0, 0, 0),
+        )
+    };
     let mut tsc_hz = chime.calibrated_tsc_hz;
     if tsc_hz == 0 {
         tsc_hz = unsafe { calibrate_tsc_hz(st.boot_services) };
@@ -973,9 +1005,6 @@ pub unsafe extern "efiapi" fn efi_main(
     if let Some(ref mut player) = bg_audio {
         player.pump();
     }
-    let (expected_duration_ms, duration_source) =
-        unsafe { read_boot_duration_ms(st.runtime_services) };
-    let (boot_ratio, ratio_source) = unsafe { read_boot_ratio(st.runtime_services) };
 
     // Kooperatives Erkennungsfenster (5 × 25 ms = 125 ms) für Boot-Tasten (`Esc`/`F8`/`F9`/`Del`);
     // parallel dazu füllt `bg_audio.pump()` die Ringblöcke 1..3 auf volle 2.000 ms Pufferreserve auf.
@@ -1139,26 +1168,35 @@ pub unsafe extern "efiapi" fn efi_main(
             let _ = writeln!(out, "GOP:    nicht verfuegbar");
         }
 
-        let source_label = match duration_source {
-            BootDurationSource::Nvram => "NVRAM",
-            BootDurationSource::DefaultFirstBoot => "Default, erster Start",
-            BootDurationSource::Fallback => "Fallback",
-        };
-        let _ = writeln!(
-            out,
-            "Bootdauer-Ziel:   {} ms ({})",
-            expected_duration_ms, source_label
+        let mut hex_bc = [0u8; 4];
+        let mut hex_vol = [0u8; 4];
+        let bc_hex = fmt_hex_u8_or_na(
+            nvram_handoff.boot_config_status,
+            nvram_handoff.boot_config,
+            &mut hex_bc,
         );
-        let ratio_src_label = match ratio_source {
-            BootDurationSource::Nvram => "NVRAM",
-            BootDurationSource::DefaultFirstBoot => "Default, erster Start",
-            BootDurationSource::Fallback => "Fallback",
-        };
+        let vol_hex = fmt_hex_u8_or_na(
+            nvram_handoff.chime_volume_status,
+            nvram_handoff.chime_volume,
+            &mut hex_vol,
+        );
         let _ = writeln!(
             out,
-            "Bootloader-Quote: {}% ({})",
-            (boot_ratio * 100.0 + 0.5) as u32,
-            ratio_src_label
+            "NVRAM BootConfig:  {} ({}, Ziel: {} ms)",
+            bc_hex,
+            get_chime(nvram_handoff.boot_config).label(),
+            expected_duration_ms
+        );
+        let _ = writeln!(
+            out,
+            "NVRAM ChimeVolume: {} ({}, Vol {}/127)",
+            vol_hex,
+            if chime_muted(nvram_handoff.chime_volume) {
+                "muted"
+            } else {
+                "aktiv"
+            },
+            chime_volume(nvram_handoff.chime_volume)
         );
         let (cr0, cr4, xcr0) = read_fp_control_regs();
         let fp_label = if cfg!(target_feature = "avx") {
@@ -1393,8 +1431,9 @@ pub unsafe extern "efiapi" fn efi_main(
                 target,
                 boot_mode,
                 fb,
+                boot_entry_tsc,
                 expected_duration_ms,
-                boot_ratio,
+                &nvram_handoff,
                 tsc_hz,
                 &mut bg_audio,
                 &log_name_utf16,

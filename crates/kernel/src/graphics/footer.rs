@@ -11,7 +11,6 @@ use ferrum_hal::gpu::LightingRig;
 use ferrum_hal::video::{blit_span_nt, flush_wc};
 
 use crate::graphics::atlas::{GlyphAtlas, CELL_H, CELL_W};
-use crate::graphics::diag::fmt_u64_commas;
 use crate::tty::TtySessionState;
 
 /// Kompakter Stack-Textpuffer ohne Heap.
@@ -48,6 +47,8 @@ impl<const N: usize> Write for FooterBuf<N> {
 #[derive(Clone, Copy, Debug)]
 pub struct FooterTelemetry {
     pub uptime_ms: u64,
+    /// Auf Vielfache von `5 ms` aufgerundete Bootdauer (unten links neben Uptime).
+    pub boot_duration_5ms: u64,
     pub tsc_mhz: u64,
     pub free_ram_mib: u64,
     pub heap_used_kib: u64,
@@ -57,10 +58,34 @@ pub struct FooterTelemetry {
     pub weekday: &'static str,
     pub rtc_hour: u8,
     pub rtc_min: u8,
+    /// Dekodiertes H3-Zellzentrum `(lat_deg, lng_deg)` (`None` = unbekannt).
+    pub geo_coord: Option<(f32, f32)>,
     pub is_day: bool,
     pub hda_playing: bool,
     pub com1_ready: bool,
     pub session_state: TtySessionState,
+}
+
+/// Formatiert eine kompakte Koordinate (`53.6N,10.0E`) ohne Vorzeichen dank Hemisphären-Suffix.
+fn fmt_compact_geo(out: &mut FooterBuf<24>, coord: Option<(f32, f32)>) {
+    let Some((lat, lng)) = coord else {
+        let _ = write!(out, "UTC");
+        return;
+    };
+    let lat_ns = if lat >= 0.0 { 'N' } else { 'S' };
+    let lng_ew = if lng >= 0.0 { 'E' } else { 'W' };
+    let lat_t = ((if lat < 0.0 { -lat } else { lat }) * 10.0 + 0.5) as u32;
+    let lng_t = ((if lng < 0.0 { -lng } else { lng }) * 10.0 + 0.5) as u32;
+    let _ = write!(
+        out,
+        "{}.{}{},{}.{}{}",
+        lat_t / 10,
+        lat_t % 10,
+        lat_ns,
+        lng_t / 10,
+        lng_t % 10,
+        lng_ew
+    );
 }
 
 fn led_color(state: TtySessionState) -> [f32; 3] {
@@ -290,43 +315,41 @@ pub unsafe fn render_telemetry_footer(
         pulse,
     );
 
-    // 3. Kompakte Live-Telemetrie-Zeile (~15 pt, genau passend in die Footer-Leiste).
+    // 3. Kompakte 95-Zeichen-Telemetrie-Zeile (~15 pt, genau passend in die Footer-Leiste).
     let total_s = tel.uptime_ms / 1000;
     let hh = (total_s / 3600) % 100;
     let mm = (total_s / 60) % 60;
     let ss = total_s % 60;
-    let mut n1 = [0u8; 32];
-    let mut n2 = [0u8; 32];
-    let mut n3 = [0u8; 32];
-    let mut n4 = [0u8; 32];
-    let mut prefix = FooterBuf::<72>::new();
+    let tsc_ghz_t = (tel.tsc_mhz + 50) / 100;
+    let mut geo_buf = FooterBuf::<24>::new();
+    fmt_compact_geo(&mut geo_buf, tel.geo_coord);
+    let mut prefix = FooterBuf::<96>::new();
     let _ = write!(
         prefix,
-        "{:02}:{:02}:{:02} {}MHz | {}M HP:{}K | {}fps {}us {} | {} {:02}:{:02} ",
+        "{:02}:{:02}:{:02} {}ms {}.{}GHz | {}M H:{}K | {}fps {}us {} | {} {:02}:{:02} {} ",
         hh,
         mm,
         ss,
-        fmt_u64_commas(tel.tsc_mhz, &mut n1),
-        fmt_u64_commas(tel.free_ram_mib, &mut n2),
-        fmt_u64_commas(tel.heap_used_kib, &mut n4),
-        tel.fps,
-        fmt_u64_commas(tel.frame_us, &mut n3),
+        tel.boot_duration_5ms,
+        tsc_ghz_t / 10,
+        tsc_ghz_t % 10,
+        tel.free_ram_mib,
+        tel.heap_used_kib,
+        tel.fps.min(99),
+        tel.frame_us.min(9999),
         if tel.is_wc { "WC" } else { "UC" },
         tel.weekday,
         tel.rtc_hour,
         tel.rtc_min,
+        geo_buf.as_str(),
     );
     let mut line = FooterBuf::<128>::new();
     let _ = write!(
         line,
-        "{}   | HDA:{} | {}",
+        "{}   | HDA:{} {}",
         prefix.as_str(),
-        if tel.hda_playing { "ON" } else { "OFF" },
-        if tel.com1_ready {
-            "COM1:RDY"
-        } else {
-            "TTY0:LOC"
-        }
+        if tel.hda_playing { "ON" } else { "0" },
+        if tel.com1_ready { "COM1" } else { "TTY0" }
     );
     let text_x = (32.0 * scale) as usize;
     let text_y = band_h.saturating_sub(CELL_H) / 2;

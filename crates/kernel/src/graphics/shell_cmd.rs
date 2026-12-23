@@ -3,17 +3,21 @@
 //! Unterstützt Eingaben über `COM1` (und später USB-HID-Tastatur über M6/M7):
 //! - `help`, `sys`, `mem`, `mem --top`, `heap`, `heap --bench`, `idt`, `audio`, `tty`, `clear`
 //! - `gpu`, `gpu slide`, `gpu plane status`, `gpu --test-gen7`
-//! - `light`, `light time HH:MM`, `light auto`
+//! - `light`, `light time HH:MM`, `light auto`, `nvram`, `clock`
 //! - `trap bp` (blau), `trap panic` (gelb), `trap gp` / `trap pf` (lila)
 
 use core::fmt::Write;
 
 use ferrum_common::BootInfo;
+use ferrum_hal::clock::{format_hhmm_utc, SolarDayState, UtcDateTime};
 #[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
 use ferrum_hal::gpu::Gen7BatchValidator;
 use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
+use ferrum_hal::nvram::{
+    boot_time_code, chime_muted, chime_volume, decode_boot_time_ms, fmt_hex_u8_or_na,
+    geo::fmt_hex_geo_or_na, get_chime, GeoReadResult,
+};
 
-use crate::graphics::cmos_rtc::RtcTime;
 use crate::graphics::diag::{fmt_u64_commas, read_control_regs, MemoryMapSummary};
 use crate::mm::buddy::{BuddyStats, NUM_ORDERS};
 
@@ -88,7 +92,12 @@ pub fn execute_command<F: FnMut(&str)>(
     gpu_info: &GpuProbeInfo,
     memmap: &MemoryMapSummary,
     pipe_state: &ferrum_hal::gpu::DisplayPipeState,
-    rtc_now: RtcTime,
+    rtc_now: UtcDateTime,
+    geo_info: &GeoReadResult,
+    solar_state: Option<SolarDayState>,
+    boot_duration_raw_ms: u64,
+    boot_duration_5ms: u64,
+    nvram_commit_msg: &str,
     light_override: Option<(u8, u8)>,
     mut serial_write_str: F,
 ) -> ShellAction {
@@ -101,8 +110,88 @@ pub fn execute_command<F: FnMut(&str)>(
     match cmd {
         "help" => {
             serial_write_str(
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | clear\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | clear\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
+            ShellAction::None
+        }
+        "nvram" => {
+            let mut hx_bc = [0u8; 4];
+            let mut hx_vol = [0u8; 4];
+            let mut hx_geo = [0u8; 14];
+            let bc = boot_info.nvram.boot_config;
+            let vol = boot_info.nvram.chime_volume;
+            let _ = writeln!(
+                out,
+                "[NVRAM] BootConfig={} ({}, q={}, est={:?}ms) | ChimeVolume={} ({}, Vol={}/127)",
+                fmt_hex_u8_or_na(boot_info.nvram.boot_config_status, bc, &mut hx_bc),
+                get_chime(bc).label(),
+                boot_time_code(bc),
+                decode_boot_time_ms(bc),
+                fmt_hex_u8_or_na(boot_info.nvram.chime_volume_status, vol, &mut hx_vol),
+                if chime_muted(vol) { "muted" } else { "active" },
+                chime_volume(vol),
+            );
+            let _ = writeln!(
+                out,
+                "[NVRAM] GeoPosition={} | boot={}ms (ui={}ms) | {}",
+                fmt_hex_geo_or_na(geo_info.status, geo_info.raw_bytes, &mut hx_geo),
+                boot_duration_raw_ms,
+                boot_duration_5ms,
+                nvram_commit_msg
+            );
+            serial_write_str(out.as_str());
+            ShellAction::None
+        }
+        "clock" => {
+            let _ = write!(
+                out,
+                "[CLOCK] {} {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+                rtc_now.weekday_short(),
+                rtc_now.year,
+                rtc_now.month,
+                rtc_now.day,
+                rtc_now.hour,
+                rtc_now.minute,
+                rtc_now.second
+            );
+            if let Some(c) = geo_info.coord {
+                let _ = write!(out, " | pos={:.2}deg,{:.2}deg", c.lat_deg, c.lng_deg);
+            } else {
+                let _ = write!(out, " | pos=unknown");
+            }
+            match solar_state {
+                Some(SolarDayState::Regular {
+                    sunrise_utc_min,
+                    sunset_utc_min,
+                    solar_noon_utc_min,
+                }) => {
+                    let mut b1 = [0u8; 5];
+                    let mut b2 = [0u8; 5];
+                    let mut b3 = [0u8; 5];
+                    let _ = writeln!(
+                        out,
+                        " | rise={} noon={} set={} UTC",
+                        format_hhmm_utc(sunrise_utc_min, &mut b1),
+                        format_hhmm_utc(solar_noon_utc_min, &mut b2),
+                        format_hhmm_utc(sunset_utc_min, &mut b3),
+                    );
+                }
+                Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
+                    let mut b = [0u8; 5];
+                    let _ = writeln!(
+                        out,
+                        " | polar day (noon={} UTC)",
+                        format_hhmm_utc(solar_noon_utc_min, &mut b)
+                    );
+                }
+                Some(SolarDayState::PolarNight) => {
+                    let _ = writeln!(out, " | polar night");
+                }
+                None => {
+                    let _ = writeln!(out, " | solar=fallback 06:00-18:00 UTC");
+                }
+            }
+            serial_write_str(out.as_str());
             ShellAction::None
         }
         "sys" => {
@@ -289,13 +378,36 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         "light" => {
-            let (h, m) = light_override.unwrap_or((rtc_now.hour, rtc_now.minute));
-            let l = LightingRig::from_hm(h, m);
+            let (l, src) = if let Some((h, m)) = light_override {
+                (LightingRig::from_hm(h, m), "override")
+            } else {
+                let now_m = rtc_now.minutes_of_day();
+                match solar_state {
+                    Some(SolarDayState::Regular {
+                        sunrise_utc_min,
+                        sunset_utc_min,
+                        ..
+                    }) => (
+                        LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min),
+                        "geo-solar",
+                    ),
+                    Some(SolarDayState::PolarDay { solar_noon_utc_min }) => (
+                        LightingRig::polar_day(now_m, solar_noon_utc_min),
+                        "polar-day",
+                    ),
+                    Some(SolarDayState::PolarNight) => (LightingRig::polar_night(), "polar-night"),
+                    None => (
+                        LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
+                        "fallback-utc",
+                    ),
+                }
+            };
             let _ = writeln!(
                 out,
-                "[LIGHT] {:02}:{:02} mode={} dir=({:.2},{:.2},{:.2})",
-                h,
-                m,
+                "[LIGHT] {:02}:{:02} UTC src={} mode={} dir=({:.2},{:.2},{:.2})",
+                rtc_now.hour,
+                rtc_now.minute,
+                src,
                 l.mode_label(),
                 l.dir[0],
                 l.dir[1],

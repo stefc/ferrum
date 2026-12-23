@@ -181,6 +181,62 @@ Alle verfügbaren Befehle zeigt `make help`.
 
 ---
 
+## NVRAM-Konfiguration unter macOS
+
+ϜerrumΩΣ speichert seine kompakte **5-Byte-Konfiguration** gemäß [`docs/NVRAM_SPEC.md`](docs/NVRAM_SPEC.md) unter der privaten Vendor-GUID `a4197816-64ad-4d16-b3aa-c177894e8021`:
+
+| Variable | Größe | Inhalt |
+|---|---|---|
+| `BootConfig` | 1 Byte | Bits `6..7`: Chime (`0`=Aus, `1`=`D.T.`/AC/DC, `2`/`3`=Reserve); Bits `0..5`: logarithmische Bootdauer (`0`=unbekannt) |
+| `ChimeVolume` | 1 Byte | Bit `7`: Mute; Bits `0..6`: Lautstärke `0..127` (Default `%40` = `64/127`) |
+| `GeoPosition` | 3 Bytes | H3-Resolution-6-Zelle (Little-Endian, z. B. für Sonnenaufgang/-untergang in UTC; `%00%00%00`=unbekannt) |
+
+> **Hinweis:** Der Bootloader liest ausschließlich `BootConfig` und `ChimeVolume` (nur lesend). `GeoPosition` wird erst im Kernel ausgewertet.
+
+### Beispiel 1: ChimeSound AC/DC (`Chime 1`) & Ort Hamburg
+
+```bash
+# Chime 1 (AC/DC - D.T.) auswählen (Bootdauer wird beim nächsten Start automatisch gelernt)
+sudo nvram a4197816-64ad-4d16-b3aa-c177894e8021:BootConfig=%40
+# Lautstärke auf Standard (64/127 = %40) bzw. kräftiger (96/127 = %60) setzen
+sudo nvram a4197816-64ad-4d16-b3aa-c177894e8021:ChimeVolume=%40
+# Standort Hamburg (H3 Resolution 6: 0861F15AD7FFFFFF -> 3 Bytes LE: 9C 0E 1C)
+sudo nvram a4197816-64ad-4d16-b3aa-c177894e8021:GeoPosition=%9c%0e%1c
+```
+
+### Beispiel 2: Chime beim Booten aus (`Chime 0`) & Ort Berlin
+
+```bash
+# Kein Song beim Booten (Chime 0)
+sudo nvram a4197816-64ad-4d16-b3aa-c177894e8021:BootConfig=%00
+# Standort Berlin (H3 Resolution 6: 0861F1D48FFFFFFF -> 3 Bytes LE: 62 17 1C)
+sudo nvram a4197816-64ad-4d16-b3aa-c177894e8021:GeoPosition=%62%17%1c
+```
+
+### Weitere Beispiele & Verwalten
+
+| Ort / Einstellung | Wert |
+|---|---|
+| Hamburg (H3 Res-6) | `GeoPosition=%9c%0e%1c` |
+| Berlin (H3 Res-6) | `GeoPosition=%62%17%1c` |
+| München (H3 Res-6) | `GeoPosition=%e7%87%1c` |
+| Unbekannter Ort | `GeoPosition=%00%00%00` |
+| Temporär stummschalten (Chime 1 bleibt erhalten) | `ChimeVolume=%c0` |
+
+```bash
+# Aktuelle Werte auslesen
+nvram a4197816-64ad-4d16-b3aa-c177894e8021:BootConfig
+nvram a4197816-64ad-4d16-b3aa-c177894e8021:ChimeVolume
+nvram a4197816-64ad-4d16-b3aa-c177894e8021:GeoPosition
+
+# Einzelne Variable zurücksetzen
+sudo nvram -d a4197816-64ad-4d16-b3aa-c177894e8021:BootConfig
+```
+
+> **Tipp:** Beim Ändern der Chime-Auswahl unter macOS werden die unteren 6 Timing-Bits von `BootConfig` überschrieben, sofern man sie nicht übernimmt – ϜerrumΩΣ lernt die Bootdauer dann beim nächsten Start automatisch neu.
+
+---
+
 ## Mitwirken
 
 ϜerrumΩΣ ist ein öffentliches Open-Source-Projekt – Beiträge, Hardware-Tests (insbesondere auf A1278 und den geplanten Zielgeräten), Bug-Reports und Ideen sind herzlich willkommen!

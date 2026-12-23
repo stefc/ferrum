@@ -76,7 +76,9 @@ run-debug: esp
 	./scripts/run-qemu.sh $(ESP_DIR)
 
 test:
-	cargo test -p ferrum-common -p ferrum-hal
+	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock
+	cargo test -p ferrum-hal-nvram --no-default-features
+	cargo test -p ferrum-hal-nvram --no-default-features --features "write,geo"
 	cargo test -p ferrum-kernel --lib
 	cargo test -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo test -p ferrum-hal-audio --no-default-features --features cirrus
@@ -90,7 +92,9 @@ test:
 
 check:
 	cargo fmt --all -- --check
-	cargo check -p ferrum-common -p ferrum-hal
+	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock
+	cargo check -p ferrum-hal-nvram --no-default-features
+	cargo check -p ferrum-hal-nvram --no-default-features --features "write,geo"
 	cargo check -p ferrum-kernel --lib
 	cargo check -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo check -p ferrum-hal-audio --no-default-features --features cirrus
@@ -107,7 +111,9 @@ fmt:
 	cargo fmt --all
 
 clippy:
-	cargo clippy -p ferrum-common -p ferrum-hal -- -D warnings
+	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -- -D warnings
+	cargo clippy -p ferrum-hal-nvram --no-default-features -- -D warnings
+	cargo clippy -p ferrum-hal-nvram --no-default-features --features "write,geo" -- -D warnings
 	cargo clippy -p ferrum-kernel --lib -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features intel-hda -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features cirrus -- -D warnings

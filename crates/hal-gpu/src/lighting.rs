@@ -126,6 +126,112 @@ impl LightingRig {
         }
     }
 
+    /// Berechnet den Tageslicht-Vektor & -Farbton aus einem realen astronomischen
+    /// Sonnenfenster (`sunrise_utc_min`, `sunset_utc_min` in `[0, 1440)`), inklusive
+    /// 30-Minuten-Dämmerungs-Smoothstep und zyklischem Datums-Wraparound über `00:00 UTC`.
+    pub fn from_solar_window(now_utc_min: f32, sunrise_utc_min: f32, sunset_utc_min: f32) -> Self {
+        let wrap = |mut m: f32| {
+            while m < 0.0 {
+                m += 1440.0;
+            }
+            while m >= 1440.0 {
+                m -= 1440.0;
+            }
+            m
+        };
+        let now = wrap(now_utc_min);
+        let rise = wrap(sunrise_utc_min);
+        let set = wrap(sunset_utc_min);
+        let day_len = wrap(set - rise).max(1.0);
+        let since_rise = wrap(now - rise);
+        let until_rise = 1440.0 - since_rise;
+
+        let n_dir = normalize3(0.0, -0.42, 0.91);
+        let n_rgb = [1.00, 0.91, 0.78];
+
+        let day_factor = if since_rise <= day_len {
+            1.0
+        } else if until_rise <= 30.0 {
+            smoothstep(30.0, 0.0, until_rise)
+        } else if since_rise <= day_len + 30.0 {
+            1.0 - smoothstep(day_len, day_len + 30.0, since_rise)
+        } else {
+            0.0
+        };
+
+        if day_factor <= 0.001 {
+            return Self {
+                dir: n_dir,
+                rgb: n_rgb,
+                is_day: false,
+                day_factor: 0.0,
+            };
+        }
+
+        let s = clamp_f32(since_rise / day_len, 0.0, 1.0);
+        let arc = sin_pi_01(s);
+        let lx = lerp(-0.75, 0.75, s) + 0.18 * arc;
+        let ly = lerp(-0.65, 0.55, s) - 0.42 * arc;
+        let lz = 0.42 + 0.38 * arc;
+        let d_dir = normalize3(lx, ly, lz);
+
+        let d_rgb = if s <= 0.5 {
+            let t = s * 2.0;
+            [1.00, lerp(0.89, 0.99, t), lerp(0.72, 0.97, t)]
+        } else {
+            let t = (s - 0.5) * 2.0;
+            [1.00, lerp(0.99, 0.82, t), lerp(0.97, 0.60, t)]
+        };
+
+        Self {
+            dir: normalize3(
+                lerp(n_dir[0], d_dir[0], day_factor),
+                lerp(n_dir[1], d_dir[1], day_factor),
+                lerp(n_dir[2], d_dir[2], day_factor),
+            ),
+            rgb: [
+                lerp(n_rgb[0], d_rgb[0], day_factor),
+                lerp(n_rgb[1], d_rgb[1], day_factor),
+                lerp(n_rgb[2], d_rgb[2], day_factor),
+            ],
+            is_day: day_factor >= 0.5,
+            day_factor,
+        }
+    }
+
+    /// Beleuchtung bei Polartag / Mitternachtssonne.
+    pub fn polar_day(now_utc_min: f32, solar_noon_utc_min: f32) -> Self {
+        let mut diff = now_utc_min - solar_noon_utc_min;
+        while diff < -720.0 {
+            diff += 1440.0;
+        }
+        while diff > 720.0 {
+            diff -= 1440.0;
+        }
+        let s = clamp_f32((diff + 720.0) / 1440.0, 0.0, 1.0);
+        let arc = sin_pi_01(s);
+        Self {
+            dir: normalize3(
+                lerp(-0.65, 0.65, s),
+                lerp(-0.55, -0.25, arc),
+                0.55 + 0.25 * arc,
+            ),
+            rgb: [1.00, 0.96, 0.88],
+            is_day: true,
+            day_factor: 1.0,
+        }
+    }
+
+    /// Beleuchtung bei Polarnacht.
+    pub fn polar_night() -> Self {
+        Self {
+            dir: normalize3(0.0, -0.42, 0.91),
+            rgb: [1.00, 0.91, 0.78],
+            is_day: false,
+            day_factor: 0.0,
+        }
+    }
+
     /// Bequemer Konstruktor aus CMOS-RTC `(hour, minute)`.
     pub fn from_hm(hour: u8, minute: u8) -> Self {
         Self::from_minutes((hour as f32) * 60.0 + (minute as f32))

@@ -47,45 +47,6 @@ pub const EFI_ALLOCATE_MAX_ADDRESS: u32 = 1;
 /// UEFI-Allokationstyp `AllocateAddress` (feste physische Wunschadresse).
 pub const EFI_ALLOCATE_ADDRESS: u32 = 2;
 
-/// UEFI-Variablenattribut: über Reboots hinweg persistent im NVRAM.
-pub const EFI_VARIABLE_NON_VOLATILE: u32 = 0x0000_0001;
-/// UEFI-Variablenattribut: zugreifbar während Boot Services.
-pub const EFI_VARIABLE_BOOTSERVICE_ACCESS: u32 = 0x0000_0002;
-/// UEFI-Variablenattribut: zugreifbar während Runtime Services (nach `ExitBootServices`).
-pub const EFI_VARIABLE_RUNTIME_ACCESS: u32 = 0x0000_0004;
-
-/// Standard-Bootdauer in Millisekunden beim allerersten Start (ohne NVRAM-Eintrag).
-pub const DEFAULT_BOOT_DURATION_MS: u64 = 10_000;
-/// Untere Plausibilitätsgrenze für gespeicherte Bootdauern (ms).
-pub const MIN_BOOT_DURATION_MS: u64 = 500;
-/// Obere Plausibilitätsgrenze für gespeicherte Bootdauern (ms).
-pub const MAX_BOOT_DURATION_MS: u64 = 600_000;
-
-/// UTF-16LE-Name der NVRAM-Variable `"ferrum_boot_duration"`.
-const BOOT_DURATION_VAR_NAME: [u16; 21] = [
-    b'f' as u16,
-    b'e' as u16,
-    b'r' as u16,
-    b'r' as u16,
-    b'u' as u16,
-    b'm' as u16,
-    b'_' as u16,
-    b'b' as u16,
-    b'o' as u16,
-    b'o' as u16,
-    b't' as u16,
-    b'_' as u16,
-    b'd' as u16,
-    b'u' as u16,
-    b'r' as u16,
-    b'a' as u16,
-    b't' as u16,
-    b'i' as u16,
-    b'o' as u16,
-    b'n' as u16,
-    0,
-];
-
 /// UEFI-GUID (128 Bit, Little-Endian-Felder).
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,14 +107,6 @@ pub const GRAPHICS_OUTPUT_PROTOCOL_GUID: Guid = Guid {
     data2: 0x23DC,
     data3: 0x4A38,
     data4: [0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A],
-};
-
-/// Feste Vendor-GUID für FerrumOS-NVRAM-Variablen (`ferrum_boot_duration`).
-pub const FERRUM_NVRAM_GUID: Guid = Guid {
-    data1: 0xF388_0500,
-    data2: 0xA127,
-    data3: 0x4F32,
-    data4: [0x8A, 0x19, 0x46, 0x45, 0x52, 0x52, 0x55, 0x4D],
 };
 
 /// GUID des `EFI_LOADED_IMAGE_PROTOCOL` (`5B1B31A1-9562-11D2-8E3F-00A0C969723B`).
@@ -550,17 +503,6 @@ pub struct GopFramebuffer {
     pub red_mask: u32,
     pub green_mask: u32,
     pub blue_mask: u32,
-}
-
-/// Herkunft der gelesenen Bootdauer (`ferrum_boot_duration`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BootDurationSource {
-    /// Aus dem persistenten UEFI-NVRAM geladen.
-    Nvram,
-    /// Kein Eintrag vorhanden (erster Start) → Standard 10 s.
-    DefaultFirstBoot,
-    /// Gespeicherter Wert unplausibel oder RuntimeServices nicht verfügbar → Standard 10 s.
-    Fallback,
 }
 
 /// `EFI_CONSOLE_CONTROL_PROTOCOL` (Legacy Apple EFI / Intel Framework).
@@ -974,127 +916,32 @@ pub unsafe fn wait_for_keypress(
     }
 }
 
-/// Liest die zuletzt persistierte Bootdauer (`ferrum_boot_duration`) aus dem UEFI-NVRAM.
-///
-/// Beim allerersten Start (kein Eintrag vorhanden) wird `10_000` ms (10 Sekunden) zurückgegeben.
+/// Liefert die Roh-Adresse von `EFI_RUNTIME_SERVICES::GetVariable` (`0`, falls nicht verfügbar).
 ///
 /// # Safety
 /// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
-pub unsafe fn read_boot_duration_ms(
-    runtime_services: *mut RuntimeServices,
-) -> (u64, BootDurationSource) {
+pub unsafe fn runtime_get_variable_addr(runtime_services: *mut RuntimeServices) -> u64 {
     let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
-        return (DEFAULT_BOOT_DURATION_MS, BootDurationSource::Fallback);
+        return 0;
     };
     if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
-        return (DEFAULT_BOOT_DURATION_MS, BootDurationSource::Fallback);
+        return 0;
     }
-
-    let mut data = [0u8; 8];
-    let mut data_size: usize = data.len();
-    let mut attrs: u32 = 0;
-    let status = (rt.get_variable)(
-        BOOT_DURATION_VAR_NAME.as_ptr(),
-        &FERRUM_NVRAM_GUID,
-        &mut attrs,
-        &mut data_size,
-        data.as_mut_ptr() as *mut c_void,
-    );
-
-    if status == EFI_NOT_FOUND {
-        return (
-            DEFAULT_BOOT_DURATION_MS,
-            BootDurationSource::DefaultFirstBoot,
-        );
-    }
-    if status != EFI_SUCCESS || data_size != 8 {
-        return (DEFAULT_BOOT_DURATION_MS, BootDurationSource::Fallback);
-    }
-
-    let val = u64::from_le_bytes(data);
-    if (MIN_BOOT_DURATION_MS..=MAX_BOOT_DURATION_MS).contains(&val) {
-        (val, BootDurationSource::Nvram)
-    } else {
-        (DEFAULT_BOOT_DURATION_MS, BootDurationSource::Fallback)
-    }
+    rt.get_variable as usize as u64
 }
 
-/// Persistiert die gemessene Bootdauer (`ferrum_boot_duration`) als Little-Endian `u64` (ms)
-/// im UEFI-NVRAM.
+/// Liefert die Roh-Adresse von `EFI_RUNTIME_SERVICES::SetVariable` (`0`, falls nicht verfügbar).
 ///
 /// # Safety
 /// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
-pub unsafe fn write_boot_duration_ms(
-    runtime_services: *mut RuntimeServices,
-    duration_ms: u64,
-) -> Status {
+pub unsafe fn runtime_set_variable_addr(runtime_services: *mut RuntimeServices) -> u64 {
     let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
-        return EFI_NOT_FOUND;
+        return 0;
     };
     if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
-        return EFI_NOT_FOUND;
+        return 0;
     }
-
-    let clamped = duration_ms.clamp(MIN_BOOT_DURATION_MS, MAX_BOOT_DURATION_MS);
-    let data = clamped.to_le_bytes();
-    let attrs =
-        EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
-    (rt.set_variable)(
-        BOOT_DURATION_VAR_NAME.as_ptr(),
-        &FERRUM_NVRAM_GUID,
-        attrs,
-        data.len(),
-        data.as_ptr() as *const c_void,
-    )
-}
-
-/// Liest die gespeicherte Bootloader-Quote (`f32`, `0.02..=0.95`) aus der NVRAM-Variable
-/// `"ferrum_boot_ratio"`.
-///
-/// # Safety
-/// `runtime_services` muss null oder ein gültiger Zeiger auf `EFI_RUNTIME_SERVICES` sein.
-pub unsafe fn read_boot_ratio(runtime_services: *mut RuntimeServices) -> (f32, BootDurationSource) {
-    let Some(rt) = (unsafe { runtime_services.as_ref() }) else {
-        return (
-            ferrum_common::DEFAULT_BOOT_RATIO,
-            BootDurationSource::Fallback,
-        );
-    };
-    if (rt.hdr.header_size as usize) < core::mem::size_of::<RuntimeServices>() {
-        return (
-            ferrum_common::DEFAULT_BOOT_RATIO,
-            BootDurationSource::Fallback,
-        );
-    }
-
-    let mut value: f32 = 0.0;
-    let mut size: usize = core::mem::size_of::<f32>();
-    let mut attrs: u32 = 0;
-    let status = (rt.get_variable)(
-        ferrum_common::FERRUM_BOOT_RATIO_VAR_UTF16.as_ptr(),
-        &FERRUM_NVRAM_GUID,
-        &mut attrs,
-        &mut size,
-        (&mut value as *mut f32) as *mut c_void,
-    );
-
-    if status == EFI_SUCCESS
-        && size == core::mem::size_of::<f32>()
-        && value.is_finite()
-        && (0.02..=0.95).contains(&value)
-    {
-        (value, BootDurationSource::Nvram)
-    } else if status == EFI_NOT_FOUND {
-        (
-            ferrum_common::DEFAULT_BOOT_RATIO,
-            BootDurationSource::DefaultFirstBoot,
-        )
-    } else {
-        (
-            ferrum_common::DEFAULT_BOOT_RATIO,
-            BootDurationSource::Fallback,
-        )
-    }
+    rt.set_variable as usize as u64
 }
 
 /// Liest die aktuelle Firmware-Uhrzeit (`EFI_RUNTIME_SERVICES::GetTime`).

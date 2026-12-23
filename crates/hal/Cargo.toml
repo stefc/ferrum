@@ -17,6 +17,14 @@ gpu-softpipe = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/softpipe"]
 gpu-intel-gen7 = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/intel-gen7"]
 gpu-virtio = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/virtio-gpu"]
 
+# 3. HAL-Komponente: EFI-NVRAM-Konfiguration (Bootloader = Read-Only, Kernel = Write + Geo)
+nvram-read = ["dep:ferrum-hal-nvram"]
+nvram-write = ["nvram-read", "ferrum-hal-nvram/write"]
+nvram-geo = ["nvram-read", "ferrum-hal-nvram/geo"]
+
+# 4. HAL-Komponente: Echtzeituhr (CMOS RTC / UTC) & astronomischer Sonnenstand
+clock = ["dep:ferrum-hal-clock"]
+
 # Modell-Hardware-Profile (wachsen ab M6 um USB, Input, Storage):
 hw-a1278 = ["audio-intel-hda"]
 hw-a1425 = ["audio-intel-hda"]
@@ -26,7 +34,9 @@ hw-all = ["audio-intel-hda", "audio-cirrus"]
 [dependencies]
 ferrum-common = { path = "../common" }
 ferrum-hal-audio = { path = "../hal-audio", optional = true }
+ferrum-hal-clock = { path = "../hal-clock", optional = true }
 ferrum-hal-gpu = { path = "../hal-gpu", optional = true }
+ferrum-hal-nvram = { path = "../hal-nvram", optional = true }
 
 [lints]
 workspace = true
