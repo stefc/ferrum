@@ -24,7 +24,7 @@ help:
 	@echo "  make release         - Baut ferrumOs.efi64 im Release-Profil"
 	@echo "  make kernels         - Baut alle ELF64-Kernel ($(PROFILE)) nach $(KERNELS_DIR)/"
 	@echo "  make kernels-release - Baut alle ELF64-Kernel im Release-Profil"
-	@echo "  make esp             - Erstellt $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI + *-kernel.img"
+	@echo "  make esp             - Erstellt $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI + kernel.<modell>"
 	@echo "  make esp-release     - Wie esp, im Release-Profil"
 	@echo "  make image           - Erstellt bootfähiges GPT/FAT32-Image ($(IMG_OUT))"
 	@echo "  make image-release   - Erstellt bootfähiges GPT/FAT32-Image (release)"
@@ -45,20 +45,22 @@ release:
 
 kernels:
 	mkdir -p $(KERNELS_DIR)
+	rm -f $(KERNELS_DIR)/*-kernel.img
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 $(CARGO_FLAGS)
-	cp target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1278-kernel.img
+	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1278
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
-	cp target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1425-kernel.img
+	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1425
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 $(CARGO_FLAGS)
-	cp target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/a1502-kernel.img
+	python3 scripts/pack-kernel.py target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1502
 
 kernels-release:
 	$(MAKE) PROFILE=release kernels
 
 esp: build kernels
 	mkdir -p $(ESP_DIR)/EFI/BOOT
+	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
-	cp $(KERNELS_DIR)/*-kernel.img $(ESP_DIR)/EFI/BOOT/
+	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 
 esp-release:
 	$(MAKE) PROFILE=release esp

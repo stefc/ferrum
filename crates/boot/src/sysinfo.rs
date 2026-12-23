@@ -313,13 +313,13 @@ pub fn detect_hardware_target(smbios: Option<&SmbiosInfo>) -> HardwareTarget {
     }
 }
 
-/// Liefert den Dateinamen des modellspezifischen ELF64-Kernels im ESP-Dateisystem.
+/// Liefert den Dateinamen des modellspezifischen Kernel-Images im ESP-Dateisystem.
 pub fn kernel_filename(target: HardwareTarget) -> &'static str {
     match target {
-        HardwareTarget::A1278 => "a1278-kernel.img",
-        HardwareTarget::A1425 => "a1425-kernel.img",
-        HardwareTarget::A1502 => "a1502-kernel.img",
-        HardwareTarget::A1708 => "a1708-kernel.img",
-        HardwareTarget::A1181 => "a1278-kernel.img",
+        HardwareTarget::A1278 => "kernel.a1278",
+        HardwareTarget::A1425 => "kernel.a1425",
+        HardwareTarget::A1502 => "kernel.a1502",
+        HardwareTarget::A1708 => "kernel.a1708",
+        HardwareTarget::A1181 => "kernel.a1278",
     }
 }

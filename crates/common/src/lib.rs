@@ -17,6 +17,7 @@ pub const FERRUM_VERSION_LABEL: &str = concat!("v", env!("FERRUM_VERSION"));
 
 #[rustfmt::skip]
 pub mod audio_dt;
+pub mod kimg;
 pub mod synth;
 
 /// Plattform-Abstraktion für den Hardware Abstraction Layer (`ferrum-hal`).

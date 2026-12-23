@@ -53,15 +53,19 @@ mmd -i "${PART_IMG}" ::/EFI
 mmd -i "${PART_IMG}" ::/EFI/BOOT
 mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/EFI/BOOT/BOOTX64.EFI
 
-# Alle modellspezifischen ELF64-Kernel mit in ::/EFI/BOOT/ ablegen
+# Alle modellspezifischen Kernel-Images (kernel.<modell>) mit in ::/EFI/BOOT/ ablegen
 KERNEL_COUNT=0
 if [[ -d "${KERNELS_DIR}" ]]; then
   shopt -s nullglob
-  for kimg in "${KERNELS_DIR}"/*-kernel.img; do
+  for kimg in "${KERNELS_DIR}"/kernel.a*; do
     mcopy -i "${PART_IMG}" "${kimg}" "::/EFI/BOOT/$(basename "${kimg}")"
     KERNEL_COUNT=$((KERNEL_COUNT + 1))
   done
   shopt -u nullglob
+fi
+if [[ "${KERNEL_COUNT}" -eq 0 ]]; then
+  echo "Fehler: Keine 'kernel.a*' in '${KERNELS_DIR}' gefunden." >&2
+  exit 1
 fi
 
 # Optional kleine Kennungsdatei mit Version ablegen

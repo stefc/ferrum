@@ -474,12 +474,85 @@ unsafe fn try_load_and_jump_kernel(
     };
 
     let file_slice = unsafe { core::slice::from_raw_parts(file_addr as *const u8, file_len) };
-    let summary = match elf64::inspect_elf64(file_slice) {
-        Ok(s) => s,
+    let img_kind = match ferrum_common::kimg::inspect_kernel_image(file_slice) {
+        Ok(k) => k,
         Err(_) => {
             if !st.boot_services.is_null() {
                 unsafe {
                     let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+                }
+            }
+            let _ = writeln!(boot_log, "kernel: unbekanntes Image-Format ({})", kname);
+            return "invalid kernel format";
+        }
+    };
+
+    let (elf_addr, elf_len, elf_pages, lz4_info) = match img_kind {
+        ferrum_common::kimg::KernelImageKind::RawElf64 => (file_addr, file_len, file_pages, None),
+        ferrum_common::kimg::KernelImageKind::Lz4(hdr) => {
+            let raw_len = hdr.uncompressed_size as usize;
+            let raw_pages = raw_len.div_ceil(4096);
+            let Some(raw_addr) = (unsafe { allocate_pages_any(st.boot_services, raw_pages) })
+            else {
+                if !st.boot_services.is_null() {
+                    unsafe {
+                        let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+                    }
+                }
+                let _ = writeln!(
+                    boot_log,
+                    "kernel: LZ4-Zielpuffer ({} Seiten) fehlgeschlagen",
+                    raw_pages
+                );
+                return "kernel lz4 alloc failed";
+            };
+            let raw_slice =
+                unsafe { core::slice::from_raw_parts_mut(raw_addr as *mut u8, raw_len) };
+            let t0 = read_tsc();
+            let unpack_res = ferrum_common::kimg::unpack_lz4_kernel(file_slice, raw_slice);
+            let t1 = read_tsc();
+            if let Some(ref mut player) = bg_audio {
+                player.pump();
+            }
+            if !st.boot_services.is_null() {
+                unsafe {
+                    let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+                }
+            }
+            if unpack_res.is_err() {
+                if !st.boot_services.is_null() {
+                    unsafe {
+                        let _ = ((*st.boot_services).free_pages)(raw_addr, raw_pages);
+                    }
+                }
+                let _ = writeln!(
+                    boot_log,
+                    "kernel: LZ4-Entpacken/CRC-32 fehlgeschlagen ({})",
+                    kname
+                );
+                return "kernel lz4 unpack/crc failed";
+            }
+            let decomp_us = if anim_state.tsc_hz > 0 {
+                ((t1.wrapping_sub(t0) as u128 * 1_000_000) / anim_state.tsc_hz as u128) as u64
+            } else {
+                0
+            };
+            (
+                raw_addr,
+                raw_len,
+                raw_pages,
+                Some((hdr.uncompressed_crc32, decomp_us)),
+            )
+        }
+    };
+
+    let elf_slice = unsafe { core::slice::from_raw_parts(elf_addr as *const u8, elf_len) };
+    let summary = match elf64::inspect_elf64(elf_slice) {
+        Ok(s) => s,
+        Err(_) => {
+            if !st.boot_services.is_null() {
+                unsafe {
+                    let _ = ((*st.boot_services).free_pages)(elf_addr, elf_pages);
                 }
             }
             let _ = writeln!(
@@ -496,7 +569,7 @@ unsafe fn try_load_and_jump_kernel(
         let Some(addr) = (unsafe { allocate_pages_any(st.boot_services, load_pages) }) else {
             if !st.boot_services.is_null() {
                 unsafe {
-                    let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+                    let _ = ((*st.boot_services).free_pages)(elf_addr, elf_pages);
                 }
             }
             let _ = writeln!(
@@ -512,7 +585,7 @@ unsafe fn try_load_and_jump_kernel(
         {
             if !st.boot_services.is_null() {
                 unsafe {
-                    let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+                    let _ = ((*st.boot_services).free_pages)(elf_addr, elf_pages);
                 }
             }
             let _ = writeln!(
@@ -525,12 +598,12 @@ unsafe fn try_load_and_jump_kernel(
         0
     };
 
-    let loaded = match unsafe { elf64::load_elf64_segments(file_slice, base_offset) } {
+    let loaded = match unsafe { elf64::load_elf64_segments(elf_slice, base_offset) } {
         Ok(l) => l,
         Err(_) => {
             if !st.boot_services.is_null() {
                 unsafe {
-                    let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+                    let _ = ((*st.boot_services).free_pages)(elf_addr, elf_pages);
                 }
             }
             let _ = writeln!(boot_log, "kernel: PT_LOAD kopieren fehlgeschlagen");
@@ -540,21 +613,37 @@ unsafe fn try_load_and_jump_kernel(
 
     if !st.boot_services.is_null() {
         unsafe {
-            let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+            let _ = ((*st.boot_services).free_pages)(elf_addr, elf_pages);
         }
     }
 
     let _ = writeln!(boot_log, "--- Kernel-Handoff ---");
-    let _ = writeln!(
-        boot_log,
-        "kernel: {} ({} Bytes, {} PT_LOAD) [0x{:X}..0x{:X}] entry=0x{:X}",
-        kname,
-        file_len,
-        loaded.load_segments,
-        loaded.load_start,
-        loaded.load_end,
-        loaded.entry_addr
-    );
+    if let Some((crc32, decomp_us)) = lz4_info {
+        let _ = writeln!(
+            boot_log,
+            "kernel: {} (lz4 {} -> {} B, crc32=0x{:08X}, {} us, {} PT_LOAD) [0x{:X}..0x{:X}] entry=0x{:X}",
+            kname,
+            file_len,
+            elf_len,
+            crc32,
+            decomp_us,
+            loaded.load_segments,
+            loaded.load_start,
+            loaded.load_end,
+            loaded.entry_addr
+        );
+    } else {
+        let _ = writeln!(
+            boot_log,
+            "kernel: {} (raw {} B, {} PT_LOAD) [0x{:X}..0x{:X}] entry=0x{:X}",
+            kname,
+            elf_len,
+            loaded.load_segments,
+            loaded.load_start,
+            loaded.load_end,
+            loaded.entry_addr
+        );
+    }
     let _ = unsafe {
         write_boot_log(
             image_handle,

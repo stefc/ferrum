@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Aktualisiert EFI/BOOT/BOOTX64.EFI (aus ferrumOs.efi64) sowie alle *-kernel.img
+# Aktualisiert EFI/BOOT/BOOTX64.EFI (aus ferrumOs.efi64) sowie alle kernel.<modell>
 # auf einer bereits eingerichteten FerrumOS-FAT32-ESP-Partition (Standard: /dev/sda1).
 #
 # Aufruf:
@@ -32,10 +32,10 @@ if [[ ! -d "${KERNELS_DIR}" ]]; then
 fi
 
 shopt -s nullglob
-KERNEL_FILES=("${KERNELS_DIR}"/*-kernel.img)
+KERNEL_FILES=("${KERNELS_DIR}"/kernel.a*)
 shopt -u nullglob
 if [[ "${#KERNEL_FILES[@]}" -eq 0 ]]; then
-  echo "Fehler: Keine '*-kernel.img' in '${KERNELS_DIR}' gefunden." >&2
+  echo "Fehler: Keine 'kernel.a*' in '${KERNELS_DIR}' gefunden." >&2
   echo "Hinweis: Zuerst 'make kernels-release' ausführen." >&2
   exit 1
 fi
@@ -94,6 +94,7 @@ if [[ ! -f "${MOUNT_DIR}/FERRUM.TXT" ]]; then
 fi
 
 sudo mkdir -p "${MOUNT_DIR}/EFI/BOOT"
+sudo rm -f "${MOUNT_DIR}/EFI/BOOT/"*-kernel.img
 sudo cp "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 

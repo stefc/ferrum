@@ -112,8 +112,9 @@ const SECTION_BOUNDS: [usize; 6] = [
 ];
 const CHUNK_FRAMES: usize = 64;
 
-// Pro Box sechs Biquads mit b0, b1, b2, a1 und a2 bei 48 kHz.
-// Hochpass, Mittenabsenkung, zwei Präsenzbänder und zwei Tiefpässe.
+/// Pro Box sechs Biquads mit `b0, b1, b2, a1, a2` bei 48 kHz.
+/// Hochpass, Mittenabsenkung, zwei Präsenzbänder und zwei Tiefpässe.
+/// Kann offline über `tools/audio-ddsp/` (Stufe A, RBJ-parametrisiert) optimiert werden.
 const CAB: [[[f32; 5]; 6]; 3] = [
     [
         [0.992606396, -1.985212793, 0.992606396, -1.985151350, 0.985274236],
@@ -140,6 +141,152 @@ const CAB: [[[f32; 5]; 6]; 3] = [
         [0.085655440, 0.171310881, 0.085655440, -0.991288533, 0.333910295],
     ],
 ];
+
+/// Stufe-A-Preset (offline optimierbar via `tools/audio-ddsp/`) für eine Gitarrenspur.
+#[derive(Clone, Copy)]
+struct GuitarLanePreset {
+    spread: usize,
+    vibrato_speed: f32,
+    depth: f32,
+    drive: f32,
+    level: f32,
+}
+
+const GUITAR_LANES: [GuitarLanePreset; 3] = [
+    GuitarLanePreset {
+        spread: 91,
+        vibrato_speed: 5.2,
+        depth: 0.0015,
+        drive: 2.95,
+        level: 0.212,
+    },
+    GuitarLanePreset {
+        spread: 117,
+        vibrato_speed: 4.65,
+        depth: 0.0015,
+        drive: 3.16,
+        level: 0.212,
+    },
+    GuitarLanePreset {
+        spread: 72,
+        vibrato_speed: 6.1,
+        depth: 0.0015,
+        drive: 3.63,
+        level: 0.230,
+    },
+];
+
+/// Gemeinsame Stufe-A-Klangparameter für `guitar()`.
+#[derive(Clone, Copy)]
+struct GuitarTonePreset {
+    single_depth: f32,
+    single_drive: f32,
+    single_level: f32,
+    edge_pitch: f32,
+    ramp_slope: f32,
+    bright_base: f32,
+    bright_attack: f32,
+    h1_gain: f32,
+    h2_gain: f32,
+    spike_gain: f32,
+    h3_gain: f32,
+    tri_gain: f32,
+    pick_lp: f32,
+    pick_gain: f32,
+    tight_lp: f32,
+    tight_sub: f32,
+    tube_base: f32,
+    tube_env: f32,
+    tube_bias: f32,
+    tube_dc: f32,
+    mids_lp: f32,
+    post_drive: f32,
+    post_mids_sub: f32,
+    post_tight_mix: f32,
+    mid_lp: f32,
+    post_presence: f32,
+    bend_decay: f32,
+    edge_decay: f32,
+    attack_decay: f32,
+    env_decay: f32,
+}
+
+const GUITAR_TONE: GuitarTonePreset = GuitarTonePreset {
+    single_depth: 0.011,
+    single_drive: 4.5,
+    single_level: 0.167,
+    edge_pitch: 0.0105,
+    ramp_slope: 0.009,
+    bright_base: 0.37,
+    bright_attack: 0.45,
+    h1_gain: 0.68,
+    h2_gain: 0.95,
+    spike_gain: 0.68,
+    h3_gain: 0.65,
+    tri_gain: 0.5,
+    pick_lp: 0.14,
+    pick_gain: 0.37,
+    tight_lp: 0.048,
+    tight_sub: 0.94,
+    tube_base: 0.79,
+    tube_env: 0.35,
+    tube_bias: 0.115,
+    tube_dc: 0.1145,
+    mids_lp: 0.42,
+    post_drive: 2.5,
+    post_mids_sub: 0.73,
+    post_tight_mix: 0.24,
+    mid_lp: 0.188,
+    post_presence: 0.73,
+    bend_decay: 0.99986,
+    edge_decay: 0.99815,
+    attack_decay: 0.99989,
+    env_decay: 0.9999915,
+};
+
+/// Stufe-A-Preset (offline optimierbar via `tools/audio-ddsp/`) für `bass()`.
+#[derive(Clone, Copy)]
+struct BassTonePreset {
+    edge_pitch: f32,
+    sub_normal: f32,
+    sub_pedal: f32,
+    h2_gain: f32,
+    h3_gain: f32,
+    h4_gain: f32,
+    h5_gain: f32,
+    bite_base: f32,
+    noise_gain: f32,
+    amp_drive: f32,
+    clean_lp: f32,
+    clean_mix: f32,
+    body_mix: f32,
+    bite_mix: f32,
+    edge_decay: f32,
+    attack_decay: f32,
+    env_decay: f32,
+    level: f32,
+}
+
+const BASS_TONE: BassTonePreset = BassTonePreset {
+    edge_pitch: 0.014,
+    sub_normal: 0.37,
+    sub_pedal: 0.076,
+    h2_gain: 0.82,
+    h3_gain: 0.95,
+    h4_gain: 0.43,
+    h5_gain: 0.31,
+    bite_base: 0.57,
+    noise_gain: 0.31,
+    amp_drive: 1.09,
+    clean_lp: 0.095,
+    clean_mix: 0.58,
+    body_mix: 0.39,
+    bite_mix: 0.32,
+    edge_decay: 0.99872,
+    attack_decay: 0.99982,
+    env_decay: 0.999978,
+    level: 0.243,
+};
 
 #[derive(Clone, Copy)]
 struct Event {
@@ -361,35 +508,17 @@ fn cabinet(v: &mut Voice, model: usize, input: f32) -> f32 {
 // gegeneinander verstimmt und setzen beim Plektrumanschlag versetzt ein.
 fn guitar(v: &mut Voice, lane: usize, n: f32) -> f32 {
     let model = lane - LEFT;
+    let lane_p = GUITAR_LANES[model];
+    let t = GUITAR_TONE;
     let solo = v.shape == SINGLE;
-    let mut speed = 5.2;
-    let mut depth = 0.0015;
-    let mut drive = 2.95;
+    let speed = lane_p.vibrato_speed;
+    let depth = if solo { t.single_depth } else { lane_p.depth };
+    let drive = if solo { t.single_drive } else { lane_p.drive };
     #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
-    let mut spread: usize = 91;
-    if lane == RIGHT {
-        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
-        {
-            spread = 117;
-        }
-        speed = 4.65;
-        drive = 3.16;
-    }
-    if lane == LEAD {
-        #[cfg(not(all(target_arch = "x86_64", target_feature = "avx")))]
-        {
-            spread = 72;
-        }
-        speed = 6.1;
-        drive = 3.63;
-    }
-    if solo {
-        depth = 0.011;
-        drive = 4.5;
-    }
+    let spread: usize = lane_p.spread;
     v.vibrato = advance(v.vibrato, speed);
     let wobble = depth * (1.0 - v.bend) * sine(v.vibrato);
-    let pitch = v.freq * (1.0 + 0.0105 * v.edge + wobble);
+    let pitch = v.freq * (1.0 + t.edge_pitch * v.edge + wobble);
     let sum;
     #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
     {
@@ -416,10 +545,10 @@ fn guitar(v: &mut Voice, lane: usize, n: f32) -> f32 {
             let p3 = _mm256_sub_ps(p3_raw, _mm256_and_ps(_mm256_cmp_ps(p3_raw, one, _CMP_GE_OQ), one));
 
             let ramp = _mm256_min_ps(
-                _mm256_mul_ps(_mm256_sub_ps(age_v, lag_v), _mm256_set1_ps(0.009)),
+                _mm256_mul_ps(_mm256_sub_ps(age_v, lag_v), _mm256_set1_ps(t.ramp_slope)),
                 one,
             );
-            let bright = _mm256_set1_ps(0.37 + 0.45 * v.attack);
+            let bright = _mm256_set1_ps(t.bright_base + t.bright_attack * v.attack);
             let tri = _mm256_sub_ps(
                 one,
                 _mm256_mul_ps(_mm256_set1_ps(4.0), abs_avx(_mm256_sub_ps(p, _mm256_set1_ps(0.5)))),
@@ -436,13 +565,13 @@ fn guitar(v: &mut Voice, lane: usize, n: f32) -> f32 {
             let s3 = sine_avx(p3);
             let high = _mm256_add_ps(
                 _mm256_add_ps(
-                    _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(0.95), s2), _mm256_mul_ps(_mm256_set1_ps(0.68), spike)),
-                    _mm256_mul_ps(_mm256_set1_ps(0.65), s3),
+                    _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(t.h2_gain), s2), _mm256_mul_ps(_mm256_set1_ps(t.spike_gain), spike)),
+                    _mm256_mul_ps(_mm256_set1_ps(t.h3_gain), s3),
                 ),
-                _mm256_mul_ps(_mm256_set1_ps(0.5), tri),
+                _mm256_mul_ps(_mm256_set1_ps(t.tri_gain), tri),
             );
             let string = _mm256_add_ps(
-                _mm256_mul_ps(_mm256_set1_ps(0.68), s1),
+                _mm256_mul_ps(_mm256_set1_ps(t.h1_gain), s1),
                 _mm256_mul_ps(bright, high),
             );
             let weights_v = _mm256_loadu_ps(WEIGHTS8.as_ptr());
@@ -478,41 +607,36 @@ fn guitar(v: &mut Voice, lane: usize, n: f32) -> f32 {
             if p3 >= 1.0 {
                 p3 -= 1.0;
             }
-            let ramp = ((v.age - lag) as f32 * 0.009).min(1.0);
-            let bright = 0.37 + 0.45 * v.attack;
+            let ramp = ((v.age - lag) as f32 * t.ramp_slope).min(1.0);
+            let bright = t.bright_base + t.bright_attack * v.attack;
             let tri = 1.0 - 4.0 * mag(p - 0.5);
             // Ein kurzer, abgerundeter Knick liefert die hohen Saitenobertöne.
             let spike = (1.0 - 20.0 * mag(p - 0.23)).max(0.0);
-            let string = 0.68 * sine(p) + bright * (0.95 * sine(p2) + 0.68 * spike
-                + 0.65 * sine(p3) + 0.5 * tri);
+            let string = t.h1_gain * sine(p) + bright * (t.h2_gain * sine(p2) + t.spike_gain * spike
+                + t.h3_gain * sine(p3) + t.tri_gain * tri);
             s += WEIGHTS[j] * ramp * string;
         }
         sum = s;
     }
-    let pick = n - low(&mut v.filter[0], n, 0.14);
-    let pre = sum + 0.37 * pick * v.edge;
-    let tight = pre - 0.94 * low(&mut v.filter[1], pre, 0.048);
-    let tube = sat(drive * tight * (0.79 + 0.35 * v.env) * v.velocity + 0.115) - 0.1145;
-    let mids = low(&mut v.filter[2], tube, 0.42);
-    let post = sat(2.5 * (tube - 0.73 * mids) + 0.24 * tight);
-    let mid = low(&mut v.filter[3], post, 0.188);
-    let sound = cabinet(v, model, post + 0.73 * (post - mid));
-    v.bend *= 0.99986;
-    v.edge *= 0.99815;
-    v.attack *= 0.99989;
-    v.env *= 0.9999915;
-    let mut level = 0.212;
-    if lane == LEAD {
-        level = 0.230;
-    }
-    if solo {
-        level = 0.167;
-    }
+    let pick = n - low(&mut v.filter[0], n, t.pick_lp);
+    let pre = sum + t.pick_gain * pick * v.edge;
+    let tight = pre - t.tight_sub * low(&mut v.filter[1], pre, t.tight_lp);
+    let tube = sat(drive * tight * (t.tube_base + t.tube_env * v.env) * v.velocity + t.tube_bias) - t.tube_dc;
+    let mids = low(&mut v.filter[2], tube, t.mids_lp);
+    let post = sat(t.post_drive * (tube - t.post_mids_sub * mids) + t.post_tight_mix * tight);
+    let mid = low(&mut v.filter[3], post, t.mid_lp);
+    let sound = cabinet(v, model, post + t.post_presence * (post - mid));
+    v.bend *= t.bend_decay;
+    v.edge *= t.edge_decay;
+    v.attack *= t.attack_decay;
+    v.env *= t.env_decay;
+    let level = if solo { t.single_level } else { lane_p.level };
     sound * level * v.env * v.velocity
 }
 
 fn bass(v: &mut Voice, n: f32) -> f32 {
-    let f = v.freq * (1.0 + 0.014 * v.edge);
+    let bp = BASS_TONE;
+    let f = v.freq * (1.0 + bp.edge_pitch * v.edge);
     let (a, b, c, d, e);
     #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
     {
@@ -540,18 +664,15 @@ fn bass(v: &mut Voice, n: f32) -> f32 {
         d = osc(v, 3, f * 4.012);
         e = osc(v, 4, f * 5.025);
     }
-    let mut sub = 0.37;
-    if v.shape == PEDAL {
-        sub = 0.076;
-    }
-    let body = sub * a + 0.82 * b + 0.95 * c;
-    let bite = (0.43 * d + 0.31 * e) * (0.57 + v.attack) + 0.31 * n * v.edge;
-    let amp = sat(1.09 * (body + bite) * v.velocity);
-    let clean = low(&mut v.filter[0], amp, 0.095);
-    v.edge *= 0.99872;
-    v.attack *= 0.99982;
-    v.env *= 0.999978;
-    (0.58 * clean + 0.39 * body + 0.32 * bite) * v.env * v.velocity * 0.243
+    let sub = if v.shape == PEDAL { bp.sub_pedal } else { bp.sub_normal };
+    let body = sub * a + bp.h2_gain * b + bp.h3_gain * c;
+    let bite = (bp.h4_gain * d + bp.h5_gain * e) * (bp.bite_base + v.attack) + bp.noise_gain * n * v.edge;
+    let amp = sat(bp.amp_drive * (body + bite) * v.velocity);
+    let clean = low(&mut v.filter[0], amp, bp.clean_lp);
+    v.edge *= bp.edge_decay;
+    v.attack *= bp.attack_decay;
+    v.env *= bp.env_decay;
+    (bp.clean_mix * clean + bp.body_mix * body + bp.bite_mix * bite) * v.env * v.velocity * bp.level
 }
 
 #[inline(always)]
@@ -2509,6 +2630,87 @@ mod tests {
             }
         }
         assert!(max_diff <= 1, "max_diff={max_diff}");
+    }
+
+    #[test]
+    fn stage_a_presets_fit_under_2kib() {
+        let total = core::mem::size_of_val(&CAB)
+            + core::mem::size_of_val(&GUITAR_LANES)
+            + core::mem::size_of_val(&GUITAR_TONE)
+            + core::mem::size_of_val(&BASS_TONE)
+            + core::mem::size_of_val(&WEIGHTS8)
+            + core::mem::size_of_val(&BASS_MUL8)
+            + core::mem::size_of_val(&PAN)
+            + core::mem::size_of_val(&SEND)
+            + core::mem::size_of_val(&LEVEL);
+        assert!(total < 2048, "Stage-A presets too large: {total} bytes");
+    }
+
+    #[test]
+    fn cab_biquads_are_strictly_stable() {
+        for (model, stages) in CAB.iter().enumerate() {
+            for (stage_idx, c) in stages.iter().enumerate() {
+                let [b0, b1, b2, a1, a2] = *c;
+                for val in [b0, b1, b2, a1, a2] {
+                    assert!(
+                        val.is_finite(),
+                        "non-finite coeff in CAB[{model}][{stage_idx}]"
+                    );
+                }
+                // Jury-/Schur-Stabilitätsbedingung für z^2 + a1*z + a2:
+                // Pole liegen strikt im Einheitskreis genau dann, wenn:
+                assert!(
+                    a2.abs() < 1.0,
+                    "unstable a2={a2} in CAB[{model}][{stage_idx}]"
+                );
+                assert!(
+                    1.0 + a1 + a2 > 0.0,
+                    "unstable 1+a1+a2 in CAB[{model}][{stage_idx}]"
+                );
+                assert!(
+                    1.0 - a1 + a2 > 0.0,
+                    "unstable 1-a1+a2 in CAB[{model}][{stage_idx}]"
+                );
+                // Explizite Polradius-Prüfung als Sicherheitsnetz
+                let disc = a1 * a1 - 4.0 * a2;
+                let max_r = if disc < 0.0 {
+                    a2.sqrt()
+                } else {
+                    let s = disc.sqrt();
+                    let r1 = ((-a1 + s) * 0.5).abs();
+                    let r2 = ((-a1 - s) * 0.5).abs();
+                    r1.max(r2)
+                };
+                assert!(
+                    max_r < 0.9999,
+                    "pole too close to unit circle: r={max_r} in CAB[{model}][{stage_idx}]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stage_a_presets_have_valid_ranges() {
+        for (i, g) in GUITAR_LANES.iter().enumerate() {
+            assert!(g.vibrato_speed > 0.0 && g.vibrato_speed.is_finite(), "lane {i}");
+            assert!(g.depth >= 0.0 && g.depth.is_finite(), "lane {i}");
+            assert!(g.drive > 0.0 && g.drive.is_finite(), "lane {i}");
+            assert!(g.level > 0.0 && g.level.is_finite(), "lane {i}");
+        }
+        let gt = GUITAR_TONE;
+        for d in [gt.bend_decay, gt.edge_decay, gt.attack_decay, gt.env_decay] {
+            assert!(d > 0.0 && d < 1.0, "invalid guitar decay {d}");
+        }
+        let bt = BASS_TONE;
+        for d in [bt.edge_decay, bt.attack_decay, bt.env_decay] {
+            assert!(d > 0.0 && d < 1.0, "invalid bass decay {d}");
+        }
+        for &s in &SEND {
+            assert!((0.0..=1.0).contains(&s), "invalid send {s}");
+        }
+        for &l in &LEVEL {
+            assert!(l > 0.0 && l.is_finite(), "invalid level {l}");
+        }
     }
 
     #[test]
