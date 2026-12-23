@@ -1,9 +1,10 @@
 //! Interaktiver Diagnose-Befehlsinterpreter für das Rex-TTY-Backend (Stufe 8 + M4-KPIs).
 //!
 //! Unterstützt Eingaben über `COM1` (und später USB-HID-Tastatur über M6/M7):
-//! - `help`, `sys`, `mem`, `mem --top`, `heap`, `heap --bench`, `idt`, `audio`, `tty`, `clear`
+//! - `help`, `sys`, `mem`, `mem --top`, `heap`, `heap --bench`, `idt`, `acpi`, `timer` (`irq`/`uptime`), `audio`, `tty`, `clear`
 //! - `gpu`, `gpu slide`, `gpu plane status`, `gpu --test-gen7`
 //! - `light`, `light time HH:MM`, `light auto`, `nvram`, `date` (`tz` / `clock`)
+//! - `reboot`, `poweroff` (`shutdown`)
 //! - `trap bp` (blau), `trap panic` (gelb), `trap gp` / `trap pf` (lila)
 
 use alloc::string::String;
@@ -108,6 +109,9 @@ pub fn execute_command<F: FnMut(&str)>(
     solar_state: Option<SolarDayState>,
     boot_duration_raw_ms: u64,
     boot_duration_5ms: u64,
+    reclaimed_acpi_pages: u64,
+    boot_tsc: u64,
+    tsc_hz: u64,
     nvram_commit_msg: &str,
     light_override: Option<(u8, u8)>,
     fps_mode: FpsPacingMode,
@@ -130,7 +134,7 @@ pub fn execute_command<F: FnMut(&str)>(
         "help" => {
             emit_msg(
                 tty_srv,
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | audio | tty | history | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | audio | tty | history | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
         }
@@ -363,7 +367,7 @@ pub fn execute_command<F: FnMut(&str)>(
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "[PAGING] active={} CR3=0x{:X} 2M={} 4K={} pt_frames={} FB_PAT_WC={} W^X={} null_guard={} stack_guard={}",
+                "[PAGING] active={} CR3=0x{:X} 2M={} 4K={} pt_frames={} FB_PAT_WC={} W^X={} null_guard={} stack_guard={} | reclaimed_acpi={} pg ({} KiB)",
                 kpi.paging.active,
                 kpi.paging.cr3,
                 kpi.paging.mapped_2m_pages,
@@ -372,7 +376,9 @@ pub fn execute_command<F: FnMut(&str)>(
                 kpi.paging.fb_pat_wc_active,
                 kpi.paging.wx_active,
                 kpi.paging.null_guard_unmapped,
-                kpi.paging.stack_guard_unmapped
+                kpi.paging.stack_guard_unmapped,
+                reclaimed_acpi_pages,
+                reclaimed_acpi_pages.saturating_mul(4)
             );
             emit_msg(tty_srv, out.as_str());
             ShellAction::None
@@ -421,8 +427,150 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::RefreshPanel
         }
         "idt" => {
-            emit_msg(tty_srv, "[IDT] 256 gates loaded | IST1=32KiB (DF/NMI/MC/PF/GP) | GDT/TSS active\n");
+            emit_msg(tty_srv, "[IDT] 256 gates loaded | IST1=32KiB (DF/NMI/MC/PF/GP) | GDT/TSS active | IRQs: 0x27/0x2F(PIC), 0x30(Timer), 0xFE(Err), 0xFF(Spur)\n");
             ShellAction::None
+        }
+        "acpi" => {
+            let acpi = crate::arch::acpi::info();
+            let oem = core::str::from_utf8(&acpi.oem_id)
+                .unwrap_or("??????")
+                .trim();
+            let _ = writeln!(
+                out,
+                "[ACPI] valid={} rev={} root={} OEM='{}' tables={} reclaimed_acpi={} pg ({} KiB)",
+                acpi.valid,
+                acpi.rsdp_revision,
+                if acpi.used_xsdt { "XSDT" } else { "RSDT" },
+                oem,
+                acpi.table_count,
+                reclaimed_acpi_pages,
+                reclaimed_acpi_pages.saturating_mul(4)
+            );
+            if acpi.table_count > 0 {
+                let _ = write!(out, "  tables:");
+                for sig in &acpi.table_sigs[..acpi.table_count] {
+                    let s = core::str::from_utf8(sig).unwrap_or("????");
+                    let _ = write!(out, " {}", s);
+                }
+                let _ = writeln!(out);
+            }
+            let _ = write!(
+                out,
+                "  MADT  : LAPIC=0x{:X} CPUs={}/{}",
+                acpi.lapic_phys, acpi.enabled_cpu_count, acpi.cpu_count
+            );
+            if acpi.cpu_count > 0 {
+                let _ = write!(out, " [apic_ids:");
+                for c in &acpi.cpus[..acpi.cpu_count] {
+                    let _ = write!(out, " {}{}", c.apic_id, if c.enabled { "" } else { "!" });
+                }
+                let _ = write!(out, "]");
+            }
+            let _ = writeln!(out);
+            for (i, io) in acpi.ioapics[..acpi.ioapic_count].iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "  IOAPIC[{}]: id={} mmio=0x{:X} gsi_base={}",
+                    i, io.id, io.mmio_phys, io.gsi_base
+                );
+            }
+            if acpi.iso_count > 0 {
+                let _ = write!(out, "  ISOs  :");
+                for iso in &acpi.isos[..acpi.iso_count] {
+                    let _ = write!(
+                        out,
+                        " IRQ{}->GSI{}(0x{:X})",
+                        iso.source_irq, iso.gsi, iso.flags
+                    );
+                }
+                let _ = writeln!(out);
+            }
+            if acpi.fadt.present {
+                let _ = writeln!(
+                    out,
+                    "  FADT  : rev={} SCI={} PM_TMR=0x{:X}({}b) PM1a=0x{:X} PM1b=0x{:X} S5={:?}/{:?} RST={:?}(0x{:02X})",
+                    acpi.fadt.revision,
+                    acpi.fadt.sci_irq,
+                    acpi.fadt.pm_tmr_port,
+                    if acpi.fadt.pm_tmr_32bit { 32 } else { 24 },
+                    acpi.fadt.pm1a_cnt_port,
+                    acpi.fadt.pm1b_cnt_port,
+                    acpi.fadt.s5_slp_typa,
+                    acpi.fadt.s5_slp_typb,
+                    acpi.fadt.reset_reg.map(|r| (r.space, r.address)),
+                    acpi.fadt.reset_value
+                );
+            }
+            if acpi.hpet.present {
+                let _ = writeln!(
+                    out,
+                    "  HPET  : mmio=0x{:X} comps={} 64bit={} min_tick={}",
+                    acpi.hpet.mmio_phys,
+                    acpi.hpet.comparator_count,
+                    acpi.hpet.counter_64bit,
+                    acpi.hpet.min_tick
+                );
+            }
+            for (i, seg) in acpi.mcfg[..acpi.mcfg_count].iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "  MCFG[{}]: ecam=0x{:X} seg={} bus={}..{}",
+                    i, seg.ecam_phys, seg.segment, seg.start_bus, seg.end_bus
+                );
+            }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "timer" | "irq" | "uptime" => {
+            let t = crate::arch::timer::info();
+            let ticks_ms = crate::arch::irq::timer_ticks_ms();
+            let rdtsc_ms = if tsc_hz > 0 {
+                #[cfg(target_arch = "x86_64")]
+                let now_tsc = unsafe { core::arch::x86_64::_rdtsc() };
+                #[cfg(not(target_arch = "x86_64"))]
+                let now_tsc = 0u64;
+                let dt = now_tsc.wrapping_sub(boot_tsc);
+                ((dt as u128).saturating_mul(1_000) / tsc_hz as u128) as u64
+            } else {
+                0
+            };
+            let if_flag = if crate::arch::interrupts_enabled() {
+                1
+            } else {
+                0
+            };
+            let _ = writeln!(
+                out,
+                "[TIMER] src={} HPET={}({} Hz) LAPIC_bus={} Hz ticks_per_ms={} target={} Hz IF={}",
+                t.source.label(),
+                t.hpet_present,
+                t.hpet_freq_hz,
+                t.lapic_bus_hz,
+                t.lapic_ticks_per_ms,
+                t.target_hz,
+                if_flag
+            );
+            let _ = writeln!(
+                out,
+                "[IRQ  ] timer_ticks_ms={} rdtsc_ms={} apic_spurious={} apic_errors={} pic_spurious={}",
+                ticks_ms,
+                rdtsc_ms,
+                crate::arch::irq::apic_spurious_count(),
+                crate::arch::irq::apic_error_count(),
+                crate::arch::irq::pic_spurious_count()
+            );
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "reboot" => {
+            emit_msg(tty_srv, "[POWER] Rebooting via ACPI/PCI...\n");
+            let acpi = crate::arch::acpi::info();
+            crate::arch::power::reboot(&acpi);
+        }
+        "poweroff" | "shutdown" => {
+            emit_msg(tty_srv, "[POWER] Powering off via ACPI S5...\n");
+            let acpi = crate::arch::acpi::info();
+            crate::arch::power::poweroff(&acpi);
         }
         "audio" => {
             emit_msg(tty_srv, "[AUDIO] HDA one-shot handoff ready (ur=0)\n");
@@ -503,7 +651,10 @@ pub fn execute_command<F: FnMut(&str)>(
             }
             #[cfg(not(any(feature = "target-a1278", feature = "target-a1425")))]
             {
-                emit_msg(tty_srv, "[GPU] gen7-3plane-dry-run: n/a on Broadwell target\n");
+                emit_msg(
+                    tty_srv,
+                    "[GPU] gen7-3plane-dry-run: n/a on Broadwell target\n",
+                );
             }
             ShellAction::None
         }
@@ -551,7 +702,10 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::SetLightOverride(None)
         }
         "trap bp" => {
-            emit_msg(tty_srv, "[TRAP] Triggering #BP (blue 256x256 cursor crab)...\n");
+            emit_msg(
+                tty_srv,
+                "[TRAP] Triggering #BP (blue 256x256 cursor crab)...\n",
+            );
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             unsafe {
                 core::arch::asm!("int3", options(nomem, nostack));
@@ -559,11 +713,17 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         "trap panic" => {
-            emit_msg(tty_srv, "[TRAP] Triggering panic! (yellow 256x256 cursor crab)...\n");
+            emit_msg(
+                tty_srv,
+                "[TRAP] Triggering panic! (yellow 256x256 cursor crab)...\n",
+            );
             panic!("Manueller TTY-Befehl: trap panic");
         }
         "trap gp" => {
-            emit_msg(tty_srv, "[TRAP] Triggering #GP (purple 256x256 cursor crab)...\n");
+            emit_msg(
+                tty_srv,
+                "[TRAP] Triggering #GP (purple 256x256 cursor crab)...\n",
+            );
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             unsafe {
                 let bad_ptr = 0xDEAD_BEEF_0000_0000u64 as *const u64;
@@ -572,7 +732,10 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         "trap pf" => {
-            emit_msg(tty_srv, "[TRAP] Triggering #PF NULL-GUARD (purple 256x256 cursor crab)...\n");
+            emit_msg(
+                tty_srv,
+                "[TRAP] Triggering #PF NULL-GUARD (purple 256x256 cursor crab)...\n",
+            );
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             unsafe {
                 let null_ptr = core::ptr::null::<u64>();

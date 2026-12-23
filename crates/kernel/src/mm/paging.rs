@@ -509,7 +509,6 @@ pub unsafe fn activate_paging(_pml4_phys: u64) {}
 
 /// Invalidiert den TLB für jede 4-KiB-Seite im Intervall `[start, start + len)`.
 #[inline]
-#[allow(dead_code)]
 pub fn invlpg_range(start: u64, len: u64) {
     if len == 0 {
         return;

@@ -446,6 +446,71 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     tty_srv.push_log_str("[KERNEL] GDT/TSS(IST1)/IDT & MM/SLUB aktiv\n");
     tty_srv.push_log_str(mm_diag.as_str());
 
+    // ---- M5: ACPI-Parser, ACPI-Reclaim, PIC/APIC/I/O-APIC & 1000-Hz-Timer ----
+    let acpi_info = arch::acpi::init(boot_info.rsdp_addr);
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables)
+    )]
+    let reclaimed_acpi_pages = mm::reclaim_acpi_memory(boot_info);
+    let irq_init = unsafe { arch::init_interrupts_and_timer(&acpi_info, tsc_hz) };
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables)
+    )]
+    let irq_start_tsc = read_tsc();
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables)
+    )]
+    let boot_irq_offset_ms = boot_info
+        .anim
+        .elapsed_ms(irq_start_tsc)
+        .unwrap_or(handoff_elapsed_ms);
+    unsafe { arch::enable_interrupts() };
+    let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
+    let mut irq_diag = StackBuf::<224>::new();
+    let _ = writeln!(
+        irq_diag,
+        "[ACPI] valid={} rev={} root={} tables={} CPUs={}/{} reclaimed={} pg ({} KiB)",
+        acpi_info.valid,
+        acpi_info.rsdp_revision,
+        if acpi_info.used_xsdt { "XSDT" } else { "RSDT" },
+        acpi_info.table_count,
+        acpi_info.enabled_cpu_count,
+        acpi_info.cpu_count,
+        reclaimed_acpi_pages,
+        reclaimed_acpi_pages.saturating_mul(4)
+    );
+    let _ = writeln!(
+        irq_diag,
+        "[IRQ] PIC=masked LAPIC=0x{:X} IOAPIC={} HPET={}.{:02}MHz CAL={} TIMER={}Hz(vec=0x30) IF={}",
+        irq_init.apic.lapic_phys,
+        irq_init.apic.ioapic_count,
+        irq_init.timer.hpet_freq_hz / 1_000_000,
+        (irq_init.timer.hpet_freq_hz % 1_000_000) / 10_000,
+        irq_init.timer.source.label(),
+        irq_init.timer.target_hz,
+        irq_if_flag
+    );
+    serial_write_str(irq_diag.as_str());
+    tty_srv.push_log_str(irq_diag.as_str());
+
     let serial_client = tty::SerialTtyClient::probe();
     #[cfg_attr(
         not(any(
@@ -1678,6 +1743,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                             solar_state,
                                             boot_duration_raw_ms,
                                             boot_duration_5ms,
+                                            reclaimed_acpi_pages,
+                                            irq_start_tsc,
+                                            tsc_hz,
                                             nvram_commit_msg.as_str(),
                                             light_override,
                                             fps_mode,
@@ -1833,7 +1901,12 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                             }
 
                             // Stufe 7 [E8]: 10-Hz-Live-Telemetrie-Footer & pulsierende Status-LED.
-                            let uptime_ms = anim_state.elapsed_ms(now_tsc).unwrap_or(fallback_ms);
+                            let irq_ms = arch::irq::timer_ticks_ms();
+                            let uptime_ms = if irq_ms > 0 {
+                                boot_irq_offset_ms.saturating_add(irq_ms)
+                            } else {
+                                anim_state.elapsed_ms(now_tsc).unwrap_or(fallback_ms)
+                            };
                             fps_frame_count = fps_frame_count.saturating_add(1);
                             if fps_window_start_ms == 0 {
                                 fps_window_start_ms = uptime_ms;
@@ -2003,8 +2076,31 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             } else {
                 next_deadline_tsc = next_deadline_tsc.wrapping_add(period_ticks);
             }
-            while next_deadline_tsc.wrapping_sub(read_tsc()) < (1u64 << 63) {
-                core::hint::spin_loop();
+            #[cfg(any(
+                feature = "target-a1181",
+                feature = "target-a1278",
+                feature = "target-a1425",
+                feature = "target-a1502"
+            ))]
+            let audio_active = audio_ctx.is_some();
+            #[cfg(not(any(
+                feature = "target-a1181",
+                feature = "target-a1278",
+                feature = "target-a1425",
+                feature = "target-a1502"
+            )))]
+            let audio_active = false;
+            let hlt_thresh_ticks = ((tsc_hz as u128).saturating_mul(1_500) / 1_000_000) as u64;
+            loop {
+                let rem = next_deadline_tsc.wrapping_sub(read_tsc());
+                if rem >= (1u64 << 63) {
+                    break;
+                }
+                if !audio_active && arch::interrupts_enabled() && rem > hlt_thresh_ticks {
+                    arch::halt_until_next_irq();
+                } else {
+                    core::hint::spin_loop();
+                }
             }
         } else if target_us > 0 {
             plat.stall_us(target_us);

@@ -475,6 +475,11 @@ fn halt_forever() -> ! {
 /// Behandelt jede CPU-Exception (`0..=31`): Krabbe einfärben, großer Spline-Text,
 /// Serial-Dump, HDA-Stop, Halt.
 pub fn handle_exception(frame: &ExceptionFrame, cr2: u64) -> ! {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+    crate::arch::apic::stop_on_crash();
     let ctx = unsafe { CRASH_CTX };
     let severity = exception_severity(frame.vector);
     stop_hda_stream(&ctx);
@@ -580,6 +585,11 @@ pub fn handle_exception(frame: &ExceptionFrame, cr2: u64) -> ! {
 
 /// Behandelt Rust-`panic!` (gelbe Krabbe, großer Spline-Text, Serial-Dump, HDA-Stop, Halt).
 pub fn handle_panic(info: &PanicInfo) -> ! {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+    crate::arch::apic::stop_on_crash();
     if IN_PANIC.swap(true, Ordering::SeqCst) {
         halt_forever();
     }

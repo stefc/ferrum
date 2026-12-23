@@ -752,9 +752,8 @@ mod tests {
     #[test]
     fn splits_and_coalesces_order_12_16mib() {
         // 4096 Seiten (16 MiB) exakt 16-MiB-aligned ab 0x0200_0000 + 1 führende Seite für Bitmap.
-        let mut arena: alloc::vec::Vec<AlignedPage> = (0..4097)
-            .map(|_| AlignedPage([0u8; PAGE_SIZE]))
-            .collect();
+        let mut arena: alloc::vec::Vec<AlignedPage> =
+            (0..4097).map(|_| AlignedPage([0u8; PAGE_SIZE])).collect();
         let base_ptr = arena.as_mut_ptr() as usize;
         let start = 0x01FF_F000u64;
         let free = [PhysRegion::from_start_len(start, 4097 * PAGE_SIZE as u64)];
