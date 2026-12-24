@@ -7,6 +7,8 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 ## Sprache & Kommunikation
 - Antworte auf Deutsch und halte Repo-Dokumentation (`README.md`, `docs/*`) sowie Code-Kommentare auf Deutsch.
 - Gib ehrlich an, welche Tests/Prüfungen tatsächlich gelaufen sind und welche noch offen sind (z. B. echte MacBook-Hardware oder YAML-Parsing).
+- **Markdown-Formatierung (`150` Zeichen):** Breche Fließtext, Listen und Blockquotes/Alerts in neu erstellten oder bearbeiteten Markdown-Dateien bei maximal **`150` Zeichen** pro Zeile um, lasse **Markdown-Tabellen (`| ... |`)** und Code-Blöcke (` ``` `) jedoch unverändert einzeilig. Nutze zur Formatierung und Prüfung `./scripts/wrap-markdown.py <datei.md>` (bzw. `--check`).
+- **Milestone-Planungsstruktur:** Lege übergreifende Milestone-Masterpläne unter `docs/planning/M<N>.md` und die zugehörigen eigenständigen Phasen-Detailpläne unter `docs/M<N>-phase-<nr>-<kurzbeschreibung>.md` ab (nach vollständiger Umsetzung des Milestones erledigte Detailpläne wieder aufräumen).
 
 ## Scope & Hardware-Sicherheit
 - Implementiere immer nur den explizit angefragten Milestone/Sprint (vgl. `docs/roadmap.md`). Nicht eigenmächtig zum nächsten Milestone springen.
