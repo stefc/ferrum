@@ -28,9 +28,10 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 - **Modellspezifische ELF64-Kernel (LZ4-gepackt als `kernel.<modell>`):** `kernel.a1181` nutzt `targets/x86_64-unknown-none-core2.json` (SSE2/SSSE3,
   kein AVX/SSE4.1, `realtek`), `kernel.a1278` und `kernel.a1425` nutzen `targets/x86_64-unknown-none-ivy.json` (AVX 1.0, `intel-hda`), `kernel.a1502`
   nutzt `targets/x86_64-unknown-none-broadwell.json` (AVX2/FMA3, `cirrus`). `scripts/pack-kernel.py` packt sie deterministisch als
-  `FRLZ4K\0\x01`-Container (Raw-LZ4-Block + IEEE-CRC-32), den `ferrum-boot` über `ferrum_common::kimg` heap-frei entpackt (Fallback für rohes
-  `\x7FELF`). Link-Basis in `crates/kernel/kernel.ld` ist **`0x04000000`** (64 MiB), nicht `0x1000000` (kollidiert in QEMU/OVMF mit
-  `AllocateAddress`).
+  **Ed25519-signierten `FRLZ4K\0\x02`-Container** (88-B-Header inkl. `KernelTargetId` + Raw-LZ4-Block + IEEE-CRC-32; Auto-Dev-Key unter
+  `target/dev-keys/` außerhalb von Git). `ferrum-boot` prüft die Signatur vor dem Entpacken (`ferrum_common::ed25519`, `#![forbid(unsafe_code)]`,
+  0 externe Crates, kein AVX/SSE4.1; `allow-unsigned-kernel` nur für lokale Roh-ELF-Tests). Link-Basis in `crates/kernel/kernel.ld` ist
+  **`0x04000000`** (64 MiB), nicht `0x1000000` (kollidiert in QEMU/OVMF mit `AllocateAddress`).
 - `rust-toolchain.toml` nicht von `nightly` / `rust-src` / `x86_64-unknown-uefi` wegändern, solange nicht ausdrücklich gewünscht.
 - `efi_main` in `crates/boot` als `pub unsafe extern "efiapi" fn efi_main(...)` mit `# Safety`-Dokumentation belassen (vermeidet
   `clippy::not_unsafe_ptr_arg_deref`).
@@ -153,3 +154,15 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 - **Font-Renderer-Kurvenarchitektur (`docs/font-rendering-analysis.md`):** In beiden Font-Renderern (`crates/common/src/font.rs` und
   Kernel-`JetBrains Mono`/`atlas.rs`) künftig **Kreis-/Ellipsenbögen (`A`)** einsetzen; auf Kernel-Ebene zusätzlich **Superellipsen ($L_p$)** und
   **Catmull-Rom-Splines** (für `.rodata`-Kompression & M13-Nerd-Font-Icons) vorsehen und bewusst auf kubische Béziers (`C`) verzichten.
+- **`16-KiB`-Kernel-Stack & versteckte Rust-Stack-Fresser (M6+):** `crates/kernel/kernel.ld` reserviert **`16 KiB`** (`16.384 B`) hinter der
+  ungemappten `4-KiB`-`__stack_guard_page`. Im Kernel **niemals** `slice::sort_by_key` (`driftsort_main` belegt `4.096 B` Stack!) nutzen, sondern
+  `sort_unstable_by_key`. Große Heap-Container (z. B. `UsbBusInventory`, `KernelRuntimeState`) **niemals** per `Box::new(T::new())` /
+  `raw.write(T::new())` initialisieren (erzeugt RValue-Stack-Temporary → `#DF`!), sondern via `alloc_zeroed` + In-Place-`reset()`.
+  Release-Kernel-Stacks mit `python3 scripts/check-stack-sizes.py` prüfen (`<= 2.048 B` pro Funktion).
+- **PCI-BAR-Schutz, `ferrum-hal-usb` & Zero-SIMD-PCI-IRQs (`0x40..=0x4F`):** Beim PCI-Scan (`ferrum_hal::bus::pci_scan`) niemals
+  `COMMAND.MSE` auf aktiven Display-Controllern (`class == 0x03`) oder dem laufenden HDA-Audio-Controller (`BootInfo.audio`) für `0xFFFF_FFFF`-Sizing
+  abschalten (Read-Only!). `ferrum-hal-usb` bleibt aus `ferrum-boot` draußen (`0 B`) und wird im Kernel modellspezifisch ge-gatet (`target-a1181`
+  → `ehci+ohci`, `target-a1278`/`a1425` → `ehci+xhci`, `target-a1502` → `xhci`). **Reihenfolge strikt `xHCI -> EHCI -> OHCI`**, damit `EHCI` auf
+  `A1181` (`MacBook5,2`, ohne internen USB-2.0-Hub) Full-/Low-Speed-Ports per `PortOwner=1` an `OHCI` übergibt. Level-getriggerte `INTx`-Leitungen
+  (`EHCI`/`OHCI`) werden in den Zero-SIMD-Stubs (`0x40..=0x4F`) vor `LAPIC EOI` am I/O-APIC maskiert und erst nach `ack_interrupts()` demaskiert.
+  `overflow-checks = true` bleibt im `[profile.release]` aktiv (`wrapping_*` für absichtliches Wrapping; `rdrand` nur nach `CPUID.01H:ECX[30]`).
