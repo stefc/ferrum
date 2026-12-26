@@ -1,56 +1,79 @@
 # Backlog-Plan: Offene Restpunkte aus größtenteils umgesetzten Plänen
 
-Dieses Dokument sammelt ausschließlich die noch offenen Folgepunkte aus Plänen, deren Hauptumfang bereits implementiert und verifiziert wurde (die ursprünglichen Detailpläne wurden anschließend aus `docs/` entfernt).
+Dieses Dokument sammelt ausschließlich die noch offenen Folgepunkte aus Plänen, deren Hauptumfang bereits implementiert und verifiziert wurde (die
+ursprünglichen Detailpläne wurden anschließend aus `docs/` entfernt).
 
 ---
 
 ## 1. MacBook A1181 (Restpunkte aus `a1181-plan.md`)
 
-**Bereits umgesetzt & auf echtem `MacBook5,2` bestätigt:** Dual-EFI (`BOOTX64.EFI` SSE2 + dyn. AVX & `BOOTIA32.EFI` + `trampoline32.rs`), `kernel.a1181` (Core 2 Duo ohne AVX/SSE4.1), `realtek.rs` (`10DE:0AC0` MCP79 + `ALC885`/`ALC889A` + `CORBRP_SELF_CLEAR`), GOP `1280×800`, `PAT-WC`, NVRAM `BootConfig` (`2,0 s` Bootzeit, `101 fps`, Sound aktiv).
+**Bereits umgesetzt & auf echtem `MacBook5,2` bestätigt:** Dual-EFI (`BOOTX64.EFI` SSE2 + dyn. AVX & `BOOTIA32.EFI` + `trampoline32.rs`),
+`kernel.a1181` (Core 2 Duo ohne AVX/SSE4.1), `realtek.rs` (`10DE:0AC0` MCP79 + `ALC885`/`ALC889A` + `CORBRP_SELF_CLEAR`), GOP `1280×800`, `PAT-WC`,
+NVRAM `BootConfig` (`2,0 s` Bootzeit, `101 fps`, Sound aktiv).
 
 **Noch offen:**
-- [ ] **32-Bit-EFI-NVRAM-Schreibpfad (`MacBook2,1`):** Mixed-Mode 64→32-Bit-Thunk (oder ESP-Fallback-Persistenz) für `SetVariable` auf 32-Bit-EFI-Geräten. *(Aktuell übergibt `BOOTIA32.EFI` alle 5 Bytes read-only vor `ExitBootServices()`.)*
-- [ ] **Ältere A1181-Audio-Hardware:** Unterstützung für Intel `ICH7-M` / `ICH8-M` (`8086:27D8` / `8086:284B`) + SigmaTel `STAC9221` (`MacBook2,1–4,1`).
-- [ ] **End-to-End-Test auf 32-Bit-EFI (`OVMF32.fd` / `MacBook2,1`):** Verifikation von `BOOTIA32.EFI` → `trampoline32.rs` → `kernel.a1181` inkl. GMA-950-`UGA_DRAW` und Pipe-B-Stride.
-- [ ] **Startup-Manager-Label auf `MacBook5,2` (`MB52.0088`, EFI `0x0001000A`):** `.disk_label` / `.disk_label_2x` (auch mit `mattrib +h` und 15 reinen Mac-CLUT-Graustufen ohne `0xD5`) werden auf removable FAT32-USB ignoriert → zeigt weiter `"EFI Boot"`. Gegentest mit macOS-`bless --label` bzw. kleinem HFS+-Volume offen.
+- [ ] **32-Bit-EFI-NVRAM-Schreibpfad (`MacBook2,1`):** Mixed-Mode 64→32-Bit-Thunk (oder ESP-Fallback-Persistenz) für `SetVariable` auf
+  32-Bit-EFI-Geräten. *(Aktuell übergibt `BOOTIA32.EFI` alle 5 Bytes read-only vor `ExitBootServices()`.)*
+- [ ] **Ältere A1181-Audio-Hardware:** Unterstützung für Intel `ICH7-M` / `ICH8-M` (`8086:27D8` / `8086:284B`) + SigmaTel `STAC9221`
+  (`MacBook2,1–4,1`).
+- [ ] **End-to-End-Test auf 32-Bit-EFI (`OVMF32.fd` / `MacBook2,1`):** Verifikation von `BOOTIA32.EFI` → `trampoline32.rs` → `kernel.a1181` inkl.
+  GMA-950-`UGA_DRAW` und Pipe-B-Stride.
+- [ ] **Startup-Manager-Label auf `MacBook5,2` (`MB52.0088`, EFI `0x0001000A`):** `.disk_label` / `.disk_label_2x` (auch mit `mattrib +h` und 15
+  reinen Mac-CLUT-Graustufen ohne `0xD5`) werden auf removable FAT32-USB ignoriert → zeigt weiter `"EFI Boot"`. Gegentest mit macOS-`bless --label`
+  bzw. kleinem HFS+-Volume offen.
 
 ---
 
 ## 2. DDSP-Audio-Optimierung (Restpunkte aus `audio-ddsp-plan.md`)
 
-**Bereits umgesetzt:** Ausbaustufe A komplett (`tools/audio-ddsp/` inkl. `rbj.py`, `stft_loss.py`, `dsp_model.py`, `codegen_rust.py`, `optimize_stage_a.py` + Stage-A-Presets & Jury-/Schur-Stabilitätstests in [`crates/common/src/audio_dt.rs`](../crates/common/src/audio_dt.rs)).
+**Bereits umgesetzt:** Ausbaustufe A komplett (`tools/audio-ddsp/` inkl. `rbj.py`, `stft_loss.py`, `dsp_model.py`, `codegen_rust.py`,
+`optimize_stage_a.py` + Stage-A-Presets & Jury-/Schur-Stabilitätstests in [`crates/common/src/audio_dt.rs`](../crates/common/src/audio_dt.rs)).
 
 **Noch offen (optional):**
 - [ ] **Referenz-WAV-Optimierung (Stufe A):** Gezielte Optimierung der Stage-A-Parameter gegen lokale 48-kHz-Referenzaufnahmen.
-- [ ] **Ausbaustufe B (optional):** Zeitvariante / per-Note-Hüllkurven- oder Filterparameter, sofern der zusätzliche Speicherbedarf im `no_std`-Binary gerechtfertigt ist.
+- [ ] **Ausbaustufe B (optional):** Zeitvariante / per-Note-Hüllkurven- oder Filterparameter, sofern der zusätzliche Speicherbedarf im `no_std`-Binary
+  gerechtfertigt ist.
 
 ---
 
 ## 3. „Forge Glass“-Terminalkonsole (Restpunkte aus `terminal-console-plan.md`)
 
-**Bereits umgesetzt (M3):** `ferrum-hal-gpu` 3-Plane-Modell (`SoftPipe` + Gen7-Dry-Run), `Rex`-TTY-Grundgerüst (`crates/kernel/src/tty/`), JetBrains-Mono-`RG8Unorm`-Acryl-Atlas, Live-Telemetrie-Footer, `COM1`-Diagnose-Shell, Magnet-Slide-In & 2-Plane-Exception-Modus.
+**Bereits umgesetzt (M3):** `ferrum-hal-gpu` 3-Plane-Modell (`SoftPipe` + Gen7-Dry-Run), `Rex`-TTY-Grundgerüst (`crates/kernel/src/tty/`),
+JetBrains-Mono-`RG8Unorm`-Acryl-Atlas, Live-Telemetrie-Footer, `COM1`-Diagnose-Shell, Magnet-Slide-In & 2-Plane-Exception-Modus.
 
 **Noch offen (M4–M14-Evolutionspfad):**
-- [ ] **Echter Hardware-3-Plane-Display-Flip:** Direkte Intel-Gen7-/Gen9-Display-Plane-Programmierung (`Primary` / `SpriteOverlay` / `Cursor`) statt reinem `SoftPipe`-Compositing.
+- [ ] **Echter Hardware-3-Plane-Display-Flip:** Direkte Intel-Gen7-/Gen9-Display-Plane-Programmierung (`Primary` / `SpriteOverlay` / `Cursor`) statt
+  reinem `SoftPipe`-Compositing.
 - [ ] **Interaktive Tastatur-Eingabe (`M7`):** Anbindung der USB-HID-Tastatur an den TTY-Input-Buffer.
-- [ ] **Vollständiges Terminal (`M12`/`M13`):** VT100-/ANSI-Escape-Sequenzen (`vte`), Scrollback-Puffer (vgl. [`console-heap-plan.md`](console-heap-plan.md)) und Nerd-Font-Glyphen jenseits von ASCII `0x20..=0x7E`.
+- [ ] **Vollständiges Terminal (`M12`/`M13`):** VT100-/ANSI-Escape-Sequenzen (`vte`) und Nerd-Font-Glyphen jenseits von ASCII `0x20..=0x7E`.
+  *(Scrollback-Ringpuffer & Heap-Migration für `GlyphAtlas`/`SPRITE_OVERLAY_BUF`/`FOOTER_BAND_BUF` in M5 abgeschlossen.)*
 
 ---
 
 ## 4. Memory-Management (UEFI-Memory-Reclaim)
 
-**Aktueller Stand (M4):** Der Zoned Binary Buddy Allocator ([`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs)) übernimmt ausschließlich `EfiConventionalMemory` (Typ 7). `EfiBootServicesCode/Data` (Typ 3/4), `EfiLoaderCode/Data` (Typ 1/2) und `EfiACPIReclaimMemory` (Typ 9) bleiben bewusst ausgespart (u. a. zum Schutz aktiver Apple-EFI-/VT-d-Audio-DMA-Puffer auf `A1502`).
+**Aktueller Stand (M5):** Der Zoned Binary Buddy Allocator ([`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs)) übernimmt
+`EfiConventionalMemory` (Typ 7) und führt nach dem ACPI-Parse gezielt `EfiACPIReclaimMemory` (Typ 9) per `mm::reclaim_acpi_memory()` zurück.
+`EfiBootServicesCode/Data` (Typ 3/4), `EfiLoaderCode/Data` (Typ 1/2) und `EfiACPIMemoryNVS` (Typ 10) bleiben bewusst ausgespart (u. a. zum Schutz
+aktiver Apple-EFI-/VT-d-Audio-DMA-Puffer auf `A1502`).
 
 **Noch offen:**
-- [ ] **Sicheres Reclaimen von UEFI-Speicherregionen (`EfiBootServices*`, `EfiLoader*`, `EfiACPIReclaimMemory`):** Nach Abschluss der eigenen Treiber-/Audio- und IOMMU-Initialisierung sowie Auslesen aller benötigten ACPI-Tabellen diese Regionen gezielt dem `BuddyAllocator` zuführen (mit expliziter Exclusion laufender DMA-/Handoff-Puffer, insbesondere auf `A1502`/VT-d).
+- [ ] **Sicheres Reclaimen von `EfiBootServices*` & `EfiLoader*`:** Nach Abschluss der eigenen Treiber-/Audio- und IOMMU-Initialisierung diese
+  Regionen gezielt dem `BuddyAllocator` zuführen (mit expliziter Exclusion laufender DMA-/Handoff-Puffer, insbesondere auf `A1502`/VT-d).
+- [ ] **Kernel-Stack auf `16 KiB` verkleinern (`.bss`- & Stack-Disziplin):** Aktuell reserviert [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld)
+  `64 KiB` Kernel-Stack (`__stack_bottom`..`__stack_top`) hinter der `4 KiB`-Guard-Page, da `kernel_main` selbst noch ~23 KiB lokale Strukturen auf
+  dem Stack hält. Jetzt, da der Kernel-Heap (Buddy + SLUB) verfügbar ist, sollen große lokale Strukturen nach `mm::init()` auf den Heap (`Box`)
+  ausgelagert und der Kernel-Stack auf **`16 KiB`** geschrumpft werden (inkl. Stack-Frame-Budget-Prüfung per `llvm-objdump` / `-Z emit-stack-sizes`).
 
 ---
 
 ## 5. Zeitzonen-Unterstützung (TZ-Tabelle & lokale Zeit)
 
-**Aktueller Stand:** `ferrum-hal-clock` liest die CMOS-RTC als UTC und berechnet den NOAA-Sonnenstand anhand der 3-Byte-`GeoPosition` (H3 Res 6) aus dem NVRAM.
+**Aktueller Stand (M5):** `ferrum-hal-clock` liest die CMOS-RTC als UTC, berechnet den NOAA-Sonnenstand anhand der 3-Byte-`GeoPosition` (H3 Res 6) aus
+dem NVRAM und rechnet UTC mit einer eingebetteten Zeitzonentabelle inkl. DST in lokale Zeit (`date`/`tz`/`clock` & Footer) um.
 
 **Noch offen:**
-- [ ] **TZ-Tabelle per Bootloader-Handoff (ESP) oder `ferrum-hal-clock`:** Zeitzonen-Datenbank (z. B. als kompakte `tzdb.bin` auf der ESP, die `ferrum-boot` in den RAM lädt und per `(tz_addr, tz_len)` im `BootInfo` inkl. `FERRUM_BOOT_ABI_VERSION`-Bump + `mm::init()`-Exclusion an den Kernel übergibt, oder bei wenigen KiB direkt in `ferrum-hal-clock`) zur automatischen Umrechnung von UTC + `GeoPosition` in lokale Zeit inkl. Sommer-/Winterzeit (DST).
+- [ ] **Optionale Erweiterung der TZ-Regionen:** Bei Bedarf weitere feingranulare IANA-Zeitzonen-Regionen bzw. externe `tzdb.bin`-Unterstützung über
+  die ESP ergänzen.
 
 

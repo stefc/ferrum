@@ -10,9 +10,6 @@
 //! Alle Multi-Byte-Zugriffe erfolgen ausschließlich über `read_unaligned()` bzw.
 //! `from_le_bytes()`, da ACPI-Strukturen beliebig ausgerichtet im Speicher liegen.
 
-// Bis zur Einbindung in `main.rs` / `shell_cmd.rs` in M5 Phase 5.
-#![allow(dead_code)]
-
 use crate::mm::sync::IrqSpinLock;
 
 pub const MAX_ACPI_TABLES: usize = 24;
@@ -57,6 +54,7 @@ pub struct AcpiGenericAddr {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MadtCpu {
+    #[allow(dead_code)]
     pub acpi_proc_id: u8,
     pub apic_id: u8,
     pub enabled: bool,
@@ -287,10 +285,7 @@ unsafe fn map_and_slice<'a>(
 }
 
 /// Liest einen prüfsummengeprüften SDT-Block anhand seines Headers.
-fn load_verified_sdt<'a>(
-    phys: u64,
-    map_fn: &mut impl FnMut(u64, u64) -> bool,
-) -> Option<&'a [u8]> {
+fn load_verified_sdt<'a>(phys: u64, map_fn: &mut impl FnMut(u64, u64) -> bool) -> Option<&'a [u8]> {
     let hdr = unsafe { map_and_slice(phys, SDT_HEADER_LEN, map_fn)? };
     let len = read_u32_le(hdr, 4)? as usize;
     if !(SDT_HEADER_LEN..=MAX_TABLE_LEN).contains(&len) {
@@ -709,24 +704,32 @@ mod tests {
         let (madt_addr, _madt) = leak_box_addr(make_sdt_header(b"APIC", &madt_body, 3));
 
         // DSDT mit `\_S5_ = Package(4) { 0x05, 0x05, 0, 0 }`
-        let dsdt_aml = [0x08u8, b'\\', b'_', b'S', b'5', b'_', 0x12, 0x07, 0x04, 0x0A, 5, 0x0A, 5, 0x00, 0x00];
+        let dsdt_aml = [
+            0x08u8, b'\\', b'_', b'S', b'5', b'_', 0x12, 0x07, 0x04, 0x0A, 5, 0x0A, 5, 0x00, 0x00,
+        ];
         let (dsdt_addr, _dsdt) = leak_box_addr(make_sdt_header(b"DSDT", &dsdt_aml, 2));
 
         // FADT (v5, 268 Bytes)
         let mut fadt_body = vec![0u8; 268 - SDT_HEADER_LEN];
         fadt_body[46 - SDT_HEADER_LEN..48 - SDT_HEADER_LEN].copy_from_slice(&9u16.to_le_bytes());
-        fadt_body[64 - SDT_HEADER_LEN..68 - SDT_HEADER_LEN].copy_from_slice(&0x0604u32.to_le_bytes());
-        fadt_body[76 - SDT_HEADER_LEN..80 - SDT_HEADER_LEN].copy_from_slice(&0x0608u32.to_le_bytes());
+        fadt_body[64 - SDT_HEADER_LEN..68 - SDT_HEADER_LEN]
+            .copy_from_slice(&0x0604u32.to_le_bytes());
+        fadt_body[76 - SDT_HEADER_LEN..80 - SDT_HEADER_LEN]
+            .copy_from_slice(&0x0608u32.to_le_bytes());
         fadt_body[108 - SDT_HEADER_LEN] = 0x32; // Century Reg
-        fadt_body[109 - SDT_HEADER_LEN..111 - SDT_HEADER_LEN].copy_from_slice(&0x0002u16.to_le_bytes()); // 8042 + MSI ok
-        // Flags: TMR_VAL_EXT (Bit 8) | RESET_REG_SUP (Bit 10)
-        fadt_body[112 - SDT_HEADER_LEN..116 - SDT_HEADER_LEN].copy_from_slice(&((1u32 << 8) | (1u32 << 10)).to_le_bytes());
+        fadt_body[109 - SDT_HEADER_LEN..111 - SDT_HEADER_LEN]
+            .copy_from_slice(&0x0002u16.to_le_bytes()); // 8042 + MSI ok
+                                                        // Flags: TMR_VAL_EXT (Bit 8) | RESET_REG_SUP (Bit 10)
+        fadt_body[112 - SDT_HEADER_LEN..116 - SDT_HEADER_LEN]
+            .copy_from_slice(&((1u32 << 8) | (1u32 << 10)).to_le_bytes());
         // RESET_REG: SystemIo 0x0CF9
         fadt_body[116 - SDT_HEADER_LEN..120 - SDT_HEADER_LEN].copy_from_slice(&[1, 8, 0, 1]);
-        fadt_body[120 - SDT_HEADER_LEN..128 - SDT_HEADER_LEN].copy_from_slice(&0x0CF9u64.to_le_bytes());
+        fadt_body[120 - SDT_HEADER_LEN..128 - SDT_HEADER_LEN]
+            .copy_from_slice(&0x0CF9u64.to_le_bytes());
         fadt_body[128 - SDT_HEADER_LEN] = 0x06;
         // X_DSDT
-        fadt_body[140 - SDT_HEADER_LEN..148 - SDT_HEADER_LEN].copy_from_slice(&dsdt_addr.to_le_bytes());
+        fadt_body[140 - SDT_HEADER_LEN..148 - SDT_HEADER_LEN]
+            .copy_from_slice(&dsdt_addr.to_le_bytes());
         let (fadt_addr, _fadt) = leak_box_addr(make_sdt_header(b"FACP", &fadt_body, 5));
 
         // HPET
@@ -761,7 +764,9 @@ mod tests {
         rsdp[15] = 2;
         rsdp[20..24].copy_from_slice(&(RSDP_V2_LEN as u32).to_le_bytes());
         rsdp[24..32].copy_from_slice(&xsdt_addr.to_le_bytes());
-        let sum1 = rsdp[..RSDP_V1_LEN].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        let sum1 = rsdp[..RSDP_V1_LEN]
+            .iter()
+            .fold(0u8, |a, &b| a.wrapping_add(b));
         rsdp[8] = sum1.wrapping_neg();
         set_checksum(&mut rsdp, 32);
         let (rsdp_addr, _rsdp) = leak_box_addr(rsdp);

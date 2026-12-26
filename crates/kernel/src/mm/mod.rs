@@ -333,7 +333,6 @@ pub(crate) fn collect_handoff_exclusions(
 /// `PTE_PRESENT | PTE_WRITABLE | PTE_NX` (`CacheMode::Wb`) gemappt ist.
 ///
 /// Strikte Lock-Reihenfolge: erst `BUDDY_ALLOC`, dann `PAGING_STATS`.
-#[allow(dead_code)]
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn ensure_mapped_wb(phys_start: u64, len: u64) -> bool {
     if len == 0 {
@@ -398,7 +397,6 @@ pub fn ensure_mapped_wb(_phys_start: u64, len: u64) -> bool {
 /// vorhandene 2-MiB-WB-HugePages automatisch).
 ///
 /// Strikte Lock-Reihenfolge: erst `BUDDY_ALLOC`, dann `PAGING_STATS`.
-#[allow(dead_code)]
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn map_mmio_uc(phys_start: u64, len: u64) -> bool {
     if len == 0 {
@@ -458,7 +456,6 @@ pub fn map_mmio_uc(_phys_start: u64, len: u64) -> bool {
 /// Darf erst aufgerufen werden, nachdem alle benötigten ACPI-Informationen als
 /// zeigerfreier Wert-Snapshot (z. B. [`crate::arch::acpi::AcpiInfo`]) kopiert wurden.
 /// `EfiACPIMemoryNVS` (Typ `10`) und `EfiBootServicesData` (Typ `4`) bleiben unberührt.
-#[allow(dead_code)]
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn reclaim_acpi_memory(boot_info: &BootInfo) -> u64 {
     let map_base = boot_info.memory_map_ptr as usize;

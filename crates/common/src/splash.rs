@@ -4494,77 +4494,10 @@ impl<'a> BootScreenRenderer<'a> {
         let tip_glow = Rgb::new(1.0, 0.72, 0.34);
 
         let r = self.bar_rect;
-        const MAX_BAR_COLS: usize = 1024;
-        #[derive(Clone, Copy)]
-        struct BarColEntry {
-            u: f32,
-            qx: f32,
-            fill_r: f32,
-            fill_g: f32,
-            fill_b: f32,
-            fill_aa: f32,
-        }
-        let mut col_lut = [BarColEntry {
-            u: 0.0,
-            qx: 0.0,
-            fill_r: 0.0,
-            fill_g: 0.0,
-            fill_b: 0.0,
-            fill_aa: 0.0,
-        }; MAX_BAR_COLS];
-        let use_lut = r.w <= MAX_BAR_COLS;
         let hw_m_r = self.bar_hw - self.bar_r;
         let hh_m_r = self.bar_hh - self.bar_r;
         let inv_fill_max_w = 1.0 / fill_max_w.max(1e-4);
         let draw_tip_bloom = progress > 0.01 && progress < 0.999;
-
-        if use_lut {
-            for (col_i, entry) in col_lut[..r.w].iter_mut().enumerate() {
-                let x = r.x + col_i;
-                let u = (x as f32 - half_w) * inv_half_h;
-                let qx = abs_f(u - self.bar_cx) - hw_m_r;
-                if u <= fill_right && progress > 0.002 {
-                    let frac = clamp01((u - fill_left) * inv_fill_max_w);
-                    let mut fcol = if frac < 0.55 {
-                        fill_start.lerp(fill_mid, frac / 0.55)
-                    } else {
-                        fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
-                    };
-                    // Wanderndes Highlight (rein spaltenabhängig).
-                    let sd = abs_f(u - shimmer_u);
-                    if sd < 0.09 {
-                        let s = (1.0 - sd / 0.09) * 0.22;
-                        fcol = fcol.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
-                    }
-                    // Helle Kante ganz rechts an der Fortschrittsspitze.
-                    if progress < 0.999 {
-                        let tip_d = abs_f(u - fill_right);
-                        if tip_d < 0.024 {
-                            fcol = fcol
-                                .add(Rgb::new(1.0, 0.95, 0.78).scale((1.0 - tip_d / 0.024) * 0.75));
-                        }
-                    }
-                    let fill_aa = 1.0 - smoothstep(-0.002, 0.002, u - fill_right);
-                    *entry = BarColEntry {
-                        u,
-                        qx,
-                        fill_r: fcol.r,
-                        fill_g: fcol.g,
-                        fill_b: fcol.b,
-                        fill_aa,
-                    };
-                } else {
-                    *entry = BarColEntry {
-                        u,
-                        qx,
-                        fill_r: 0.0,
-                        fill_g: 0.0,
-                        fill_b: 0.0,
-                        fill_aa: 0.0,
-                    };
-                }
-            }
-        }
 
         for row in 0..r.h {
             let y = r.y + row;
@@ -4578,18 +4511,12 @@ impl<'a> BootScreenRenderer<'a> {
 
             for col_i in 0..r.w {
                 let x = r.x + col_i;
-                let (u, qx, pre_fill_rgb, pre_fill_aa) = if use_lut {
-                    let e = col_lut[col_i];
-                    (e.u, e.qx, Rgb::new(e.fill_r, e.fill_g, e.fill_b), e.fill_aa)
+                let u = (x as f32 - half_w) * inv_half_h;
+                let qx = abs_f(u - self.bar_cx) - hw_m_r;
+                let pre_fill_aa = if u <= fill_right && progress > 0.002 {
+                    1.0 - smoothstep(-0.002, 0.002, u - fill_right)
                 } else {
-                    let u = (x as f32 - half_w) * inv_half_h;
-                    let qx = abs_f(u - self.bar_cx) - hw_m_r;
-                    let aa = if u <= fill_right && progress > 0.002 {
-                        1.0 - smoothstep(-0.002, 0.002, u - fill_right)
-                    } else {
-                        0.0
-                    };
-                    (u, qx, Rgb::new(0.0, 0.0, 0.0), aa)
+                    0.0
                 };
 
                 // `sqrt_f`-freier Schnellpfad auf der geraden Mittelstrecke (> 95 % der Balkenbreite).
@@ -4632,33 +4559,28 @@ impl<'a> BootScreenRenderer<'a> {
                     let box_aa = 1.0 - smoothstep(-0.0025, 0.0025, d);
                     let mut inside = track_col;
 
-                    // Füllung innerhalb der abgerundeten Schiene (Farbe kommt aus Spalten-LUT).
+                    // Füllung innerhalb der abgerundeten Schiene (0-Stack-Spaltenberechnung).
                     if pre_fill_aa > 0.0 {
-                        let fcol = if use_lut {
-                            pre_fill_rgb.scale(bevel)
+                        let frac = clamp01((u - fill_left) * inv_fill_max_w);
+                        let mut c = if frac < 0.55 {
+                            fill_start.lerp(fill_mid, frac / 0.55)
                         } else {
-                            let frac = clamp01((u - fill_left) * inv_fill_max_w);
-                            let mut c = if frac < 0.55 {
-                                fill_start.lerp(fill_mid, frac / 0.55)
-                            } else {
-                                fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
-                            };
-                            let sd = abs_f(u - shimmer_u);
-                            if sd < 0.09 {
-                                let s = (1.0 - sd / 0.09) * 0.22;
-                                c = c.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
-                            }
-                            if progress < 0.999 {
-                                let tip_d = abs_f(u - fill_right);
-                                if tip_d < 0.024 {
-                                    c = c.add(
-                                        Rgb::new(1.0, 0.95, 0.78)
-                                            .scale((1.0 - tip_d / 0.024) * 0.75),
-                                    );
-                                }
-                            }
-                            c.scale(bevel)
+                            fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
                         };
+                        let sd = abs_f(u - shimmer_u);
+                        if sd < 0.09 {
+                            let s = (1.0 - sd / 0.09) * 0.22;
+                            c = c.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
+                        }
+                        if progress < 0.999 {
+                            let tip_d = abs_f(u - fill_right);
+                            if tip_d < 0.024 {
+                                c = c.add(
+                                    Rgb::new(1.0, 0.95, 0.78).scale((1.0 - tip_d / 0.024) * 0.75),
+                                );
+                            }
+                        }
+                        let fcol = c.scale(bevel);
                         inside = inside.lerp(fcol, pre_fill_aa);
                     }
 

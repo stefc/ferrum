@@ -375,6 +375,44 @@ pub fn render_split_cards(
         scale,
     );
 
+    let acpi = crate::arch::acpi::info();
+    let timer = crate::arch::timer::info();
+    let acpi_line = if acpi.valid {
+        format!(
+            "v{} {}C {} {} {}Hz",
+            acpi.rsdp_revision,
+            acpi.enabled_cpu_count,
+            if acpi.ioapic_count > 0 {
+                "IOAPIC"
+            } else {
+                "LAPIC"
+            },
+            timer.source.label(),
+            if timer.target_hz >= 1000 { "1k" } else { "0" }
+        )
+    } else {
+        format!("n/a ({} {}Hz)", timer.source.label(), timer.target_hz)
+    };
+    draw_kv_row(
+        atlas,
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        tx_l,
+        ty0 + row_h * 6,
+        "ACPI/IRQ",
+        &acpi_line,
+        key_rgb,
+        if acpi.valid && timer.lapic_ticks_per_ms > 0 {
+            ok_rgb
+        } else {
+            warn_rgb
+        },
+        light,
+        scale,
+    );
+
     // 2. Rechte Card: MEMORY & LINUX-SLUB HEAP KPIs
     let right_title = "MEMORY & LINUX-SLUB HEAP KPIs";
     let rt_x = right_x + (18.0 * scale) as usize;
@@ -424,19 +462,8 @@ pub fn render_split_cards(
         fmt_u64_commas(mm_kpi.buddy.free_pages(), &mut n3)
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        tx_r,
-        ty0,
-        "BUDDY   ",
-        &line,
-        key_rgb,
-        ok_rgb,
-        light,
-        scale,
+        atlas, spr, spr_stride, panel_w, panel_h, tx_r, ty0, "BUDDY   ", &line, key_rgb, ok_rgb,
+        light, scale,
     );
 
     let line = format!(
