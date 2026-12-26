@@ -400,3 +400,98 @@ pub unsafe fn route_isa_irq(
 ) -> Option<u32> {
     None
 }
+
+/// Programmiert eine explizite I/O-APIC-GSI auf `vector` (z. B. Level-getriggertes
+/// Active-Low PCI-`INTx` für `EHCI`/`OHCI`).
+///
+/// Liefert `Some((ioapic_mmio_base, redtbl_lo_reg))`, damit der Zero-SIMD-ISR-Stub
+/// den Eintrag bei Level-Triggered-Leitungen vor dem `LAPIC EOI` maskieren kann.
+///
+/// # Safety
+/// Der IDT-Eintrag für `vector` muss vorher registriert worden sein.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
+pub unsafe fn route_gsi_explicit(
+    gsi: u32,
+    vector: u8,
+    dest_apic_id: u8,
+    active_low: bool,
+    level_triggered: bool,
+    acpi: &AcpiInfo,
+) -> Option<(u64, u32)> {
+    for ioapic in &acpi.ioapics[..acpi.ioapic_count] {
+        if ioapic.mmio_phys == 0 {
+            continue;
+        }
+        let ver = unsafe { ioapic_read(ioapic.mmio_phys, IOAPIC_REG_VER) };
+        let max_redir = (ver >> 16) & 0xFF;
+        let gsi_end = ioapic.gsi_base.saturating_add(max_redir);
+        if gsi >= ioapic.gsi_base && gsi <= gsi_end {
+            let pin = gsi - ioapic.gsi_base;
+            let mut low = vector as u32;
+            if active_low {
+                low |= 1 << 13;
+            }
+            if level_triggered {
+                low |= 1 << 15;
+            }
+            let high = (dest_apic_id as u32) << 24;
+            let reg = IOAPIC_REG_REDTBL + pin * 2;
+            unsafe {
+                ioapic_write(ioapic.mmio_phys, reg + 1, high);
+                ioapic_write(ioapic.mmio_phys, reg, low);
+            }
+            return Some((ioapic.mmio_phys, reg));
+        }
+    }
+    None
+}
+
+/// Host-No-op-Stub für [`route_gsi_explicit`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub unsafe fn route_gsi_explicit(
+    _gsi: u32,
+    _vector: u8,
+    _dest_apic_id: u8,
+    _active_low: bool,
+    _level_triggered: bool,
+    _acpi: &AcpiInfo,
+) -> Option<(u64, u32)> {
+    None
+}
+
+/// Maskiert oder demaskiert einen bereits programmierten I/O-APIC-Redirection-Eintrag.
+///
+/// # Safety
+/// `ioapic_base` muss ein `UC`-gemappter I/O-APIC sein und `redtbl_lo_reg` ein
+/// gültiger Low-Redirection-Register-Offset (`0x10 + 2 * pin`).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
+pub unsafe fn set_ioapic_entry_masked(ioapic_base: u64, redtbl_lo_reg: u32, masked: bool) {
+    if ioapic_base == 0 {
+        return;
+    }
+    unsafe {
+        let cur = ioapic_read(ioapic_base, redtbl_lo_reg);
+        let next = if masked {
+            cur | LVT_MASKED
+        } else {
+            cur & !LVT_MASKED
+        };
+        if next != cur {
+            ioapic_write(ioapic_base, redtbl_lo_reg, next);
+        }
+    }
+}
+
+/// Host-No-op-Stub für [`set_ioapic_entry_masked`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub unsafe fn set_ioapic_entry_masked(_ioapic_base: u64, _redtbl_lo_reg: u32, _masked: bool) {}

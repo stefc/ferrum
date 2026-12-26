@@ -14,8 +14,8 @@
 #![allow(dead_code)]
 
 use super::font::{
-    dist_sq_seg_fast, fast_isqrt_u32, lookup_char, measure_glyphs_px, measure_text_px, sin_lut,
-    tessellate_glyph, Glyph, SegI32, TITLE_GREEK_GLYPHS, TITLE_IS_GREEK,
+    fast_isqrt_u32, lookup_char, measure_glyphs_px, measure_text_px, sin_lut, Glyph,
+    TITLE_GREEK_GLYPHS, TITLE_IS_GREEK,
 };
 pub use super::pixel::ColorMasks;
 use super::pixel::{
@@ -1091,8 +1091,204 @@ fn draw_spline_glyphs_raw(
     }
 }
 
+/// Kompakte 16-Byte-Segmentdarstellung für stack-schonendes Spline-Rasterizing
+/// (`64 × 16 B = 1.024 B` statt `2 × 64 × 44 B = 5.632 B` in `draw_one_spline_glyph`).
+#[derive(Clone, Copy, Default)]
+struct CompactSeg {
+    ax: i32,
+    ay: i32,
+    bx: i32,
+    by: i32,
+}
+
+/// Tesselliert `glyph` analog zu `font::tessellate_glyph`, speichert jedoch nur
+/// die vier `i32`-Endpunkte pro Segment (`16 B`), um den Stack-Frame von
+/// `draw_one_spline_glyph` deutlich unter `2 KiB` zu halten.
+#[allow(clippy::too_many_arguments)]
+fn tessellate_glyph_compact(
+    glyph: Glyph,
+    origin_x_q4: i32,
+    origin_y_q4: i32,
+    cap_h_q4: i32,
+    quad_steps: usize,
+    morph_phase: u32,
+    morph_amp_q4: i32,
+    slant_q8: i32,
+    out: &mut [CompactSeg],
+) -> usize {
+    const OP_M: u8 = 0xFC;
+    const OP_L: u8 = 0xFD;
+    const OP_Q: u8 = 0xFE;
+
+    let baseline_y_q4 = origin_y_q4.wrapping_add(cap_h_q4);
+    let scale_x = |vx: u8, y_q4: i32| -> i32 {
+        let base = origin_x_q4.wrapping_add((vx as i32 * cap_h_q4) / 14);
+        if slant_q8 != 0 {
+            base.wrapping_add((baseline_y_q4.wrapping_sub(y_q4).wrapping_mul(slant_q8)) >> 8)
+        } else {
+            base
+        }
+    };
+    let scale_y = |vy: u8| -> i32 { origin_y_q4.wrapping_add((vy as i32 * cap_h_q4) / 14) };
+    let ops = glyph.ops;
+    let mut i = 0;
+    let mut count = 0;
+    let mut cx = origin_x_q4;
+    let mut cy = origin_y_q4;
+    let mut pt_idx: u32 = 0;
+    let steps = quad_steps.max(1) as i32;
+
+    while i < ops.len() {
+        match ops[i] {
+            OP_M if i + 1 < ops.len() => {
+                let pt = ops[i + 1];
+                cy = scale_y(pt & 0x0F);
+                cx = scale_x(pt >> 4, cy);
+                if morph_amp_q4 > 0 {
+                    cx = cx.wrapping_add(
+                        (sin_lut(morph_phase.wrapping_add(pt_idx.wrapping_mul(5))) * morph_amp_q4)
+                            >> 8,
+                    );
+                    cy = cy.wrapping_add(
+                        (sin_lut(
+                            morph_phase
+                                .wrapping_add(pt_idx.wrapping_mul(5))
+                                .wrapping_add(8),
+                        ) * morph_amp_q4)
+                            >> 8,
+                    );
+                }
+                pt_idx = pt_idx.wrapping_add(1);
+                i += 2;
+            }
+            OP_L if i + 1 < ops.len() => {
+                let pt = ops[i + 1];
+                let mut ny = scale_y(pt & 0x0F);
+                let mut nx = scale_x(pt >> 4, ny);
+                if morph_amp_q4 > 0 {
+                    nx = nx.wrapping_add(
+                        (sin_lut(morph_phase.wrapping_add(pt_idx.wrapping_mul(5))) * morph_amp_q4)
+                            >> 8,
+                    );
+                    ny = ny.wrapping_add(
+                        (sin_lut(
+                            morph_phase
+                                .wrapping_add(pt_idx.wrapping_mul(5))
+                                .wrapping_add(8),
+                        ) * morph_amp_q4)
+                            >> 8,
+                    );
+                }
+                if count < out.len() {
+                    out[count] = CompactSeg {
+                        ax: cx,
+                        ay: cy,
+                        bx: nx,
+                        by: ny,
+                    };
+                    count += 1;
+                }
+                cx = nx;
+                cy = ny;
+                pt_idx = pt_idx.wrapping_add(1);
+                i += 2;
+            }
+            OP_Q if i + 2 < ops.len() => {
+                let p_ctrl = ops[i + 1];
+                let p_end = ops[i + 2];
+                let p0x = cx;
+                let p0y = cy;
+                let mut p1y = scale_y(p_ctrl & 0x0F);
+                let mut p1x = scale_x(p_ctrl >> 4, p1y);
+                let mut p2y = scale_y(p_end & 0x0F);
+                let mut p2x = scale_x(p_end >> 4, p2y);
+                if morph_amp_q4 > 0 {
+                    p1x = p1x.wrapping_add(
+                        (sin_lut(morph_phase.wrapping_add(pt_idx.wrapping_mul(7))) * morph_amp_q4)
+                            >> 7,
+                    );
+                    p1y = p1y.wrapping_add(
+                        (sin_lut(
+                            morph_phase
+                                .wrapping_add(pt_idx.wrapping_mul(7))
+                                .wrapping_add(9),
+                        ) * morph_amp_q4)
+                            >> 7,
+                    );
+                    p2x = p2x.wrapping_add(
+                        (sin_lut(
+                            morph_phase
+                                .wrapping_add(pt_idx.wrapping_mul(5))
+                                .wrapping_add(3),
+                        ) * morph_amp_q4)
+                            >> 8,
+                    );
+                    p2y = p2y.wrapping_add(
+                        (sin_lut(
+                            morph_phase
+                                .wrapping_add(pt_idx.wrapping_mul(5))
+                                .wrapping_add(11),
+                        ) * morph_amp_q4)
+                            >> 8,
+                    );
+                }
+                pt_idx = pt_idx.wrapping_add(2);
+
+                let denom = steps * steps;
+                for s in 1..=steps {
+                    let omt = steps - s;
+                    let w0 = omt * omt;
+                    let w1 = 2 * omt * s;
+                    let w2 = s * s;
+                    let nx = (w0 * p0x + w1 * p1x + w2 * p2x) / denom;
+                    let ny = (w0 * p0y + w1 * p1y + w2 * p2y) / denom;
+                    if count < out.len() {
+                        out[count] = CompactSeg {
+                            ax: cx,
+                            ay: cy,
+                            bx: nx,
+                            by: ny,
+                        };
+                        count += 1;
+                    }
+                    cx = nx;
+                    cy = ny;
+                }
+                i += 3;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    count
+}
+
+#[inline]
+fn dist_sq_seg_compact(px: i32, py: i32, seg: CompactSeg) -> u32 {
+    let bax = (seg.bx - seg.ax) as i64;
+    let bay = (seg.by - seg.ay) as i64;
+    let pax = (px - seg.ax) as i64;
+    let pay = (py - seg.ay) as i64;
+    let len_sq = bax * bax + bay * bay;
+    let (ex, ey) = if len_sq > 0 {
+        let dot = pax * bax + pay * bay;
+        let t_q8 = ((dot << 8) / len_sq).clamp(0, 256);
+        (pax - ((bax * t_q8) >> 8), pay - ((bay * t_q8) >> 8))
+    } else {
+        (pax, pay)
+    };
+    let d2 = ex * ex + ey * ey;
+    if d2 > u32::MAX as i64 {
+        u32::MAX
+    } else {
+        d2 as u32
+    }
+}
+
 /// Rastert eine einzelne Spline-Glyphe mit Subpixel-SDF-Anti-Aliasing, optionalem Glow,
 /// Bézier-Kontrollpunkt-Variation und wanderndem Schimmer.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_one_spline_glyph(
     dst: &mut [u32],
@@ -1124,8 +1320,8 @@ fn draw_one_spline_glyph(
     }
     let cap_h_q4 = cap_h_px * 16;
     let origin_y_q4 = top_y * 16;
-    let mut segs = [SegI32::default(); 64];
-    let n_segs = tessellate_glyph(
+    let mut segs = [CompactSeg::default(); 64];
+    let n_segs = tessellate_glyph_compact(
         glyph,
         pen_x_q4,
         origin_y_q4,
@@ -1162,23 +1358,27 @@ fn draw_one_spline_glyph(
 
     let ok_color = [255u8, 184u8, 72u8];
     let hw = anim.shimmer_half_w_px.max(1) as u32;
-    let mut row_segs = [SegI32::default(); 64];
+    let mut row_idxs = [0u8; 64];
 
     for y in gy0..gy1 {
         let py_q4 = y as i32 * 16 + 8;
-        // Scanline-Y-Pruning: nur Segmente testen, deren Y-Intervall die Zeile berührt.
+        // Scanline-Y-Pruning über kompakte Indizes (`64 B` statt `2.816 B`).
         let mut n_row_segs = 0usize;
         let mut row_min_x = i32::MAX;
         let mut row_max_x = i32::MIN;
-        for seg in &segs[..n_segs] {
-            if py_q4 >= seg.min_y - max_reach_q4 && py_q4 <= seg.max_y + max_reach_q4 {
-                row_segs[n_row_segs] = *seg;
+        for (si, seg) in segs[..n_segs].iter().enumerate() {
+            let min_y = seg.ay.min(seg.by);
+            let max_y = seg.ay.max(seg.by);
+            if py_q4 >= min_y - max_reach_q4 && py_q4 <= max_y + max_reach_q4 {
+                row_idxs[n_row_segs] = si as u8;
                 n_row_segs += 1;
-                if seg.min_x < row_min_x {
-                    row_min_x = seg.min_x;
+                let min_x = seg.ax.min(seg.bx);
+                let max_x = seg.ax.max(seg.bx);
+                if min_x < row_min_x {
+                    row_min_x = min_x;
                 }
-                if seg.max_x > row_max_x {
-                    row_max_x = seg.max_x;
+                if max_x > row_max_x {
+                    row_max_x = max_x;
                 }
             }
         }
@@ -1204,8 +1404,8 @@ fn draw_one_spline_glyph(
         for x in rx0..rx1 {
             let px_q4 = x as i32 * 16 + 8;
             let mut min_d2 = u32::MAX;
-            for seg in &row_segs[..n_row_segs] {
-                let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
+            for &si in &row_idxs[..n_row_segs] {
+                let d2 = dist_sq_seg_compact(px_q4, py_q4, segs[si as usize]);
                 if d2 < min_d2 {
                     min_d2 = d2;
                 }
@@ -2254,8 +2454,8 @@ impl<'a> BootScreenRenderer<'a> {
         for (idx, &glyph) in TITLE_GREEK_GLYPHS.iter().enumerate() {
             if !TITLE_IS_GREEK[idx] && !glyph.ops.is_empty() {
                 on_pump();
-                let mut segs = [SegI32::default(); 64];
-                let n_segs = tessellate_glyph(
+                let mut segs = [CompactSeg::default(); 64];
+                let n_segs = tessellate_glyph_compact(
                     glyph,
                     pen_x_q4,
                     origin_y_q4,
@@ -2288,7 +2488,7 @@ impl<'a> BootScreenRenderer<'a> {
                             let px_q4 = x as i32 * 16 + 8;
                             let mut min_d2 = u32::MAX;
                             for seg in &segs[..n_segs] {
-                                let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
+                                let d2 = dist_sq_seg_compact(px_q4, py_q4, *seg);
                                 if d2 < min_d2 {
                                     min_d2 = d2;
                                 }
@@ -3187,6 +3387,7 @@ impl<'a> BootScreenRenderer<'a> {
     /// restauriert (niemals VRAM-Read!). Danach werden die neuen Positionen für `t_now`
     /// gezeichnet und `state.last_t = t_now` gespeichert.
     ///
+    #[inline(never)]
     pub fn tick(
         &mut self,
         sink: &mut impl FrameSink,
@@ -3227,23 +3428,13 @@ impl<'a> BootScreenRenderer<'a> {
 
         // 3a. Neue Swirl-Energie-Pulse für `t_now` über RAM-Patch-Bursts zeichnen (0 Einzelpixel-VRAM-Writes).
         let pulse_col = Rgb::new(1.0, 0.68, 0.28);
-        let mut patch_buf = [0u32; 48 * 48];
         for ci in 0..self.swirl_curves.len() {
             for pi in 0..2usize {
                 for tail in 0..3usize {
                     let Some(ps) = self.pulse_sample(ci, pi, tail, t_now) else {
                         continue;
                     };
-                    self.draw_glow_patch_nt(
-                        sink,
-                        &mut patch_buf,
-                        ps.rect,
-                        ps.px,
-                        ps.py,
-                        ps.rad,
-                        pulse_col,
-                        ps.env,
-                    );
+                    self.draw_glow_patch_nt(sink, ps.rect, ps.px, ps.py, ps.rad, pulse_col, ps.env);
                 }
             }
         }
@@ -3254,16 +3445,7 @@ impl<'a> BootScreenRenderer<'a> {
                 continue;
             };
             let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
-            self.draw_glow_patch_nt(
-                sink,
-                &mut patch_buf,
-                sp.rect,
-                sp.px,
-                sp.py,
-                sp.rad,
-                col,
-                sp.twinkle * 0.78,
-            );
+            self.draw_glow_patch_nt(sink, sp.rect, sp.px, sp.py, sp.rad, col, sp.twinkle * 0.78);
         }
 
         // 3c. Endloser 2-Ebenen-Parallax-Effekt des Rost-Logos (Zahnrad hinten, Krabbe vorne).
@@ -3327,6 +3509,7 @@ impl<'a> BootScreenRenderer<'a> {
     /// Statuszeilen) mit `fg_alpha` (`255` = voll sichtbar, `0` = ausgeblendet)
     /// sanft gegen den RAM-Backbuffer aus.
     ///
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub fn tick_fade_out(
         &mut self,
@@ -3466,7 +3649,6 @@ impl<'a> BootScreenRenderer<'a> {
         }
 
         let pulse_col = Rgb::new(1.0, 0.68, 0.28);
-        let mut patch_buf = [0u32; 48 * 48];
         for ci in 0..self.swirl_curves.len() {
             for pi in 0..2usize {
                 for tail in 0..3usize {
@@ -3476,16 +3658,7 @@ impl<'a> BootScreenRenderer<'a> {
                     if overlaps(ps.rect) {
                         continue;
                     }
-                    self.draw_glow_patch_nt(
-                        sink,
-                        &mut patch_buf,
-                        ps.rect,
-                        ps.px,
-                        ps.py,
-                        ps.rad,
-                        pulse_col,
-                        ps.env,
-                    );
+                    self.draw_glow_patch_nt(sink, ps.rect, ps.px, ps.py, ps.rad, pulse_col, ps.env);
                 }
             }
         }
@@ -3497,16 +3670,7 @@ impl<'a> BootScreenRenderer<'a> {
                 continue;
             }
             let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
-            self.draw_glow_patch_nt(
-                sink,
-                &mut patch_buf,
-                sp.rect,
-                sp.px,
-                sp.py,
-                sp.rad,
-                col,
-                sp.twinkle * 0.78,
-            );
+            self.draw_glow_patch_nt(sink, sp.rect, sp.px, sp.py, sp.rad, col, sp.twinkle * 0.78);
         }
 
         sink.flush();
@@ -3517,6 +3681,7 @@ impl<'a> BootScreenRenderer<'a> {
     /// `SpriteOverlay`-Panel (`16–22 %` Rauchglas-Durchscheinen) in einem einzigen
     /// RAM-Patch-Durchlauf (**0 VRAM-Reads, 0 Doppel-Löschen des Panels**).
     ///
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub fn tick_background_through_sprite(
         &mut self,
@@ -3541,6 +3706,10 @@ impl<'a> BootScreenRenderer<'a> {
         }
 
         let key = color_key_rgb & 0x00FF_FFFF;
+        let width = self.width;
+        let backbuffer = &self.backbuffer;
+        let format = self.format;
+        let masks = self.masks;
         let sample_base = |x: usize, y: usize| -> (u32, bool) {
             if x >= panel_x && x < panel_x + panel_w && y >= panel_y && y < panel_y + panel_h {
                 let sidx = (y - panel_y) * sprite_stride_px + (x - panel_x);
@@ -3551,19 +3720,18 @@ impl<'a> BootScreenRenderer<'a> {
                             ((sp >> 16) & 0xFF) as u8,
                             ((sp >> 8) & 0xFF) as u8,
                             (sp & 0xFF) as u8,
-                            self.format,
-                            self.masks,
+                            format,
+                            masks,
                         );
                         return (px, true);
                     }
                 }
             }
-            (self.backbuffer[y * self.width + x], false)
+            (backbuffer[y * width + x], false)
         };
 
-        let mut patch_buf = [0u32; 48 * 48];
-        let mut restore_sprite_rect = |r: Rect, patch: &mut [u32; 48 * 48]| {
-            if r.w == 0 || r.h == 0 || r.w > 48 || r.h > 48 {
+        let mut restore_sprite_rect = |r: Rect, patch: &mut [u32]| {
+            if r.w == 0 || r.h == 0 || r.w > 48 || r.h > 48 || patch.len() < r.w * r.h {
                 return;
             }
             for row in 0..r.h {
@@ -3581,58 +3749,53 @@ impl<'a> BootScreenRenderer<'a> {
             let t_prev = state.last_t;
             for i in 0..36usize {
                 if let Some(sp) = self.spark_sample(i, t_prev) {
-                    restore_sprite_rect(sp.rect, &mut patch_buf);
+                    restore_sprite_rect(sp.rect, self.hero_scratch);
                 }
             }
             for ci in 0..self.swirl_curves.len() {
                 for pi in 0..2usize {
                     for tail in 0..3usize {
                         if let Some(ps) = self.pulse_sample(ci, pi, tail, t_prev) {
-                            restore_sprite_rect(ps.rect, &mut patch_buf);
+                            restore_sprite_rect(ps.rect, self.hero_scratch);
                         }
                     }
                 }
             }
         }
 
-        let mut draw_sprite_glow = |r: Rect,
-                                    cx: i32,
-                                    cy: i32,
-                                    rad: i32,
-                                    color: Rgb,
-                                    intensity: f32,
-                                    patch: &mut [u32; 48 * 48]| {
-            if r.w == 0 || r.h == 0 || r.w > 48 || r.h > 48 {
-                return;
-            }
-            let inv_r2 = 1.0 / (rad as f32 * rad as f32).max(1.0);
-            for row in 0..r.h {
-                let y = r.y + row;
-                let dy = (y as i32 - cy) as f32;
-                let dst_row = row * r.w;
-                for col_i in 0..r.w {
-                    let x = r.x + col_i;
-                    let dx = (x as i32 - cx) as f32;
-                    let d2 = (dx * dx + dy * dy) * inv_r2;
-                    let (base_px, in_glass) = sample_base(x, y);
-                    patch[dst_row + col_i] = if d2 < 1.0 {
-                        let scale = if in_glass { glass_translucency } else { 1.0 };
-                        let glow = (1.0 - d2) * (1.0 - d2) * intensity * scale;
-                        let add_px = pack_pixel(
-                            f32_to_u8(color.r * glow),
-                            f32_to_u8(color.g * glow),
-                            f32_to_u8(color.b * glow),
-                            self.format,
-                            self.masks,
-                        );
-                        add_glow_pixel_swar(base_px, add_px)
-                    } else {
-                        base_px
-                    };
+        let mut draw_sprite_glow =
+            |r: Rect, cx: i32, cy: i32, rad: i32, color: Rgb, intensity: f32, patch: &mut [u32]| {
+                if r.w == 0 || r.h == 0 || r.w > 48 || r.h > 48 || patch.len() < r.w * r.h {
+                    return;
                 }
-                sink.write_span(r.x, y, &patch[dst_row..dst_row + r.w]);
-            }
-        };
+                let inv_r2 = 1.0 / (rad as f32 * rad as f32).max(1.0);
+                for row in 0..r.h {
+                    let y = r.y + row;
+                    let dy = (y as i32 - cy) as f32;
+                    let dst_row = row * r.w;
+                    for col_i in 0..r.w {
+                        let x = r.x + col_i;
+                        let dx = (x as i32 - cx) as f32;
+                        let d2 = (dx * dx + dy * dy) * inv_r2;
+                        let (base_px, in_glass) = sample_base(x, y);
+                        patch[dst_row + col_i] = if d2 < 1.0 {
+                            let scale = if in_glass { glass_translucency } else { 1.0 };
+                            let glow = (1.0 - d2) * (1.0 - d2) * intensity * scale;
+                            let add_px = pack_pixel(
+                                f32_to_u8(color.r * glow),
+                                f32_to_u8(color.g * glow),
+                                f32_to_u8(color.b * glow),
+                                format,
+                                masks,
+                            );
+                            add_glow_pixel_swar(base_px, add_px)
+                        } else {
+                            base_px
+                        };
+                    }
+                    sink.write_span(r.x, y, &patch[dst_row..dst_row + r.w]);
+                }
+            };
 
         let pulse_col = Rgb::new(1.0, 0.68, 0.28);
         for ci in 0..self.swirl_curves.len() {
@@ -3648,7 +3811,7 @@ impl<'a> BootScreenRenderer<'a> {
                         ps.rad,
                         pulse_col,
                         ps.env,
-                        &mut patch_buf,
+                        self.hero_scratch,
                     );
                 }
             }
@@ -3665,7 +3828,7 @@ impl<'a> BootScreenRenderer<'a> {
                 sp.rad,
                 col,
                 sp.twinkle * 0.78,
-                &mut patch_buf,
+                self.hero_scratch,
             );
         }
 
@@ -3713,23 +3876,13 @@ impl<'a> BootScreenRenderer<'a> {
         }
 
         let pulse_col = Rgb::new(1.0, 0.68, 0.28);
-        let mut patch_buf = [0u32; 48 * 48];
         for ci in 0..self.swirl_curves.len() {
             for pi in 0..2usize {
                 for tail in 0..3usize {
                     let Some(ps) = self.pulse_sample(ci, pi, tail, t_now) else {
                         continue;
                     };
-                    self.draw_glow_patch_nt(
-                        sink,
-                        &mut patch_buf,
-                        ps.rect,
-                        ps.px,
-                        ps.py,
-                        ps.rad,
-                        pulse_col,
-                        ps.env,
-                    );
+                    self.draw_glow_patch_nt(sink, ps.rect, ps.px, ps.py, ps.rad, pulse_col, ps.env);
                 }
             }
         }
@@ -3738,16 +3891,7 @@ impl<'a> BootScreenRenderer<'a> {
                 continue;
             };
             let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
-            self.draw_glow_patch_nt(
-                sink,
-                &mut patch_buf,
-                sp.rect,
-                sp.px,
-                sp.py,
-                sp.rad,
-                col,
-                sp.twinkle * 0.78,
-            );
+            self.draw_glow_patch_nt(sink, sp.rect, sp.px, sp.py, sp.rad, col, sp.twinkle * 0.78);
         }
     }
 
@@ -3844,9 +3988,8 @@ impl<'a> BootScreenRenderer<'a> {
     #[allow(clippy::too_many_arguments)]
     #[inline]
     fn draw_glow_patch_nt(
-        &self,
+        &mut self,
         sink: &mut impl FrameSink,
-        patch_buf: &mut [u32; 48 * 48],
         r: Rect,
         cx: i32,
         cy: i32,
@@ -3854,11 +3997,12 @@ impl<'a> BootScreenRenderer<'a> {
         color: Rgb,
         intensity: f32,
     ) {
-        if r.w == 0 || r.h == 0 {
+        let patch_buf = &mut *self.hero_scratch;
+        if r.w == 0 || r.h == 0 || patch_buf.is_empty() {
             return;
         }
         let inv_r2 = 1.0 / (rad as f32 * rad as f32).max(1.0);
-        let fits_patch = r.w <= 48 && r.h <= 48;
+        let fits_patch = r.w.saturating_mul(r.h) <= patch_buf.len();
         if fits_patch {
             for row in 0..r.h {
                 let y = r.y + row;
@@ -4053,8 +4197,8 @@ impl<'a> BootScreenRenderer<'a> {
                     let mut pen_x_q4 = start_x_q4;
                     for (idx, &glyph) in TITLE_GREEK_GLYPHS.iter().enumerate() {
                         if TITLE_IS_GREEK[idx] && g_slot < 3 && !glyph.ops.is_empty() {
-                            let mut segs = [SegI32::default(); 64];
-                            let n_segs = tessellate_glyph(
+                            let mut segs = [CompactSeg::default(); 64];
+                            let n_segs = tessellate_glyph_compact(
                                 glyph,
                                 pen_x_q4,
                                 origin_y_q4,
@@ -4080,23 +4224,27 @@ impl<'a> BootScreenRenderer<'a> {
                                 new_spans[g_slot] = (gx0, gx1);
                                 new_y0 = new_y0.min(gy0);
                                 new_y1 = new_y1.max(gy1);
-                                let mut row_segs = [SegI32::default(); 64];
+                                let mut row_idxs = [0u8; 64];
                                 for y in gy0..gy1 {
                                     let py_q4 = y as i32 * 16 + 8;
                                     let mut n_row = 0usize;
                                     let mut rmin_x = i32::MAX;
                                     let mut rmax_x = i32::MIN;
-                                    for seg in &segs[..n_segs] {
-                                        if py_q4 >= seg.min_y - max_reach_q4
-                                            && py_q4 <= seg.max_y + max_reach_q4
+                                    for (si, seg) in segs[..n_segs].iter().enumerate() {
+                                        let min_y = seg.ay.min(seg.by);
+                                        let max_y = seg.ay.max(seg.by);
+                                        if py_q4 >= min_y - max_reach_q4
+                                            && py_q4 <= max_y + max_reach_q4
                                         {
-                                            row_segs[n_row] = *seg;
+                                            row_idxs[n_row] = si as u8;
                                             n_row += 1;
-                                            if seg.min_x < rmin_x {
-                                                rmin_x = seg.min_x;
+                                            let min_x = seg.ax.min(seg.bx);
+                                            let max_x = seg.ax.max(seg.bx);
+                                            if min_x < rmin_x {
+                                                rmin_x = min_x;
                                             }
-                                            if seg.max_x > rmax_x {
-                                                rmax_x = seg.max_x;
+                                            if max_x > rmax_x {
+                                                rmax_x = max_x;
                                             }
                                         }
                                     }
@@ -4118,8 +4266,12 @@ impl<'a> BootScreenRenderer<'a> {
                                     for x in rx0..rx1 {
                                         let px_q4 = x as i32 * 16 + 8;
                                         let mut min_d2 = u32::MAX;
-                                        for seg in &row_segs[..n_row] {
-                                            let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
+                                        for &si in &row_idxs[..n_row] {
+                                            let d2 = dist_sq_seg_compact(
+                                                px_q4,
+                                                py_q4,
+                                                segs[si as usize],
+                                            );
                                             if d2 < min_d2 {
                                                 min_d2 = d2;
                                             }

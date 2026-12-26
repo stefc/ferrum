@@ -90,6 +90,157 @@ pub fn ensure_pci_power_d0(
 #[derive(Clone, Copy, Debug, Default)]
 pub struct X86PortPciBus;
 
+/// Maximale Anzahl gleichzeitig unterstützter PCIe-ECAM-Segmente (`MCFG`).
+pub const MAX_ECAM_WINDOWS: usize = 4;
+
+/// Ein gemapptes PCIe-ECAM-Fenster aus der ACPI-`MCFG`-Tabelle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EcamWindow {
+    /// CPU-seitige Basisadresse des ECAM-MMIO-Bereichs (`UC` gemappt).
+    pub base_addr: u64,
+    /// PCI-Segmentgruppennummer (typ. `0`).
+    pub segment: u16,
+    /// Erster abgedeckter Bus (inklusive).
+    pub start_bus: u8,
+    /// Letzter abgedeckter Bus (inklusive).
+    pub end_bus: u8,
+}
+
+impl EcamWindow {
+    /// Prüft, ob dieses ECAM-Fenster aktiv ist und `bus` abdeckt.
+    #[inline]
+    pub const fn covers(&self, bus: u8) -> bool {
+        self.base_addr != 0 && bus >= self.start_bus && bus <= self.end_bus
+    }
+
+    /// Berechnet den Byte-Offset innerhalb dieses ECAM-Fensters (4-Byte-aligned).
+    #[inline]
+    pub const fn offset(&self, bus: u8, dev: u8, func: u8, reg: u16) -> Option<usize> {
+        if !self.covers(bus) || dev >= 32 || func >= 8 || reg >= 4096 {
+            return None;
+        }
+        let rel_bus = (bus - self.start_bus) as usize;
+        Some(
+            (rel_bus << 20)
+                | ((dev as usize) << 15)
+                | ((func as usize) << 12)
+                | ((reg as usize) & 0xFFC),
+        )
+    }
+}
+
+/// Hybrider PCI-/PCIe-Konfigurationsbus: nutzt `MCFG`-ECAM (`0..4096 B`) für
+/// abgedeckte Busse und fällt nahtlos auf Legacy-Ports `0xCF8`/`0xCFC` zurück.
+#[derive(Clone, Debug)]
+pub struct HybridPciBus {
+    windows: [EcamWindow; MAX_ECAM_WINDOWS],
+    window_count: usize,
+    fallback: X86PortPciBus,
+}
+
+impl HybridPciBus {
+    /// Erzeugt einen hybriden Bus ohne ECAM-Fenster (reiner `0xCF8`/`0xCFC`-Fallback).
+    pub const fn new() -> Self {
+        Self {
+            windows: [EcamWindow {
+                base_addr: 0,
+                segment: 0,
+                start_bus: 0,
+                end_bus: 0,
+            }; MAX_ECAM_WINDOWS],
+            window_count: 0,
+            fallback: X86PortPciBus,
+        }
+    }
+
+    /// Erzeugt einen hybriden Bus mit vorab registrierten ECAM-Fenstern.
+    pub fn with_windows(windows: &[EcamWindow]) -> Self {
+        let mut bus = Self::new();
+        for &w in windows {
+            if !bus.add_window(w) {
+                break;
+            }
+        }
+        bus
+    }
+
+    /// Fügt ein weiteres ECAM-Fenster hinzu (max. [`MAX_ECAM_WINDOWS`]).
+    pub fn add_window(&mut self, window: EcamWindow) -> bool {
+        if window.base_addr == 0 || self.window_count >= MAX_ECAM_WINDOWS {
+            return false;
+        }
+        self.windows[self.window_count] = window;
+        self.window_count += 1;
+        true
+    }
+
+    /// Anzahl der registrierten ECAM-Fenster.
+    #[inline]
+    pub fn window_count(&self) -> usize {
+        self.window_count
+    }
+
+    /// Sucht das passende ECAM-Fenster für `bus`.
+    #[inline]
+    pub fn find_ecam_window(&self, bus: u8) -> Option<&EcamWindow> {
+        self.windows[..self.window_count]
+            .iter()
+            .find(|w| w.covers(bus))
+    }
+
+    /// Gibt `true` zurück, wenn `bus` über ECAM angesprochen werden kann.
+    #[inline]
+    pub fn has_ecam_for_bus(&self, bus: u8) -> bool {
+        self.find_ecam_window(bus).is_some()
+    }
+}
+
+impl Default for HybridPciBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PciConfigBus for HybridPciBus {
+    #[inline]
+    fn read_u32(&self, bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
+        self.read_ext_u32(bus, dev, func, offset as u16)
+    }
+
+    #[inline]
+    fn write_u32(&mut self, bus: u8, dev: u8, func: u8, offset: u8, val: u32) {
+        self.write_ext_u32(bus, dev, func, offset as u16, val);
+    }
+
+    fn read_ext_u32(&self, bus: u8, dev: u8, func: u8, offset: u16) -> u32 {
+        if let Some(win) = self.find_ecam_window(bus) {
+            if let Some(rel) = win.offset(bus, dev, func, offset) {
+                let addr = win.base_addr.wrapping_add(rel as u64) as usize;
+                return unsafe { core::ptr::read_volatile(addr as *const u32) };
+            }
+            return 0xFFFF_FFFF;
+        }
+        if offset < 256 {
+            self.fallback.read_u32(bus, dev, func, offset as u8)
+        } else {
+            0xFFFF_FFFF
+        }
+    }
+
+    fn write_ext_u32(&mut self, bus: u8, dev: u8, func: u8, offset: u16, val: u32) {
+        if let Some(win) = self.find_ecam_window(bus) {
+            if let Some(rel) = win.offset(bus, dev, func, offset) {
+                let addr = win.base_addr.wrapping_add(rel as u64) as usize;
+                unsafe { core::ptr::write_volatile(addr as *mut u32, val) };
+            }
+            return;
+        }
+        if offset < 256 {
+            self.fallback.write_u32(bus, dev, func, offset as u8, val);
+        }
+    }
+}
+
 impl PciConfigBus for X86PortPciBus {
     fn read_u32(&self, bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

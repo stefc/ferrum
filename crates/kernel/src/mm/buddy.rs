@@ -291,7 +291,12 @@ impl BuddyAllocator {
         if pfn == INVALID_PFN {
             return None;
         }
-        let next = unsafe { (*self.header_ptr(pfn)).next_pfn };
+        let hdr = unsafe { *self.header_ptr(pfn) };
+        assert_eq!(
+            hdr.magic, FREE_BLOCK_MAGIC,
+            "buddy: corrupted free list head magic"
+        );
+        let next = hdr.next_pfn;
         self.zones[z].free_heads[order] = next;
         if next != INVALID_PFN {
             unsafe { (*self.header_ptr(next)).prev_pfn = INVALID_PFN };
@@ -309,6 +314,10 @@ impl BuddyAllocator {
     fn remove_free(&mut self, zone: ZoneId, pfn: u32, order: usize) {
         let z = zone as usize;
         let hdr = unsafe { *self.header_ptr(pfn) };
+        assert_eq!(
+            hdr.magic, FREE_BLOCK_MAGIC,
+            "buddy: corrupted free block magic on unlink"
+        );
         if hdr.prev_pfn != INVALID_PFN {
             unsafe { (*self.header_ptr(hdr.prev_pfn)).next_pfn = hdr.next_pfn };
         } else {
@@ -516,13 +525,21 @@ impl BuddyAllocator {
 
     /// Gibt einen zuvor per [`Self::alloc_order`] erhaltenen Block frei und verschmilzt Buddies.
     pub fn free_order(&mut self, phys: u64, mut order: usize) {
-        if !self.initialized || order > MAX_ORDER || (phys & (PAGE_SIZE as u64 - 1)) != 0 {
+        if !self.initialized {
             return;
         }
+        assert!(order <= MAX_ORDER, "buddy: invalid order");
+        assert!(
+            (phys & (PAGE_SIZE as u64 - 1)) == 0,
+            "buddy: unaligned physical address"
+        );
         let mut pfn = (phys >> PAGE_SHIFT) as u32;
-        if pfn >= self.max_pfn {
-            return;
-        }
+        assert!(pfn < self.max_pfn, "buddy: pfn out of range");
+        assert!(
+            ((pfn as usize) & ((1usize << order) - 1)) == 0,
+            "buddy: misaligned order block"
+        );
+        assert!(!self.bitmap_get(pfn), "buddy: double free detected");
         let zone = Self::zone_of_pfn(pfn);
         self.page_frees = self.page_frees.saturating_add(1);
 
@@ -839,5 +856,55 @@ mod tests {
                 "reclaimed excluded page: 0x{p:X}"
             );
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "double free")]
+    fn detects_double_free_and_misaligned_order() {
+        let mut arena: alloc::vec::Vec<AlignedPage> =
+            (0..64).map(|_| AlignedPage([0u8; PAGE_SIZE])).collect();
+        let base_ptr = arena.as_mut_ptr() as usize;
+        let start = 0x0010_0000u64;
+        let free = [PhysRegion::from_start_len(start, 64 * PAGE_SIZE as u64)];
+        let mut buddy = BuddyAllocator::empty();
+        assert!(unsafe {
+            buddy.init_with_base(
+                base_ptr.wrapping_sub(start as usize),
+                &free,
+                &[],
+                DMA32_LIMIT,
+            )
+        });
+        let p = buddy.alloc_order(0, ZonePolicy::Dma32Only).unwrap();
+        buddy.free_order(p, 0);
+        buddy.free_order(p, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "misaligned order")]
+    fn rejects_misaligned_order_free() {
+        let mut arena: alloc::vec::Vec<AlignedPage> =
+            (0..64).map(|_| AlignedPage([0u8; PAGE_SIZE])).collect();
+        let base_ptr = arena.as_mut_ptr() as usize;
+        let start = 0x0010_0000u64;
+        let free = [PhysRegion::from_start_len(start, 64 * PAGE_SIZE as u64)];
+        let mut buddy = BuddyAllocator::empty();
+        assert!(unsafe {
+            buddy.init_with_base(
+                base_ptr.wrapping_sub(start as usize),
+                &free,
+                &[],
+                DMA32_LIMIT,
+            )
+        });
+        let p = buddy.alloc_order(0, ZonePolicy::Dma32Only).unwrap();
+        let _q = buddy.alloc_order(0, ZonePolicy::Dma32Only).unwrap();
+        // Ungerader PFN ist für Order 1 (`2` Seiten) nicht ausgerichtet.
+        let unaligned_p = if ((p >> PAGE_SHIFT) & 1) == 1 {
+            p
+        } else {
+            p + PAGE_SIZE as u64
+        };
+        buddy.free_order(unaligned_p, 1);
     }
 }

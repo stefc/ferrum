@@ -98,14 +98,32 @@ pub trait HalPlatform {
     fn read_tsc(&self) -> u64;
 }
 
-/// Abstrakter Zugriff auf den PCI-Konfigurationsraum (z. B. x86-Ports `0xCF8`/`0xCFC`
-/// oder `MockPciBus` in Host-Unit-Tests).
+/// Abstrakter Zugriff auf den PCI-Konfigurationsraum (z. B. x86-Ports `0xCF8`/`0xCFC`,
+/// PCIe-ECAM über `MCFG` oder `MockPciBus` in Host-Unit-Tests).
 pub trait PciConfigBus {
     /// Liest ein 4-Byte-aligned 32-Bit-Register aus dem PCI-Konfigurationsraum.
     fn read_u32(&self, bus: u8, dev: u8, func: u8, offset: u8) -> u32;
 
     /// Schreibt ein 4-Byte-aligned 32-Bit-Register in den PCI-Konfigurationsraum.
     fn write_u32(&mut self, bus: u8, dev: u8, func: u8, offset: u8, val: u32);
+
+    /// Liest aus dem PCIe Extended Config Space (`0..4096`, 4-Byte-aligned).
+    /// Fällt ohne ECAM ab Offset `>= 256` auf `0xFFFF_FFFF` zurück.
+    fn read_ext_u32(&self, bus: u8, dev: u8, func: u8, offset: u16) -> u32 {
+        if offset < 256 {
+            self.read_u32(bus, dev, func, offset as u8)
+        } else {
+            0xFFFF_FFFF
+        }
+    }
+
+    /// Schreibt in den PCIe Extended Config Space (`0..4096`, 4-Byte-aligned).
+    /// Ignoriert ohne ECAM Offsets `>= 256`.
+    fn write_ext_u32(&mut self, bus: u8, dev: u8, func: u8, offset: u16, val: u32) {
+        if offset < 256 {
+            self.write_u32(bus, dev, func, offset as u8, val);
+        }
+    }
 }
 
 /// Minimale Audio-Quelle für den HAL-Ausgabestream (16-Bit signed PCM, interleaved).

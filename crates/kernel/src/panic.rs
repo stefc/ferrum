@@ -15,7 +15,8 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use ferrum_common::font::{
-    dist_sq_seg_fast, fast_isqrt_u32, lookup_glyph, measure_text_px, tessellate_glyph, SegI32,
+    dist_sq_seg_compact, fast_isqrt_u32, lookup_glyph, measure_text_px, tessellate_glyph_compact,
+    SegCompact,
 };
 use ferrum_common::pixel::{pack_rgb, unpack_rgb};
 use ferrum_common::{BootInfo, FrameSink, FramebufferInfo, PixelFormat};
@@ -153,6 +154,7 @@ fn clear_banner_band(fb: &FramebufferInfo, y0: usize, y1: usize, bg_rgb: (u8, u8
 
 /// Zeichnet eine horizontal zentrierte Textzeile mit der prozeduralen Spline-Font
 /// (anti-aliased, frei skalierbar, ohne Heap).
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_spline_line_centered(
     fb: &FramebufferInfo,
@@ -176,11 +178,12 @@ fn draw_spline_line_centered(
     let outer_sq = (outer_q4 as u32) * (outer_q4 as u32);
     let pad_px = (outer_q4 >> 4) + 2;
     let ptr = fb.base as *mut u32;
-    let mut segs: [SegI32; 64] = core::array::from_fn(|_| SegI32::default());
+    // Kompaktes 20-B-Segmentarray (1.280 B statt 2.816 B Stack-Belegung).
+    let mut segs: [SegCompact; 64] = [SegCompact::default(); 64];
 
     for &b in text.as_bytes() {
         let glyph = lookup_glyph(b);
-        let n_segs = tessellate_glyph(
+        let n_segs = tessellate_glyph_compact(
             glyph,
             pen_x_q4,
             origin_y_q4,
@@ -213,7 +216,7 @@ fn draw_spline_line_centered(
                     let px_q4 = (px << 4) + 8;
                     let mut best = u32::MAX;
                     for seg in &segs[..n_segs] {
-                        let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
+                        let d2 = dist_sq_seg_compact(px_q4, py_q4, *seg);
                         if d2 < best {
                             best = d2;
                         }

@@ -6,7 +6,7 @@
 //! - 3 schwebende Apple-„Liquid Glass“-Status-Widgets oben rechts
 
 use ferrum_common::font::{
-    dist_sq_seg_fast, fast_isqrt_u32, lookup_char, tessellate_glyph, SegI32,
+    dist_sq_seg_compact, fast_isqrt_u32, lookup_char, tessellate_glyph_compact, SegCompact,
 };
 use ferrum_common::HardwareTarget;
 use ferrum_hal::gpu::shaders::{render_apple_liquid_glass_pill, render_textured_sprite_bilinear};
@@ -14,6 +14,7 @@ use ferrum_hal::gpu::{LightingRig, SPRITE_DEFAULT_COLOR_KEY};
 
 /// Zeichnet anti-aliased UTF-8-Text über die prozedurale Spline-Font direkt in
 /// `sprite_buf` (inkl. `ϜerrumΩΣ`). Liefert die gezeichnete Breite in Pixeln.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_spline_text_on_sprite(
     sprite_buf: &mut [u32],
@@ -39,11 +40,12 @@ pub fn draw_spline_text_on_sprite(
     let outer_q4 = stroke_r_q4 + aa_q4;
     let outer_sq = (outer_q4 as u32) * (outer_q4 as u32);
     let pad_px = (outer_q4 >> 4) + 2;
-    let mut segs: [SegI32; 64] = core::array::from_fn(|_| SegI32::default());
+    // Kompaktes 20-B-Segmentarray (1.280 B statt 2.816 B Stack-Belegung).
+    let mut segs: [SegCompact; 64] = [SegCompact::default(); 64];
 
     for ch in text.chars() {
         let glyph = lookup_char(ch);
-        let n_segs = tessellate_glyph(
+        let n_segs = tessellate_glyph_compact(
             glyph,
             pen_x_q4,
             origin_y_q4,
@@ -76,7 +78,7 @@ pub fn draw_spline_text_on_sprite(
                     let px_q4 = (px << 4) + 8;
                     let mut best = u32::MAX;
                     for seg in &segs[..n_segs] {
-                        let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
+                        let d2 = dist_sq_seg_compact(px_q4, py_q4, *seg);
                         if d2 < best {
                             best = d2;
                         }
