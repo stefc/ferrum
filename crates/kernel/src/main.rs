@@ -30,10 +30,14 @@ mod drivers;
 )]
 mod graphics;
 mod hud_loop;
+#[cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code, unused_imports))]
+mod input;
 mod mm;
 mod panic;
 mod platform;
 mod runtime;
+#[cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code))]
+mod sched;
 mod tty;
 
 use core::fmt::Write;
@@ -329,9 +333,21 @@ fn init_acpi_and_runtime(
     handoff_elapsed_ms: u64,
     tty_srv: &mut tty::TtySessionServer,
 ) -> alloc::boxed::Box<KernelRuntimeState> {
-    // ---- M5: ACPI-Parser, ACPI-Reclaim, PIC/APIC/I/O-APIC & 1000-Hz-Timer ----
+    // ---- M5: ACPI-Parser, ACPI-Reclaim, Stufe-A BootCode-Reclaim, PIC/APIC/I/O-APIC & 1000-Hz-Timer ----
     let acpi_info_tmp = arch::acpi::init(boot_info.rsdp_addr);
     let reclaimed_acpi_pages = mm::reclaim_acpi_memory(boot_info);
+    let reclaimed_code_pages = mm::reclaim_boot_code_memory(boot_info);
+    {
+        let mut rmsg = StackBuf::<128>::new();
+        let _ = writeln!(
+            rmsg,
+            "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode/BootServicesCode)",
+            reclaimed_code_pages,
+            reclaimed_code_pages.saturating_mul(4)
+        );
+        serial_write_str(rmsg.as_str());
+        tty_srv.push_log_str(rmsg.as_str());
+    }
     let irq_init = unsafe { arch::init_interrupts_and_timer(&acpi_info_tmp, tsc_hz) };
     let irq_start_tsc = read_tsc();
     let boot_irq_offset_ms = boot_info
@@ -512,7 +528,27 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
-    runtime::init_pci_and_usb(boot_info, &mut rt, &mut plat, &mut audio_ctx, tty_srv);
+    runtime::init_pci_and_usb(
+        boot_info,
+        &mut rt,
+        &mut plat,
+        &mut audio_ctx,
+        tty_srv,
+        |anim_state, now| {
+            if let (Some(ref mut ren), Some(ref mut sink)) = (&mut renderer, fb_sink.as_mut()) {
+                let total_ms = anim_state.elapsed_ms(now).unwrap_or(timing.handoff_elapsed_ms);
+                let est = compute_boot_progress(total_ms, timing.splash_target_ms).min(0.97);
+                anim_state.progress = anim_state.progress.max(est).clamp(0.0, 0.97);
+                ren.tick(
+                    *sink,
+                    anim_state,
+                    now,
+                    "8. PCIe fabric & USB bus enumeration (M6)",
+                    "Resuming HDA stream, scanning PCI & USB...",
+                );
+            }
+        },
+    );
 
     if renderer.is_some() {
         serial_write_str("[KERNEL] Grafik-Handoff aktiv (BootScreenRenderer)\n");

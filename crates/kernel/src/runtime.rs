@@ -259,6 +259,12 @@ pub(crate) struct HudRuntimeState {
     pub(crate) last_breath_step: Option<u8>,
     pub(crate) last_rtc_sec: u64,
     pub(crate) nvram_row_xy: (usize, usize),
+    pub(crate) console_band_y: usize,
+    pub(crate) console_band_h: usize,
+    pub(crate) prompt_row_xy: (usize, usize),
+    pub(crate) prompt_prefix_len: usize,
+    pub(crate) last_drawn_tty_gen: u64,
+    pub(crate) last_drawn_ldisc_rev: u64,
 }
 
 /// Zentraler, nach `mm::init()` auf dem SLUB/Buddy-Heap allozierter Laufzeitzustand.
@@ -306,6 +312,13 @@ pub(crate) struct KernelRuntimeState {
         feature = "target-a1502"
     ))]
     pub(crate) usb: drivers::usb::UsbSubsystem,
+    pub(crate) sched: crate::sched::CoopScheduler,
+    pub(crate) usb_hid_task: Option<crate::sched::TaskHandle>,
+    pub(crate) kbd_repeat_task: Option<crate::sched::TaskHandle>,
+    pub(crate) usb_hotplug_task: Option<crate::sched::TaskHandle>,
+    pub(crate) hud_footer_task: Option<crate::sched::TaskHandle>,
+    pub(crate) rtc_solar_task: Option<crate::sched::TaskHandle>,
+    pub(crate) input: alloc::boxed::Box<crate::input::InputSubsystem>,
     #[cfg(any(
         feature = "target-a1181",
         feature = "target-a1278",
@@ -519,6 +532,67 @@ pub(crate) fn alloc_kernel_runtime_state(
             feature = "target-a1502"
         ))]
         core::ptr::addr_of_mut!((*raw).usb).write(drivers::usb::UsbSubsystem::empty());
+        {
+            let sched_ptr = core::ptr::addr_of_mut!((*raw).sched);
+            sched_ptr.write_bytes(0, 1);
+            (*sched_ptr).reset();
+            let now_ms = arch::irq::timer_ticks_ms();
+            let hid_h = (*sched_ptr).spawn_periodic(
+                "usb-hid-poll",
+                crate::sched::KernelJob::UsbHidPoll,
+                crate::sched::TaskPriority::CriticalInput,
+                8,
+                now_ms,
+            );
+            let rep_h = (*sched_ptr).spawn_periodic(
+                "kbd-typematic",
+                crate::sched::KernelJob::KbdTypematic,
+                crate::sched::TaskPriority::CriticalInput,
+                16,
+                now_ms,
+            );
+            let ftr_h = (*sched_ptr).spawn_periodic(
+                "hud-footer",
+                crate::sched::KernelJob::HudFooter10Hz,
+                crate::sched::TaskPriority::UiTelemetry,
+                100,
+                now_ms,
+            );
+            let hp_h = (*sched_ptr).spawn_periodic(
+                "usb-hotplug",
+                crate::sched::KernelJob::UsbHotplugCheck,
+                crate::sched::TaskPriority::DriverPoll,
+                250,
+                now_ms,
+            );
+            let rtc_h = (*sched_ptr).spawn_periodic(
+                "rtc-solar",
+                crate::sched::KernelJob::RtcSolar1Hz,
+                crate::sched::TaskPriority::UiTelemetry,
+                1_000,
+                now_ms,
+            );
+            core::ptr::addr_of_mut!((*raw).usb_hid_task).write(hid_h);
+            core::ptr::addr_of_mut!((*raw).kbd_repeat_task).write(rep_h);
+            core::ptr::addr_of_mut!((*raw).hud_footer_task).write(ftr_h);
+            core::ptr::addr_of_mut!((*raw).usb_hotplug_task).write(hp_h);
+            core::ptr::addr_of_mut!((*raw).rtc_solar_task).write(rtc_h);
+        }
+        {
+            let layout = core::alloc::Layout::new::<crate::input::InputSubsystem>();
+            let in_ptr = alloc::alloc::alloc_zeroed(layout) as *mut crate::input::InputSubsystem;
+            if in_ptr.is_null() {
+                alloc::alloc::handle_alloc_error(layout);
+            }
+            (*in_ptr).layout_policy = crate::input::LayoutPolicy::AutoDe;
+            (*in_ptr).keymap.reset();
+            (*in_ptr).queue.clear();
+            (*in_ptr).recent_raw.clear();
+            (*in_ptr).repeat.stop();
+            (*in_ptr).repeat.initial_delay_ms = crate::input::DEFAULT_INITIAL_DELAY_MS;
+            (*in_ptr).repeat.repeat_interval_ms = crate::input::DEFAULT_REPEAT_INTERVAL_MS;
+            core::ptr::addr_of_mut!((*raw).input).write(alloc::boxed::Box::from_raw(in_ptr));
+        }
         #[cfg(any(
             feature = "target-a1181",
             feature = "target-a1278",
@@ -664,6 +738,12 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).last_breath_step).write(None);
         core::ptr::addr_of_mut!((*dst).last_rtc_sec).write(u64::MAX);
         core::ptr::addr_of_mut!((*dst).nvram_row_xy).write((0, 0));
+        core::ptr::addr_of_mut!((*dst).console_band_y).write(0);
+        core::ptr::addr_of_mut!((*dst).console_band_h).write(0);
+        core::ptr::addr_of_mut!((*dst).prompt_row_xy).write((0, 0));
+        core::ptr::addr_of_mut!((*dst).prompt_prefix_len).write(0);
+        core::ptr::addr_of_mut!((*dst).last_drawn_tty_gen).write(0);
+        core::ptr::addr_of_mut!((*dst).last_drawn_ldisc_rev).write(0);
     }
 }
 
@@ -682,6 +762,7 @@ pub(crate) fn init_pci_and_usb(
     plat: &mut KernelHalPlatform,
     audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
     tty_srv: &mut tty::TtySessionServer,
+    mut on_progress: impl FnMut(&mut ferrum_common::BootAnimState, u64),
 ) {
     use ferrum_hal::bus::pci::{EcamWindow, HybridPciBus};
     use ferrum_hal::bus::pci_scan::{scan_bus_hierarchy, ProtectedBdfs};
@@ -736,10 +817,18 @@ pub(crate) fn init_pci_and_usb(
     tty_srv.push_log_str(pci_msg.as_str());
 
     let pump_plat = KernelHalPlatform::new(boot_info.anim.tsc_hz.max(boot_info.audio.tsc_hz));
+    let anim_state = &mut rt.anim_state;
+    let mut last_tick_tsc = crate::platform::read_tsc();
+    let tick_gap_ticks = rt.tsc_hz / 80; // max. ~80 Hz GOP-Update während USB-Init
     let mut pump_audio = || {
         if let Some((ref mut ao, sp)) = audio_ctx {
             let song = unsafe { &mut **sp };
             ao.pump(song, &pump_plat);
+        }
+        let now = crate::platform::read_tsc();
+        if tick_gap_ticks == 0 || now.wrapping_sub(last_tick_tsc) >= tick_gap_ticks {
+            last_tick_tsc = now;
+            on_progress(anim_state, now);
         }
     };
     pump_audio();
@@ -773,20 +862,40 @@ pub(crate) fn init_pci_and_usb(
         serial_write_str(hline.as_str());
         tty_srv.push_log_str(hline.as_str());
         for d in hc.inventory.as_slice() {
+            let mut rbuf = [0u8; 24];
+            let route_str = drivers::usb::format_route_path(d.route, &mut rbuf);
+            let kbd_tag = if rt.usb.is_bound_keyboard(ci, d.address) {
+                " [KBD]"
+            } else {
+                ""
+            };
             let mut dline = StackBuf::<160>::new();
             let _ = writeln!(
                 dline,
-                "[USB]   P{}->A{} [{}] {:04X}:{:04X} {} '{}'\n",
-                d.port,
+                "[USB]   {}->A{} [{}] {:04X}:{:04X} {} '{}'{} (tt=A{}:P{})\n",
+                route_str,
                 d.address,
                 d.speed.as_str(),
                 d.vendor_id,
                 d.product_id,
                 d.iface_class.as_str(),
-                d.product_str()
+                d.product_str(),
+                kbd_tag,
+                d.route.tt_hub_addr,
+                d.route.tt_port
             );
             serial_write_str(dline.as_str());
             tty_srv.push_log_str(dline.as_str());
         }
+    }
+    if !rt.usb.keyboards.is_empty() {
+        let mut kmsg = StackBuf::<160>::new();
+        let _ = writeln!(
+            kmsg,
+            "[KBD] {} USB HID boot keyboard(s) bound (layout=auto-de)\n",
+            rt.usb.keyboards.len()
+        );
+        serial_write_str(kmsg.as_str());
+        tty_srv.push_log_str(kmsg.as_str());
     }
 }

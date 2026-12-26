@@ -567,14 +567,29 @@ impl BuddyAllocator {
         self.push_free(zone, pfn, order);
     }
 
-    /// Führt nachträglich freigegebene physische Seiten (z. B. `EfiACPIReclaimMemory`)
-    /// nach Ausschluss aller `exclusions` sicher den Zonen `Dma32`/`Normal` zu
-    /// (nutzt bestehendes $O(1)$-Coalescing über `free_order(page_phys, 0)`).
+    /// Führt nachträglich freigegebene physische Seiten (z. B. `EfiACPIReclaimMemory`
+    /// oder `EfiLoader*`/`EfiBootServices*`) nach Ausschluss aller `exclusions` sicher
+    /// den Zonen `Dma32`/`Normal` zu (nutzt bestehendes $O(1)$-Coalescing über
+    /// `free_order(page_phys, 0)`).
     ///
     /// Seiten unterhalb von `MIN_USABLE_PHYS` oder ab `self.max_pfn` (außerhalb der
     /// initialisierten Buddy-State-Bitmap) werden sicher übersprungen.
     #[allow(dead_code)]
     pub fn reclaim_region(&mut self, region: PhysRegion, exclusions: &[PhysRegion]) -> u64 {
+        self.reclaim_region_with_options(region, exclusions, false, true)
+    }
+
+    /// Erweiterte Variante von [`Self::reclaim_region`] mit optionalem Nullen
+    /// jeder neu gewonnenen Seite (für `heap-zero-on-free`) und getrennter
+    /// Zählung für ACPI- vs. allgemeine Boot-Reclaims.
+    #[allow(dead_code)]
+    pub fn reclaim_region_with_options(
+        &mut self,
+        region: PhysRegion,
+        exclusions: &[PhysRegion],
+        zero_pages: bool,
+        count_as_acpi: bool,
+    ) -> u64 {
         if !self.initialized {
             return 0;
         }
@@ -603,6 +618,13 @@ impl BuddyAllocator {
             }
             let pfn = (phys >> PAGE_SHIFT) as u32;
             if pfn < self.max_pfn && !self.bitmap_get(pfn) {
+                if zero_pages {
+                    // Über `pfn_to_ptr` nullen, damit es sowohl auf 1:1-Bare-Metal
+                    // als auch in verschobenen Host-Test-Arenen sicher funktioniert.
+                    unsafe {
+                        core::ptr::write_bytes(self.pfn_to_ptr(pfn), 0, PAGE_SIZE);
+                    }
+                }
                 let zone = Self::zone_of_pfn(pfn) as usize;
                 self.zones[zone].total_pages = self.zones[zone].total_pages.saturating_add(1);
                 self.free_order(phys, 0);
@@ -610,7 +632,9 @@ impl BuddyAllocator {
             }
             phys = page_end;
         }
-        self.reclaimed_acpi_pages = self.reclaimed_acpi_pages.saturating_add(reclaimed);
+        if count_as_acpi {
+            self.reclaimed_acpi_pages = self.reclaimed_acpi_pages.saturating_add(reclaimed);
+        }
         reclaimed
     }
 

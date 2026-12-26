@@ -16,6 +16,7 @@
 
 mod elf64;
 mod hal_platform;
+mod hw_dump;
 mod sysinfo;
 #[cfg(target_arch = "x86")]
 mod trampoline32;
@@ -1793,6 +1794,49 @@ pub unsafe extern "efiapi" fn efi_main(
         };
     }
 
+        // Bei erkanntem `Esc` vor dem Log-Flush optional den 220-ms-Chirp abspielen.
+    if console_mode && boot_key == BootKeyEvent::Esc {
+        unsafe {
+            play_esc_feedback_if_enabled(
+                &mut bg_audio,
+                &nvram_handoff,
+                st.boot_services,
+                &mut boot_log,
+            );
+        }
+    }
+
+    // Vollständiges Read-Only-Hardware-Inventar (`<MODELL>-hardware.txt`) vor dem GOP-Fade-In
+    // auf das Boot-Volume schreiben (0 Auswirkungen auf Splash-Pacing; 2s Audio-Puffer aktiv).
+    if let Some(ref mut player) = bg_audio {
+        player.pump();
+    }
+    let hw_prefix = model_log_prefix(smbios.as_ref());
+    let hw_status = unsafe {
+        hw_dump::write_hardware_inventory(
+            image_handle,
+            st,
+            hw_prefix,
+            target,
+            smbios.as_ref(),
+            &cpu,
+            gop.as_ref(),
+            tsc_hz,
+        )
+    };
+    let _ = writeln!(
+        boot_log,
+        "{}-hardware.txt: {}",
+        hw_prefix,
+        match hw_status {
+            BootLogStatus::Written => "ok",
+            _ => "n/a",
+        }
+    );
+    if let Some(ref mut player) = bg_audio {
+        player.pump();
+    }
+
     // Boot-Log im Konsolenmodus sofort auf das FAT32-Volume schreiben;
     // im Grafikpfad erfolgt genau ein einzelner Flush kurz vor `ExitBootServices`.
     let log_status = if console_mode {
@@ -1817,6 +1861,14 @@ pub unsafe extern "efiapi" fn efi_main(
         if k == BootKeyEvent::Esc {
             boot_key = k;
             console_mode = true;
+            unsafe {
+                play_esc_feedback_if_enabled(
+                    &mut bg_audio,
+                    &nvram_handoff,
+                    st.boot_services,
+                    &mut boot_log,
+                );
+            }
             let _ = unsafe {
                 write_boot_log(
                     image_handle,
@@ -1891,6 +1943,14 @@ pub unsafe extern "efiapi" fn efi_main(
         };
         match result {
             Some(BootKeyEvent::Esc) => {
+                unsafe {
+                    play_esc_feedback_if_enabled(
+                        &mut bg_audio,
+                        &nvram_handoff,
+                        st.boot_services,
+                        &mut boot_log,
+                    );
+                }
                 let _ = unsafe { ensure_text_console(st.boot_services) };
                 let _ = unsafe {
                     write_boot_log(
@@ -1930,6 +1990,32 @@ pub unsafe extern "efiapi" fn efi_main(
     }
 
     halt_with_audio(bg_audio)
+}
+
+/// Spielt bei aktiviertem und nicht stummgeschaltetem HDA-Audio einen kurzen,
+/// pegelbegrenzten 220-ms-Bestätigungschirp (`F#4 -> C#5`) für die erkannte `Esc`-Taste.
+///
+/// # Safety
+/// `boot_services` muss vor `ExitBootServices` gültig sein.
+unsafe fn play_esc_feedback_if_enabled(
+    bg_audio: &mut Option<BackgroundAudio>,
+    nvram: &NvramBootHandoff,
+    boot_services: *mut uefi::BootServices,
+    boot_log: &mut StackBuf<2560>,
+) {
+    if chime_muted(nvram.chime_volume) || chime_volume(nvram.chime_volume) == 0 {
+        return;
+    }
+    let Some(ref mut player) = bg_audio else {
+        return;
+    };
+    let mut chirp = ferrum_common::synth::EscFeedbackSynth::new();
+    // 220 ms Chirp kooperativ in den aktiven Ring-DMA-Stream pumpen (12 x 20 ms).
+    for _ in 0..12 {
+        player.output.pump(&mut chirp, &player.platform);
+        unsafe { stall_us(boot_services, 20_000) };
+    }
+    let _ = writeln!(boot_log, "esc_feedback: chirp 220ms played");
 }
 
 fn halt_with_audio(mut bg_audio: Option<BackgroundAudio>) -> ! {

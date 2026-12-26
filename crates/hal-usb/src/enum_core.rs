@@ -7,9 +7,9 @@
 
 use crate::ch9::{
     decode_usb_string_ascii, parse_first_langid, InterfaceClass, SetupPacket, UsbConfigSummary,
-    UsbDeviceDescriptor, LANGID_EN_US,
+    UsbDeviceDescriptor, UsbInterfaceInfo, LANGID_EN_US, MAX_PARSED_INTERFACES,
 };
-use crate::{UsbControllerKind, UsbError, UsbHostController, UsbSpeed};
+use crate::{UsbControllerKind, UsbError, UsbHostController, UsbRouteInfo, UsbSpeed, MAX_HUB_DEPTH};
 use ferrum_common::HalPlatform;
 
 /// Maximale Anzahl enumerierter Geräte pro Host-Controller-Inventar.
@@ -54,10 +54,18 @@ pub struct UsbDeviceSummary {
     pub manufacturer: [u8; MAX_USB_NAME_LEN],
     /// Länge von [`Self::manufacturer`].
     pub manufacturer_len: usize,
-    /// Dekodierter Produktname (ASCII).
+    /// Produktname (ASCII).
     pub product: [u8; MAX_USB_NAME_LEN],
     /// Länge von [`Self::product`].
     pub product_len: usize,
+    /// Physischer Pfad (Root-Port, Tiefe, xHCI-Route-String, TT-Hub/Port).
+    pub route: UsbRouteInfo,
+    /// Alle geparsten Standard-Interfaces (`0..interface_count`).
+    pub interfaces: [UsbInterfaceInfo; MAX_PARSED_INTERFACES],
+    /// Anzahl gültiger Einträge in [`Self::interfaces`].
+    pub interface_count: u8,
+    /// Anzahl Downstream-Ports (falls dieses Gerät ein Hub ist).
+    pub hub_ports: u8,
 }
 
 impl UsbDeviceSummary {
@@ -83,6 +91,10 @@ impl UsbDeviceSummary {
             manufacturer_len: 0,
             product: [0; MAX_USB_NAME_LEN],
             product_len: 0,
+            route: UsbRouteInfo::from_root_port(0),
+            interfaces: [UsbInterfaceInfo::empty(); MAX_PARSED_INTERFACES],
+            interface_count: 0,
+            hub_ports: 0,
         }
     }
 
@@ -110,6 +122,10 @@ pub struct UsbBusInventory {
     pub companion_handoffs: u8,
     /// Anzahl Ports, bei denen die Enumeration nach Retries fehlschlug.
     pub failed_ports: u8,
+    /// Schritt des ersten fehlgeschlagenen Root-Ports (`"rst"` oder `"ep0"`).
+    pub last_fail_step: &'static str,
+    /// Fehlercode des ersten fehlgeschlagenen Root-Ports.
+    pub last_fail_err: Option<UsbError>,
 }
 
 impl UsbBusInventory {
@@ -121,6 +137,8 @@ impl UsbBusInventory {
             count: 0,
             companion_handoffs: 0,
             failed_ports: 0,
+            last_fail_step: "",
+            last_fail_err: None,
         }
     }
 
@@ -131,6 +149,8 @@ impl UsbBusInventory {
         self.count = 0;
         self.companion_handoffs = 0;
         self.failed_ports = 0;
+        self.last_fail_step = "";
+        self.last_fail_err = None;
     }
 
     /// Liefert die enumerierten Geräte als Slice.
@@ -157,8 +177,9 @@ fn sanitize_ep0_max_packet(speed: UsbSpeed, raw: u16) -> u16 {
     }
 }
 
-/// Enumeriert alle verbundenen Root-Ports eines Host-Controllers direkt in `inv`,
-/// sodass auf Bare-Metal-Stacks kein großes [`UsbBusInventory`] auf dem Stack entsteht.
+/// Enumeriert alle verbundenen Root-Ports eines Host-Controllers sowie dahinter
+/// liegende USB-Hubs bis [`MAX_HUB_DEPTH`] **strikt iterativ per Breitensuche (BFS)**
+/// direkt in `inv` (konstanter Stack-Frame ohne Rekursion).
 pub fn enumerate_root_ports_into(
     hc: &mut dyn UsbHostController,
     next_addr: &mut u8,
@@ -168,6 +189,7 @@ pub fn enumerate_root_ports_into(
     inv.reset(hc.kind());
     let ports = hc.port_count();
 
+    // 1. Alle verbundenen Root-Ports (Depth 0).
     for port in 1..=ports {
         let status = hc.port_status(port);
         if status.owner_companion {
@@ -179,21 +201,27 @@ pub fn enumerate_root_ports_into(
         }
 
         let desired_addr = (*next_addr).clamp(1, 127);
+        let mut first_err: Option<(UsbError, &'static str)> = None;
         let mut last_err = UsbError::Timeout;
         let mut enumerated = None;
 
         for _attempt in 0..2 {
-            match enumerate_single_port(hc, port, desired_addr, plat) {
+            match enumerate_single_port_diag(hc, port, desired_addr, plat) {
                 Ok(dev) => {
                     enumerated = Some(dev);
                     break;
                 }
-                Err(UsbError::HandedOffToCompanion) => {
+                Err((UsbError::HandedOffToCompanion, _)) => {
                     inv.companion_handoffs = inv.companion_handoffs.saturating_add(1);
                     last_err = UsbError::HandedOffToCompanion;
                     break;
                 }
-                Err(err) => {
+                Err((err, step)) => {
+                    // First-Error-Freeze: Niemals die Primärursache aus Versuch 0 durch einen
+                    // Folgefehler (z. B. Port-Reset auf bereits angehaltenem Controller) verdecken!
+                    if first_err.is_none() {
+                        first_err = Some((err, step));
+                    }
                     last_err = err;
                     plat.stall_us(10_000);
                 }
@@ -206,7 +234,97 @@ pub fn enumerate_root_ports_into(
             }
             let _ = inv.push(dev);
         } else if last_err != UsbError::HandedOffToCompanion {
+            if inv.last_fail_err.is_none() {
+                let (ferr, fstep) = first_err.unwrap_or((last_err, "rst"));
+                inv.last_fail_err = Some(ferr);
+                inv.last_fail_step = fstep;
+            }
             inv.failed_ports = inv.failed_ports.saturating_add(1);
+        }
+    }
+
+    // 2. Iterative BFS über gefundene Hubs in `inv.devices`.
+    let mut scan_idx = 0usize;
+    while scan_idx < inv.count && inv.count < MAX_USB_DEVICES {
+        let (hub_route, hub_addr, hub_speed, hub_mps, is_hub) = {
+            let d = &inv.devices[scan_idx];
+            (
+                d.route,
+                d.address,
+                d.speed,
+                d.max_packet0,
+                d.device_class == 0x09 || d.iface_class == InterfaceClass::Hub,
+            )
+        };
+        let hub_slot = if hc.kind() == UsbControllerKind::Xhci {
+            hub_addr
+        } else {
+            0
+        };
+        let cur_idx = scan_idx;
+        scan_idx += 1;
+
+        if !is_hub || hub_route.depth >= MAX_HUB_DEPTH {
+            continue;
+        }
+
+        let Ok(hub_desc) = crate::hub::init_hub_and_power_ports(
+            hc,
+            hub_route,
+            hub_addr,
+            hub_speed,
+            hub_mps,
+            plat,
+        ) else {
+            continue;
+        };
+
+        let port_limit = hub_desc.num_ports.min(15);
+        inv.devices[cur_idx].hub_ports = port_limit;
+
+        for hub_port in 1..=port_limit {
+            if inv.count >= MAX_USB_DEVICES {
+                break;
+            }
+            let Ok(Some(child_speed)) = crate::hub::reset_hub_port_if_connected(
+                hc,
+                hub_route,
+                hub_addr,
+                hub_speed,
+                hub_mps,
+                hub_port,
+                plat,
+            ) else {
+                continue;
+            };
+            let Some(child_route) =
+                hub_route.child_route(hub_addr, hub_slot, hub_speed, hub_port, child_speed)
+            else {
+                continue;
+            };
+
+            let desired_addr = (*next_addr).clamp(1, 127);
+            let mut enumerated = None;
+            for _attempt in 0..2 {
+                match enumerate_device_at_route(hc, child_route, child_speed, desired_addr, plat) {
+                    Ok(dev) => {
+                        enumerated = Some(dev);
+                        break;
+                    }
+                    Err(_) => {
+                        plat.stall_us(10_000);
+                    }
+                }
+            }
+
+            if let Some(dev) = enumerated {
+                if dev.address == desired_addr && *next_addr < 127 {
+                    *next_addr = next_addr.saturating_add(1);
+                }
+                let _ = inv.push(dev);
+            } else {
+                inv.failed_ports = inv.failed_ports.saturating_add(1);
+            }
         }
     }
 }
@@ -224,24 +342,39 @@ pub fn enumerate_root_ports(
     inv
 }
 
-fn enumerate_single_port(
+fn enumerate_single_port_diag(
     hc: &mut dyn UsbHostController,
     port: u8,
     desired_addr: u8,
     plat: &mut dyn HalPlatform,
+) -> Result<UsbDeviceSummary, (UsbError, &'static str)> {
+    let speed = hc
+        .reset_and_enable_port(port, plat)
+        .map_err(|e| (e, "rst"))?;
+    let route = UsbRouteInfo::from_root_port(port);
+    enumerate_device_at_route(hc, route, speed, desired_addr, plat).map_err(|e| (e, "ep0"))
+}
+
+#[inline(never)]
+fn enumerate_device_at_route(
+    hc: &mut dyn UsbHostController,
+    route: UsbRouteInfo,
+    speed: UsbSpeed,
+    desired_addr: u8,
+    plat: &mut dyn HalPlatform,
 ) -> Result<UsbDeviceSummary, UsbError> {
-    let speed = hc.reset_and_enable_port(port, plat)?;
     let mut max_packet0 = speed.default_ep0_max_packet();
 
     // Bei xHCI wird die Adresse über Enable Slot + Address Device bereits vor dem
     // ersten Descriptor-Transfer vergeben; bei EHCI/OHCI liefert der Hook `None`.
-    let hw_assigned = hc.assign_hardware_address(port, speed, desired_addr, max_packet0, plat)?;
+    let hw_assigned =
+        hc.assign_hardware_address_routed(route, speed, desired_addr, max_packet0, plat)?;
     let mut dev_addr = hw_assigned.unwrap_or(0);
 
     // 1. Erste 8 Bytes des Device-Descriptors lesen, um `bMaxPacketSize0` zu bestimmen.
     let mut buf8 = [0u8; 8];
-    let n8 = hc.control_transfer(
-        port,
+    let n8 = hc.control_transfer_routed(
+        route,
         dev_addr,
         speed,
         max_packet0,
@@ -260,8 +393,8 @@ fn enumerate_single_port(
     // 2. Klassische Controller (EHCI/OHCI): jetzt per SET_ADDRESS umschalten + 2 ms Settle.
     if hw_assigned.is_none() {
         let mut empty = [];
-        hc.control_transfer(
-            port,
+        hc.control_transfer_routed(
+            route,
             0,
             speed,
             max_packet0,
@@ -279,8 +412,8 @@ fn enumerate_single_port(
 
     // 4. Vollständigen 18-Byte-Device-Descriptor lesen.
     let mut buf18 = [0u8; 18];
-    let n18 = hc.control_transfer(
-        port,
+    let n18 = hc.control_transfer_routed(
+        route,
         dev_addr,
         speed,
         max_packet0,
@@ -293,7 +426,8 @@ fn enumerate_single_port(
     max_packet0 = sanitize_ep0_max_packet(speed, dev_desc.max_packet0);
 
     let mut summary = UsbDeviceSummary::empty();
-    summary.port = port;
+    summary.port = route.root_port;
+    summary.route = route;
     summary.address = dev_addr;
     summary.speed = speed;
     summary.vendor_id = dev_desc.vendor_id;
@@ -305,8 +439,8 @@ fn enumerate_single_port(
 
     // 5. Configuration-Descriptor lesen (zuerst 9-Byte-Header, dann wTotalLength bis 255 B).
     let mut cfg_buf = [0u8; 255];
-    if let Ok(n_hdr) = hc.control_transfer(
-        port,
+    if let Ok(n_hdr) = hc.control_transfer_routed(
+        route,
         dev_addr,
         speed,
         max_packet0,
@@ -318,8 +452,8 @@ fn enumerate_single_port(
         if let Some(hdr) = UsbConfigSummary::parse(&cfg_buf[..n_hdr]) {
             let fetch_len = (hdr.total_length as usize).clamp(9, cfg_buf.len());
             let parsed = if fetch_len > 9 {
-                match hc.control_transfer(
-                    port,
+                match hc.control_transfer_routed(
+                    route,
                     dev_addr,
                     speed,
                     max_packet0,
@@ -340,6 +474,8 @@ fn enumerate_single_port(
             summary.raw_iface_subclass = parsed.iface_subclass;
             summary.raw_iface_protocol = parsed.iface_protocol;
             summary.num_endpoints = parsed.num_endpoints;
+            summary.interfaces = parsed.interfaces;
+            summary.interface_count = parsed.interface_count;
         }
     }
 
@@ -347,8 +483,8 @@ fn enumerate_single_port(
     if dev_desc.i_manufacturer != 0 || dev_desc.i_product != 0 {
         let mut lang_buf = [0u8; 16];
         let langid = hc
-            .control_transfer(
-                port,
+            .control_transfer_routed(
+                route,
                 dev_addr,
                 speed,
                 max_packet0,
@@ -363,8 +499,8 @@ fn enumerate_single_port(
 
         if dev_desc.i_manufacturer != 0 {
             let mut str_buf = [0u8; 66];
-            if let Ok(n) = hc.control_transfer(
-                port,
+            if let Ok(n) = hc.control_transfer_routed(
+                route,
                 dev_addr,
                 speed,
                 max_packet0,
@@ -384,8 +520,8 @@ fn enumerate_single_port(
 
         if dev_desc.i_product != 0 {
             let mut str_buf = [0u8; 66];
-            if let Ok(n) = hc.control_transfer(
-                port,
+            if let Ok(n) = hc.control_transfer_routed(
+                route,
                 dev_addr,
                 speed,
                 max_packet0,
@@ -401,6 +537,22 @@ fn enumerate_single_port(
                 summary.product_len = decode_usb_string_ascii(&str_buf[..n], &mut summary.product);
             }
         }
+    }
+
+    // 7. Verbindliches SET_CONFIGURATION(config_value) + 2 ms Settle-Zeit.
+    if summary.config_value != 0 {
+        let mut empty = [];
+        let _ = hc.control_transfer_routed(
+            route,
+            dev_addr,
+            speed,
+            max_packet0,
+            SetupPacket::set_configuration(summary.config_value),
+            &mut empty,
+            false,
+            plat,
+        );
+        plat.stall_us(2_000);
     }
 
     Ok(summary)
@@ -671,5 +823,337 @@ mod tests {
         assert_eq!(inv.count, 2);
         assert_eq!(inv.as_slice()[0].address, 11);
         assert_eq!(inv.as_slice()[1].address, 11);
+    }
+
+    #[test]
+    fn bfs_enumerates_3_tier_hub_tree_without_recursion() {
+        use crate::ch9::{
+            DESC_HUB, REQ_CLEAR_FEATURE, REQ_GET_STATUS, REQ_SET_CONFIGURATION, REQ_SET_FEATURE,
+        };
+        use crate::hub::{
+            HUB_FEATURE_PORT_POWER, HUB_FEATURE_PORT_RESET, HUB_PORT_CHANGE_RESET,
+            HUB_PORT_STATUS_CONNECTION, HUB_PORT_STATUS_HIGH_SPEED, HUB_PORT_STATUS_LOW_SPEED,
+            HUB_PORT_STATUS_POWER,
+        };
+
+        struct TreeHc {
+            set_config_count: usize,
+            port_power_count: usize,
+            port_reset_count: usize,
+            dev_kind_by_addr: [u8; 16], // 1=Hub1(HS), 2=Hub2(HS), 3=Kbd(FS), 4=Mouse(LS)
+        }
+
+        impl TreeHc {
+            fn kind_for_route(route: UsbRouteInfo) -> u8 {
+                match (route.depth, route.parent_hub_addr, route.parent_hub_port) {
+                    (0, 0, 0) => 1, // Hub1 an Root P1
+                    (1, _, 3) => 2, // Hub2 an Hub1 P3
+                    (2, _, 1) => 3, // Keyboard an Hub2 P1
+                    (2, _, 2) => 4, // Mouse an Hub2 P2
+                    _ => 0,
+                }
+            }
+        }
+
+        impl UsbHostController for TreeHc {
+            fn kind(&self) -> UsbControllerKind {
+                UsbControllerKind::Ehci
+            }
+
+            fn port_count(&self) -> u8 {
+                1
+            }
+
+            fn port_status(&self, port: u8) -> UsbPortStatus {
+                if port == 1 {
+                    UsbPortStatus {
+                        connected: true,
+                        powered: true,
+                        ..UsbPortStatus::default()
+                    }
+                } else {
+                    UsbPortStatus::default()
+                }
+            }
+
+            fn reset_and_enable_port(
+                &mut self,
+                port: u8,
+                _plat: &mut dyn HalPlatform,
+            ) -> Result<UsbSpeed, UsbError> {
+                if port == 1 {
+                    Ok(UsbSpeed::High)
+                } else {
+                    Err(UsbError::InvalidPort)
+                }
+            }
+
+            fn control_transfer(
+                &mut self,
+                _port: u8,
+                _dev_addr: u8,
+                _speed: UsbSpeed,
+                _max_packet0: u16,
+                _setup: SetupPacket,
+                _data: &mut [u8],
+                _direction_in: bool,
+                _plat: &mut dyn HalPlatform,
+            ) -> Result<usize, UsbError> {
+                Err(UsbError::ProtocolError)
+            }
+
+            fn control_transfer_routed(
+                &mut self,
+                route: UsbRouteInfo,
+                dev_addr: u8,
+                _speed: UsbSpeed,
+                _max_packet0: u16,
+                setup: SetupPacket,
+                data: &mut [u8],
+                direction_in: bool,
+                _plat: &mut dyn HalPlatform,
+            ) -> Result<usize, UsbError> {
+                let kind = if dev_addr == 0 {
+                    Self::kind_for_route(route)
+                } else {
+                    self.dev_kind_by_addr[dev_addr as usize]
+                };
+
+                if !direction_in {
+                    match setup.b_request {
+                        crate::ch9::REQ_SET_ADDRESS => {
+                            let new_addr = setup.w_value as usize;
+                            self.dev_kind_by_addr[new_addr] = Self::kind_for_route(route);
+                            return Ok(0);
+                        }
+                        REQ_SET_CONFIGURATION => {
+                            self.set_config_count += 1;
+                            return Ok(0);
+                        }
+                        REQ_SET_FEATURE => {
+                            if setup.w_value == HUB_FEATURE_PORT_POWER {
+                                self.port_power_count += 1;
+                            } else if setup.w_value == HUB_FEATURE_PORT_RESET {
+                                self.port_reset_count += 1;
+                            }
+                            return Ok(0);
+                        }
+                        REQ_CLEAR_FEATURE => return Ok(0),
+                        _ => return Ok(0),
+                    }
+                }
+
+                // Class-Requests (Hub)
+                if (setup.bm_request_type & crate::ch9::BM_TYPE_CLASS) != 0 {
+                    if setup.b_request == crate::ch9::REQ_GET_DESCRIPTOR
+                        && (setup.w_value >> 8) as u8 == DESC_HUB
+                    {
+                        let ports = if kind == 1 { 3 } else { 2 };
+                        let hub_desc = [9, DESC_HUB, ports, 0x09, 0x00, 10, 0, 0, 0];
+                        let n = data.len().min(hub_desc.len());
+                        data[..n].copy_from_slice(&hub_desc[..n]);
+                        return Ok(n);
+                    }
+                    if setup.b_request == REQ_GET_STATUS {
+                        let port = setup.w_index as u8;
+                        let st: u16 = match (kind, port) {
+                            (1, 3) => {
+                                HUB_PORT_STATUS_CONNECTION
+                                    | HUB_PORT_STATUS_POWER
+                                    | HUB_PORT_STATUS_HIGH_SPEED
+                            }
+                            (2, 1) => HUB_PORT_STATUS_CONNECTION | HUB_PORT_STATUS_POWER,
+                            (2, 2) => {
+                                HUB_PORT_STATUS_CONNECTION
+                                    | HUB_PORT_STATUS_POWER
+                                    | HUB_PORT_STATUS_LOW_SPEED
+                            }
+                            _ => HUB_PORT_STATUS_POWER,
+                        };
+                        let ch: u16 = HUB_PORT_CHANGE_RESET;
+                        let bytes = [
+                            st as u8,
+                            (st >> 8) as u8,
+                            ch as u8,
+                            (ch >> 8) as u8,
+                        ];
+                        let n = data.len().min(4);
+                        data[..n].copy_from_slice(&bytes[..n]);
+                        return Ok(n);
+                    }
+                }
+
+                // Standard-Deskriptoren
+                if setup.b_request == crate::ch9::REQ_GET_DESCRIPTOR {
+                    let dtype = (setup.w_value >> 8) as u8;
+                    if dtype == DESC_DEVICE {
+                        let (cls, vid, pid, mps) = match kind {
+                            1 => (0x09u8, 0x8087u16, 0x0024u16, 64u8),
+                            2 => (0x09u8, 0x0424u16, 0x2513u16, 64u8),
+                            3 => (0x00u8, 0x05ACu16, 0x025Au16, 8u8),
+                            _ => (0x00u8, 0x05ACu16, 0x0304u16, 8u8),
+                        };
+                        let desc = [
+                            18,
+                            DESC_DEVICE,
+                            0x00,
+                            0x02,
+                            cls,
+                            0,
+                            0,
+                            mps,
+                            vid as u8,
+                            (vid >> 8) as u8,
+                            pid as u8,
+                            (pid >> 8) as u8,
+                            0,
+                            1,
+                            0,
+                            0,
+                            0,
+                            1,
+                        ];
+                        let n = data.len().min(desc.len());
+                        data[..n].copy_from_slice(&desc[..n]);
+                        return Ok(n);
+                    }
+                    if dtype == DESC_CONFIGURATION {
+                        let (icls, isub, iproto) = match kind {
+                            1 | 2 => (0x09u8, 0x00u8, 0x00u8),
+                            3 => (0x03u8, 0x01u8, 0x01u8),
+                            _ => (0x03u8, 0x01u8, 0x02u8),
+                        };
+                        let cfg = [
+                            9,
+                            DESC_CONFIGURATION,
+                            18,
+                            0,
+                            1,
+                            1,
+                            0,
+                            0xA0,
+                            50,
+                            9,
+                            DESC_INTERFACE,
+                            0,
+                            0,
+                            1,
+                            icls,
+                            isub,
+                            iproto,
+                            0,
+                        ];
+                        let n = data.len().min(cfg.len());
+                        data[..n].copy_from_slice(&cfg[..n]);
+                        return Ok(n);
+                    }
+                }
+                Err(UsbError::ProtocolError)
+            }
+
+            fn ack_interrupts(&mut self) -> u32 {
+                0
+            }
+        }
+
+        let mut plat = DummyPlat;
+        let mut hc = TreeHc {
+            set_config_count: 0,
+            port_power_count: 0,
+            port_reset_count: 0,
+            dev_kind_by_addr: [0; 16],
+        };
+        let mut next_addr = 1u8;
+        let inv = enumerate_root_ports(&mut hc, &mut next_addr, &mut plat);
+
+        assert_eq!(inv.count, 4);
+        assert_eq!(inv.failed_ports, 0);
+        assert_eq!(hc.set_config_count, 4);
+        assert_eq!(hc.port_power_count, 5); // Hub1: 3 Ports, Hub2: 2 Ports
+        assert_eq!(hc.port_reset_count, 3); // Hub2, Keyboard, Mouse
+
+        let devs = inv.as_slice();
+        assert_eq!(devs[0].vendor_id, 0x8087);
+        assert_eq!(devs[0].route.depth, 0);
+        assert_eq!(devs[0].hub_ports, 3);
+
+        assert_eq!(devs[1].vendor_id, 0x0424);
+        assert_eq!(devs[1].route.depth, 1);
+        assert_eq!(devs[1].route.route_string, 0x0003);
+        assert_eq!(devs[1].hub_ports, 2);
+
+        assert_eq!(devs[2].iface_class, InterfaceClass::HidKeyboard);
+        assert_eq!(devs[2].route.depth, 2);
+        assert_eq!(devs[2].route.route_string, 0x0013);
+        assert_eq!(devs[2].route.tt_hub_addr, devs[1].address);
+        assert_eq!(devs[2].route.tt_port, 1);
+
+        assert_eq!(devs[3].speed, UsbSpeed::Low);
+        assert_eq!(devs[3].route.depth, 2);
+        assert_eq!(devs[3].route.route_string, 0x0023);
+        assert_eq!(devs[3].route.tt_hub_addr, devs[1].address);
+        assert_eq!(devs[3].route.tt_port, 2);
+    }
+
+    #[test]
+    fn first_error_freeze_preserves_attempt0_root_cause_across_retry() {
+        // Simuliert exakt den A1278-Fall: Versuch 0 schafft Port-Reset, bricht bei EP0 mit
+        // `ControllerHalted` ab; Versuch 1 scheitert danach bereits im Port-Reset mit `Timeout`.
+        struct HaltingOnEp0Hc {
+            halted: bool,
+        }
+        impl UsbHostController for HaltingOnEp0Hc {
+            fn kind(&self) -> UsbControllerKind {
+                UsbControllerKind::Ehci
+            }
+            fn port_count(&self) -> u8 {
+                1
+            }
+            fn port_status(&self, _port: u8) -> UsbPortStatus {
+                UsbPortStatus {
+                    connected: true,
+                    powered: true,
+                    ..UsbPortStatus::default()
+                }
+            }
+            fn reset_and_enable_port(
+                &mut self,
+                _port: u8,
+                _plat: &mut dyn HalPlatform,
+            ) -> Result<UsbSpeed, UsbError> {
+                if self.halted {
+                    Err(UsbError::Timeout)
+                } else {
+                    Ok(UsbSpeed::High)
+                }
+            }
+            fn control_transfer(
+                &mut self,
+                _port: u8,
+                _dev_addr: u8,
+                _speed: UsbSpeed,
+                _max_packet0: u16,
+                _setup: SetupPacket,
+                _data: &mut [u8],
+                _direction_in: bool,
+                _plat: &mut dyn HalPlatform,
+            ) -> Result<usize, UsbError> {
+                self.halted = true;
+                Err(UsbError::ControllerHalted)
+            }
+            fn ack_interrupts(&mut self) -> u32 {
+                0
+            }
+        }
+
+        let mut plat = DummyPlat;
+        let mut hc = HaltingOnEp0Hc { halted: false };
+        let mut next_addr = 1u8;
+        let inv = enumerate_root_ports(&mut hc, &mut next_addr, &mut plat);
+
+        assert_eq!(inv.count, 0);
+        assert_eq!(inv.failed_ports, 1);
+        assert_eq!(inv.last_fail_step, "ep0");
+        assert_eq!(inv.last_fail_err, Some(UsbError::ControllerHalted));
     }
 }

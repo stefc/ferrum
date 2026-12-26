@@ -1,0 +1,153 @@
+//! Hardwareunabhängiges Tastatur-Eingabesubsystem des Kernels.
+//!
+//! Bündelt Layout-Auflösung (`DeIso`, `MacDeIso`, `UsAnsi`), Dead-Key-Automat,
+//! Software-Key-Repeat (`400 ms` / `33 ms`), LED-Status (`CapsLock`) und den
+//! heap-freien Ringpuffer [`InputEventQueue`].
+
+#![forbid(unsafe_code)]
+
+pub mod event;
+pub mod keymap;
+pub mod repeat;
+
+pub use event::{
+    DecodedKey, InputEvent, InputEventQueue, KeyAction, KeyboardLayoutKind, LayoutPolicy,
+    Modifiers, RawEventLogEntry, RecentRawEventRing, MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_GUI,
+    MOD_LEFT_SHIFT, MOD_RIGHT_ALT, MOD_RIGHT_CTRL, MOD_RIGHT_GUI, MOD_RIGHT_SHIFT,
+    RECENT_RAW_EVENT_CAP,
+};
+pub use keymap::{DeadKey, KeyDecodeResult, KeymapState};
+pub use repeat::{
+    is_repeatable, KeyRepeatEngine, DEFAULT_INITIAL_DELAY_MS, DEFAULT_REPEAT_INTERVAL_MS,
+};
+
+/// USB-HID-LED-Bit für `CapsLock` (gemäß HID-Usage-Table Page `0x08`).
+pub const HID_LED_CAPS_LOCK: u8 = 1 << 1;
+
+/// Zentrales Eingabe-Subsystem (rein sicheres Rust, heap-frei).
+#[derive(Clone, Debug)]
+pub struct InputSubsystem {
+    pub layout_policy: LayoutPolicy,
+    pub keymap: KeymapState,
+    pub repeat: KeyRepeatEngine,
+    pub queue: InputEventQueue<128>,
+    pub recent_raw: RecentRawEventRing,
+    pub modifiers: Modifiers,
+    pub led_mask: u8,
+}
+
+impl InputSubsystem {
+    /// Erstellt ein neues Subsystem mit `AutoDe` und Standard-Repeat-Raten.
+    pub const fn new() -> Self {
+        Self {
+            layout_policy: LayoutPolicy::AutoDe,
+            keymap: KeymapState::new(),
+            repeat: KeyRepeatEngine::new(),
+            queue: InputEventQueue::new(),
+            recent_raw: RecentRawEventRing::new(),
+            modifiers: Modifiers::new(0, false),
+            led_mask: 0,
+        }
+    }
+
+    /// Gibt zurück, ob die `CapsLock`-LED aktiv sein soll.
+    #[inline]
+    pub const fn caps_lock_led(&self) -> bool {
+        (self.led_mask & HID_LED_CAPS_LOCK) != 0
+    }
+
+    /// Verarbeitet einen einzelnen HID-Tastenübergang.
+    ///
+    /// Gibt `true` zurück, wenn sich [`Self::led_mask`] geändert hat (z. B.
+    /// durch `CapsLock`), damit der USB-Treiber `SET_REPORT` senden kann.
+    pub fn handle_transition(
+        &mut self,
+        usage: u8,
+        pressed: bool,
+        raw_mods: u8,
+        is_apple: bool,
+        now_ms: u64,
+    ) -> bool {
+        self.recent_raw.record(RawEventLogEntry {
+            usage,
+            pressed,
+            raw_mods,
+            is_apple,
+            timestamp_ms: now_ms,
+        });
+
+        let old_led_mask = self.led_mask;
+        let mut caps_lock = self.modifiers.caps_lock;
+
+        // `CapsLock` (Usage 0x39) schaltet beim Drücken um und synchronisiert die LED-Maske.
+        if pressed && usage == 0x39 {
+            caps_lock = !caps_lock;
+            if caps_lock {
+                self.led_mask |= HID_LED_CAPS_LOCK;
+            } else {
+                self.led_mask &= !HID_LED_CAPS_LOCK;
+            }
+        }
+
+        let new_mods = Modifiers::new(raw_mods, caps_lock);
+        if !new_mods.same_chord(self.modifiers) {
+            self.repeat.on_modifier_change(new_mods);
+        }
+        self.modifiers = new_mods;
+
+        let layout = self.layout_policy.resolve(is_apple);
+
+        if pressed {
+            let result = self.keymap.process_usage(usage, new_mods, layout);
+            if result.count == 0 {
+                self.repeat
+                    .on_key_transition(usage, KeyAction::Press, DecodedKey::None, new_mods, now_ms);
+            } else {
+                for &decoded in result.as_slice() {
+                    let ev = InputEvent {
+                        usage,
+                        action: KeyAction::Press,
+                        modifiers: new_mods,
+                        decoded,
+                        timestamp_ms: now_ms,
+                    };
+                    self.queue.push(ev);
+                    self.repeat
+                        .on_key_transition(usage, KeyAction::Press, decoded, new_mods, now_ms);
+                }
+            }
+        } else {
+            self.repeat
+                .on_key_transition(usage, KeyAction::Release, DecodedKey::None, new_mods, now_ms);
+            let ev = InputEvent {
+                usage,
+                action: KeyAction::Release,
+                modifiers: new_mods,
+                decoded: DecodedKey::None,
+                timestamp_ms: now_ms,
+            };
+            self.queue.push(ev);
+        }
+
+        self.led_mask != old_led_mask
+    }
+
+    /// Prüft die Repeat-Engine und reiht ein ggf. fälliges `Repeat`-Event in die Queue ein.
+    pub fn poll_repeat(&mut self, now_ms: u64) {
+        if let Some(ev) = self.repeat.poll_repeat(now_ms) {
+            self.queue.push(ev);
+        }
+    }
+
+    /// Entnimmt das nächste Event aus der Queue.
+    #[inline]
+    pub fn pop_event(&mut self) -> Option<InputEvent> {
+        self.queue.pop()
+    }
+}
+
+impl Default for InputSubsystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}

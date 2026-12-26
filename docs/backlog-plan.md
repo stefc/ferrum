@@ -64,6 +64,14 @@ aktiver Apple-EFI-/VT-d-Audio-DMA-Puffer auf `A1502`).
   auf **`16 KiB`** (`16.384 B` hinter `4-KiB`-Guard-Page) reduziert; große Strukturen (`KernelRuntimeState`, `HudRuntimeState`, `UsbBusInventory`,
   `PciDeviceInfo`) auf den Heap ausgelagert und `scripts/check-stack-sizes.py` eingeführt (`.bss` ≈ `344 KiB`). *Follow-up:* `kernel_main` weiter
   von `5,1–6,3 KiB` auf `<= 1.536 B` drücken.
+- [ ] **Stack-Sentinel & Live-High-Watermark-Telemetrie (`16-KiB`-Kernel-Stack & `IST1`):** Beim frühen Kernel-Start (`_kernel_start` in
+  [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs)) den freien Stack-Bereich `__stack_bottom` bis unterhalb des aktiven `RSP` (optional
+  auch den `32-KiB`-`DOUBLE_FAULT_STACK` / `IST1` in [`crates/kernel/src/arch/gdt.rs`](../crates/kernel/src/arch/gdt.rs)) mit einem Sentinel-Muster
+  (z. B. `0xAA` / `0xAA55_AA55_AA55_AA55`) vorfüllen. Ein Cold-Scan (`#[inline(never)]`) ab `__stack_bottom` bis zum ersten überschriebenen Wort
+  ermittelt die reale Peak-Stack-Auslastung (High-Watermark inkl. Apple-EFI-`SetVariable`-Aufrufen und tiefen Grafik-/USB-Pfaden) sowie den
+  verbleibenden Headroom zur ungemappten `4-KiB`-`__stack_guard_page` und gibt sie im Shell-Befehl `mem`
+  ([`crates/kernel/src/graphics/shell_cmd.rs`](../crates/kernel/src/graphics/shell_cmd.rs)) bzw. in `MmKpiSnapshot`
+  ([`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs)) aus (Software-Ziel: eigener Peak `<= 8–10 KiB` bei `16 KiB` Hardware-Stack).
 
 ---
 

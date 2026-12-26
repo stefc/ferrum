@@ -416,7 +416,7 @@ pub struct FileProtocol {
         attributes: u64,
     ) -> Status,
     pub close: extern "efiapi" fn(this: *mut Self) -> Status,
-    pub delete: *const c_void,
+    pub delete: extern "efiapi" fn(this: *mut Self) -> Status,
     pub read:
         extern "efiapi" fn(this: *mut Self, buffer_size: *mut usize, buffer: *mut c_void) -> Status,
     pub write: extern "efiapi" fn(
@@ -1136,6 +1136,21 @@ pub unsafe fn write_boot_log(
     let root_ref = unsafe { &mut *root };
 
     let mut file: *mut FileProtocol = core::ptr::null_mut();
+    if (root_ref.open)(
+        root_ref,
+        &mut file,
+        filename_utf16,
+        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE,
+        0,
+    ) == EFI_SUCCESS
+        && !file.is_null()
+    {
+        // Vorhandene Datei löschen, damit kürzere Überschreibungen (z. B. `hardware.txt`)
+        // niemals alte Rest-Bytes am Dateiende stehen lassen (`Delete` schließt das Handle).
+        let old_ref = unsafe { &mut *file };
+        let _ = (old_ref.delete)(old_ref);
+        file = core::ptr::null_mut();
+    }
     let status = (root_ref.open)(
         root_ref,
         &mut file,
@@ -1180,6 +1195,22 @@ pub unsafe fn allocate_pages_any(boot_services: *mut BootServices, pages: usize)
         return None;
     }
     Some(addr)
+}
+
+/// Gibt zuvor über [`allocate_pages_any`] / [`allocate_pages_at`] reservierte Seiten wieder frei.
+///
+/// # Safety
+/// `boot_services` muss ein gültiger Zeiger vor `ExitBootServices` sein; `addr` und `pages`
+/// müssen zu einer aktiven Seitenallokation gehören.
+pub unsafe fn free_pages_any(boot_services: *mut BootServices, addr: u64, pages: usize) {
+    let Some(bs) = (unsafe { boot_services.as_ref() }) else {
+        return;
+    };
+    let min_bs = offset_of!(BootServices, free_pages) + core::mem::size_of::<usize>();
+    if addr == 0 || pages == 0 || (bs.hdr.header_size as usize) < min_bs {
+        return;
+    }
+    let _ = (bs.free_pages)(addr, pages);
 }
 
 /// Liest die UEFI-Memory-Map über `GetMemoryMap` (mit temporärem Pool-Puffer)

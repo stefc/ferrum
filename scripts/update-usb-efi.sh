@@ -102,6 +102,13 @@ sudo rm -f "${MOUNT_DIR}/EFI/BOOT/"*-kernel.img
 sudo cp "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 
+# Falls ein blessed Apple-EFI-Pfad existiert, diesen zwingend synchron halten (verhindert veraltetes boot.efi!).
+if [[ -d "${MOUNT_DIR}/System/Library/CoreServices" ]]; then
+  sudo cp "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
+  sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
+  echo "OK: ${EFI_BIN} -> ${PART}:/System/Library/CoreServices/boot.efi aktualisiert und geprüft."
+fi
+
 if [[ -f "${EFI32_BIN}" ]]; then
   sudo cp "${EFI32_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTIA32.EFI"
   sudo cmp -s "${EFI32_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTIA32.EFI"

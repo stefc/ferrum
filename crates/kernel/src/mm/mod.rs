@@ -12,8 +12,11 @@
 
 pub mod buddy;
 pub mod paging;
+pub mod reclaim;
 pub mod slub;
 pub mod sync;
+
+pub use reclaim::ReclaimStats;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -67,6 +70,7 @@ pub struct MmKpiSnapshot {
     pub buddy: BuddyStats,
     pub paging: PagingStats,
     pub slub: SlubStats,
+    pub reclaim: ReclaimStats,
     pub tsc_hz: u64,
     pub selftest_ok: bool,
 }
@@ -119,6 +123,7 @@ pub fn kpi_snapshot() -> MmKpiSnapshot {
         buddy,
         paging,
         slub,
+        reclaim: reclaim::stats(),
         tsc_hz: TSC_HZ_CACHED.load(Ordering::Relaxed),
         selftest_ok: HEAP_SELFTEST_OK.load(Ordering::Relaxed),
     }
@@ -252,7 +257,7 @@ extern "C" {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-fn current_kernel_layout() -> KernelLayout {
+pub(crate) fn current_kernel_layout() -> KernelLayout {
     unsafe {
         let layout = KernelLayout {
             text: PhysRegion::new(
@@ -485,11 +490,116 @@ pub fn reclaim_acpi_memory(boot_info: &BootInfo) -> u64 {
         }
     }
 
+    reclaim::record_acpi_reclaimed(total_reclaimed);
     total_reclaimed
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 pub fn reclaim_acpi_memory(_boot_info: &BootInfo) -> u64 {
+    0
+}
+
+/// Führt **Stufe A** des UEFI-Memory-Reclaims aus: `EfiLoaderCode` (Typ `1`)
+/// und `EfiBootServicesCode` (Typ `3`).
+///
+/// Lässt sämtliche transienten Boot-/Audio-DMA-Puffer (`scratch`, `audio.pcm_phys`,
+/// `audio.song_addr`) sowie Typ `2`/`4` unberührt (VT-d-Schutz auf `A1502`).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+pub fn reclaim_boot_code_memory(boot_info: &BootInfo) -> u64 {
+    let map_base = boot_info.memory_map_ptr as usize;
+    let map_len = boot_info.memory_map_len as usize;
+    let desc_size = boot_info.memory_map_desc_size as usize;
+    if map_base == 0 || map_len == 0 || desc_size < 40 {
+        return 0;
+    }
+
+    let raw_memory_map = unsafe { core::slice::from_raw_parts(map_base as *const u8, map_len) };
+    let (exclusions, ex_count) = reclaim::collect_exclusions(boot_info, false, true);
+    let max_phys_addr = {
+        let pstats = PAGING_STATS.lock();
+        if pstats.active {
+            phys_addr_mask(pstats.max_phys_bits).saturating_add(PAGE_SIZE as u64)
+        } else {
+            buddy::MAX_MANAGED_PHYS_DEFAULT
+        }
+    };
+    let zero_pages = cfg!(feature = "heap-zero-on-free");
+
+    let mut buddy = BUDDY_ALLOC.lock();
+    let reclaimed = reclaim::reclaim_uefi_types_into_buddy(
+        &mut buddy,
+        raw_memory_map,
+        desc_size,
+        reclaim::RECLAIM_MASK_STAGE_A,
+        &exclusions[..ex_count],
+        max_phys_addr,
+        zero_pages,
+    );
+    drop(buddy);
+
+    reclaim::record_boot_code_reclaimed(reclaimed);
+    reclaimed
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub fn reclaim_boot_code_memory(_boot_info: &BootInfo) -> u64 {
+    0
+}
+
+/// Führt **Stufe B** des UEFI-Memory-Reclaims idempotent exakt einmal pro Boot aus:
+/// `EfiLoaderData` (Typ `2`) und `EfiBootServicesData` (Typ `4`).
+///
+/// Darf erst aufgerufen werden, nachdem der One-Shot-Boot-Sound vollständig gestoppt
+/// wurde (`SD_CTL.RUN == 0` bzw. kein aktives Audio), damit aktive Intel-VT-d-DMA-
+/// Puffer auf `A1502` nicht überschrieben werden. Dauerhafte Handoff-Bereiche
+/// (`< 1 MiB`, Kernel, `BootInfo`, `memory_map`, `backbuffer`, `logo_gear`,
+/// `logo_crab`, `smbios`, `framebuffer`) bleiben permanent ausgeschlossen.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+pub fn reclaim_boot_data_memory_once(boot_info: &BootInfo) -> u64 {
+    if !reclaim::try_claim_boot_data_reclaim() {
+        return 0;
+    }
+
+    let map_base = boot_info.memory_map_ptr as usize;
+    let map_len = boot_info.memory_map_len as usize;
+    let desc_size = boot_info.memory_map_desc_size as usize;
+    if map_base == 0 || map_len == 0 || desc_size < 40 {
+        return 0;
+    }
+
+    let raw_memory_map = unsafe { core::slice::from_raw_parts(map_base as *const u8, map_len) };
+    let (exclusions, ex_count) = reclaim::collect_exclusions(boot_info, false, false);
+    let max_phys_addr = {
+        let pstats = PAGING_STATS.lock();
+        if pstats.active {
+            phys_addr_mask(pstats.max_phys_bits).saturating_add(PAGE_SIZE as u64)
+        } else {
+            buddy::MAX_MANAGED_PHYS_DEFAULT
+        }
+    };
+    let zero_pages = cfg!(feature = "heap-zero-on-free");
+
+    let mut buddy = BUDDY_ALLOC.lock();
+    let reclaimed = reclaim::reclaim_uefi_types_into_buddy(
+        &mut buddy,
+        raw_memory_map,
+        desc_size,
+        reclaim::RECLAIM_MASK_STAGE_B,
+        &exclusions[..ex_count],
+        max_phys_addr,
+        zero_pages,
+    );
+    drop(buddy);
+
+    reclaim::record_boot_data_reclaimed(reclaimed);
+    reclaimed
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub fn reclaim_boot_data_memory_once(_boot_info: &BootInfo) -> u64 {
+    let _ = reclaim::try_claim_boot_data_reclaim();
     0
 }
 

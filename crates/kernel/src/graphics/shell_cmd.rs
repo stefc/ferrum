@@ -118,6 +118,9 @@ pub struct ShellContext<'a> {
     pub pci_devs: &'a [ferrum_hal::bus::pci_scan::PciDeviceInfo],
     pub pci_used_ecam: bool,
     pub usb_sub: &'a crate::drivers::usb::UsbSubsystem,
+    pub sched: &'a crate::sched::CoopScheduler,
+    pub input_sys: &'a mut crate::input::InputSubsystem,
+    pub now_ms: u64,
     pub tty_srv: &'a mut TtySessionServer,
 }
 
@@ -151,6 +154,9 @@ pub fn execute_command<F: FnMut(&str)>(
         pci_devs,
         pci_used_ecam,
         usb_sub,
+        sched,
+        input_sys,
+        now_ms,
         tty_srv,
     } = ctx;
     let boot_info = *boot_info;
@@ -174,6 +180,9 @@ pub fn execute_command<F: FnMut(&str)>(
     let pci_devs = *pci_devs;
     let pci_used_ecam = *pci_used_ecam;
     let usb_sub = *usb_sub;
+    let sched = *sched;
+    let input_sys: &mut crate::input::InputSubsystem = input_sys;
+    let now_ms = *now_ms;
     let tty_srv: &mut TtySessionServer = tty_srv;
     let cmd = raw_line.trim();
     if cmd.is_empty() {
@@ -189,8 +198,120 @@ pub fn execute_command<F: FnMut(&str)>(
         "help" => {
             emit_msg(
                 tty_srv,
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | audio | tty | history | clear\n  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | sched | audio | tty | history | clear\n  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
+            ShellAction::None
+        }
+        "sched" | "tasks" => {
+            let _ = writeln!(
+                out,
+                "ID  NAME            PRIO  MODE       DUE_IN   RUNS     SKIP   LAST_US  MAX_US"
+            );
+            for (idx, t) in sched.tasks().iter().enumerate() {
+                if !t.active {
+                    continue;
+                }
+                let mode = match t.kind {
+                    crate::sched::TaskKind::Periodic { interval_ms } => {
+                        alloc::format!("{}ms", interval_ms)
+                    }
+                    crate::sched::TaskKind::OneShot => String::from("oneshot"),
+                };
+                let due_in = t.next_due_ms.saturating_sub(now_ms);
+                let _ = writeln!(
+                    out,
+                    "{:02}  {:<15} P{}    {:<10} {:<8} {:<8} {:<6} {:<8} {}",
+                    idx,
+                    t.name,
+                    t.priority as u8,
+                    mode,
+                    due_in,
+                    t.run_count,
+                    t.coalesced_skips,
+                    t.last_duration_us,
+                    t.max_duration_us
+                );
+            }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "kbd" | "kbd --status" => {
+            let pol = match input_sys.layout_policy {
+                crate::input::LayoutPolicy::AutoDe => "auto-de",
+                crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::DeIso) => "de",
+                crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::MacDeIso) => {
+                    "mac-de"
+                }
+                crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::UsAnsi) => "us",
+            };
+            let _ = writeln!(
+                out,
+                "[KBD] {} active | policy={} | repeat={}/{}ms | q_push={} drop={} led=0x{:02X}",
+                usb_sub.keyboards.len(),
+                pol,
+                input_sys.repeat.initial_delay_ms,
+                input_sys.repeat.repeat_interval_ms,
+                input_sys.queue.total_pushed,
+                input_sys.queue.dropped_overflow,
+                input_sys.led_mask
+            );
+            for (ki, k) in usb_sub.keyboards.iter().enumerate() {
+                let mut rbuf = [0u8; 24];
+                let rpath = crate::drivers::usb::format_route_path(k.route, &mut rbuf);
+                let lay = match input_sys.layout_policy.resolve(k.state.is_apple()) {
+                    crate::input::KeyboardLayoutKind::DeIso => "de",
+                    crate::input::KeyboardLayoutKind::MacDeIso => "mac-de",
+                    crate::input::KeyboardLayoutKind::UsAnsi => "us",
+                };
+                let _ = writeln!(
+                    out,
+                    "  KBD{} HC{} {:<6} A{} {:04X}:{:04X} ep=0x{:02X}({}B,{}ms) layout={} led=0x{:02X} rpt={} (TT=A{}:P{})",
+                    ki,
+                    k.controller_idx,
+                    rpath,
+                    k.dev_addr,
+                    k.vendor_id,
+                    k.product_id,
+                    k.ep_addr,
+                    k.max_packet,
+                    k.interval_ms,
+                    lay,
+                    k.led_mask,
+                    k.report_count,
+                    k.route.tt_hub_addr,
+                    k.route.tt_port
+                );
+            }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "kbd --events" => {
+            let mut entries = [crate::input::RawEventLogEntry {
+                usage: 0,
+                pressed: false,
+                raw_mods: 0,
+                is_apple: false,
+                timestamp_ms: 0,
+            }; crate::input::RECENT_RAW_EVENT_CAP];
+            let n = input_sys.recent_raw.copy_chronological(&mut entries);
+            let _ = writeln!(
+                out,
+                "[KBD-EV] showing {} / {} total:",
+                n,
+                input_sys.recent_raw.total_recorded()
+            );
+            for e in &entries[..n] {
+                let _ = writeln!(
+                    out,
+                    "  t={}ms usage=0x{:02X} {} mods=0x{:02X} apple={}",
+                    e.timestamp_ms,
+                    e.usage,
+                    if e.pressed { "DN" } else { "UP" },
+                    e.raw_mods,
+                    e.is_apple
+                );
+            }
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "pci" | "lspci" => {
@@ -352,16 +473,26 @@ pub fn execute_command<F: FnMut(&str)>(
                     hc.inventory.failed_ports,
                 );
                 for d in hc.inventory.as_slice() {
+                    let mut rbuf = [0u8; 24];
+                    let rpath = crate::drivers::usb::format_route_path(d.route, &mut rbuf);
+                    let kbd_tag = if usb_sub.is_bound_keyboard(ci, d.address) {
+                        " [KBD]"
+                    } else {
+                        ""
+                    };
                     let _ = writeln!(
                         out,
-                        "    P{} -> Addr {} [{}] {:04X}:{:04X} {} mps={} | '{}' '{}'",
-                        d.port,
+                        "    {} -> Addr {} [{}] {:04X}:{:04X} {} mps={}{} tt=A{}:P{} | '{}' '{}'",
+                        rpath,
                         d.address,
                         d.speed.as_str(),
                         d.vendor_id,
                         d.product_id,
                         d.iface_class.as_str(),
                         d.max_packet0,
+                        kbd_tag,
+                        d.route.tt_hub_addr,
+                        d.route.tt_port,
                         d.manufacturer_str(),
                         d.product_str()
                     );
@@ -659,6 +790,19 @@ pub fn execute_command<F: FnMut(&str)>(
             };
             #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
             let (stack_bytes, guard_bytes) = (16 * 1024u64, 4 * 1024u64);
+            let _ = writeln!(
+                out,
+                "[RECLAIM] total={} KiB (acpi={} KiB, boot_code={} KiB, boot_data={} KiB [{}])",
+                kpi.reclaim.total_pages().saturating_mul(4),
+                kpi.reclaim.acpi_pages.saturating_mul(4),
+                kpi.reclaim.boot_code_pages.saturating_mul(4),
+                kpi.reclaim.boot_data_pages.saturating_mul(4),
+                if kpi.reclaim.boot_data_done {
+                    "done"
+                } else {
+                    "deferred-audio"
+                }
+            );
             let _ = writeln!(
                 out,
                 "[STACK] kernel={} KiB ({} B) | guard={} KiB ({} B, unmapped={})",
@@ -1032,6 +1176,40 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         _ => {
+            if let Some(arg) = cmd.strip_prefix("kbd layout ") {
+                let pol = match arg.trim() {
+                    "auto" | "auto-de" => Some(crate::input::LayoutPolicy::AutoDe),
+                    "de" => Some(crate::input::LayoutPolicy::Fixed(
+                        crate::input::KeyboardLayoutKind::DeIso,
+                    )),
+                    "mac-de" | "mac" => Some(crate::input::LayoutPolicy::Fixed(
+                        crate::input::KeyboardLayoutKind::MacDeIso,
+                    )),
+                    "us" => Some(crate::input::LayoutPolicy::Fixed(
+                        crate::input::KeyboardLayoutKind::UsAnsi,
+                    )),
+                    _ => None,
+                };
+                if let Some(p) = pol {
+                    input_sys.layout_policy = p;
+                    let _ = writeln!(out, "[KBD] layout set to '{}'", arg.trim());
+                    emit_msg(tty_srv, out.as_str());
+                    return ShellAction::None;
+                }
+            }
+            if let Some(arg) = cmd.strip_prefix("kbd rate ") {
+                let mut parts = arg.split_whitespace();
+                if let (Some(ds), Some(is)) = (parts.next(), parts.next()) {
+                    if let (Ok(d), Ok(iv)) = (ds.parse::<u32>(), is.parse::<u32>()) {
+                        let d = d.clamp(150, 1_000);
+                        let iv = iv.clamp(15, 250);
+                        input_sys.repeat.set_rates(d, iv);
+                        let _ = writeln!(out, "[KBD] repeat set to delay={}ms interval={}ms", d, iv);
+                        emit_msg(tty_srv, out.as_str());
+                        return ShellAction::None;
+                    }
+                }
+            }
             if let Some(arg) = cmd.strip_prefix("light time ") {
                 if let Some((h, m)) = parse_hh_mm(arg.trim()) {
                     let _ = writeln!(out, "[LIGHT] override {:02}:{:02}", h, m);

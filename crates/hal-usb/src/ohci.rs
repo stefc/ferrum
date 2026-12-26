@@ -8,7 +8,8 @@
 use crate::ch9::SetupPacket;
 use crate::{
     cache_flush_range, memory_barrier, mmio_read32, mmio_write32, UsbControllerKind, UsbError,
-    UsbHostController, UsbPortStatus, UsbSpeed,
+    UsbHostController, UsbInterruptPipeConfig, UsbPipeHandle, UsbPortStatus, UsbRouteInfo,
+    UsbSpeed, MAX_INTERRUPT_PIPES_PER_HC,
 };
 use ferrum_common::HalPlatform;
 
@@ -26,6 +27,7 @@ const HC_RH_STATUS: u64 = 0x50;
 const HC_RH_PORT_STATUS_BASE: u64 = 0x54;
 
 // HcControl-Bits
+const CTRL_PLE: u32 = 1 << 2;
 const CTRL_CLE: u32 = 1 << 4;
 const CTRL_HCFS_OPERATIONAL: u32 = 0x2 << 6;
 const CTRL_IR: u32 = 1 << 8;
@@ -47,6 +49,7 @@ const RH_PS_PRSC: u32 = 1 << 20;
 const RH_STATUS_LPSC: u32 = 1 << 16;
 
 // ED-Flags
+const ED_IN: u32 = 0b10 << 11;
 const ED_SKIP: u32 = 1 << 14;
 const ED_LOW_SPEED: u32 = 1 << 13;
 
@@ -55,6 +58,7 @@ const TD_DP_SETUP: u32 = 0b00 << 19;
 const TD_DP_OUT: u32 = 0b01 << 19;
 const TD_DP_IN: u32 = 0b10 << 19;
 const TD_DI_NONE: u32 = 0b111 << 21;
+const TD_T_FROM_ED: u32 = 0b00 << 24;
 const TD_T_DATA0: u32 = 0b10 << 24;
 const TD_T_DATA1: u32 = 0b11 << 24;
 const TD_CC_NOT_ACCESSED: u32 = 0b1111 << 28;
@@ -67,6 +71,14 @@ const OFF_TDS: usize = 0x120;
 const OFF_SETUP_BUF: usize = 0x200;
 const OFF_DATA_BUF: usize = 0x400;
 const MAX_DATA_BUF: usize = 512;
+// Freie Region ab 0x600: 4 × IntrPipeSlot à 0x80 B = 0x200 B (0x600..0x800):
+//   +0x00: OhciEd (16 B), +0x10: TD0 (16 B), +0x20: TD1 (16 B), +0x40: Puffer (64 B).
+const OFF_INTR_BASE: usize = 0x600;
+const INTR_SLOT_STRIDE: usize = 0x80;
+const INTR_TD0_OFFSET: usize = 0x10;
+const INTR_TD1_OFFSET: usize = 0x20;
+const INTR_BUF_OFFSET: usize = 0x40;
+const MAX_INTR_PACKET_SIZE: u16 = 64;
 
 /// OHCI Host Controller Communications Area (`256 Bytes`, `256-Byte`-ausgerichtet).
 #[repr(C, align(256))]
@@ -142,12 +154,31 @@ pub const fn build_td_control(dir_pid: u32, data1: bool, rounding: bool) -> u32 
     ctl
 }
 
+/// Zustand eines belegten OHCI-`Interrupt-IN`-Slots (Ping-Pong Active/Tail-TD).
+#[derive(Clone, Copy)]
+struct IntrPipeSlot {
+    active: bool,
+    max_packet: u16,
+    active_td_idx: u8,
+}
+
+impl IntrPipeSlot {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            max_packet: 0,
+            active_td_idx: 0,
+        }
+    }
+}
+
 /// Aktiver OHCI-Host-Controller.
 pub struct OhciController {
     mmio_base: u64,
     port_count: u8,
     dma_cpu: u64,
     dma_phys: u32,
+    intr_pipes: [IntrPipeSlot; MAX_INTERRUPT_PIPES_PER_HC],
 }
 
 impl OhciController {
@@ -226,6 +257,7 @@ impl OhciController {
             port_count,
             dma_cpu,
             dma_phys,
+            intr_pipes: [IntrPipeSlot::empty(); MAX_INTERRUPT_PIPES_PER_HC],
         })
     }
 
@@ -243,6 +275,44 @@ impl OhciController {
 
     fn td_phys(&self, idx: usize) -> u32 {
         self.dma_phys + OFF_TDS as u32 + (idx * core::mem::size_of::<OhciTd>()) as u32
+    }
+
+    const fn intr_slot_offset(slot: usize) -> usize {
+        OFF_INTR_BASE + slot * INTR_SLOT_STRIDE
+    }
+
+    fn intr_ed_ptr(&self, slot: usize) -> *mut OhciEd {
+        (self.dma_cpu + Self::intr_slot_offset(slot) as u64) as usize as *mut OhciEd
+    }
+
+    fn intr_ed_phys(&self, slot: usize) -> u32 {
+        self.dma_phys + Self::intr_slot_offset(slot) as u32
+    }
+
+    fn intr_td_ptr(&self, slot: usize, td_idx: u8) -> *mut OhciTd {
+        let off = if td_idx == 0 {
+            INTR_TD0_OFFSET
+        } else {
+            INTR_TD1_OFFSET
+        };
+        (self.dma_cpu + (Self::intr_slot_offset(slot) + off) as u64) as usize as *mut OhciTd
+    }
+
+    fn intr_td_phys(&self, slot: usize, td_idx: u8) -> u32 {
+        let off = if td_idx == 0 {
+            INTR_TD0_OFFSET
+        } else {
+            INTR_TD1_OFFSET
+        };
+        self.dma_phys + (Self::intr_slot_offset(slot) + off) as u32
+    }
+
+    fn intr_buf_cpu(&self, slot: usize) -> u64 {
+        self.dma_cpu + (Self::intr_slot_offset(slot) + INTR_BUF_OFFSET) as u64
+    }
+
+    fn intr_buf_phys(&self, slot: usize) -> u32 {
+        self.dma_phys + (Self::intr_slot_offset(slot) + INTR_BUF_OFFSET) as u32
     }
 }
 
@@ -455,6 +525,189 @@ impl UsbHostController for OhciController {
         };
 
         Ok(transferred)
+    }
+
+    fn control_transfer_routed(
+        &mut self,
+        route: UsbRouteInfo,
+        dev_addr: u8,
+        speed: UsbSpeed,
+        max_packet0: u16,
+        setup: SetupPacket,
+        data: &mut [u8],
+        direction_in: bool,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<usize, UsbError> {
+        self.control_transfer(
+            route.root_port,
+            dev_addr,
+            speed,
+            max_packet0,
+            setup,
+            data,
+            direction_in,
+            plat,
+        )
+    }
+
+    fn open_interrupt_in(
+        &mut self,
+        cfg: UsbInterruptPipeConfig,
+        _plat: &mut dyn HalPlatform,
+    ) -> Result<UsbPipeHandle, UsbError> {
+        if cfg.ep_num == 0 || cfg.ep_num > 15 || cfg.max_packet_size == 0 {
+            return Err(UsbError::ProtocolError);
+        }
+        let slot = self
+            .intr_pipes
+            .iter()
+            .position(|p| !p.active)
+            .ok_or(UsbError::NoSlots)?;
+
+        let max_pkt = cfg.max_packet_size.min(MAX_INTR_PACKET_SIZE);
+        let low_speed = matches!(cfg.speed, UsbSpeed::Low);
+
+        let ed = self.intr_ed_ptr(slot);
+        let ed_phys = self.intr_ed_phys(slot);
+        let td_active = self.intr_td_ptr(slot, 0);
+        let td_active_phys = self.intr_td_phys(slot, 0);
+        let td_tail = self.intr_td_ptr(slot, 1);
+        let td_tail_phys = self.intr_td_phys(slot, 1);
+        let buf_cpu = self.intr_buf_cpu(slot);
+        let buf_phys = self.intr_buf_phys(slot);
+
+        unsafe {
+            core::ptr::write_bytes(buf_cpu as usize as *mut u8, 0, MAX_INTR_PACKET_SIZE as usize);
+            *td_active = OhciTd {
+                control: TD_DP_IN | TD_DI_NONE | TD_T_FROM_ED | TD_ROUNDING | TD_CC_NOT_ACCESSED,
+                cbp: buf_phys,
+                next_td: td_tail_phys,
+                be: buf_phys + max_pkt as u32 - 1,
+            };
+            *td_tail = OhciTd::default();
+            *ed = OhciEd {
+                control: build_ed_control(cfg.dev_addr, cfg.ep_num, low_speed, max_pkt) | ED_IN,
+                tail_p: td_tail_phys,
+                head_p: td_active_phys,
+                next_ed: 0,
+            };
+            cache_flush_range(ed as usize as u64, INTR_SLOT_STRIDE);
+
+            // In jeden 8. Slot von HCCA::interrupt_table[0..32] einhängen.
+            let hcca = (self.dma_cpu + OFF_HCCA as u64) as usize as *mut OhciHcca;
+            let mut idx = slot;
+            while idx < 32 {
+                core::ptr::write_volatile(&mut (*hcca).interrupt_table[idx], ed_phys);
+                idx += 8;
+            }
+            cache_flush_range(hcca as usize as u64, 256);
+
+            let ctrl = mmio_read32(self.mmio_base + HC_CONTROL);
+            mmio_write32(self.mmio_base + HC_CONTROL, ctrl | CTRL_PLE);
+        }
+
+        self.intr_pipes[slot] = IntrPipeSlot {
+            active: true,
+            max_packet: max_pkt,
+            active_td_idx: 0,
+        };
+        Ok(UsbPipeHandle(slot as u8))
+    }
+
+    fn poll_interrupt_in(
+        &mut self,
+        pipe: UsbPipeHandle,
+        out: &mut [u8],
+        _plat: &mut dyn HalPlatform,
+    ) -> Result<Option<usize>, UsbError> {
+        let slot = pipe.0 as usize;
+        if slot >= MAX_INTERRUPT_PIPES_PER_HC || !self.intr_pipes[slot].active {
+            return Err(UsbError::ProtocolError);
+        }
+        let max_pkt = self.intr_pipes[slot].max_packet;
+        let cur_idx = self.intr_pipes[slot].active_td_idx;
+        let next_idx = cur_idx ^ 1;
+
+        let ed = self.intr_ed_ptr(slot);
+        let td_done = self.intr_td_ptr(slot, cur_idx);
+        let td_new_active = self.intr_td_ptr(slot, next_idx);
+        let td_new_tail_phys = self.intr_td_phys(slot, cur_idx);
+        let buf_cpu = self.intr_buf_cpu(slot);
+        let buf_phys = self.intr_buf_phys(slot);
+
+        unsafe {
+            memory_barrier();
+            cache_flush_range(ed as usize as u64, INTR_SLOT_STRIDE);
+            let head_p = core::ptr::read_volatile(&(*ed).head_p);
+            if (head_p & 0x1) != 0 {
+                return Err(UsbError::Stall);
+            }
+            let tail_p = core::ptr::read_volatile(&(*ed).tail_p);
+            if (head_p & !0xF) != tail_p {
+                return Ok(None);
+            }
+
+            let cbp = core::ptr::read_volatile(&(*td_done).cbp);
+            let actual = if cbp == 0 {
+                max_pkt as usize
+            } else {
+                (cbp.saturating_sub(buf_phys) as usize).min(max_pkt as usize)
+            };
+            let copy_len = actual.min(out.len());
+            if copy_len > 0 {
+                cache_flush_range(buf_cpu, copy_len);
+                core::ptr::copy_nonoverlapping(
+                    buf_cpu as usize as *const u8,
+                    out.as_mut_ptr(),
+                    copy_len,
+                );
+            }
+
+            // Ping-Pong: bisheriger Tail-TD wird neuer Active-TD (TD_T_FROM_ED bewahrt toggleCarry!).
+            *td_new_active = OhciTd {
+                control: TD_DP_IN | TD_DI_NONE | TD_T_FROM_ED | TD_ROUNDING | TD_CC_NOT_ACCESSED,
+                cbp: buf_phys,
+                next_td: td_new_tail_phys,
+                be: buf_phys + max_pkt as u32 - 1,
+            };
+            *td_done = OhciTd::default();
+            // Barriere vor tail_p-Update, damit OHCI niemals einen unfertigen TD sieht.
+            cache_flush_range(td_new_active as usize as u64, core::mem::size_of::<OhciTd>());
+            cache_flush_range(td_done as usize as u64, core::mem::size_of::<OhciTd>());
+            memory_barrier();
+            core::ptr::write_volatile(&mut (*ed).tail_p, td_new_tail_phys);
+            cache_flush_range(ed as usize as u64, core::mem::size_of::<OhciEd>());
+
+            self.intr_pipes[slot].active_td_idx = next_idx;
+            Ok(Some(copy_len))
+        }
+    }
+
+    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
+        let slot = pipe.0 as usize;
+        if slot >= MAX_INTERRUPT_PIPES_PER_HC || !self.intr_pipes[slot].active {
+            return;
+        }
+        unsafe {
+            let ed = self.intr_ed_ptr(slot);
+            (*ed).control |= ED_SKIP;
+            cache_flush_range(ed as usize as u64, 16);
+
+            let hcca = (self.dma_cpu + OFF_HCCA as u64) as usize as *mut OhciHcca;
+            let mut idx = slot;
+            while idx < 32 {
+                core::ptr::write_volatile(&mut (*hcca).interrupt_table[idx], 0);
+                idx += 8;
+            }
+            cache_flush_range(hcca as usize as u64, 256);
+        }
+        self.intr_pipes[slot] = IntrPipeSlot::empty();
+        if self.intr_pipes.iter().all(|p| !p.active) {
+            unsafe {
+                let ctrl = mmio_read32(self.mmio_base + HC_CONTROL);
+                mmio_write32(self.mmio_base + HC_CONTROL, ctrl & !CTRL_PLE);
+            }
+        }
     }
 
     fn ack_interrupts(&mut self) -> u32 {

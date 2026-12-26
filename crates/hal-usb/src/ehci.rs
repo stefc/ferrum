@@ -7,7 +7,8 @@
 use crate::ch9::SetupPacket;
 use crate::{
     cache_flush_range, memory_barrier, mmio_read32, mmio_read8, mmio_write32, UsbControllerKind,
-    UsbError, UsbHostController, UsbPortStatus, UsbSpeed,
+    UsbError, UsbHostController, UsbInterruptPipeConfig, UsbPipeHandle, UsbPortStatus,
+    UsbRouteInfo, UsbSpeed, MAX_INTERRUPT_PIPES_PER_HC,
 };
 use ferrum_common::{HalPlatform, PciConfigBus};
 
@@ -20,7 +21,9 @@ const CAP_HCCPARAMS: u64 = 0x08;
 const OP_USBCMD: u64 = 0x00;
 const OP_USBSTS: u64 = 0x04;
 const OP_USBINTR: u64 = 0x08;
+const OP_FRINDEX: u64 = 0x0C;
 const OP_CTRLDSSEGMENT: u64 = 0x10;
+const OP_PERIODICLISTBASE: u64 = 0x14;
 const OP_ASYNCLISTADDR: u64 = 0x18;
 const OP_CONFIGFLAG: u64 = 0x40;
 const OP_PORTSC_BASE: u64 = 0x44;
@@ -28,6 +31,7 @@ const OP_PORTSC_BASE: u64 = 0x44;
 // USBCMD-Bits
 const CMD_RS: u32 = 1 << 0;
 const CMD_HCRESET: u32 = 1 << 1;
+const CMD_PSE: u32 = 1 << 4;
 const CMD_ASE: u32 = 1 << 5;
 const CMD_INT_THRESHOLD_8MF: u32 = 0x08 << 16;
 
@@ -45,6 +49,7 @@ const PORTSC_CSC: u32 = 1 << 1;
 const PORTSC_PED: u32 = 1 << 2;
 const PORTSC_PEC: u32 = 1 << 3;
 const PORTSC_OCC: u32 = 1 << 5;
+const PORTSC_SUSP: u32 = 1 << 7;
 const PORTSC_PR: u32 = 1 << 8;
 const PORTSC_LS_MASK: u32 = 0x3 << 10;
 const PORTSC_LS_K_STATE: u32 = 0x1 << 10;
@@ -61,6 +66,8 @@ const QH_EPS_HIGH: u32 = 0b10 << 12;
 const QH_DTC: u32 = 1 << 14;
 const QH_H_RECLAIM: u32 = 1 << 15;
 const QH_CONTROL_EP: u32 = 1 << 27;
+const QH_INTR_SMASK_0: u32 = 0x01;
+const QH_INTR_CMASK_234: u32 = 0x1C << 8;
 
 const QTD_STATUS_ACTIVE: u32 = 1 << 7;
 const QTD_STATUS_HALTED: u32 = 1 << 6;
@@ -79,17 +86,34 @@ const USBLEGSUP_CAP_ID: u8 = 0x01;
 const USBLEGSUP_BIOS_OWNED: u32 = 1 << 16;
 const USBLEGSUP_OS_OWNED: u32 = 1 << 24;
 
-// Offsets innerhalb der 4-KiB-ZoneDma32-Seite
+// Offsets innerhalb der 4-KiB-ZoneDma32-Seite (strikt 64-B-cacheline-isoliert + EHCI Appendix B 64-Bit):
+//   0x000..0x080: Reclaim-Head-QH (128 B, inkl. 20 B Extended Buffer Pointers)
+//   0x080..0x100: Transfer-QH     (128 B, inkl. 20 B Extended Buffer Pointers)
+//   0x100..0x300: 8 × Control-qTD (je 64 B, inkl. 20 B Extended Buffer Pointers)
+//   0x300..0x340: 8-B-Setup-Puffer (eigene 64-B-Cacheline)
+//   0x400..0x800: 1-KiB-Control-Datenpuffer
+//   0x800..0xC00: 4 × IntrPipeSlot à 0x100 B (256 B):
+//                   +0x00: EhciQh (128 B), +0x80: EhciQtd (64 B), +0xC0: Datenpuffer (64 B)
 const OFF_RECLAIM_QH: usize = 0x000;
-const OFF_TRANSFER_QH: usize = 0x040;
-const OFF_QTDS: usize = 0x080;
+const OFF_TRANSFER_QH: usize = 0x080;
+const OFF_QTDS: usize = 0x100;
 const MAX_QTDS: usize = 8;
-const OFF_SETUP_BUF: usize = 0x200;
+const OFF_SETUP_BUF: usize = 0x300;
 const OFF_DATA_BUF: usize = 0x400;
 const MAX_DATA_BUF: usize = 1024;
+const OFF_INTR_BASE: usize = 0x800;
+const INTR_SLOT_STRIDE: usize = 0x100;
+const INTR_QTD_OFFSET: usize = 0x080;
+const INTR_BUF_OFFSET: usize = 0x0C0;
+const MAX_INTR_PACKET_SIZE: u16 = 64;
+const PERIODIC_FRAME_COUNT: usize = 1024;
 
-/// EHCI Queue Head (`32-Byte`-ausgerichtet, auf `64 B` für Cacheline-Trennung gepolstert).
-#[repr(C, align(32))]
+/// EHCI Queue Head (`64-Byte`-ausgerichtet, `128 B` = 2 Cachelines).
+///
+/// Enthält zwingend die `5 × u32` `buffer_hi`-Felder aus **EHCI 1.0 Appendix B** (`+0x30..+0x44`),
+/// da 64-Bit-fähige Intel-EHCI-Controller (`HCCPARAMS.AC64 == 1`, z. B. Panther Point `8086:1E26`/`1E2D`
+/// auf `A1278` und `A1425`) immer die 68-Byte-64-Bit-QH-Struktur per DMA lesen und zurückschreiben.
+#[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EhciQh {
     /// Horizontaler Link-Zeiger (`QH` / `iTD` / `Terminate`).
@@ -106,14 +130,20 @@ pub struct EhciQh {
     pub alt_next_qtd: u32,
     /// Overlay: Token (Status, PID, Toggle, Länge).
     pub token: u32,
-    /// Overlay: 5 Seitenzeiger (`buffer[0..5]`).
+    /// Overlay: 5 Seitenzeiger (`buffer[0..5]`, untere 32 Bit).
     pub buffer: [u32; 5],
-    /// Padding auf exakt `64` Bytes (Cacheline).
-    pub _pad: [u32; 4],
+    /// Overlay Appendix B (`AC64 == 1`): obere 32 Bit der 5 Seitenzeiger (`[63:32]`, immer `0` in `ZoneDma32`).
+    pub buffer_hi: [u32; 5],
+    /// Padding auf exakt `128` Bytes (2 Cachelines, verhindert jegliches Cacheline-Sharing).
+    pub _pad: [u32; 15],
 }
 
-/// EHCI Queue Element Transfer Descriptor (`32 Bytes`, `32-Byte`-ausgerichtet).
-#[repr(C, align(32))]
+/// EHCI Queue Element Transfer Descriptor (`64-Byte`-ausgerichtet, `64 B` = 1 Cacheline).
+///
+/// Enthält zwingend die `5 × u32` `buffer_hi`-Felder aus **EHCI 1.0 Appendix B** (`+0x20..+0x34`).
+/// Ohne `buffer_hi` liest ein `AC64 == 1`-Controller (Intel Panther Point) die Folgedaten an `+0x20`
+/// als obere 32 Adressbits `[63:32]` und bricht sofort mit `STS_HSE` (PCI Master Abort) + `HCHalted` ab!
+#[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EhciQtd {
     /// Nächster `qTD`-Zeiger (oder `LINK_TERMINATE`).
@@ -124,13 +154,20 @@ pub struct EhciQtd {
     pub token: u32,
     /// 5 DMA-Seitenzeiger (`buffer[0]` enthält das Start-Offset in Bits `11:0`).
     pub buffer: [u32; 5],
+    /// Appendix B (`AC64 == 1`): obere 32 Bit der 5 Seitenzeiger (`[63:32]`, immer `0` in `ZoneDma32`).
+    pub buffer_hi: [u32; 5],
+    /// Padding auf exakt `64` Bytes (1 Cacheline).
+    pub _pad: [u32; 3],
 }
 
 const _: () = {
-    assert!(core::mem::size_of::<EhciQh>() == 64);
-    assert!(core::mem::align_of::<EhciQh>() == 32);
-    assert!(core::mem::size_of::<EhciQtd>() == 32);
-    assert!(core::mem::align_of::<EhciQtd>() == 32);
+    assert!(core::mem::size_of::<EhciQh>() == 128);
+    assert!(core::mem::align_of::<EhciQh>() == 64);
+    assert!(core::mem::offset_of!(EhciQh, buffer_hi) == 0x30);
+    assert!(core::mem::size_of::<EhciQtd>() == 64);
+    assert!(core::mem::align_of::<EhciQtd>() == 64);
+    assert!(core::mem::offset_of!(EhciQtd, buffer_hi) == 0x20);
+    assert!(OFF_INTR_BASE + MAX_INTERRUPT_PIPES_PER_HC * INTR_SLOT_STRIDE <= 4096);
 };
 
 /// Entscheidet, ob ein Root-Port an einen Companion-Controller (`OHCI`/`UHCI`)
@@ -162,7 +199,36 @@ pub const fn build_qtd_token(pid_bits: u32, data_toggle: bool, total_bytes: u16,
     tok
 }
 
-/// Führt den `EECP`/`USBLEGSUP`-BIOS-to-OS-Handoff über den PCI-Konfigurationsraum aus.
+/// Baut `(ep_chars, ep_caps)` für einen EHCI-Control-QH inkl. Split-Transaction-TT-Routing.
+pub const fn build_qh_ep_words(
+    route: UsbRouteInfo,
+    dev_addr: u8,
+    speed: UsbSpeed,
+    max_packet0: u16,
+) -> (u32, u32) {
+    let eps_bits = match speed {
+        UsbSpeed::Low => QH_EPS_LOW,
+        UsbSpeed::Full => QH_EPS_FULL,
+        UsbSpeed::High | UsbSpeed::Super => QH_EPS_HIGH,
+    };
+    let mut ep_chars = (dev_addr as u32 & 0x7F)
+        | eps_bits
+        | QH_DTC
+        | ((max_packet0 as u32 & 0x7FF) << 16);
+    let mut ep_caps = 1u32 << 30; // Mult = 1
+    if !matches!(speed, UsbSpeed::High | UsbSpeed::Super) {
+        // EHCI-Spec §3.6.1: RL (Nak Count Reload) MUSS für FS/LS-Endpoints 0 sein!
+        ep_chars |= QH_CONTROL_EP;
+        ep_caps |= ((route.tt_hub_addr as u32 & 0x7F) << 16)
+            | ((route.tt_port as u32 & 0x7F) << 23);
+    } else {
+        ep_chars |= 4 << 28; // RL = 4 nur für native High-Speed-Control-Endpoints
+    }
+    (ep_chars, ep_caps)
+}
+
+/// Führt den `EECP`/`USBLEGSUP`-BIOS-to-OS-Handoff über den PCI-Konfigurationsraum aus
+/// und liefert das zuletzt gelesene `USBLEGSUP`-Register zurück (`0`, falls nicht vorhanden).
 pub fn handoff_bios_legacy(
     pci: &mut dyn PciConfigBus,
     bus: u8,
@@ -170,7 +236,7 @@ pub fn handoff_bios_legacy(
     func: u8,
     eecp_offset: u8,
     plat: &mut dyn HalPlatform,
-) {
+) -> u32 {
     let mut offset = eecp_offset;
     let mut guard = 0usize;
     while (0x40..=0xFC).contains(&offset) && guard < 16 {
@@ -178,30 +244,142 @@ pub fn handoff_bios_legacy(
         let reg = pci.read_u32(bus, dev, func, offset & 0xFC);
         let cap_id = (reg & 0xFF) as u8;
         if cap_id == USBLEGSUP_CAP_ID {
-            if (reg & USBLEGSUP_BIOS_OWNED) != 0 {
-                pci.write_u32(bus, dev, func, offset & 0xFC, reg | USBLEGSUP_OS_OWNED);
+            // Immer explizit OS_OWNED (Bit 24) setzen, auch wenn BIOS_OWNED bereits 0 war (Linux pci-quirks.c).
+            pci.write_u32(bus, dev, func, offset & 0xFC, reg | USBLEGSUP_OS_OWNED);
+            let mut cur = pci.read_u32(bus, dev, func, offset & 0xFC);
+            if (cur & USBLEGSUP_BIOS_OWNED) != 0 {
                 for _ in 0..500 {
-                    let cur = pci.read_u32(bus, dev, func, offset & 0xFC);
+                    cur = pci.read_u32(bus, dev, func, offset & 0xFC);
                     if (cur & USBLEGSUP_BIOS_OWNED) == 0 {
                         break;
                     }
                     plat.stall_us(1_000);
                 }
+                if (cur & USBLEGSUP_BIOS_OWNED) != 0 {
+                    pci.write_u32(
+                        bus,
+                        dev,
+                        func,
+                        offset & 0xFC,
+                        (cur & !USBLEGSUP_BIOS_OWNED) | USBLEGSUP_OS_OWNED,
+                    );
+                    cur = pci.read_u32(bus, dev, func, offset & 0xFC);
+                }
             }
-            return;
+            // USBLEGCTLSTS (offset + 4): Alle SMI-Enables (Bits 15:0) auf 0 setzen und gelatchte
+            // R/WC-Statusbits (Bits 31:29: BAR/PCI-Cmd/OS-Ownership-Change) per 1-Write löschen.
+            let ctl_off = (offset & 0xFC).saturating_add(4);
+            if ctl_off <= 0xFC {
+                pci.write_u32(bus, dev, func, ctl_off, 0xE000_0000);
+            }
+            return cur;
         }
         offset = ((reg >> 8) & 0xFF) as u8;
     }
+    0
 }
 
-/// Aktiver EHCI-Host-Controller mit voralloziertem 4-KiB-DMA-Pool.
+/// Baut `(ep_chars, ep_caps)` für einen periodischen EHCI-Interrupt-QH.
+///
+/// Wichtig: `QH_DTC` bleibt **`0`**, damit der EHCI-Controller das `DATA0`/`DATA1`-
+/// Toggle-Bit selbst im QH-Overlay (`qh.token & QTD_TOGGLE`) fortschreibt.
+pub const fn build_interrupt_qh_ep_words(
+    route: UsbRouteInfo,
+    dev_addr: u8,
+    ep_num: u8,
+    speed: UsbSpeed,
+    max_packet: u16,
+) -> (u32, u32) {
+    let eps_bits = match speed {
+        UsbSpeed::Low => QH_EPS_LOW,
+        UsbSpeed::Full => QH_EPS_FULL,
+        UsbSpeed::High | UsbSpeed::Super => QH_EPS_HIGH,
+    };
+    let ep_chars = (dev_addr as u32 & 0x7F)
+        | ((ep_num as u32 & 0x0F) << 8)
+        | eps_bits
+        | ((max_packet as u32 & 0x7FF) << 16);
+    let mut ep_caps = (1u32 << 30) | QH_INTR_SMASK_0; // Mult = 1, S-mask = uFrame 0
+    if !matches!(speed, UsbSpeed::High | UsbSpeed::Super) && route.tt_hub_addr != 0 {
+        ep_caps |= QH_INTR_CMASK_234
+            | ((route.tt_hub_addr as u32 & 0x7F) << 16)
+            | ((route.tt_port as u32 & 0x7F) << 23);
+    }
+    (ep_chars, ep_caps)
+}
+
+/// Schaltet einen `Interrupt-IN`-`qTD` wieder scharf, **ohne `qh.token` (Data-Toggle) zu löschen**.
+pub fn rearm_interrupt_qtd(
+    qh: &mut EhciQh,
+    qtd: &mut EhciQtd,
+    qtd_phys: u32,
+    buf_phys: u32,
+    max_packet: u16,
+) {
+    qtd.next_qtd = LINK_TERMINATE;
+    qtd.alt_next_qtd = LINK_TERMINATE;
+    qtd.token = QTD_STATUS_ACTIVE | QTD_PID_IN | QTD_CERR_3 | ((max_packet as u32) << 16);
+    qtd.buffer = [buf_phys, 0, 0, 0, 0];
+    qtd.buffer_hi = [0; 5];
+
+    qh.current_qtd = 0;
+    qh.alt_next_qtd = LINK_TERMINATE;
+    qh.buffer_hi = [0; 5];
+    qh.next_qtd = qtd_phys;
+}
+
+/// Zustand eines belegten EHCI-`Interrupt-IN`-Slots.
+#[derive(Clone, Copy)]
+struct IntrPipeSlot {
+    active: bool,
+    max_packet: u16,
+}
+
+impl IntrPipeSlot {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            max_packet: 0,
+        }
+    }
+}
+
+/// Kompakte EHCI-Hardware-Diagnose inkl. First-Error-Freeze für echte MacBook-Bring-ups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EhciDiag {
+    pub hccparams: u32,
+    pub portsc: u32,
+    pub frindex: u32,
+    pub usbsts: u32,
+    pub usbcmd: u32,
+    pub sts_after_rs: u32,
+    pub sts_after_rst: u32,
+    pub first_err_sts: u32,
+    pub first_err_tok: u32,
+    pub first_err_step: &'static str,
+    pub legsup_after: u32,
+    pub pci_cmd: u16,
+}
+
+/// Aktiver EHCI-Host-Controller mit voralloziertem 4-KiB-DMA-Pool
+/// sowie einer zweiten 4-KiB-Seite für die `1024`-Einträge-Periodic-Frame-List.
 pub struct EhciController {
     op_base: u64,
+    hccparams: u32,
     port_count: u8,
     companion_count: u8,
     eecp_offset: u8,
     dma_cpu: u64,
     dma_phys: u32,
+    periodic_cpu: u64,
+    intr_pipes: [IntrPipeSlot; MAX_INTERRUPT_PIPES_PER_HC],
+    sts_after_rs: u32,
+    sts_after_rst: u32,
+    first_err_sts: u32,
+    first_err_tok: u32,
+    first_err_step: &'static str,
+    legsup_after: u32,
+    pci_cmd: u16,
 }
 
 impl EhciController {
@@ -222,9 +400,9 @@ impl EhciController {
         let companion_count = ((hcsparams >> 12) & 0x0F) as u8;
         let eecp_offset = ((hccparams >> 8) & 0xFF) as u8;
 
-        // 1. Laufenden Controller anhalten.
+        // 1. Laufenden Controller anhalten (inkl. Periodic-Schedule).
         let mut cmd = unsafe { mmio_read32(op_base + OP_USBCMD) };
-        cmd &= !(CMD_RS | CMD_ASE);
+        cmd &= !(CMD_RS | CMD_ASE | CMD_PSE);
         unsafe { mmio_write32(op_base + OP_USBCMD, cmd) };
         let mut halted = false;
         for _ in 0..50 {
@@ -251,6 +429,7 @@ impl EhciController {
         if !reset_done {
             return Err(UsbError::Timeout);
         }
+        plat.stall_us(1_000);
 
         // 3. 1× 4-KiB-ZoneDma32-Seite allozieren und nullen.
         let dma_cpu = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
@@ -261,6 +440,25 @@ impl EhciController {
         unsafe { core::ptr::write_bytes(dma_cpu as usize as *mut u8, 0, 4096) };
         let dma_phys = dma_cpu as u32;
 
+        // 3b. 2× 4-KiB-ZoneDma32-Seite für 1024-Einträge-Periodic-Frame-List.
+        let Some(periodic_cpu) = plat.alloc_dma_pages(1) else {
+            plat.free_pages(dma_cpu, 1);
+            return Err(UsbError::DmaAllocFailed);
+        };
+        if periodic_cpu > u32::MAX as u64 {
+            plat.free_pages(periodic_cpu, 1);
+            plat.free_pages(dma_cpu, 1);
+            return Err(UsbError::DmaAllocFailed);
+        }
+        let periodic_phys = periodic_cpu as u32;
+        let frame_list = periodic_cpu as usize as *mut u32;
+        unsafe {
+            for i in 0..PERIODIC_FRAME_COUNT {
+                core::ptr::write_volatile(frame_list.add(i), LINK_TERMINATE);
+            }
+            cache_flush_range(periodic_cpu, 4096);
+        }
+
         // 4. 2-QH-Ringliste initialisieren (Reclaim-Head H=1 -> Transfer-QH -> Reclaim-Head).
         let reclaim_phys = dma_phys + OFF_RECLAIM_QH as u32;
         let transfer_phys = dma_phys + OFF_TRANSFER_QH as u32;
@@ -269,40 +467,109 @@ impl EhciController {
         unsafe {
             (*reclaim_qh).horizontal_link = transfer_phys | LINK_TYPE_QH;
             (*reclaim_qh).ep_chars = QH_H_RECLAIM;
+            (*reclaim_qh).ep_caps = 1u32 << 30;
             (*reclaim_qh).next_qtd = LINK_TERMINATE;
             (*reclaim_qh).alt_next_qtd = LINK_TERMINATE;
             (*reclaim_qh).token = QTD_STATUS_HALTED;
 
             (*transfer_qh).horizontal_link = reclaim_phys | LINK_TYPE_QH;
             (*transfer_qh).ep_chars = 0;
+            (*transfer_qh).ep_caps = 1u32 << 30;
             (*transfer_qh).next_qtd = LINK_TERMINATE;
             (*transfer_qh).alt_next_qtd = LINK_TERMINATE;
             (*transfer_qh).token = QTD_STATUS_HALTED;
             cache_flush_range(dma_cpu, 4096);
         }
 
-        // 5. Register programmieren (CTRLDSSEGMENT = 0 für reine 32-Bit-DMA-Adressen).
+        // 5. Linux-ehci-hcd.c-Startsequenz (wichtig für Intel Panther Point 8086:1E26/1E2D!):
+        //    Erst CTRLDSSEGMENT/FRINDEX/Listen setzen, dann CMD_RS ALLEIN starten und auf
+        //    HCHalted == 0 warten, dann CONFIGFLAG = 1. CMD_ASE wird erst beim ersten
+        //    Control-Transfer aktiviert (keine verfrühten Async-Schedule-Fetches beim Port-Reset).
+        let ppc = (hcsparams & (1 << 4)) != 0;
+        let mut powered_any = false;
+        let mut sts_after_rs = 0u32;
         unsafe {
-            mmio_write32(op_base + OP_CTRLDSSEGMENT, 0);
             mmio_write32(op_base + OP_USBINTR, 0);
             mmio_write32(op_base + OP_USBSTS, STS_ACK_MASK);
+            mmio_write32(op_base + OP_CTRLDSSEGMENT, 0);
+            mmio_write32(op_base + OP_FRINDEX, 0);
+            mmio_write32(op_base + OP_PERIODICLISTBASE, periodic_phys);
             mmio_write32(op_base + OP_ASYNCLISTADDR, reclaim_phys);
-            mmio_write32(
-                op_base + OP_USBCMD,
-                CMD_INT_THRESHOLD_8MF | CMD_RS | CMD_ASE,
-            );
+            let _ = mmio_read32(op_base + OP_ASYNCLISTADDR); // Posted-Write-Flush
+
+            mmio_write32(op_base + OP_USBCMD, CMD_INT_THRESHOLD_8MF | CMD_RS);
+            let _ = mmio_read32(op_base + OP_USBCMD);
+            for _ in 0..50 {
+                sts_after_rs = mmio_read32(op_base + OP_USBSTS);
+                if (sts_after_rs & STS_HCHALTED) == 0 {
+                    break;
+                }
+                plat.stall_us(1_000);
+            }
+
             mmio_write32(op_base + OP_CONFIGFLAG, 1);
+            let _ = mmio_read32(op_base + OP_CONFIGFLAG);
+
+            if ppc {
+                for p in 1..=port_count {
+                    let paddr = op_base + OP_PORTSC_BASE + ((p - 1) as u64) * 4;
+                    let ps = mmio_read32(paddr);
+                    if (ps & PORTSC_PP) == 0 {
+                        mmio_write32(paddr, (ps & !PORTSC_RWC_MASK) | PORTSC_PP);
+                        powered_any = true;
+                    }
+                }
+            }
         }
-        plat.stall_us(20_000);
+        // Nur voll 100 ms warten, wenn Ports wirklich neu bestromt wurden; sonst kurzes Debounce.
+        let wait_ms = if powered_any { 10 } else { 3 };
+        for _ in 0..wait_ms {
+            plat.stall_us(10_000);
+            let mut any_ccs = false;
+            for p in 1..=port_count {
+                let paddr = op_base + OP_PORTSC_BASE + ((p - 1) as u64) * 4;
+                if (unsafe { mmio_read32(paddr) } & PORTSC_CCS) != 0 {
+                    any_ccs = true;
+                    break;
+                }
+            }
+            if !powered_any && any_ccs {
+                break;
+            }
+        }
 
         Ok(Self {
             op_base,
+            hccparams,
             port_count,
             companion_count,
             eecp_offset,
             dma_cpu,
             dma_phys,
+            periodic_cpu,
+            intr_pipes: [IntrPipeSlot::empty(); MAX_INTERRUPT_PIPES_PER_HC],
+            sts_after_rs,
+            sts_after_rst: 0,
+            first_err_sts: 0,
+            first_err_tok: 0,
+            first_err_step: "",
+            legsup_after: 0,
+            pci_cmd: 0,
         })
+    }
+
+    fn record_first_err(&mut self, step: &'static str, sts: u32, tok: u32) {
+        if self.first_err_step.is_empty() {
+            self.first_err_step = step;
+            self.first_err_sts = sts;
+            self.first_err_tok = tok;
+        }
+    }
+
+    /// Speichert PCI-/BIOS-Handoff-Metadaten für die Read-Only-Diagnose.
+    pub fn set_boot_diag(&mut self, legsup_after: u32, pci_cmd: u16) {
+        self.legsup_after = legsup_after;
+        self.pci_cmd = pci_cmd;
     }
 
     /// PCI-Extended-Capabilities-Offset (`EECP`) für den BIOS-Handoff.
@@ -313,6 +580,36 @@ impl EhciController {
     /// Anzahl der Companion-Controller (`HCSPARAMS.N_CC`).
     pub const fn companion_count(&self) -> u8 {
         self.companion_count
+    }
+
+    /// Liefert rohe Diagnoseregister `(PORTSC, FRINDEX, USBSTS)` für `port` (read-only).
+    pub fn debug_regs(&self, port: u8) -> (u32, u32, u32) {
+        let d = self.debug_diag(port);
+        (d.portsc, d.frindex, d.usbsts)
+    }
+
+    /// Liefert erweiterte EHCI-Diagnoseregister inkl. First-Error-Freeze für `port` (read-only).
+    pub fn debug_diag(&self, port: u8) -> EhciDiag {
+        let portsc = self
+            .portsc_addr(port)
+            .map_or(0, |a| unsafe { mmio_read32(a) });
+        let frindex = unsafe { mmio_read32(self.op_base + OP_FRINDEX) };
+        let usbsts = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
+        let usbcmd = unsafe { mmio_read32(self.op_base + OP_USBCMD) };
+        EhciDiag {
+            hccparams: self.hccparams,
+            portsc,
+            frindex,
+            usbsts,
+            usbcmd,
+            sts_after_rs: self.sts_after_rs,
+            sts_after_rst: self.sts_after_rst,
+            first_err_sts: self.first_err_sts,
+            first_err_tok: self.first_err_tok,
+            first_err_step: self.first_err_step,
+            legsup_after: self.legsup_after,
+            pci_cmd: self.pci_cmd,
+        }
     }
 
     fn portsc_addr(&self, port: u8) -> Result<u64, UsbError> {
@@ -334,6 +631,35 @@ impl EhciController {
 
     fn qtd_phys(&self, idx: usize) -> u32 {
         self.dma_phys + OFF_QTDS as u32 + (idx * core::mem::size_of::<EhciQtd>()) as u32
+    }
+
+    const fn intr_slot_offset(slot: usize) -> usize {
+        OFF_INTR_BASE + slot * INTR_SLOT_STRIDE
+    }
+
+    fn intr_qh_ptr(&self, slot: usize) -> *mut EhciQh {
+        (self.dma_cpu + Self::intr_slot_offset(slot) as u64) as usize as *mut EhciQh
+    }
+
+    fn intr_qh_phys(&self, slot: usize) -> u32 {
+        self.dma_phys + Self::intr_slot_offset(slot) as u32
+    }
+
+    fn intr_qtd_ptr(&self, slot: usize) -> *mut EhciQtd {
+        (self.dma_cpu + (Self::intr_slot_offset(slot) + INTR_QTD_OFFSET) as u64) as usize
+            as *mut EhciQtd
+    }
+
+    fn intr_qtd_phys(&self, slot: usize) -> u32 {
+        self.dma_phys + (Self::intr_slot_offset(slot) + INTR_QTD_OFFSET) as u32
+    }
+
+    fn intr_buf_cpu(&self, slot: usize) -> u64 {
+        self.dma_cpu + (Self::intr_slot_offset(slot) + INTR_BUF_OFFSET) as u64
+    }
+
+    fn intr_buf_phys(&self, slot: usize) -> u32 {
+        self.dma_phys + (Self::intr_slot_offset(slot) + INTR_BUF_OFFSET) as u32
     }
 }
 
@@ -392,16 +718,39 @@ impl UsbHostController for EhciController {
             return Err(UsbError::HandedOffToCompanion);
         }
 
-        // 50-ms-Port-Reset (PortEnable dabei löschen).
-        let reset_val = (portsc & !(PORTSC_RWC_MASK | PORTSC_PED)) | PORTSC_PR;
+        // Sicherstellen, dass der Controller läuft (EHCI §2.3.9: PR-Ende benötigt RS=1).
+        let cmd_cur = unsafe { mmio_read32(self.op_base + OP_USBCMD) };
+        let sts_cur = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
+        if (sts_cur & STS_HSE) != 0 {
+            self.record_first_err("rst-hse", sts_cur, 0);
+            return Err(UsbError::ControllerHalted);
+        }
+        if (cmd_cur & CMD_RS) == 0 || (sts_cur & STS_HCHALTED) != 0 {
+            unsafe { mmio_write32(self.op_base + OP_USBCMD, cmd_cur | CMD_RS) };
+            for _ in 0..20 {
+                if (unsafe { mmio_read32(self.op_base + OP_USBSTS) } & STS_HCHALTED) == 0 {
+                    break;
+                }
+                plat.stall_us(1_000);
+            }
+            let sts_now = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
+            if (sts_now & STS_HCHALTED) != 0 {
+                self.record_first_err("rst-hlt", sts_now, 0);
+                return Err(UsbError::ControllerHalted);
+            }
+        }
+
+        // 50-ms-Port-Reset (PortEnable & Suspend löschen, Change-Bits quittieren, PP erhalten).
+        let reset_val = (portsc & !(PORTSC_RWC_MASK | PORTSC_PED | PORTSC_SUSP)) | PORTSC_PR;
         unsafe { mmio_write32(addr, reset_val) };
         plat.stall_us(50_000);
 
-        let clear_reset = (unsafe { mmio_read32(addr) } & !PORTSC_RWC_MASK) & !PORTSC_PR;
+        let clear_reset =
+            (unsafe { mmio_read32(addr) } & !(PORTSC_RWC_MASK | PORTSC_SUSP)) & !PORTSC_PR;
         unsafe { mmio_write32(addr, clear_reset) };
 
         let mut after = 0u32;
-        for _ in 0..20 {
+        for _ in 0..100 {
             plat.stall_us(1_000);
             after = unsafe { mmio_read32(addr) };
             if (after & PORTSC_PR) == 0 {
@@ -409,6 +758,19 @@ impl UsbHostController for EhciController {
             }
         }
         if (after & PORTSC_PR) != 0 {
+            // Zweiter Versuch, PR sauber zu beenden (Intel Panther Point 8086:1E26/1E2D).
+            unsafe { mmio_write32(addr, (after & !PORTSC_RWC_MASK) & !PORTSC_PR) };
+            for _ in 0..50 {
+                plat.stall_us(1_000);
+                after = unsafe { mmio_read32(addr) };
+                if (after & PORTSC_PR) == 0 {
+                    break;
+                }
+            }
+        }
+        self.sts_after_rst = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
+        if (after & PORTSC_PR) != 0 {
+            self.record_first_err("rst-tmo", self.sts_after_rst, after);
             return Err(UsbError::Timeout);
         }
 
@@ -426,7 +788,30 @@ impl UsbHostController for EhciController {
 
     fn control_transfer(
         &mut self,
-        _port: u8,
+        port: u8,
+        dev_addr: u8,
+        speed: UsbSpeed,
+        max_packet0: u16,
+        setup: SetupPacket,
+        data: &mut [u8],
+        direction_in: bool,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<usize, UsbError> {
+        self.control_transfer_routed(
+            UsbRouteInfo::from_root_port(port),
+            dev_addr,
+            speed,
+            max_packet0,
+            setup,
+            data,
+            direction_in,
+            plat,
+        )
+    }
+
+    fn control_transfer_routed(
+        &mut self,
+        route: UsbRouteInfo,
         dev_addr: u8,
         speed: UsbSpeed,
         max_packet0: u16,
@@ -465,6 +850,8 @@ impl UsbHostController for EhciController {
                 alt_next_qtd: LINK_TERMINATE,
                 token: build_qtd_token(QTD_PID_SETUP, false, 8, false),
                 buffer: [setup_phys, 0, 0, 0, 0],
+                buffer_hi: [0; 5],
+                _pad: [0; 3],
             };
         }
         idx += 1;
@@ -483,6 +870,8 @@ impl UsbHostController for EhciController {
                     alt_next_qtd: LINK_TERMINATE,
                     token: build_qtd_token(pid, true, xfer_len as u16, false),
                     buffer: [data_phys, 0, 0, 0, 0],
+                    buffer_hi: [0; 5],
+                    _pad: [0; 3],
                 };
             }
             let ret = Some(idx);
@@ -504,44 +893,55 @@ impl UsbHostController for EhciController {
                 alt_next_qtd: LINK_TERMINATE,
                 token: build_qtd_token(status_pid, true, 0, true),
                 buffer: [0; 5],
+                buffer_hi: [0; 5],
+                _pad: [0; 3],
             };
         }
         let qtd_count = idx + 1;
         let _ = qtd_count;
 
-        let eps_bits = match speed {
-            UsbSpeed::Low => QH_EPS_LOW,
-            UsbSpeed::Full => QH_EPS_FULL,
-            UsbSpeed::High | UsbSpeed::Super => QH_EPS_HIGH,
-        };
-        let mut ep_chars = (dev_addr as u32 & 0x7F)
-            | eps_bits
-            | QH_DTC
-            | ((max_packet0 as u32 & 0x7FF) << 16)
-            | (4 << 28);
-        if !matches!(speed, UsbSpeed::High | UsbSpeed::Super) {
-            ep_chars |= QH_CONTROL_EP;
-        }
+        let (ep_chars, ep_caps) = build_qh_ep_words(route, dev_addr, speed, max_packet0);
 
         let transfer_qh = (self.dma_cpu + OFF_TRANSFER_QH as u64) as usize as *mut EhciQh;
         unsafe {
             (*transfer_qh).ep_chars = ep_chars;
-            (*transfer_qh).ep_caps = 1 << 30; // Mult = 1
+            (*transfer_qh).ep_caps = ep_caps;
             (*transfer_qh).current_qtd = 0;
             (*transfer_qh).alt_next_qtd = LINK_TERMINATE;
             (*transfer_qh).token = 0;
+            (*transfer_qh).buffer = [0; 5];
+            (*transfer_qh).buffer_hi = [0; 5];
             (*transfer_qh).next_qtd = self.qtd_phys(0);
             cache_flush_range(self.dma_cpu, 4096);
+
+            // Async Schedule erst bei Bedarf einschalten (Linux-ehci-hcd.c-Verhalten).
+            let cmd = mmio_read32(self.op_base + OP_USBCMD);
+            if (cmd & (CMD_RS | CMD_ASE)) != (CMD_RS | CMD_ASE) {
+                mmio_write32(self.op_base + OP_USBCMD, cmd | CMD_RS | CMD_ASE);
+                let _ = mmio_read32(self.op_base + OP_USBCMD);
+            }
         }
 
-        // Auf Abschluss der Status-qTD warten.
+        // Auf Abschluss der Status-qTD warten (mit sofortigem HSE/HCHalted-Abbruch & First-Error-Freeze!).
         let mut completed = false;
         let mut err_token = 0u32;
+        let mut halted_sts = 0u32;
         for _ in 0..500 {
             memory_barrier();
-            unsafe { cache_flush_range(self.dma_cpu + OFF_QTDS as u64, MAX_QTDS * 32) };
+            unsafe {
+                cache_flush_range(
+                    self.dma_cpu + OFF_QTDS as u64,
+                    MAX_QTDS * core::mem::size_of::<EhciQtd>(),
+                )
+            };
+            let sts_now = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
             let st_tok = unsafe { core::ptr::read_volatile(&(*status_qtd).token) };
             let se_tok = unsafe { core::ptr::read_volatile(&(*setup_qtd).token) };
+            if (sts_now & (STS_HSE | STS_HCHALTED)) != 0 {
+                halted_sts = sts_now;
+                err_token = se_tok;
+                break;
+            }
             if (se_tok & QTD_STATUS_HALTED) != 0 {
                 err_token = se_tok;
                 break;
@@ -568,10 +968,22 @@ impl UsbHostController for EhciController {
         unsafe {
             (*transfer_qh).next_qtd = LINK_TERMINATE;
             (*transfer_qh).token = QTD_STATUS_HALTED;
-            cache_flush_range(self.dma_cpu + OFF_TRANSFER_QH as u64, 64);
+            cache_flush_range(
+                self.dma_cpu + OFF_TRANSFER_QH as u64,
+                core::mem::size_of::<EhciQh>(),
+            );
         }
 
         if !completed {
+            let sts_snap = if halted_sts != 0 {
+                halted_sts
+            } else {
+                unsafe { mmio_read32(self.op_base + OP_USBSTS) }
+            };
+            self.record_first_err("ep0", sts_snap, err_token);
+            if halted_sts != 0 {
+                return Err(UsbError::ControllerHalted);
+            }
             if err_token == 0 {
                 return Err(UsbError::Timeout);
             }
@@ -603,6 +1015,146 @@ impl UsbHostController for EhciController {
         };
 
         Ok(transferred)
+    }
+
+    fn open_interrupt_in(
+        &mut self,
+        cfg: UsbInterruptPipeConfig,
+        _plat: &mut dyn HalPlatform,
+    ) -> Result<UsbPipeHandle, UsbError> {
+        if cfg.ep_num == 0 || cfg.ep_num > 15 || cfg.max_packet_size == 0 {
+            return Err(UsbError::ProtocolError);
+        }
+        let slot = self
+            .intr_pipes
+            .iter()
+            .position(|p| !p.active)
+            .ok_or(UsbError::NoSlots)?;
+
+        let max_pkt = cfg.max_packet_size.min(MAX_INTR_PACKET_SIZE);
+        let (ep_chars, ep_caps) = build_interrupt_qh_ep_words(
+            cfg.route,
+            cfg.dev_addr,
+            cfg.ep_num,
+            cfg.speed,
+            max_pkt,
+        );
+
+        let qh = self.intr_qh_ptr(slot);
+        let qtd = self.intr_qtd_ptr(slot);
+        let qh_phys = self.intr_qh_phys(slot);
+        let qtd_phys = self.intr_qtd_phys(slot);
+        let buf_cpu = self.intr_buf_cpu(slot);
+        let buf_phys = self.intr_buf_phys(slot);
+
+        unsafe {
+            core::ptr::write_bytes(buf_cpu as usize as *mut u8, 0, MAX_INTR_PACKET_SIZE as usize);
+            *qh = EhciQh {
+                horizontal_link: LINK_TERMINATE,
+                ep_chars,
+                ep_caps,
+                current_qtd: 0,
+                next_qtd: LINK_TERMINATE,
+                alt_next_qtd: LINK_TERMINATE,
+                token: 0,
+                buffer: [0; 5],
+                buffer_hi: [0; 5],
+                _pad: [0; 15],
+            };
+            rearm_interrupt_qtd(&mut *qh, &mut *qtd, qtd_phys, buf_phys, max_pkt);
+            cache_flush_range(qh as usize as u64, INTR_SLOT_STRIDE);
+
+            // Alle 8 ms in die Periodic-Frame-List einhängen (disjunkte Offsets pro Slot 0..3).
+            let frame_list = self.periodic_cpu as usize as *mut u32;
+            let mut frame = slot;
+            while frame < PERIODIC_FRAME_COUNT {
+                core::ptr::write_volatile(frame_list.add(frame), qh_phys | LINK_TYPE_QH);
+                frame += 8;
+            }
+            cache_flush_range(self.periodic_cpu, 4096);
+
+            let cmd = mmio_read32(self.op_base + OP_USBCMD);
+            mmio_write32(self.op_base + OP_USBCMD, cmd | CMD_PSE);
+        }
+
+        self.intr_pipes[slot] = IntrPipeSlot {
+            active: true,
+            max_packet: max_pkt,
+        };
+        Ok(UsbPipeHandle(slot as u8))
+    }
+
+    fn poll_interrupt_in(
+        &mut self,
+        pipe: UsbPipeHandle,
+        out: &mut [u8],
+        _plat: &mut dyn HalPlatform,
+    ) -> Result<Option<usize>, UsbError> {
+        let slot = pipe.0 as usize;
+        if slot >= MAX_INTERRUPT_PIPES_PER_HC || !self.intr_pipes[slot].active {
+            return Err(UsbError::ProtocolError);
+        }
+        let max_pkt = self.intr_pipes[slot].max_packet;
+        let qh = self.intr_qh_ptr(slot);
+        let qtd = self.intr_qtd_ptr(slot);
+        let qtd_phys = self.intr_qtd_phys(slot);
+        let buf_cpu = self.intr_buf_cpu(slot);
+        let buf_phys = self.intr_buf_phys(slot);
+
+        unsafe {
+            memory_barrier();
+            // Nur die qTD-Cacheline pollen, um laufende QH-Overlay-Writes des Controllers nicht zu stören.
+            cache_flush_range(qtd as usize as u64, core::mem::size_of::<EhciQtd>());
+            let token = core::ptr::read_volatile(&(*qtd).token);
+            if (token & QTD_STATUS_ACTIVE) != 0 {
+                return Ok(None);
+            }
+            if (token & QTD_STATUS_HALTED) != 0 {
+                return Err(UsbError::Stall);
+            }
+            let remaining = ((token >> 16) & 0x7FFF) as usize;
+            let actual = (max_pkt as usize).saturating_sub(remaining).min(out.len());
+            if actual > 0 {
+                cache_flush_range(buf_cpu, actual);
+                core::ptr::copy_nonoverlapping(
+                    buf_cpu as usize as *const u8,
+                    out.as_mut_ptr(),
+                    actual,
+                );
+            }
+            rearm_interrupt_qtd(&mut *qh, &mut *qtd, qtd_phys, buf_phys, max_pkt);
+            cache_flush_range(qtd as usize as u64, core::mem::size_of::<EhciQtd>());
+            cache_flush_range(qh as usize as u64, core::mem::size_of::<EhciQh>());
+            Ok(Some(actual))
+        }
+    }
+
+    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
+        let slot = pipe.0 as usize;
+        if slot >= MAX_INTERRUPT_PIPES_PER_HC || !self.intr_pipes[slot].active {
+            return;
+        }
+        unsafe {
+            let frame_list = self.periodic_cpu as usize as *mut u32;
+            let mut frame = slot;
+            while frame < PERIODIC_FRAME_COUNT {
+                core::ptr::write_volatile(frame_list.add(frame), LINK_TERMINATE);
+                frame += 8;
+            }
+            cache_flush_range(self.periodic_cpu, 4096);
+
+            let qh = self.intr_qh_ptr(slot);
+            (*qh).horizontal_link = LINK_TERMINATE;
+            (*qh).next_qtd = LINK_TERMINATE;
+            cache_flush_range(qh as usize as u64, core::mem::size_of::<EhciQh>());
+        }
+        self.intr_pipes[slot] = IntrPipeSlot::empty();
+        if self.intr_pipes.iter().all(|p| !p.active) {
+            unsafe {
+                let cmd = mmio_read32(self.op_base + OP_USBCMD);
+                mmio_write32(self.op_base + OP_USBCMD, cmd & !CMD_PSE);
+            }
+        }
     }
 
     fn ack_interrupts(&mut self) -> u32 {
@@ -644,5 +1196,130 @@ mod tests {
         assert_ne!(tok & QTD_TOGGLE, 0);
         assert_ne!(tok & QTD_IOC, 0);
         assert_eq!((tok >> 16) & 0x7FFF, 18);
+    }
+
+    #[test]
+    fn builds_split_transaction_qh_for_full_speed_behind_hs_hub() {
+        let route = UsbRouteInfo {
+            root_port: 1,
+            depth: 2,
+            route_string: 0x0023,
+            parent_hub_addr: 2,
+            parent_hub_port: 2,
+            tt_hub_addr: 2,
+            tt_hub_slot: 0,
+            tt_port: 3,
+        };
+        let (ep_chars, ep_caps) = build_qh_ep_words(route, 7, UsbSpeed::Full, 8);
+        assert_eq!(ep_chars & 0x7F, 7);
+        assert_eq!(ep_chars & (0b11 << 12), QH_EPS_FULL);
+        assert_ne!(ep_chars & QH_CONTROL_EP, 0);
+        assert_eq!(ep_chars >> 28, 0, "RL muss für Split-Control (FS/LS) 0 sein");
+        assert_eq!((ep_chars >> 16) & 0x7FF, 8);
+        assert_eq!((ep_caps >> 16) & 0x7F, 2);
+        assert_eq!((ep_caps >> 23) & 0x7F, 3);
+        assert_eq!(ep_caps >> 30, 1);
+
+        // Natives High-Speed-Control nutzt RL = 4 und kein QH_CONTROL_EP.
+        let (hs_chars, _) = build_qh_ep_words(UsbRouteInfo::from_root_port(1), 1, UsbSpeed::High, 64);
+        assert_eq!(hs_chars & QH_CONTROL_EP, 0);
+        assert_eq!(hs_chars >> 28, 4);
+    }
+
+    #[test]
+    fn preserves_data_toggle_bit_in_qh_overlay_across_rearm() {
+        let route = UsbRouteInfo {
+            root_port: 1,
+            depth: 2,
+            route_string: 0x0023,
+            parent_hub_addr: 2,
+            parent_hub_port: 2,
+            tt_hub_addr: 2,
+            tt_hub_slot: 0,
+            tt_port: 3,
+        };
+        let (ep_chars, ep_caps) = build_interrupt_qh_ep_words(route, 4, 1, UsbSpeed::Full, 8);
+        assert_eq!(ep_chars & QH_DTC, 0, "QH_DTC muss 0 sein (Hardware-Toggle)");
+        assert_eq!((ep_chars >> 8) & 0x0F, 1);
+        assert_eq!(ep_caps & 0xFF, QH_INTR_SMASK_0);
+        assert_eq!((ep_caps >> 8) & 0xFF, 0x1C);
+        assert_eq!((ep_caps >> 16) & 0x7F, 2);
+        assert_eq!((ep_caps >> 23) & 0x7F, 3);
+
+        // Natives High-Speed-Gerät benötigt keine C-mask.
+        let (_, hs_caps) = build_interrupt_qh_ep_words(
+            UsbRouteInfo::from_root_port(1),
+            5,
+            1,
+            UsbSpeed::High,
+            8,
+        );
+        assert_eq!(hs_caps & 0xFF, QH_INTR_SMASK_0);
+        assert_eq!((hs_caps >> 8) & 0xFF, 0x00);
+
+        // Nach erstem Paket hat die Hardware QTD_TOGGLE im QH-Overlay gesetzt.
+        let mut qh = EhciQh {
+            ep_chars,
+            ep_caps,
+            token: QTD_TOGGLE,
+            ..EhciQh::default()
+        };
+        let mut qtd = EhciQtd::default();
+        rearm_interrupt_qtd(&mut qh, &mut qtd, 0x1234_0840, 0x1234_0880, 8);
+
+        assert_ne!(qh.token & QTD_TOGGLE, 0, "QH-Toggle-Bit muss erhalten bleiben");
+        assert_eq!(qh.next_qtd, 0x1234_0840);
+        assert_ne!(qtd.token & QTD_STATUS_ACTIVE, 0);
+        assert_eq!(qtd.token & QTD_TOGGLE, 0);
+        assert_eq!((qtd.token >> 16) & 0x7FFF, 8);
+        assert_eq!(qtd.buffer_hi, [0; 5]);
+        assert_eq!(qh.buffer_hi, [0; 5]);
+    }
+
+    #[test]
+    fn ehci_64bit_appendix_b_layout_and_bios_handoff_set_os_owned() {
+        // 1. Appendix B (`AC64 == 1`): qTD-64 benötigt 52 B -> 64 B Cacheline, QH-64 benötigt 68 B -> 128 B.
+        assert_eq!(core::mem::offset_of!(EhciQtd, buffer_hi), 0x20);
+        assert_eq!(core::mem::size_of::<EhciQtd>(), 64);
+        assert_eq!(core::mem::offset_of!(EhciQh, buffer_hi), 0x30);
+        assert_eq!(core::mem::size_of::<EhciQh>(), 128);
+        assert!(OFF_RECLAIM_QH + core::mem::size_of::<EhciQh>() <= OFF_TRANSFER_QH);
+        assert!(OFF_TRANSFER_QH + core::mem::size_of::<EhciQh>() <= OFF_QTDS);
+        assert!(OFF_QTDS + MAX_QTDS * core::mem::size_of::<EhciQtd>() <= OFF_SETUP_BUF);
+        assert!(OFF_SETUP_BUF + 64 <= OFF_DATA_BUF);
+        assert!(OFF_DATA_BUF + MAX_DATA_BUF <= OFF_INTR_BASE);
+
+        // 2. BIOS-Handoff muss OS_OWNED (Bit 24) auch dann setzen, wenn BIOS_OWNED schon 0 war.
+        struct MockPci([u32; 64]);
+        impl PciConfigBus for MockPci {
+            fn read_u32(&self, _b: u8, _d: u8, _f: u8, off: u8) -> u32 {
+                self.0[(off as usize / 4) & 63]
+            }
+            fn write_u32(&mut self, _b: u8, _d: u8, _f: u8, off: u8, val: u32) {
+                let idx = (off as usize / 4) & 63;
+                // Simuliere BIOS gibt Ownership sofort frei, sobald OS_OWNED gesetzt wird.
+                if off == 0x68 && (val & USBLEGSUP_OS_OWNED) != 0 {
+                    self.0[idx] = val & !USBLEGSUP_BIOS_OWNED;
+                } else {
+                    self.0[idx] = val;
+                }
+            }
+        }
+        struct NoopPlat;
+        impl HalPlatform for NoopPlat {
+            fn stall_us(&mut self, _us: u64) {}
+            fn alloc_dma_pages(&mut self, _p: usize) -> Option<u64> { None }
+            fn alloc_pages(&mut self, _p: usize) -> Option<u64> { None }
+            fn free_pages(&mut self, _a: u64, _p: usize) {}
+            fn read_tsc(&self) -> u64 { 0 }
+        }
+
+        let mut pci = MockPci([0; 64]);
+        pci.0[0x68 / 4] = 0x0000_0001; // CapID=1, BIOS_OWNED=0, OS_OWNED=0 (wie auf A1278!)
+        pci.0[0x6C / 4] = 0xE000_203F; // SMI-Enables + gelatchte R/WC-Bits
+        let mut plat = NoopPlat;
+        let after = handoff_bios_legacy(&mut pci, 0, 0x1A, 0, 0x68, &mut plat);
+        assert_eq!(after >> 16, 0x0100, "OS_OWNED (Bit 24) muss gesetzt sein");
+        assert_eq!(pci.0[0x6C / 4], 0xE000_0000, "SMI-Enables gelöscht + R/WC quittiert");
     }
 }

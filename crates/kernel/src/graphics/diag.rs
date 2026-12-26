@@ -565,7 +565,7 @@ pub fn render_pci_usb_cards(
         + (24.0 * scale) as usize
         + (224.0 * scale) as usize
         + (26.0 * scale) as usize;
-    let card_h = (212.0 * scale) as usize;
+    let card_h = (180.0 * scale) as usize;
     let inner_w = panel_w.saturating_sub((bezel_px + pad_x) * 2);
     let card_w = inner_w.saturating_sub(gap_x) / 2;
     let left_x = bezel_px + pad_x;
@@ -577,8 +577,8 @@ pub fn render_pci_usb_cards(
     let val_rgb = (0xDE, 0xE4, 0xEC);
     let ok_rgb = (0x78, 0xE8, 0xA8);
     let muted_rgb = (0x98, 0xA4, 0xB4);
-    let row_h = CELL_H + (3.0 * scale) as usize;
-    let max_rows = 8usize;
+    let row_h = CELL_H + (1.0 * scale) as usize;
+    let max_rows = 5usize;
     let max_chars = card_w
         .saturating_sub((30.0 * scale) as usize)
         .checked_div(CELL_W)
@@ -625,7 +625,7 @@ pub fn render_pci_usb_cards(
     ordered.sort_unstable_by_key(|d| (pci_display_priority(d), d.bdf.bus, d.bdf.dev, d.bdf.func));
 
     let tx_l = left_x + (16.0 * scale) as usize;
-    let ty0 = card_y + (20.0 * scale) as usize;
+    let ty0 = card_y + (16.0 * scale) as usize;
     let show_count = if ordered.len() > max_rows {
         max_rows - 1
     } else {
@@ -750,10 +750,12 @@ pub fn render_pci_usb_cards(
         return;
     }
 
+    let compact_hcs = usb.controllers.len() >= 3;
     for (ci, hc) in usb.controllers.iter().enumerate() {
         if row_idx >= max_rows {
             break;
         }
+        let c = hc.controller.as_controller();
         let irq_txt = match hc.irq.mode {
             crate::arch::pci_irq::PciIrqMode::Msi { vector } => format!("MSI 0x{:02X}", vector),
             crate::arch::pci_irq::PciIrqMode::MsiX { vector } => format!("MSIX 0x{:02X}", vector),
@@ -761,16 +763,135 @@ pub fn render_pci_usb_cards(
             crate::arch::pci_irq::PciIrqMode::PolledFallback => alloc::string::String::from("poll"),
             crate::arch::pci_irq::PciIrqMode::None => alloc::string::String::from("none"),
         };
-        let mut hc_line = format!(
-            "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
-            ci,
-            hc.kind.as_str(),
-            hc.bdf.bus,
-            hc.bdf.dev,
-            hc.bdf.func,
-            hc.controller.as_controller().port_count(),
-            irq_txt
-        );
+        let empty_diag = if hc.inventory.count == 0 {
+            let mut ccs_cnt = 0u8;
+            for p in 1..=c.port_count() {
+                if c.port_status(p).connected {
+                    ccs_cnt = ccs_cnt.saturating_add(1);
+                }
+            }
+            let err_txt = match hc.inventory.last_fail_err {
+                Some(e) => format!(
+                    " {}:{}",
+                    hc.inventory.last_fail_step,
+                    match e {
+                        ferrum_hal::usb::UsbError::Timeout => "TMO",
+                        ferrum_hal::usb::UsbError::Stall => "STL",
+                        ferrum_hal::usb::UsbError::Babble => "BAB",
+                        ferrum_hal::usb::UsbError::TransactionError => "TXE",
+                        ferrum_hal::usb::UsbError::DmaAllocFailed => "DMA",
+                        ferrum_hal::usb::UsbError::NoSlots => "SLT",
+                        ferrum_hal::usb::UsbError::ProtocolError => "PRO",
+                        ferrum_hal::usb::UsbError::ControllerHalted => "HLT",
+                        ferrum_hal::usb::UsbError::Unsupported => "UNS",
+                        _ => "ERR",
+                    }
+                ),
+                None => alloc::string::String::new(),
+            };
+            Some((ccs_cnt, err_txt))
+        } else {
+            None
+        };
+        let mut hc_line = if let Some((ccs_cnt, ref err_txt)) = empty_diag {
+            if compact_hcs {
+                #[cfg(any(
+                    feature = "target-a1181",
+                    feature = "target-a1278",
+                    feature = "target-a1425"
+                ))]
+                if let crate::drivers::usb::ActiveUsbController::Ehci(ref ehci) = hc.controller {
+                    if ccs_cnt > 0 && hc.inventory.failed_ports > 0 {
+                        let d = ehci.debug_diag(1);
+                        let es = if d.first_err_sts != 0 {
+                            d.first_err_sts
+                        } else {
+                            d.usbsts
+                        };
+                        format!(
+                            "HC{} {:02X} {}{} p={:04X} s={:04X} l={:04X} a={}",
+                            ci,
+                            hc.bdf.dev,
+                            err_txt.trim_start(),
+                            if !d.first_err_step.is_empty() {
+                                format!("/{}", d.first_err_step)
+                            } else {
+                                alloc::string::String::new()
+                            },
+                            d.portsc & 0xFFFF,
+                            es & 0xFFFF,
+                            (d.legsup_after >> 16) & 0xFFFF,
+                            d.hccparams & 1
+                        )
+                    } else {
+                        format!(
+                            "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
+                            ci,
+                            hc.kind.as_str(),
+                            hc.bdf.bus,
+                            hc.bdf.dev,
+                            hc.bdf.func,
+                            c.port_count(),
+                            ccs_cnt,
+                            hc.inventory.failed_ports,
+                            err_txt
+                        )
+                    }
+                } else {
+                    format!(
+                        "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
+                        ci,
+                        hc.kind.as_str(),
+                        hc.bdf.bus,
+                        hc.bdf.dev,
+                        hc.bdf.func,
+                        c.port_count(),
+                        ccs_cnt,
+                        hc.inventory.failed_ports,
+                        err_txt
+                    )
+                }
+                #[cfg(not(any(
+                    feature = "target-a1181",
+                    feature = "target-a1278",
+                    feature = "target-a1425"
+                )))]
+                format!(
+                    "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
+                    ci,
+                    hc.kind.as_str(),
+                    hc.bdf.bus,
+                    hc.bdf.dev,
+                    hc.bdf.func,
+                    c.port_count(),
+                    ccs_cnt,
+                    hc.inventory.failed_ports,
+                    err_txt
+                )
+            } else {
+                format!(
+                    "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
+                    ci,
+                    hc.kind.as_str(),
+                    hc.bdf.bus,
+                    hc.bdf.dev,
+                    hc.bdf.func,
+                    c.port_count(),
+                    irq_txt
+                )
+            }
+        } else {
+            format!(
+                "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
+                ci,
+                hc.kind.as_str(),
+                hc.bdf.bus,
+                hc.bdf.dev,
+                hc.bdf.func,
+                c.port_count(),
+                irq_txt
+            )
+        };
         if hc_line.len() > max_chars {
             hc_line.truncate(max_chars);
         }
@@ -789,14 +910,18 @@ pub fn render_pci_usb_cards(
         );
         row_idx += 1;
 
-        if hc.inventory.count == 0 {
-            if row_idx < max_rows {
+        if let Some((ccs_cnt, err_txt)) = empty_diag {
+            if !compact_hcs && row_idx < max_rows {
+                let empty_msg = format!(
+                    "+- (0d ccs={} f={}{})",
+                    ccs_cnt, hc.inventory.failed_ports, err_txt
+                );
                 atlas.draw_text(
                     spr,
                     spr_stride,
                     panel_w,
                     panel_h,
-                    "+- (no root devices)",
+                    &empty_msg,
                     tx_r + CELL_W,
                     ty0 + row_idx * row_h,
                     muted_rgb,
@@ -818,18 +943,26 @@ pub fn render_pci_usb_cards(
             } else {
                 d.iface_class.as_str()
             };
-            let mut d_line = format!(
-                "+- P{}->A{} [{}] {:04X}:{:04X} {}",
-                d.port,
-                d.address,
-                d.speed.as_str(),
-                d.vendor_id,
-                d.product_id,
-                name
+            let mut rbuf = [0u8; 24];
+            let route_str = crate::drivers::usb::format_route_path(d.route, &mut rbuf);
+            let kbd_badge = if usb.is_bound_keyboard(ci, d.address) {
+                " [KBD]"
+            } else {
+                ""
+            };
+            let prefix = format!(
+                "+- {}->A{} [{}] {:04X}:{:04X} ",
+                route_str, d.address, d.speed.as_str(), d.vendor_id, d.product_id
             );
-            if d_line.len() > max_chars.saturating_sub(1) {
-                d_line.truncate(max_chars.saturating_sub(1));
+            let avail_name = max_chars
+                .saturating_sub(1)
+                .saturating_sub(prefix.len())
+                .saturating_sub(kbd_badge.len());
+            let mut short_name = alloc::string::String::from(name);
+            if short_name.len() > avail_name {
+                short_name.truncate(avail_name);
             }
+            let d_line = format!("{}{}{}", prefix, short_name, kbd_badge);
             atlas.draw_text(
                 spr,
                 spr_stride,

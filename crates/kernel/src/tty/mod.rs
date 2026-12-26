@@ -57,18 +57,26 @@ impl TtySessionServer {
 
     /// Schreibt einen UTF-8-/ASCII-String in den `VtParser` und den Scrollback-Puffer.
     pub fn push_log_str(&mut self, s: &str) {
-        for &b in s.as_bytes() {
-            match self.vt.feed(b) {
-                VtEvent::Char(ch) => {
-                    if self.current_line.len() >= MAX_LINE_BYTES {
-                        self.commit_current_line();
+        for ch in s.chars() {
+            if ch.is_ascii() {
+                match self.vt.feed(ch as u8) {
+                    VtEvent::Char(b) => {
+                        if self.current_line.len() >= MAX_LINE_BYTES {
+                            self.commit_current_line();
+                        }
+                        let c = b as char;
+                        self.current_line.push(c);
+                        self.buffered_bytes = self.buffered_bytes.saturating_add(1);
                     }
-                    let c = ch as char;
-                    self.current_line.push(c);
-                    self.buffered_bytes = self.buffered_bytes.saturating_add(c.len_utf8());
+                    VtEvent::Newline => self.commit_current_line(),
+                    VtEvent::CarriageReturn | VtEvent::SessionState(_) | VtEvent::None => {}
                 }
-                VtEvent::Newline => self.commit_current_line(),
-                VtEvent::CarriageReturn | VtEvent::SessionState(_) | VtEvent::None => {}
+            } else {
+                if self.current_line.len() + ch.len_utf8() > MAX_LINE_BYTES {
+                    self.commit_current_line();
+                }
+                self.current_line.push(ch);
+                self.buffered_bytes = self.buffered_bytes.saturating_add(ch.len_utf8());
             }
         }
         self.generation = self.generation.wrapping_add(1);
