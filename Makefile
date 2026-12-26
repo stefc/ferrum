@@ -66,6 +66,7 @@ kernels:
 
 kernels-release:
 	$(MAKE) PROFILE=release kernels
+	python3 scripts/check-stack-sizes.py
 
 esp: build kernels
 	mkdir -p $(ESP_DIR)/EFI/BOOT

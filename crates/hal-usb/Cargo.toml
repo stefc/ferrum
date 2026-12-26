@@ -1,0 +1,25 @@
+[package]
+name = "ferrum-hal-usb"
+version = "0.6.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "USB Host Controller HAL component for FerrumOS (EHCI, xHCI & OHCI)"
+
+[features]
+default = []
+ehci = []
+xhci = []
+ohci = []
+
+[dependencies]
+ferrum-common = { path = "../common" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+all = "warn"
+
+# Eigenständiger Workspace für Tests vor der Aufnahme in die Root-Cargo.toml
+# (bei Workspace-Integration entfernen).
+[workspace]

@@ -1,0 +1,956 @@
+//! xHCI-Host-Controller-Treiber (USB 3.x/2.0, `ProgIF 0x30`).
+//!
+//! Unterstützt QEMU (`qemu-xhci`) sowie echte Intel-xHCI-Controller (`8086:1E31` auf
+//! `A1278`/`A1425`, `8086:9CB1` auf `A1502`):
+//! - `xECP`-Walker für `Cap ID 1` (BIOS-Handoff) und `Cap ID 2` (USB2 vs. USB3 Port-Ranges)
+//! - Pflicht-Allokation von `Scratchpad Buffers` laut `HCSPARAMS2` (für echte Intel-Hardware)
+//! - Dynamische Kontextgröße (`32 B` oder `64 B`) gemäß `HCCPARAMS1.CSZ`
+//! - `TrbRing` mit Link-TRB `Toggle Cycle` für Command-, Event- und EP0-Transfer-Ringe
+
+use crate::ch9::SetupPacket;
+use crate::{
+    cache_flush_range, memory_barrier, mmio_read32, mmio_write32, mmio_write64, UsbControllerKind,
+    UsbError, UsbHostController, UsbPortStatus, UsbSpeed,
+};
+use ferrum_common::HalPlatform;
+
+// Capability-Register (Offsets ab BAR0)
+const CAP_CAPLENGTH: u64 = 0x00;
+const CAP_HCSPARAMS1: u64 = 0x04;
+const CAP_HCSPARAMS2: u64 = 0x08;
+const CAP_HCCPARAMS1: u64 = 0x10;
+const CAP_DBOFF: u64 = 0x14;
+const CAP_RTSOFF: u64 = 0x18;
+
+// Operational-Register (Offsets ab op_base)
+const OP_USBCMD: u64 = 0x00;
+const OP_USBSTS: u64 = 0x04;
+const OP_CRCR: u64 = 0x18;
+const OP_DCBAAP: u64 = 0x30;
+const OP_CONFIG: u64 = 0x38;
+const OP_PORTSC_BASE: u64 = 0x400;
+const PORTSC_STRIDE: u64 = 0x10;
+
+// USBCMD / USBSTS
+const CMD_RS: u32 = 1 << 0;
+const CMD_HCRST: u32 = 1 << 1;
+const STS_HCH: u32 = 1 << 0;
+const STS_EINT: u32 = 1 << 3;
+const STS_CNR: u32 = 1 << 11;
+
+// PORTSC
+const PORTSC_CCS: u32 = 1 << 0;
+const PORTSC_PED: u32 = 1 << 1;
+const PORTSC_PR: u32 = 1 << 4;
+const PORTSC_PLS_MASK: u32 = 0x0F << 5;
+const PORTSC_PP: u32 = 1 << 9;
+const PORTSC_SPEED_MASK: u32 = 0x0F << 10;
+const PORTSC_CSC: u32 = 1 << 17;
+const PORTSC_PEC: u32 = 1 << 18;
+const PORTSC_PRC: u32 = 1 << 21;
+const PORTSC_WPR: u32 = 1 << 31;
+const PORTSC_RWC_MASK: u32 = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) | (1 << 21) | (1 << 22);
+
+// Runtime Interrupter 0 (Offsets ab rts_base + 0x20)
+const IR0_OFFSET: u64 = 0x20;
+const IR_IMAN: u64 = 0x00;
+const IR_ERSTSZ: u64 = 0x08;
+const IR_ERSTBA: u64 = 0x10;
+const IR_ERDP: u64 = 0x18;
+
+// Extended Capabilities
+const XECP_ID_LEGACY: u8 = 1;
+const XECP_ID_PROTOCOL: u8 = 2;
+const LEGACY_BIOS_OWNED: u32 = 1 << 16;
+const LEGACY_OS_OWNED: u32 = 1 << 24;
+
+// TRB-Typen
+const TRB_TYPE_NORMAL_SETUP: u32 = 2;
+const TRB_TYPE_DATA_STAGE: u32 = 3;
+const TRB_TYPE_STATUS_STAGE: u32 = 4;
+const TRB_TYPE_LINK: u32 = 6;
+const TRB_TYPE_ENABLE_SLOT: u32 = 9;
+const TRB_TYPE_ADDRESS_DEVICE: u32 = 11;
+const TRB_TYPE_EVALUATE_CONTEXT: u32 = 13;
+const TRB_TYPE_TRANSFER_EVENT: u32 = 32;
+const TRB_TYPE_CMD_COMPLETION: u32 = 33;
+
+const TRB_CYCLE: u32 = 1 << 0;
+const TRB_TC: u32 = 1 << 1;
+const TRB_IOC: u32 = 1 << 5;
+const TRB_IDT: u32 = 1 << 6;
+const TRB_DIR_IN: u32 = 1 << 16;
+
+// xHCI Completion Codes
+const CC_SUCCESS: u8 = 1;
+const CC_SHORT_PACKET: u8 = 13;
+const CC_STALL: u8 = 6;
+const CC_BABBLE: u8 = 3;
+const CC_USB_TX_ERR: u8 = 4;
+
+// Ring-/Slot-Limits (heap-frei)
+const CMD_RING_TRBS: usize = 64;
+const EVT_RING_TRBS: usize = 64;
+const EP0_RING_TRBS: usize = 32;
+const MAX_PROTOCOL_RANGES: usize = 4;
+const MAX_TRACKED_SLOTS: usize = 16;
+const MAX_SCRATCHPADS: usize = 64;
+
+/// Generischer 16-Byte-xHCI-Transfer-Request-Block (`16-Byte`-ausgerichtet).
+#[repr(C, align(16))]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Trb {
+    /// Parameter-Feld (Pointer oder Inline-Setup-Paket).
+    pub param: u64,
+    /// Status-/Längenfeld (bzw. Completion Code in Events).
+    pub status: u32,
+    /// Control-Feld (Cycle Bit, Flags, TRB-Typ, Slot-ID).
+    pub control: u32,
+}
+
+impl Trb {
+    /// Extrahiert den 6-Bit-TRB-Typ (`Bits 15:10`).
+    pub const fn trb_type(&self) -> u32 {
+        (self.control >> 10) & 0x3F
+    }
+
+    /// Extrahiert den 8-Bit-Completion-Code eines Event-TRBs.
+    pub const fn completion_code(&self) -> u8 {
+        ((self.status >> 24) & 0xFF) as u8
+    }
+
+    /// Extrahiert die Slot-ID eines Command-Completion- oder Transfer-Event-TRBs.
+    pub const fn slot_id(&self) -> u8 {
+        ((self.control >> 24) & 0xFF) as u8
+    }
+}
+
+/// Eintrag in der Event Ring Segment Table (`ERST`, `64-Byte`-ausgerichtet).
+#[repr(C, align(64))]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ErstEntry {
+    /// Physische Basisadresse des Event-Ring-Segments.
+    pub ring_seg_base: u64,
+    /// Anzahl der TRBs im Segment.
+    pub ring_seg_size: u32,
+    /// Reserviert (`0`).
+    pub reserved: u32,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<Trb>() == 16);
+    assert!(core::mem::align_of::<Trb>() == 16);
+    assert!(core::mem::size_of::<ErstEntry>() == 64);
+    assert!(core::mem::align_of::<ErstEntry>() == 64);
+};
+
+/// Protokoll-Zuordnung für einen Bereich von Root-Ports (aus `xECP Cap ID 2`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PortProtocolRange {
+    /// Erster 1-basierter Root-Port.
+    pub first_port: u8,
+    /// Anzahl der Ports in diesem Bereich.
+    pub port_count: u8,
+    /// Hauptversion (`2` für USB 2.0, `3` für USB 3.x).
+    pub major_rev: u8,
+}
+
+impl PortProtocolRange {
+    /// Prüft, ob der 1-basierte Root-Port `port` in diesem Bereich liegt.
+    pub const fn contains(&self, port: u8) -> bool {
+        if self.port_count == 0 {
+            return false;
+        }
+        let end = self.first_port.saturating_add(self.port_count);
+        port >= self.first_port && port < end
+    }
+}
+
+/// Producer-TRB-Ring mit automatischem Link-TRB-Wraparound und `Cycle Bit`-Toggle.
+pub struct TrbRing {
+    cpu_base: u64,
+    dma_base: u64,
+    capacity: usize,
+    enqueue: usize,
+    cycle: bool,
+}
+
+impl TrbRing {
+    /// Erzeugt einen neuen Ring über `capacity` TRB-Slots (der letzte Slot ist der Link-TRB).
+    ///
+    /// # Safety
+    /// `cpu_base` muss auf mindestens `capacity * 16` genullte, schreibbare Bytes zeigen.
+    pub unsafe fn new(cpu_base: u64, dma_base: u64, capacity: usize) -> Self {
+        let mut ring = Self {
+            cpu_base,
+            dma_base,
+            capacity,
+            enqueue: 0,
+            cycle: true,
+        };
+        ring.write_link_trb();
+        ring
+    }
+
+    /// Aktuelle physische Basisadresse des Rings.
+    pub const fn dma_base(&self) -> u64 {
+        self.dma_base
+    }
+
+    /// Aktueller Enqueue-Index (`0..capacity - 1`).
+    pub const fn enqueue_index(&self) -> usize {
+        self.enqueue
+    }
+
+    /// Aktuelles Producer-Cycle-Bit.
+    pub const fn cycle(&self) -> bool {
+        self.cycle
+    }
+
+    fn slot_ptr(&self, idx: usize) -> *mut Trb {
+        (self.cpu_base + (idx * core::mem::size_of::<Trb>()) as u64) as usize as *mut Trb
+    }
+
+    fn write_link_trb(&mut self) {
+        if self.capacity < 2 {
+            return;
+        }
+        let last = self.capacity - 1;
+        let cycle_bit = if self.cycle { TRB_CYCLE } else { 0 };
+        let link = Trb {
+            param: self.dma_base,
+            status: 0,
+            control: (TRB_TYPE_LINK << 10) | TRB_TC | cycle_bit,
+        };
+        unsafe { core::ptr::write_volatile(self.slot_ptr(last), link) };
+    }
+
+    /// Schreibt `trb` an die aktuelle Enqueue-Position und schaltet den Ring weiter.
+    ///
+    /// Bei Erreichen des Link-TRBs wird dessen Cycle-Bit aktualisiert, `self.cycle`
+    /// umgeschaltet und `enqueue` auf `0` zurückgesetzt.
+    pub fn push(&mut self, mut trb: Trb) -> u64 {
+        if self.enqueue >= self.capacity.saturating_sub(1) {
+            self.write_link_trb();
+            self.cycle = !self.cycle;
+            self.enqueue = 0;
+        }
+        let idx = self.enqueue;
+        trb.control = (trb.control & !TRB_CYCLE) | if self.cycle { TRB_CYCLE } else { 0 };
+        let ptr = self.slot_ptr(idx);
+        unsafe {
+            core::ptr::write_volatile(ptr, trb);
+            cache_flush_range(ptr as usize as u64, core::mem::size_of::<Trb>());
+        }
+        self.enqueue += 1;
+        self.dma_base + (idx * core::mem::size_of::<Trb>()) as u64
+    }
+}
+
+/// Berechnet `Max Scratchpad Buffers` aus `HCSPARAMS2` (xHCI 1.1 §5.3.4).
+pub const fn max_scratchpad_bufs(hcsparams2: u32) -> usize {
+    let hi = ((hcsparams2 >> 21) & 0x1F) as usize;
+    let lo = ((hcsparams2 >> 27) & 0x1F) as usize;
+    (hi << 5) | lo
+}
+
+/// Liefert die Kontextgröße (`32` oder `64` Bytes) gemäß `HCCPARAMS1.CSZ` (Bit 2).
+pub const fn context_size_from_hccparams1(hccparams1: u32) -> usize {
+    if (hccparams1 & (1 << 2)) != 0 {
+        64
+    } else {
+        32
+    }
+}
+
+const fn port_speed_to_usb(speed_id: u32) -> UsbSpeed {
+    match speed_id {
+        1 => UsbSpeed::Full,
+        2 => UsbSpeed::Low,
+        3 => UsbSpeed::High,
+        _ => UsbSpeed::Super,
+    }
+}
+
+const fn usb_speed_to_xhci_id(speed: UsbSpeed) -> u32 {
+    match speed {
+        UsbSpeed::Full => 1,
+        UsbSpeed::Low => 2,
+        UsbSpeed::High => 3,
+        UsbSpeed::Super => 4,
+    }
+}
+
+/// Laufzeit-Zustand eines aktiven xHCI-Slots.
+#[derive(Clone, Copy)]
+struct SlotState {
+    active: bool,
+    slot_id: u8,
+    input_ctx_cpu: u64,
+    ep0_ring_cpu: u64,
+    ep0_enqueue: usize,
+    ep0_cycle: bool,
+    data_cpu: u64,
+}
+
+impl SlotState {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            slot_id: 0,
+            input_ctx_cpu: 0,
+            ep0_ring_cpu: 0,
+            ep0_enqueue: 0,
+            ep0_cycle: true,
+            data_cpu: 0,
+        }
+    }
+
+    fn push_ep0(&mut self, trb: Trb) {
+        let mut ring = TrbRing {
+            cpu_base: self.ep0_ring_cpu,
+            dma_base: self.ep0_ring_cpu,
+            capacity: EP0_RING_TRBS,
+            enqueue: self.ep0_enqueue,
+            cycle: self.ep0_cycle,
+        };
+        let _ = ring.push(trb);
+        self.ep0_enqueue = ring.enqueue;
+        self.ep0_cycle = ring.cycle;
+    }
+}
+
+/// Aktiver xHCI-Host-Controller.
+pub struct XhciController {
+    op_base: u64,
+    db_base: u64,
+    ir0_base: u64,
+    port_count: u8,
+    ctx_size: usize,
+    scratchpad_count: usize,
+    protocol_ranges: [PortProtocolRange; MAX_PROTOCOL_RANGES],
+    protocol_range_count: usize,
+    dcbaa_cpu: u64,
+    cmd_ring: TrbRing,
+    evt_ring_cpu: u64,
+    evt_dequeue: usize,
+    evt_cycle: bool,
+    slots: [SlotState; MAX_TRACKED_SLOTS],
+}
+
+impl XhciController {
+    /// Initialisiert den xHCI-Controller an `mmio_base`, führt den `xECP`-BIOS-Handoff durch,
+    /// alloziert `DCBAA`, optionale `Scratchpad Buffers`, `Command Ring` und `Event Ring`.
+    ///
+    /// # Safety
+    /// `mmio_base` muss die uncached gemappte `BAR0`-Adresse eines echten xHCI-Controllers sein.
+    pub unsafe fn init(mmio_base: u64, plat: &mut dyn HalPlatform) -> Result<Self, UsbError> {
+        let cap_len = (unsafe { mmio_read32(mmio_base + CAP_CAPLENGTH) } & 0xFF) as u64;
+        if cap_len < 0x20 {
+            return Err(UsbError::ProtocolError);
+        }
+        let op_base = mmio_base + cap_len;
+        let hcsparams1 = unsafe { mmio_read32(mmio_base + CAP_HCSPARAMS1) };
+        let hcsparams2 = unsafe { mmio_read32(mmio_base + CAP_HCSPARAMS2) };
+        let hccparams1 = unsafe { mmio_read32(mmio_base + CAP_HCCPARAMS1) };
+        let db_base = mmio_base + (unsafe { mmio_read32(mmio_base + CAP_DBOFF) } as u64 & !0x3);
+        let rts_base = mmio_base + (unsafe { mmio_read32(mmio_base + CAP_RTSOFF) } as u64 & !0x1F);
+        let ir0_base = rts_base + IR0_OFFSET;
+
+        let max_slots = (hcsparams1 & 0xFF) as usize;
+        let port_count = ((hcsparams1 >> 24) & 0xFF) as u8;
+        let ctx_size = context_size_from_hccparams1(hccparams1);
+        let scratchpad_count = max_scratchpad_bufs(hcsparams2).min(MAX_SCRATCHPADS);
+
+        // 1. xECP-Walker: BIOS-Handoff (Cap ID 1) und USB2/USB3 Port-Ranges (Cap ID 2).
+        let mut protocol_ranges = [PortProtocolRange::default(); MAX_PROTOCOL_RANGES];
+        let mut protocol_range_count = 0usize;
+        let mut xecp_off = ((hccparams1 >> 16) as u64) * 4;
+        let mut guard = 0usize;
+        while xecp_off != 0 && guard < 32 {
+            guard += 1;
+            let base = mmio_base + xecp_off;
+            let cap0 = unsafe { mmio_read32(base) };
+            let cap_id = (cap0 & 0xFF) as u8;
+            let next = ((cap0 >> 8) & 0xFF) as u64;
+
+            if cap_id == XECP_ID_LEGACY && (cap0 & LEGACY_BIOS_OWNED) != 0 {
+                unsafe { mmio_write32(base, cap0 | LEGACY_OS_OWNED) };
+                for _ in 0..500 {
+                    if (unsafe { mmio_read32(base) } & LEGACY_BIOS_OWNED) == 0 {
+                        break;
+                    }
+                    plat.stall_us(1_000);
+                }
+            } else if cap_id == XECP_ID_PROTOCOL && protocol_range_count < MAX_PROTOCOL_RANGES {
+                let cap2 = unsafe { mmio_read32(base + 8) };
+                let major_rev = ((cap0 >> 24) & 0xFF) as u8;
+                let first_port = (cap2 & 0xFF) as u8;
+                let count = ((cap2 >> 8) & 0xFF) as u8;
+                protocol_ranges[protocol_range_count] = PortProtocolRange {
+                    first_port,
+                    port_count: count,
+                    major_rev,
+                };
+                protocol_range_count += 1;
+            }
+
+            if next == 0 {
+                break;
+            }
+            xecp_off += next * 4;
+        }
+
+        // 2. Controller anhalten und zurücksetzen.
+        let cmd = unsafe { mmio_read32(op_base + OP_USBCMD) };
+        unsafe { mmio_write32(op_base + OP_USBCMD, cmd & !CMD_RS) };
+        for _ in 0..50 {
+            if (unsafe { mmio_read32(op_base + OP_USBSTS) } & STS_HCH) != 0 {
+                break;
+            }
+            plat.stall_us(1_000);
+        }
+
+        unsafe { mmio_write32(op_base + OP_USBCMD, CMD_HCRST) };
+        let mut reset_ok = false;
+        for _ in 0..200 {
+            let c = unsafe { mmio_read32(op_base + OP_USBCMD) };
+            let s = unsafe { mmio_read32(op_base + OP_USBSTS) };
+            if (c & CMD_HCRST) == 0 && (s & STS_CNR) == 0 {
+                reset_ok = true;
+                break;
+            }
+            plat.stall_us(1_000);
+        }
+        if !reset_ok {
+            return Err(UsbError::Timeout);
+        }
+
+        // 3. DMA-Seite für DCBAA (0x000), Command-Ring (0x400), Event-Ring (0x800), ERST (0xC00).
+        let core_cpu = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+        unsafe { core::ptr::write_bytes(core_cpu as usize as *mut u8, 0, 4096) };
+
+        let dcbaa_cpu = core_cpu;
+        let cmd_ring_cpu = core_cpu + 0x400;
+        let evt_ring_cpu = core_cpu + 0x800;
+        let erst_cpu = core_cpu + 0xC00;
+
+        // 4. Scratchpad-Buffers (Pflicht für echte Intel-xHCI 8086:1E31 / 8086:9CB1!).
+        if scratchpad_count > 0 {
+            let sp_array_cpu = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+            unsafe { core::ptr::write_bytes(sp_array_cpu as usize as *mut u8, 0, 4096) };
+            let sp_array = sp_array_cpu as usize as *mut u64;
+            for i in 0..scratchpad_count {
+                let page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+                unsafe {
+                    core::ptr::write_bytes(page as usize as *mut u8, 0, 4096);
+                    core::ptr::write_volatile(sp_array.add(i), page);
+                }
+            }
+            unsafe {
+                core::ptr::write_volatile(dcbaa_cpu as usize as *mut u64, sp_array_cpu);
+                cache_flush_range(sp_array_cpu, scratchpad_count * 8);
+            }
+        }
+
+        let cmd_ring = unsafe { TrbRing::new(cmd_ring_cpu, cmd_ring_cpu, CMD_RING_TRBS) };
+        let erst = erst_cpu as usize as *mut ErstEntry;
+        unsafe {
+            *erst = ErstEntry {
+                ring_seg_base: evt_ring_cpu,
+                ring_seg_size: EVT_RING_TRBS as u32,
+                reserved: 0,
+            };
+            cache_flush_range(core_cpu, 4096);
+        }
+
+        // 5. Register programmieren und Controller starten.
+        let active_slots = max_slots.min(MAX_TRACKED_SLOTS) as u32;
+        unsafe {
+            mmio_write32(op_base + OP_CONFIG, active_slots);
+            mmio_write64(op_base + OP_DCBAAP, dcbaa_cpu);
+            mmio_write64(op_base + OP_CRCR, cmd_ring.dma_base() | 1);
+            mmio_write32(ir0_base + IR_ERSTSZ, 1);
+            mmio_write64(ir0_base + IR_ERDP, evt_ring_cpu);
+            mmio_write64(ir0_base + IR_ERSTBA, erst_cpu);
+            mmio_write32(ir0_base + IR_IMAN, 0x3);
+            mmio_write32(op_base + OP_USBCMD, CMD_RS);
+        }
+
+        let mut started = false;
+        for _ in 0..50 {
+            if (unsafe { mmio_read32(op_base + OP_USBSTS) } & STS_HCH) == 0 {
+                started = true;
+                break;
+            }
+            plat.stall_us(1_000);
+        }
+        if !started {
+            return Err(UsbError::ControllerHalted);
+        }
+
+        Ok(Self {
+            op_base,
+            db_base,
+            ir0_base,
+            port_count,
+            ctx_size,
+            scratchpad_count,
+            protocol_ranges,
+            protocol_range_count,
+            dcbaa_cpu,
+            cmd_ring,
+            evt_ring_cpu,
+            evt_dequeue: 0,
+            evt_cycle: true,
+            slots: [SlotState::empty(); MAX_TRACKED_SLOTS],
+        })
+    }
+
+    /// Ermittelte Kontextgröße (`32` oder `64` Bytes).
+    pub const fn context_size(&self) -> usize {
+        self.ctx_size
+    }
+
+    /// Anzahl allozierter Scratchpad-Seiten.
+    pub const fn scratchpad_count(&self) -> usize {
+        self.scratchpad_count
+    }
+
+    /// Prüft anhand von `xECP Cap ID 2`, ob `port` ein USB-3.x-SuperSpeed-Port ist.
+    pub fn is_usb3_port(&self, port: u8) -> bool {
+        for r in &self.protocol_ranges[..self.protocol_range_count] {
+            if r.contains(port) {
+                return r.major_rev >= 3;
+            }
+        }
+        false
+    }
+
+    fn portsc_addr(&self, port: u8) -> Result<u64, UsbError> {
+        if port == 0 || port > self.port_count {
+            return Err(UsbError::InvalidPort);
+        }
+        Ok(self.op_base + OP_PORTSC_BASE + ((port - 1) as u64) * PORTSC_STRIDE)
+    }
+
+    fn ring_doorbell(&self, slot: u8, target: u32) {
+        memory_barrier();
+        unsafe { mmio_write32(self.db_base + (slot as u64) * 4, target) };
+    }
+
+    fn poll_event(
+        &mut self,
+        expected_type: u32,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<Trb, UsbError> {
+        for _ in 0..500 {
+            let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
+            unsafe { cache_flush_range(ptr as usize as u64, 16) };
+            let ev = unsafe { core::ptr::read_volatile(ptr) };
+            let ev_cycle = (ev.control & TRB_CYCLE) != 0;
+            if ev_cycle == self.evt_cycle {
+                self.evt_dequeue += 1;
+                if self.evt_dequeue >= EVT_RING_TRBS {
+                    self.evt_dequeue = 0;
+                    self.evt_cycle = !self.evt_cycle;
+                }
+                let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
+                unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
+                if ev.trb_type() == expected_type {
+                    return Ok(ev);
+                }
+            }
+            plat.stall_us(1_000);
+        }
+        Err(UsbError::Timeout)
+    }
+
+    fn slot_index(&self, slot_id: u8) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|s| s.active && s.slot_id == slot_id)
+    }
+}
+
+impl UsbHostController for XhciController {
+    fn kind(&self) -> UsbControllerKind {
+        UsbControllerKind::Xhci
+    }
+
+    fn port_count(&self) -> u8 {
+        self.port_count
+    }
+
+    fn port_status(&self, port: u8) -> UsbPortStatus {
+        let Ok(addr) = self.portsc_addr(port) else {
+            return UsbPortStatus::default();
+        };
+        let ps = unsafe { mmio_read32(addr) };
+        let connected = (ps & PORTSC_CCS) != 0;
+        let speed_id = (ps & PORTSC_SPEED_MASK) >> 10;
+        let speed_hint = if connected && speed_id != 0 {
+            Some(port_speed_to_usb(speed_id))
+        } else {
+            None
+        };
+        UsbPortStatus {
+            connected,
+            enabled: (ps & PORTSC_PED) != 0,
+            powered: (ps & PORTSC_PP) != 0,
+            reset: (ps & PORTSC_PR) != 0,
+            owner_companion: false,
+            speed_hint,
+        }
+    }
+
+    fn reset_and_enable_port(
+        &mut self,
+        port: u8,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<UsbSpeed, UsbError> {
+        let addr = self.portsc_addr(port)?;
+        let ps = unsafe { mmio_read32(addr) };
+        if (ps & PORTSC_CCS) == 0 {
+            return Err(UsbError::Timeout);
+        }
+
+        // USB-3.0-Ports trainieren häufig automatisch in U0; nur bei Bedarf Warm-Reset.
+        let already_u0 =
+            self.is_usb3_port(port) && (ps & PORTSC_PED) != 0 && ((ps & PORTSC_PLS_MASK) >> 5) == 0;
+        if !already_u0 {
+            let reset_bit = if self.is_usb3_port(port) {
+                PORTSC_WPR
+            } else {
+                PORTSC_PR
+            };
+            let val = (ps & !PORTSC_RWC_MASK) | reset_bit;
+            unsafe { mmio_write32(addr, val) };
+
+            let mut done = false;
+            for _ in 0..200 {
+                plat.stall_us(1_000);
+                let cur = unsafe { mmio_read32(addr) };
+                if (cur & (PORTSC_PRC | PORTSC_CSC)) != 0 || (cur & PORTSC_PED) != 0 {
+                    done = true;
+                    break;
+                }
+            }
+            if !done {
+                return Err(UsbError::Timeout);
+            }
+            let cur = unsafe { mmio_read32(addr) };
+            unsafe { mmio_write32(addr, (cur & !PORTSC_RWC_MASK) | PORTSC_PRC | PORTSC_PEC) };
+        }
+
+        let after = unsafe { mmio_read32(addr) };
+        if (after & PORTSC_PED) == 0 {
+            return Err(UsbError::TransactionError);
+        }
+        let speed_id = (after & PORTSC_SPEED_MASK) >> 10;
+        Ok(port_speed_to_usb(speed_id))
+    }
+
+    fn assign_hardware_address(
+        &mut self,
+        port: u8,
+        speed: UsbSpeed,
+        _desired_addr: u8,
+        max_packet0: u16,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<Option<u8>, UsbError> {
+        // 1. Enable Slot Command.
+        let _ = self.cmd_ring.push(Trb {
+            param: 0,
+            status: 0,
+            control: TRB_TYPE_ENABLE_SLOT << 10,
+        });
+        self.ring_doorbell(0, 0);
+        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        if ev.completion_code() != CC_SUCCESS || ev.slot_id() == 0 {
+            return Err(UsbError::NoSlots);
+        }
+        let slot_id = ev.slot_id();
+
+        let free_idx = self
+            .slots
+            .iter()
+            .position(|s| !s.active)
+            .ok_or(UsbError::NoSlots)?;
+
+        // 2. 1× 4-KiB-Seite für Device Context (0x000), Input Context (0x800) +
+        //    1× 4-KiB-Seite für EP0-Ring (0x000) und Data-Bounce (0x400).
+        let ctx_page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+        let ring_page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+        unsafe {
+            core::ptr::write_bytes(ctx_page as usize as *mut u8, 0, 4096);
+            core::ptr::write_bytes(ring_page as usize as *mut u8, 0, 4096);
+        }
+        let dev_ctx_cpu = ctx_page;
+        let input_ctx_cpu = ctx_page + 0x800;
+        let ep0_ring_cpu = ring_page;
+        let data_cpu = ring_page + 0x400;
+
+        unsafe {
+            let _ = TrbRing::new(ep0_ring_cpu, ep0_ring_cpu, EP0_RING_TRBS);
+            let dcbaa_entry = (self.dcbaa_cpu as usize as *mut u64).add(slot_id as usize);
+            core::ptr::write_volatile(dcbaa_entry, dev_ctx_cpu);
+            cache_flush_range(dcbaa_entry as usize as u64, 8);
+        }
+
+        // Input Control Context (Add Slot + EP0), Slot Context & EP0 Context füllen.
+        let cs = self.ctx_size;
+        unsafe {
+            let icc = input_ctx_cpu as usize as *mut u32;
+            core::ptr::write_volatile(icc.add(1), 0b11); // A0 (Slot) | A1 (EP0)
+
+            let slot_ctx = (input_ctx_cpu + cs as u64) as usize as *mut u32;
+            core::ptr::write_volatile(slot_ctx, (1 << 27) | (usb_speed_to_xhci_id(speed) << 20));
+            core::ptr::write_volatile(slot_ctx.add(1), (port as u32) << 16);
+
+            let ep0_ctx = (input_ctx_cpu + (cs * 2) as u64) as usize as *mut u32;
+            core::ptr::write_volatile(
+                ep0_ctx.add(1),
+                (3 << 1) | (4 << 3) | ((max_packet0 as u32) << 16),
+            );
+            let tr_deq_ptr = ep0_ctx.add(2) as *mut u64;
+            core::ptr::write_volatile(tr_deq_ptr, ep0_ring_cpu | 1);
+            core::ptr::write_volatile(ep0_ctx.add(4), 8);
+            cache_flush_range(input_ctx_cpu, cs * 3);
+        }
+
+        // 3. Address Device Command (BSR = 0).
+        let _ = self.cmd_ring.push(Trb {
+            param: input_ctx_cpu,
+            status: 0,
+            control: (TRB_TYPE_ADDRESS_DEVICE << 10) | ((slot_id as u32) << 24),
+        });
+        self.ring_doorbell(0, 0);
+        let addr_ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        if addr_ev.completion_code() != CC_SUCCESS {
+            return Err(UsbError::TransactionError);
+        }
+
+        self.slots[free_idx] = SlotState {
+            active: true,
+            slot_id,
+            input_ctx_cpu,
+            ep0_ring_cpu,
+            ep0_enqueue: 0,
+            ep0_cycle: true,
+            data_cpu,
+        };
+        Ok(Some(slot_id))
+    }
+
+    fn update_ep0_max_packet(
+        &mut self,
+        dev_addr: u8,
+        max_packet0: u16,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<(), UsbError> {
+        let Some(idx) = self.slot_index(dev_addr) else {
+            return Ok(());
+        };
+        let cs = self.ctx_size;
+        let input_ctx_cpu = self.slots[idx].input_ctx_cpu;
+        let slot_id = self.slots[idx].slot_id;
+        unsafe {
+            core::ptr::write_bytes(input_ctx_cpu as usize as *mut u8, 0, cs * 3);
+            let icc = input_ctx_cpu as usize as *mut u32;
+            core::ptr::write_volatile(icc.add(1), 1 << 1); // nur EP0 (A1)
+            let ep0_ctx = (input_ctx_cpu + (cs * 2) as u64) as usize as *mut u32;
+            core::ptr::write_volatile(
+                ep0_ctx.add(1),
+                (3 << 1) | (4 << 3) | ((max_packet0 as u32) << 16),
+            );
+            cache_flush_range(input_ctx_cpu, cs * 3);
+        }
+
+        let _ = self.cmd_ring.push(Trb {
+            param: input_ctx_cpu,
+            status: 0,
+            control: (TRB_TYPE_EVALUATE_CONTEXT << 10) | ((slot_id as u32) << 24),
+        });
+        self.ring_doorbell(0, 0);
+        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        if ev.completion_code() != CC_SUCCESS {
+            return Err(UsbError::TransactionError);
+        }
+        Ok(())
+    }
+
+    fn control_transfer(
+        &mut self,
+        _port: u8,
+        dev_addr: u8,
+        _speed: UsbSpeed,
+        _max_packet0: u16,
+        setup: SetupPacket,
+        data: &mut [u8],
+        direction_in: bool,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<usize, UsbError> {
+        let idx = self.slot_index(dev_addr).ok_or(UsbError::ProtocolError)?;
+        let xfer_len = data.len();
+        if xfer_len > 1024 {
+            return Err(UsbError::BufferTooSmall);
+        }
+        let data_cpu = self.slots[idx].data_cpu;
+        let slot_id = self.slots[idx].slot_id;
+
+        if xfer_len > 0 && !direction_in {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    data_cpu as usize as *mut u8,
+                    xfer_len,
+                );
+                cache_flush_range(data_cpu, xfer_len);
+            }
+        }
+
+        let setup_bytes = setup.to_bytes();
+        let setup_u64 = u64::from_le_bytes(setup_bytes);
+        let trt = if xfer_len == 0 {
+            0u32
+        } else if direction_in {
+            3u32
+        } else {
+            2u32
+        };
+
+        self.slots[idx].push_ep0(Trb {
+            param: setup_u64,
+            status: 8,
+            control: (TRB_TYPE_NORMAL_SETUP << 10) | TRB_IDT | (trt << 16),
+        });
+
+        if xfer_len > 0 {
+            let dir_bit = if direction_in { TRB_DIR_IN } else { 0 };
+            self.slots[idx].push_ep0(Trb {
+                param: data_cpu,
+                status: xfer_len as u32,
+                control: (TRB_TYPE_DATA_STAGE << 10) | dir_bit,
+            });
+        }
+
+        let status_dir = if xfer_len > 0 && direction_in {
+            0
+        } else {
+            TRB_DIR_IN
+        };
+        self.slots[idx].push_ep0(Trb {
+            param: 0,
+            status: 0,
+            control: (TRB_TYPE_STATUS_STAGE << 10) | TRB_IOC | status_dir,
+        });
+
+        self.ring_doorbell(slot_id, 1);
+        let ev = self.poll_event(TRB_TYPE_TRANSFER_EVENT, plat)?;
+        match ev.completion_code() {
+            CC_SUCCESS | CC_SHORT_PACKET => {
+                let remaining = (ev.status & 0x00FF_FFFF) as usize;
+                let got = xfer_len.saturating_sub(remaining);
+                if direction_in && got > 0 {
+                    unsafe {
+                        cache_flush_range(data_cpu, got);
+                        core::ptr::copy_nonoverlapping(
+                            data_cpu as usize as *const u8,
+                            data.as_mut_ptr(),
+                            got,
+                        );
+                    }
+                }
+                Ok(got)
+            }
+            CC_STALL => Err(UsbError::Stall),
+            CC_BABBLE => Err(UsbError::Babble),
+            CC_USB_TX_ERR => Err(UsbError::TransactionError),
+            _ => Err(UsbError::ProtocolError),
+        }
+    }
+
+    fn ack_interrupts(&mut self) -> u32 {
+        let sts = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
+        if (sts & STS_EINT) != 0 {
+            unsafe {
+                mmio_write32(self.op_base + OP_USBSTS, STS_EINT);
+                let iman = mmio_read32(self.ir0_base + IR_IMAN);
+                mmio_write32(self.ir0_base + IR_IMAN, iman | 1);
+            }
+        }
+        sts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratchpad_and_context_size_decoding() {
+        // QEMU qemu-xhci: 0 Scratchpads
+        assert_eq!(max_scratchpad_bufs(0), 0);
+        // Intel Panther Point: lo=16, hi=0 -> 16
+        assert_eq!(max_scratchpad_bufs(16 << 27), 16);
+        // Hi=1, Lo=4 -> 36
+        assert_eq!(max_scratchpad_bufs((1 << 21) | (4 << 27)), 36);
+
+        assert_eq!(context_size_from_hccparams1(0), 32);
+        assert_eq!(context_size_from_hccparams1(1 << 2), 64);
+    }
+
+    #[test]
+    fn port_protocol_range_distinguishes_usb2_and_usb3() {
+        let usb2 = PortProtocolRange {
+            first_port: 1,
+            port_count: 4,
+            major_rev: 2,
+        };
+        let usb3 = PortProtocolRange {
+            first_port: 5,
+            port_count: 4,
+            major_rev: 3,
+        };
+        assert!(usb2.contains(1) && usb2.contains(4) && !usb2.contains(5));
+        assert!(usb3.contains(5) && usb3.contains(8) && !usb3.contains(4));
+    }
+
+    #[test]
+    fn trb_ring_wraps_with_link_trb_and_toggles_cycle() {
+        let mut backing = [Trb::default(); 4];
+        let base = backing.as_mut_ptr() as usize as u64;
+        let mut ring = unsafe { TrbRing::new(base, base, 4) };
+
+        assert!(ring.cycle());
+        let _ = ring.push(Trb {
+            param: 1,
+            ..Trb::default()
+        });
+        let _ = ring.push(Trb {
+            param: 2,
+            ..Trb::default()
+        });
+        let _ = ring.push(Trb {
+            param: 3,
+            ..Trb::default()
+        });
+        assert_eq!(ring.enqueue_index(), 3);
+        assert_eq!(backing[0].control & TRB_CYCLE, 1);
+        assert_eq!(backing[2].control & TRB_CYCLE, 1);
+
+        // Nächster Push löst Link-TRB-Wraparound und Cycle-Toggle (true -> false) aus.
+        let _ = ring.push(Trb {
+            param: 4,
+            ..Trb::default()
+        });
+        assert!(!ring.cycle());
+        assert_eq!(ring.enqueue_index(), 1);
+        assert_eq!(backing[3].trb_type(), TRB_TYPE_LINK);
+        assert_ne!(backing[3].control & TRB_TC, 0);
+        assert_eq!(backing[3].control & TRB_CYCLE, 1);
+        assert_eq!(backing[0].param, 4);
+        assert_eq!(backing[0].control & TRB_CYCLE, 0);
+    }
+}

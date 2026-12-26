@@ -17,6 +17,7 @@ pub const FERRUM_VERSION_LABEL: &str = concat!("v", env!("FERRUM_VERSION"));
 
 #[rustfmt::skip]
 pub mod audio_dt;
+pub mod ed25519;
 #[cfg(feature = "font")]
 pub mod font;
 pub mod kimg;
@@ -24,6 +25,8 @@ pub mod pixel;
 #[cfg(feature = "splash")]
 pub mod splash;
 pub mod synth;
+
+include!(concat!(env!("OUT_DIR"), "/kernel_signing_pubkey.rs"));
 
 /// Sichere Ausgabe-Senke für zeigerfreie Grafik-Renderer (z. B. `splash`).
 ///

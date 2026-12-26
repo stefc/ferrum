@@ -380,6 +380,29 @@ pub fn execute_command<F: FnMut(&str)>(
                 reclaimed_acpi_pages,
                 reclaimed_acpi_pages.saturating_mul(4)
             );
+            #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+            let (stack_bytes, guard_bytes) = {
+                extern "C" {
+                    static __stack_guard_page: u8;
+                    static __stack_bottom: u8;
+                    static __stack_top: u8;
+                }
+                let guard = core::ptr::addr_of!(__stack_guard_page) as u64;
+                let bottom = core::ptr::addr_of!(__stack_bottom) as u64;
+                let top = core::ptr::addr_of!(__stack_top) as u64;
+                (top.saturating_sub(bottom), bottom.saturating_sub(guard))
+            };
+            #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+            let (stack_bytes, guard_bytes) = (16 * 1024u64, 4 * 1024u64);
+            let _ = writeln!(
+                out,
+                "[STACK] kernel={} KiB ({} B) | guard={} KiB ({} B, unmapped={})",
+                stack_bytes / 1024,
+                stack_bytes,
+                guard_bytes / 1024,
+                guard_bytes,
+                kpi.paging.stack_guard_unmapped
+            );
             emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
