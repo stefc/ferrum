@@ -10,7 +10,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ferrum-boot"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal",
@@ -19,11 +19,11 @@ dependencies = [
 
 [[package]]
 name = "ferrum-common"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "ferrum-hal"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-audio",
@@ -35,28 +35,28 @@ dependencies = [
 
 [[package]]
 name = "ferrum-hal-audio"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-hal-clock"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "ferrum-hal-framebuf"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-hal-gpu"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-framebuf",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-hal-nvram"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ferrum-common",
  "h3o",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-kernel"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ferrum-common",
  "ferrum-hal",

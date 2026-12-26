@@ -76,4 +76,18 @@ dem NVRAM und rechnet UTC mit einer eingebetteten Zeitzonentabelle inkl. DST in 
 - [ ] **Optionale Erweiterung der TZ-Regionen:** Bei Bedarf weitere feingranulare IANA-Zeitzonen-Regionen bzw. externe `tzdb.bin`-Unterstützung über
   die ESP ergänzen.
 
+---
+
+## 6. Interrupts, Timer & ACPI (Restpunkte aus M5)
+
+**Bereits umgesetzt (M5 / `v0.5.0`):** Zero-copy `#![no_std]`-ACPI-Parser (RSDP/RSDT/XSDT/MADT/FADT inkl. DSDT-`_S5_`/HPET/MCFG),
+`EfiACPIReclaimMemory`-Reclaim, 8259-PIC-Remapping/Maskierung, Local APIC & I/O-APIC, HPET-1000-Hz-Timer (`0x30`), Zero-SIMD-Clobber-IRQ-Fastpaths,
+Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `reboot`, `poweroff`).
+
+**Noch offen:**
+- [ ] **Echte MacBook-Hardware-Verifikation (M5):** Verifikation von ACPI-Parser, PIC/LAPIC/IOAPIC, HPET-1000-Hz-Timer, Zero-SIMD-IRQs,
+  `reboot`/`poweroff` und lokaler Zeitzone auf `A1181`, `A1278`, `A1425` und `A1502`.
+- [ ] **Optionaler kooperativer Scheduler:** Einfacher kooperativer Task-/Coroutine-Scheduler auf Basis des `1000-Hz`-APIC-Timers (bei Bedarf für
+  spätere Treiber- oder Shell-Jobs).
+
 

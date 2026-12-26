@@ -20,7 +20,7 @@ FAT.
 | **M2** | Prozeduraler GOP-Splash läuft auf A1278 *(zusätzlich A1425, A1502)* | 2 ✅ |
 | **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` *(inkl. „Forge Glass“-Konsole auf A1278, A1425, A1502)* | 3 ✅ |
 | **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) *(Zoned Binary Buddy + 4-Level-Paging/`PAT-WC` + SLUB-Heap in QEMU verifiziert; echte Hardware offen)* | 4 |
-| **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen *(no_std ACPI, PIC/LAPIC/IOAPIC, HPET 1000 Hz, Zero-SIMD-IRQs, ACPI-Reclaim, lokale TZ)* | 5 |
+| **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen *(no_std ACPI, PIC/LAPIC/IOAPIC, HPET 1000 Hz, Zero-SIMD-IRQs, ACPI-Reclaim, lokale TZ)* | 5 ✅ |
 | **M6** | PCI-Geräteliste wird auf dem Bildschirm angezeigt | 6 |
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen | 7 |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt | 8 |
@@ -123,7 +123,7 @@ Bestätigung).
 **Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel *(in QEMU/OVMF-KVM `-m 512M` & `-m 6144M` inkl. `NULL-GUARD`-`#PF` verifiziert;
 echte MacBook-Hardware noch offen)*.
 
-## Sprint 5 – Interrupts, Timer, ACPI (Woche 13–15, `v0.6.0`)
+## Sprint 5 – Interrupts, Timer, ACPI (Woche 13–15, `v0.5.0` abgeschlossen auf `main`) ✅
 
 **Ziel:** Zeitgeber und Hardware-Beschreibung verfügbar.
 
@@ -136,9 +136,10 @@ echte MacBook-Hardware noch offen)*.
 - [ ] Optional: einfacher kooperativer Scheduler
 - [ ] Echte MacBook-Hardware-Verifikation (`A1181`, `A1278`, `A1425`, `A1502`)
 
-**Milestone M5:** Sichtbarer Sekundenzähler auf dem Bildschirm läuft (über echten `1000-Hz`-APIC-Timer-IRQ).
+**Milestone M5:** ✅ **Erreicht** (`v0.5.0`) – Sichtbarer Sekundenzähler auf dem Bildschirm läuft über echten `1000-Hz`-APIC-Timer-IRQ *(offene
+Restpunkte im [`docs/backlog-plan.md`](backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5))*.
 
-## Sprint 6 – PCI und USB-Grundlagen (Woche 16–18)
+## Sprint 6 – PCI und USB-Grundlagen (Woche 16–18, `v0.6.0` auf `dev`)
 
 **Ziel:** Geräte sind auffindbar, USB-Controller initialisiert.
 
