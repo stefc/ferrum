@@ -302,20 +302,7 @@ mod tests {
         assert_eq!(d2.power_on_to_good_2ms, 50);
         assert_eq!(d2.tt_think_time, 1);
 
-        let ss = [
-            12,
-            DESC_SUPERSPEED_HUB,
-            4,
-            0x09,
-            0x00,
-            25,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ];
+        let ss = [12, DESC_SUPERSPEED_HUB, 4, 0x09, 0x00, 25, 0, 0, 0, 0, 0, 0];
         let d3 = UsbHubDescriptor::parse(&ss).expect("SuperSpeed-Hub-Descriptor");
         assert_eq!(d3.desc_type, DESC_SUPERSPEED_HUB);
         assert_eq!(d3.num_ports, 4);

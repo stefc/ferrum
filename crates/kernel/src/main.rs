@@ -30,7 +30,10 @@ mod drivers;
 )]
 mod graphics;
 mod hud_loop;
-#[cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code, unused_imports))]
+#[cfg_attr(
+    all(target_arch = "x86_64", target_os = "none"),
+    allow(dead_code, unused_imports)
+)]
 mod input;
 mod mm;
 mod panic;
@@ -536,7 +539,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         tty_srv,
         |anim_state, now| {
             if let (Some(ref mut ren), Some(ref mut sink)) = (&mut renderer, fb_sink.as_mut()) {
-                let total_ms = anim_state.elapsed_ms(now).unwrap_or(timing.handoff_elapsed_ms);
+                let total_ms = anim_state
+                    .elapsed_ms(now)
+                    .unwrap_or(timing.handoff_elapsed_ms);
                 let est = compute_boot_progress(total_ms, timing.splash_target_ms).min(0.97);
                 anim_state.progress = anim_state.progress.max(est).clamp(0.0, 0.97);
                 ren.tick(

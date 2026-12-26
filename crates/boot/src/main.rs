@@ -1794,7 +1794,7 @@ pub unsafe extern "efiapi" fn efi_main(
         };
     }
 
-        // Bei erkanntem `Esc` vor dem Log-Flush optional den 220-ms-Chirp abspielen.
+    // Bei erkanntem `Esc` vor dem Log-Flush optional den 220-ms-Chirp abspielen.
     if console_mode && boot_key == BootKeyEvent::Esc {
         unsafe {
             play_esc_feedback_if_enabled(

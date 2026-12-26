@@ -1204,7 +1204,8 @@ pub fn execute_command<F: FnMut(&str)>(
                         let d = d.clamp(150, 1_000);
                         let iv = iv.clamp(15, 250);
                         input_sys.repeat.set_rates(d, iv);
-                        let _ = writeln!(out, "[KBD] repeat set to delay={}ms interval={}ms", d, iv);
+                        let _ =
+                            writeln!(out, "[KBD] repeat set to delay={}ms interval={}ms", d, iv);
                         emit_msg(tty_srv, out.as_str());
                         return ShellAction::None;
                     }

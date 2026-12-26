@@ -18,13 +18,13 @@ use ferrum_common::HalPlatform;
 use ferrum_common::PciConfigBus;
 use ferrum_hal::bus::pci::{ensure_pci_power_d0, pci_read_u16, pci_write_u16, X86PortPciBus};
 use ferrum_hal::bus::pci_scan::{PciBdf, PciDeviceInfo};
+use ferrum_hal::usb::ch9::{InterfaceClass, UsbConfigSummary};
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425"
 ))]
 use ferrum_hal::usb::ehci::EhciController;
-use ferrum_hal::usb::ch9::{InterfaceClass, UsbConfigSummary};
 use ferrum_hal::usb::enum_core::{enumerate_root_ports_into, UsbBusInventory};
 use ferrum_hal::usb::hid::{
     hid_set_idle, hid_set_protocol, hid_set_report_leds, HidBootKeyboard, HidKeyTransition,
@@ -362,7 +362,8 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
                     eecp,
                     plat,
                 );
-                let pci_cmd_after = pci_read_u16(&pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0x04);
+                let pci_cmd_after =
+                    pci_read_u16(&pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0x04);
                 unsafe { EhciController::init(bar0, plat) }
                     .ok()
                     .map(|mut ehci| {
@@ -477,13 +478,15 @@ pub fn bind_hid_keyboards(sub: &mut UsbSubsystem, plat: &mut dyn HalPlatform) ->
                 interfaces: dev.interfaces,
                 interface_count: dev.interface_count,
             };
-            let kbd_iface = summary.find_hid_keyboard_interface(dev.vendor_id).or_else(|| {
-                if dev.iface_class == InterfaceClass::HidKeyboard && dev.interface_count > 0 {
-                    Some(dev.interfaces[0])
-                } else {
-                    None
-                }
-            });
+            let kbd_iface = summary
+                .find_hid_keyboard_interface(dev.vendor_id)
+                .or_else(|| {
+                    if dev.iface_class == InterfaceClass::HidKeyboard && dev.interface_count > 0 {
+                        Some(dev.interfaces[0])
+                    } else {
+                        None
+                    }
+                });
             let Some(iface) = kbd_iface else {
                 continue;
             };
@@ -621,16 +624,19 @@ pub fn poll_hid_keyboards(
             }
             if let Some(entry) = sub.controllers.get_mut(kbd.controller_idx) {
                 let mut led_buf = [target_led];
-                let _ = entry.controller.as_controller_mut().control_transfer_routed(
-                    kbd.route,
-                    kbd.dev_addr,
-                    kbd.speed,
-                    kbd.max_packet0,
-                    hid_set_report_leds(kbd.iface_num),
-                    &mut led_buf,
-                    false,
-                    plat,
-                );
+                let _ = entry
+                    .controller
+                    .as_controller_mut()
+                    .control_transfer_routed(
+                        kbd.route,
+                        kbd.dev_addr,
+                        kbd.speed,
+                        kbd.max_packet0,
+                        hid_set_report_leds(kbd.iface_num),
+                        &mut led_buf,
+                        false,
+                        plat,
+                    );
                 kbd.led_mask = target_led;
             }
         }

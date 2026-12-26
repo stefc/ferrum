@@ -100,8 +100,13 @@ impl InputSubsystem {
         if pressed {
             let result = self.keymap.process_usage(usage, new_mods, layout);
             if result.count == 0 {
-                self.repeat
-                    .on_key_transition(usage, KeyAction::Press, DecodedKey::None, new_mods, now_ms);
+                self.repeat.on_key_transition(
+                    usage,
+                    KeyAction::Press,
+                    DecodedKey::None,
+                    new_mods,
+                    now_ms,
+                );
             } else {
                 for &decoded in result.as_slice() {
                     let ev = InputEvent {
@@ -112,13 +117,23 @@ impl InputSubsystem {
                         timestamp_ms: now_ms,
                     };
                     self.queue.push(ev);
-                    self.repeat
-                        .on_key_transition(usage, KeyAction::Press, decoded, new_mods, now_ms);
+                    self.repeat.on_key_transition(
+                        usage,
+                        KeyAction::Press,
+                        decoded,
+                        new_mods,
+                        now_ms,
+                    );
                 }
             }
         } else {
-            self.repeat
-                .on_key_transition(usage, KeyAction::Release, DecodedKey::None, new_mods, now_ms);
+            self.repeat.on_key_transition(
+                usage,
+                KeyAction::Release,
+                DecodedKey::None,
+                new_mods,
+                now_ms,
+            );
             let ev = InputEvent {
                 usage,
                 action: KeyAction::Release,

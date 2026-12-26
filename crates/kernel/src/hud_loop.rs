@@ -264,8 +264,11 @@ fn draw_status_and_prompt(
     let max_input_cols = max_cols.saturating_sub(prefix_len + 1).max(1);
     let cur_col = tty_srv.ldisc.cursor_char_index();
     let win_start = cur_col.saturating_sub(max_input_cols.saturating_sub(1));
-    let visible_input: alloc::string::String =
-        input_str.chars().skip(win_start).take(max_input_cols).collect();
+    let visible_input: alloc::string::String = input_str
+        .chars()
+        .skip(win_start)
+        .take(max_input_cols)
+        .collect();
     if !visible_input.is_empty() {
         atlas.draw_text(
             spr,

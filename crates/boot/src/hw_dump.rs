@@ -310,8 +310,9 @@ unsafe fn format_acpi_inventory(w: &mut SliceWriter<'_>, st: &SystemTable) {
     }
     let entry_size = if is_xsdt { 8usize } else { 4usize };
     let count = ((root_len - 36) / entry_size).min(64);
-    let entries_bytes =
-        unsafe { core::slice::from_raw_parts((root_addr as usize + 36) as *const u8, count * entry_size) };
+    let entries_bytes = unsafe {
+        core::slice::from_raw_parts((root_addr as usize + 36) as *const u8, count * entry_size)
+    };
 
     let mut saw_dmar = false;
     for i in 0..count {
@@ -642,16 +643,7 @@ unsafe fn format_pci_inventory(w: &mut SliceWriter<'_>) {
                 if (cmd & 0x02) != 0 {
                     unsafe {
                         dump_controller_mmio(
-                            w,
-                            &pci,
-                            bus,
-                            dev,
-                            func,
-                            vid,
-                            class,
-                            subclass,
-                            prog_if,
-                            &bars_phys,
+                            w, &pci, bus, dev, func, vid, class, subclass, prog_if, &bars_phys,
                         );
                     }
                 }

@@ -325,19 +325,13 @@ fn map_de_iso(usage: u8, mods: Modifiers, is_mac: bool) -> RawMap {
     // Umlaute (von `CapsLock` betroffen).
     match usage {
         0x2F => {
-            return RawMap::Key(DecodedKey::Unicode(apply_alpha_case(
-                'ü', 'Ü', shift, caps,
-            )));
+            return RawMap::Key(DecodedKey::Unicode(apply_alpha_case('ü', 'Ü', shift, caps)));
         }
         0x33 => {
-            return RawMap::Key(DecodedKey::Unicode(apply_alpha_case(
-                'ö', 'Ö', shift, caps,
-            )));
+            return RawMap::Key(DecodedKey::Unicode(apply_alpha_case('ö', 'Ö', shift, caps)));
         }
         0x34 => {
-            return RawMap::Key(DecodedKey::Unicode(apply_alpha_case(
-                'ä', 'Ä', shift, caps,
-            )));
+            return RawMap::Key(DecodedKey::Unicode(apply_alpha_case('ä', 'Ä', shift, caps)));
         }
         _ => {}
     }
@@ -425,7 +419,9 @@ const fn char_key(ch: char) -> RawMap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::event::{MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_GUI, MOD_LEFT_SHIFT, MOD_RIGHT_ALT};
+    use crate::input::event::{
+        MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_GUI, MOD_LEFT_SHIFT, MOD_RIGHT_ALT,
+    };
 
     fn one_char(
         state: &mut KeymapState,
@@ -434,7 +430,10 @@ mod tests {
         layout: KeyboardLayoutKind,
     ) -> char {
         let res = state.process_usage(usage, mods, layout);
-        assert_eq!(res.count, 1, "Unerwartete Trefferanzahl für usage {usage:#04x}");
+        assert_eq!(
+            res.count, 1,
+            "Unerwartete Trefferanzahl für usage {usage:#04x}"
+        );
         match res.keys[0] {
             DecodedKey::Unicode(ch) => ch,
             other => panic!("Unicode-Zeichen erwartet, erhalten: {other:?}"),
@@ -458,11 +457,13 @@ mod tests {
 
         // Ctrl+Z und Ctrl+Y folgen dem deutschen Layout.
         assert_eq!(
-            km.process_usage(0x1C, Modifiers::from_raw(MOD_LEFT_CTRL), de).keys[0],
+            km.process_usage(0x1C, Modifiers::from_raw(MOD_LEFT_CTRL), de)
+                .keys[0],
             DecodedKey::Control(26)
         );
         assert_eq!(
-            km.process_usage(0x1D, Modifiers::from_raw(MOD_LEFT_CTRL), de).keys[0],
+            km.process_usage(0x1D, Modifiers::from_raw(MOD_LEFT_CTRL), de)
+                .keys[0],
             DecodedKey::Control(25)
         );
 
@@ -477,7 +478,9 @@ mod tests {
 
         // Komplette Shift-Ziffernreihe + ß: !"§$%&/()=?
         let expected = ['!', '"', '§', '$', '%', '&', '/', '(', ')', '=', '?'];
-        let usages = [0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D];
+        let usages = [
+            0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D,
+        ];
         for (u, exp) in usages.into_iter().zip(expected.into_iter()) {
             assert_eq!(one_char(&mut km, u, shift, de), exp);
         }

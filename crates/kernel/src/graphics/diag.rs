@@ -952,7 +952,11 @@ pub fn render_pci_usb_cards(
             };
             let prefix = format!(
                 "+- {}->A{} [{}] {:04X}:{:04X} ",
-                route_str, d.address, d.speed.as_str(), d.vendor_id, d.product_id
+                route_str,
+                d.address,
+                d.speed.as_str(),
+                d.vendor_id,
+                d.product_id
             );
             let avail_name = max_chars
                 .saturating_sub(1)

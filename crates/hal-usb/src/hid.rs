@@ -4,7 +4,7 @@
 //! `SET_REPORT`) sowie eine zustandshaltende 8-/9-Byte-Boot-Report-Differenzmaschine
 //! ([`HidBootKeyboard`]) bereit.
 
-use crate::ch9::{BM_DIR_OUT, BM_TYPE_CLASS, SetupPacket};
+use crate::ch9::{SetupPacket, BM_DIR_OUT, BM_TYPE_CLASS};
 
 /// Empfänger: Interface (`0x01`).
 const BM_RECIP_INTERFACE: u8 = 0x01;

@@ -9,7 +9,9 @@ use crate::ch9::{
     decode_usb_string_ascii, parse_first_langid, InterfaceClass, SetupPacket, UsbConfigSummary,
     UsbDeviceDescriptor, UsbInterfaceInfo, LANGID_EN_US, MAX_PARSED_INTERFACES,
 };
-use crate::{UsbControllerKind, UsbError, UsbHostController, UsbRouteInfo, UsbSpeed, MAX_HUB_DEPTH};
+use crate::{
+    UsbControllerKind, UsbError, UsbHostController, UsbRouteInfo, UsbSpeed, MAX_HUB_DEPTH,
+};
 use ferrum_common::HalPlatform;
 
 /// Maximale Anzahl enumerierter Geräte pro Host-Controller-Inventar.
@@ -268,14 +270,9 @@ pub fn enumerate_root_ports_into(
             continue;
         }
 
-        let Ok(hub_desc) = crate::hub::init_hub_and_power_ports(
-            hc,
-            hub_route,
-            hub_addr,
-            hub_speed,
-            hub_mps,
-            plat,
-        ) else {
+        let Ok(hub_desc) =
+            crate::hub::init_hub_and_power_ports(hc, hub_route, hub_addr, hub_speed, hub_mps, plat)
+        else {
             continue;
         };
 
@@ -287,13 +284,7 @@ pub fn enumerate_root_ports_into(
                 break;
             }
             let Ok(Some(child_speed)) = crate::hub::reset_hub_port_if_connected(
-                hc,
-                hub_route,
-                hub_addr,
-                hub_speed,
-                hub_mps,
-                hub_port,
-                plat,
+                hc, hub_route, hub_addr, hub_speed, hub_mps, hub_port, plat,
             ) else {
                 continue;
             };
@@ -971,12 +962,7 @@ mod tests {
                             _ => HUB_PORT_STATUS_POWER,
                         };
                         let ch: u16 = HUB_PORT_CHANGE_RESET;
-                        let bytes = [
-                            st as u8,
-                            (st >> 8) as u8,
-                            ch as u8,
-                            (ch >> 8) as u8,
-                        ];
+                        let bytes = [st as u8, (st >> 8) as u8, ch as u8, (ch >> 8) as u8];
                         let n = data.len().min(4);
                         data[..n].copy_from_slice(&bytes[..n]);
                         return Ok(n);

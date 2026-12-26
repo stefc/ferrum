@@ -211,16 +211,14 @@ pub const fn build_qh_ep_words(
         UsbSpeed::Full => QH_EPS_FULL,
         UsbSpeed::High | UsbSpeed::Super => QH_EPS_HIGH,
     };
-    let mut ep_chars = (dev_addr as u32 & 0x7F)
-        | eps_bits
-        | QH_DTC
-        | ((max_packet0 as u32 & 0x7FF) << 16);
+    let mut ep_chars =
+        (dev_addr as u32 & 0x7F) | eps_bits | QH_DTC | ((max_packet0 as u32 & 0x7FF) << 16);
     let mut ep_caps = 1u32 << 30; // Mult = 1
     if !matches!(speed, UsbSpeed::High | UsbSpeed::Super) {
         // EHCI-Spec §3.6.1: RL (Nak Count Reload) MUSS für FS/LS-Endpoints 0 sein!
         ep_chars |= QH_CONTROL_EP;
-        ep_caps |= ((route.tt_hub_addr as u32 & 0x7F) << 16)
-            | ((route.tt_port as u32 & 0x7F) << 23);
+        ep_caps |=
+            ((route.tt_hub_addr as u32 & 0x7F) << 16) | ((route.tt_port as u32 & 0x7F) << 23);
     } else {
         ep_chars |= 4 << 28; // RL = 4 nur für native High-Speed-Control-Endpoints
     }
@@ -1032,13 +1030,8 @@ impl UsbHostController for EhciController {
             .ok_or(UsbError::NoSlots)?;
 
         let max_pkt = cfg.max_packet_size.min(MAX_INTR_PACKET_SIZE);
-        let (ep_chars, ep_caps) = build_interrupt_qh_ep_words(
-            cfg.route,
-            cfg.dev_addr,
-            cfg.ep_num,
-            cfg.speed,
-            max_pkt,
-        );
+        let (ep_chars, ep_caps) =
+            build_interrupt_qh_ep_words(cfg.route, cfg.dev_addr, cfg.ep_num, cfg.speed, max_pkt);
 
         let qh = self.intr_qh_ptr(slot);
         let qtd = self.intr_qtd_ptr(slot);
@@ -1048,7 +1041,11 @@ impl UsbHostController for EhciController {
         let buf_phys = self.intr_buf_phys(slot);
 
         unsafe {
-            core::ptr::write_bytes(buf_cpu as usize as *mut u8, 0, MAX_INTR_PACKET_SIZE as usize);
+            core::ptr::write_bytes(
+                buf_cpu as usize as *mut u8,
+                0,
+                MAX_INTR_PACKET_SIZE as usize,
+            );
             *qh = EhciQh {
                 horizontal_link: LINK_TERMINATE,
                 ep_chars,
@@ -1214,14 +1211,19 @@ mod tests {
         assert_eq!(ep_chars & 0x7F, 7);
         assert_eq!(ep_chars & (0b11 << 12), QH_EPS_FULL);
         assert_ne!(ep_chars & QH_CONTROL_EP, 0);
-        assert_eq!(ep_chars >> 28, 0, "RL muss für Split-Control (FS/LS) 0 sein");
+        assert_eq!(
+            ep_chars >> 28,
+            0,
+            "RL muss für Split-Control (FS/LS) 0 sein"
+        );
         assert_eq!((ep_chars >> 16) & 0x7FF, 8);
         assert_eq!((ep_caps >> 16) & 0x7F, 2);
         assert_eq!((ep_caps >> 23) & 0x7F, 3);
         assert_eq!(ep_caps >> 30, 1);
 
         // Natives High-Speed-Control nutzt RL = 4 und kein QH_CONTROL_EP.
-        let (hs_chars, _) = build_qh_ep_words(UsbRouteInfo::from_root_port(1), 1, UsbSpeed::High, 64);
+        let (hs_chars, _) =
+            build_qh_ep_words(UsbRouteInfo::from_root_port(1), 1, UsbSpeed::High, 64);
         assert_eq!(hs_chars & QH_CONTROL_EP, 0);
         assert_eq!(hs_chars >> 28, 4);
     }
@@ -1247,13 +1249,8 @@ mod tests {
         assert_eq!((ep_caps >> 23) & 0x7F, 3);
 
         // Natives High-Speed-Gerät benötigt keine C-mask.
-        let (_, hs_caps) = build_interrupt_qh_ep_words(
-            UsbRouteInfo::from_root_port(1),
-            5,
-            1,
-            UsbSpeed::High,
-            8,
-        );
+        let (_, hs_caps) =
+            build_interrupt_qh_ep_words(UsbRouteInfo::from_root_port(1), 5, 1, UsbSpeed::High, 8);
         assert_eq!(hs_caps & 0xFF, QH_INTR_SMASK_0);
         assert_eq!((hs_caps >> 8) & 0xFF, 0x00);
 
@@ -1267,7 +1264,11 @@ mod tests {
         let mut qtd = EhciQtd::default();
         rearm_interrupt_qtd(&mut qh, &mut qtd, 0x1234_0840, 0x1234_0880, 8);
 
-        assert_ne!(qh.token & QTD_TOGGLE, 0, "QH-Toggle-Bit muss erhalten bleiben");
+        assert_ne!(
+            qh.token & QTD_TOGGLE,
+            0,
+            "QH-Toggle-Bit muss erhalten bleiben"
+        );
         assert_eq!(qh.next_qtd, 0x1234_0840);
         assert_ne!(qtd.token & QTD_STATUS_ACTIVE, 0);
         assert_eq!(qtd.token & QTD_TOGGLE, 0);
@@ -1308,10 +1309,16 @@ mod tests {
         struct NoopPlat;
         impl HalPlatform for NoopPlat {
             fn stall_us(&mut self, _us: u64) {}
-            fn alloc_dma_pages(&mut self, _p: usize) -> Option<u64> { None }
-            fn alloc_pages(&mut self, _p: usize) -> Option<u64> { None }
+            fn alloc_dma_pages(&mut self, _p: usize) -> Option<u64> {
+                None
+            }
+            fn alloc_pages(&mut self, _p: usize) -> Option<u64> {
+                None
+            }
             fn free_pages(&mut self, _a: u64, _p: usize) {}
-            fn read_tsc(&self) -> u64 { 0 }
+            fn read_tsc(&self) -> u64 {
+                0
+            }
         }
 
         let mut pci = MockPci([0; 64]);
@@ -1320,6 +1327,10 @@ mod tests {
         let mut plat = NoopPlat;
         let after = handoff_bios_legacy(&mut pci, 0, 0x1A, 0, 0x68, &mut plat);
         assert_eq!(after >> 16, 0x0100, "OS_OWNED (Bit 24) muss gesetzt sein");
-        assert_eq!(pci.0[0x6C / 4], 0xE000_0000, "SMI-Enables gelöscht + R/WC quittiert");
+        assert_eq!(
+            pci.0[0x6C / 4],
+            0xE000_0000,
+            "SMI-Enables gelöscht + R/WC quittiert"
+        );
     }
 }

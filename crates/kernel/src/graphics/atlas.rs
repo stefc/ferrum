@@ -455,11 +455,26 @@ mod tests {
     #[test]
     fn best_contrast_ink_picks_black_on_ember_and_white_on_dark() {
         // Heller Ember-Cursor (#FFD08A / #E89640) -> tiefschwarze Glyphe.
-        assert_eq!(best_contrast_ink_rgb((0xFF, 0xD0, 0x8A)), (0x08, 0x0A, 0x0F));
-        assert_eq!(best_contrast_ink_rgb((0xFF, 0xFF, 0xFF)), (0x08, 0x0A, 0x0F));
-        assert_eq!(best_contrast_ink_rgb((0xE8, 0x96, 0x40)), (0x08, 0x0A, 0x0F));
+        assert_eq!(
+            best_contrast_ink_rgb((0xFF, 0xD0, 0x8A)),
+            (0x08, 0x0A, 0x0F)
+        );
+        assert_eq!(
+            best_contrast_ink_rgb((0xFF, 0xFF, 0xFF)),
+            (0x08, 0x0A, 0x0F)
+        );
+        assert_eq!(
+            best_contrast_ink_rgb((0xE8, 0x96, 0x40)),
+            (0x08, 0x0A, 0x0F)
+        );
         // Dunkler Hintergrund / Cursor -> reinweiße Glyphe.
-        assert_eq!(best_contrast_ink_rgb((0x09, 0x0C, 0x12)), (0xFF, 0xFF, 0xFF));
-        assert_eq!(best_contrast_ink_rgb((0x18, 0x24, 0x60)), (0xFF, 0xFF, 0xFF));
+        assert_eq!(
+            best_contrast_ink_rgb((0x09, 0x0C, 0x12)),
+            (0xFF, 0xFF, 0xFF)
+        );
+        assert_eq!(
+            best_contrast_ink_rgb((0x18, 0x24, 0x60)),
+            (0xFF, 0xFF, 0xFF)
+        );
     }
 }

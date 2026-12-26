@@ -917,11 +917,7 @@ impl UsbHostController for XhciController {
             unsafe {
                 mmio_write32(
                     addr,
-                    build_portsc_write_base(ps)
-                        | PORTSC_CSC
-                        | PORTSC_PEC
-                        | PORTSC_WRC
-                        | PORTSC_PRC,
+                    build_portsc_write_base(ps) | PORTSC_CSC | PORTSC_PEC | PORTSC_WRC | PORTSC_PRC,
                 );
             }
 
@@ -1040,9 +1036,7 @@ impl UsbHostController for XhciController {
             let slot_ctx = (input_ctx_cpu + cs as u64) as usize as *mut u32;
             core::ptr::write_volatile(
                 slot_ctx,
-                (route.route_string & 0xF_FFFF)
-                    | (usb_speed_to_xhci_id(speed) << 20)
-                    | (1 << 27),
+                (route.route_string & 0xF_FFFF) | (usb_speed_to_xhci_id(speed) << 20) | (1 << 27),
             );
             core::ptr::write_volatile(slot_ctx.add(1), (route.root_port as u32) << 16);
             if route.tt_hub_slot != 0 && matches!(speed, UsbSpeed::Full | UsbSpeed::Low) {
@@ -1273,7 +1267,9 @@ impl UsbHostController for XhciController {
         if cfg.ep_num == 0 || cfg.ep_num > 15 || cfg.max_packet_size == 0 {
             return Err(UsbError::ProtocolError);
         }
-        let slot_idx = self.slot_index(cfg.dev_addr).ok_or(UsbError::ProtocolError)?;
+        let slot_idx = self
+            .slot_index(cfg.dev_addr)
+            .ok_or(UsbError::ProtocolError)?;
         let pipe_idx = self
             .intr_pipes
             .iter()
@@ -1515,7 +1511,11 @@ mod tests {
         // Bestehende Felder bleiben komplett erhalten:
         assert_eq!(patched[0] & 0xF_FFFF, 0x0023, "Route String erhalten");
         assert_eq!((patched[0] >> 20) & 0xF, 3, "Speed erhalten");
-        assert_eq!((patched[0] >> 27) & 0x1F, 3, "Context Entries >= 1 erhalten");
+        assert_eq!(
+            (patched[0] >> 27) & 0x1F,
+            3,
+            "Context Entries >= 1 erhalten"
+        );
         assert_eq!((patched[1] >> 16) & 0xFF, 5, "Root Hub Port erhalten");
         assert_eq!(patched[2] & 0xFF, 2, "TT Hub Slot erhalten");
         assert_eq!((patched[2] >> 8) & 0xFF, 4, "TT Port erhalten");

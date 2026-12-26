@@ -22,7 +22,7 @@ FAT.
 | **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) *(Zoned Binary Buddy + 4-Level-Paging/`PAT-WC` + SLUB-Heap in QEMU verifiziert; echte Hardware offen)* | 4 |
 | **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen *(no_std ACPI, PIC/LAPIC/IOAPIC, HPET 1000 Hz, Zero-SIMD-IRQs, ACPI-Reclaim, lokale TZ)* | 5 ✅ |
 | **M6** | PCI-Geräteliste und enumerierte USB-Geräte werden auf dem Bildschirm angezeigt *(QEMU/OVMF verifiziert; echte Hardware offen)* | 6 ✅ |
-| **M7** | Tippen auf der Tastatur, Zeichen erscheinen | 7 |
+| **M7** | Tippen auf der Tastatur, Zeichen erscheinen *(Multi-Tier-USB-Hubs, HID-Boot-Keyboards auf `xHCI`/`EHCI`/`OHCI`, `DeIso`/`MacDeIso`, Live-HUD-Konsole auf QEMU & `A1181`–`A1502`)* | 7 ✅ |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt | 8 |
 | **M9** | Verzeichnisinhalt einer FAT-Partition wird angezeigt | 9 |
 | **M10** | Sinuston über Intel HDA hörbar | 10 |
@@ -155,17 +155,18 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 
 **Milestone M6:** ✅ **Erreicht** (`v0.6.0`, QEMU/OVMF **und alle 4 echten MacBooks `A1181` / `A1278` / `A1425` / `A1502`** verifiziert) – PCI-Liste (`MCFG-ECAM`) und über `xHCI`/`EHCI`/`OHCI` enumerierte USB-Geräte werden live auf dem Bildschirm angezeigt; alle Top-5-Tech-Debt-Punkte (`MSI-X`/`IOAPIC_LOCK`, Release-only Signing + Dual-EFI `release.yml`, `16-KiB`-Stack-Budget grün, `RWX = 0`, Kernel-Modularisierung `runtime.rs`/`hud_loop.rs`) abgeschlossen (Abschlussbericht: [`docs/milestone-6-abschlussbericht.md`](milestone-6-abschlussbericht.md)).
 
-## Sprint 7 – USB-Tastatur (Woche 19–21)
+## Sprint 7 – USB-Tastatur (Woche 19–21, `v0.7.0` auf `dev`) ✅
 
 **Ziel:** Eingabe funktioniert.
 
-- [ ] USB-Hub-Unterstützung (interne Tastatur hängt intern an USB)
-- [ ] HID-Boot-Protokoll für Tastaturen
-- [ ] Keycode-Übersetzung, deutsches Layout, Shift/Alt, Key-Repeat
-- [ ] Event-Queue für Eingaben
-- [ ] Zum Testen zuerst externe USB-Tastatur, dann die interne
+- [x] USB-Hub-Unterstützung (interne Tastatur hängt intern an USB: iterative Multi-Tier-Hub-BFS `Class 0x09` bis Tiefe `4`, Composite-IF-Parser, `EHCI` 64-Bit-`AC64` & High-Speed-TT-Split-Transactions, `xHCI` `Route String` & Hub-Context)
+- [x] HID-Boot-Protokoll für Tastaturen (nicht-blockierende `Interrupt-IN`-Pipes auf `xHCI`/`EHCI`/`OHCI`, `SET_PROTOCOL(0)`, `SET_IDLE(0)`, `SET_REPORT` LEDs, 8-/9-Byte-Report-Diff & `ErrorRollOver`-Schutz)
+- [x] Keycode-Übersetzung, deutsches Layout, Shift/Alt, Key-Repeat (`DeIso`, `MacDeIso` für `05AC:*` inkl. `0x35`/`0x64`-Swap & `Option`-Layer, `UsAnsi`-Basis, Dead-Keys `^` `` ` `` `´`, `1000-Hz`-Software-Typematic `400 ms` / `30 Hz`)
+- [x] Event-Queue für Eingaben & Live-HUD-Konsole (`InputEventQueue<128>`, 106-Glyphen-`GlyphAtlas` inkl. `ä ö ü Ä Ö Ü ß € ° § µ`, UTF-8-`LineDiscipline` mit History, Dirty-Row-Konsole & kontrastinvertierender Ember-Cursor, `kbd`/`sched`-Shell)
+- [x] Zum Testen zuerst externe USB-Tastatur, dann die interne *(in QEMU/OVMF inkl. EHCI-Hub-Split sowie auf `A1181`, `A1278`, `A1425` und `A1502` verifiziert)*
+- [x] Bonus / Backlog (`v0.7.0`): Zweistufiges `EfiLoader*`/`EfiBootServices*`-Memory-Reclaim mit Post-Audio-VT-d-Schutz (`mm::reclaim`), kooperativer `1000-Hz`-Tick-Scheduler (`kernel::sched`), akustischer `Esc`-Boot-Chirp (`EscFeedbackSynth`) sowie Read-Only-Hardware-Inventar `<MODELL>-hardware.txt` (`hw_dump.rs`)
 
-**Milestone M7:** Tippen auf der Tastatur lässt Zeichen auf dem Bildschirm erscheinen.
+**Milestone M7:** ✅ **Erreicht** (`v0.7.0`, QEMU/OVMF **und echte MacBook-Hardware `A1181` / `A1278` / `A1425` / `A1502`** verifiziert) – Tippen auf externen und internen USB-Tastaturen lässt Zeichen (inkl. deutscher Umlaute und mitwanderndem Kontrast-Ember-Cursor) live in der „Forge Glass“-Konsole erscheinen (Abschlussbericht: [`docs/milestone-7-abschlussbericht.md`](milestone-7-abschlussbericht.md); Folgepunkte zu US-Toggle & NVRAM-Layout im [`docs/backlog-plan.md`](backlog-plan.md)).
 
 ## Sprint 8 – Massenspeicher (Woche 22–24)
 

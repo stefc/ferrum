@@ -577,7 +577,11 @@ impl UsbHostController for OhciController {
         let buf_phys = self.intr_buf_phys(slot);
 
         unsafe {
-            core::ptr::write_bytes(buf_cpu as usize as *mut u8, 0, MAX_INTR_PACKET_SIZE as usize);
+            core::ptr::write_bytes(
+                buf_cpu as usize as *mut u8,
+                0,
+                MAX_INTR_PACKET_SIZE as usize,
+            );
             *td_active = OhciTd {
                 control: TD_DP_IN | TD_DI_NONE | TD_T_FROM_ED | TD_ROUNDING | TD_CC_NOT_ACCESSED,
                 cbp: buf_phys,
@@ -672,7 +676,10 @@ impl UsbHostController for OhciController {
             };
             *td_done = OhciTd::default();
             // Barriere vor tail_p-Update, damit OHCI niemals einen unfertigen TD sieht.
-            cache_flush_range(td_new_active as usize as u64, core::mem::size_of::<OhciTd>());
+            cache_flush_range(
+                td_new_active as usize as u64,
+                core::mem::size_of::<OhciTd>(),
+            );
             cache_flush_range(td_done as usize as u64, core::mem::size_of::<OhciTd>());
             memory_barrier();
             core::ptr::write_volatile(&mut (*ed).tail_p, td_new_tail_phys);

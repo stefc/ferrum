@@ -272,12 +272,8 @@ pub fn reclaim_uefi_types_into_buddy(
             continue;
         }
         let reg = PhysRegion::new(phys_start, phys_end);
-        total_reclaimed = total_reclaimed.saturating_add(buddy.reclaim_region_with_options(
-            reg,
-            exclusions,
-            zero_pages,
-            false,
-        ));
+        total_reclaimed = total_reclaimed
+            .saturating_add(buddy.reclaim_region_with_options(reg, exclusions, zero_pages, false));
     }
 
     total_reclaimed
@@ -540,7 +536,11 @@ mod tests {
             assert!(p >= 0x0010_0000, "leaked <1MiB page: 0x{p:X}");
             // BootInfo (unaligned Seite 0) & MemMap (unaligned Seite 2)
             assert_ne!(p, loader_data_start, "leaked BootInfo page");
-            assert_ne!(p, loader_data_start + 2 * PAGE_SIZE as u64, "leaked MemMap page");
+            assert_ne!(
+                p,
+                loader_data_start + 2 * PAGE_SIZE as u64,
+                "leaked MemMap page"
+            );
             // 16-MiB-Retina-Backbuffer
             assert!(
                 p < backbuffer_phys || p >= backbuffer_phys + backbuffer_bytes,
