@@ -8,6 +8,7 @@ members = [
     "crates/hal-framebuf",
     "crates/hal-gpu",
     "crates/hal-nvram",
+    "crates/hal-usb",
     "crates/boot",
     "crates/kernel",
 ]

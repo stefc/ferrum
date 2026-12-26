@@ -31,6 +31,7 @@ dependencies = [
  "ferrum-hal-framebuf",
  "ferrum-hal-gpu",
  "ferrum-hal-nvram",
+ "ferrum-hal-usb",
 ]
 
 [[package]]
@@ -69,6 +70,13 @@ dependencies = [
  "ferrum-common",
  "h3o",
  "libm",
+]
+
+[[package]]
+name = "ferrum-hal-usb"
+version = "0.6.0"
+dependencies = [
+ "ferrum-common",
 ]
 
 [[package]]

@@ -124,6 +124,15 @@ impl UsbBusInventory {
         }
     }
 
+    /// Leert das Inventar in-place ohne großes Stack-Temporary (`UsbBusInventory::new`).
+    #[inline]
+    pub fn reset(&mut self, controller_kind: UsbControllerKind) {
+        self.controller_kind = controller_kind;
+        self.count = 0;
+        self.companion_handoffs = 0;
+        self.failed_ports = 0;
+    }
+
     /// Liefert die enumerierten Geräte als Slice.
     pub fn as_slice(&self) -> &[UsbDeviceSummary] {
         &self.devices[..self.count]
@@ -148,15 +157,15 @@ fn sanitize_ep0_max_packet(speed: UsbSpeed, raw: u16) -> u16 {
     }
 }
 
-/// Enumeriert alle verbundenen Root-Ports eines Host-Controllers.
-///
-/// `next_addr` wird über mehrere Controller hinweg hochgezählt und auf `1..=127` begrenzt.
-pub fn enumerate_root_ports(
+/// Enumeriert alle verbundenen Root-Ports eines Host-Controllers direkt in `inv`,
+/// sodass auf Bare-Metal-Stacks kein großes [`UsbBusInventory`] auf dem Stack entsteht.
+pub fn enumerate_root_ports_into(
     hc: &mut dyn UsbHostController,
     next_addr: &mut u8,
     plat: &mut dyn HalPlatform,
-) -> UsbBusInventory {
-    let mut inv = UsbBusInventory::new(hc.kind());
+    inv: &mut UsbBusInventory,
+) {
+    inv.reset(hc.kind());
     let ports = hc.port_count();
 
     for port in 1..=ports {
@@ -200,7 +209,18 @@ pub fn enumerate_root_ports(
             inv.failed_ports = inv.failed_ports.saturating_add(1);
         }
     }
+}
 
+/// Enumeriert alle verbundenen Root-Ports eines Host-Controllers.
+///
+/// `next_addr` wird über mehrere Controller hinweg hochgezählt und auf `1..=127` begrenzt.
+pub fn enumerate_root_ports(
+    hc: &mut dyn UsbHostController,
+    next_addr: &mut u8,
+    plat: &mut dyn HalPlatform,
+) -> UsbBusInventory {
+    let mut inv = UsbBusInventory::new(hc.kind());
+    enumerate_root_ports_into(hc, next_addr, plat, &mut inv);
     inv
 }
 

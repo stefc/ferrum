@@ -21,7 +21,7 @@ FAT.
 | **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` *(inkl. „Forge Glass“-Konsole auf A1278, A1425, A1502)* | 3 ✅ |
 | **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) *(Zoned Binary Buddy + 4-Level-Paging/`PAT-WC` + SLUB-Heap in QEMU verifiziert; echte Hardware offen)* | 4 |
 | **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen *(no_std ACPI, PIC/LAPIC/IOAPIC, HPET 1000 Hz, Zero-SIMD-IRQs, ACPI-Reclaim, lokale TZ)* | 5 ✅ |
-| **M6** | PCI-Geräteliste wird auf dem Bildschirm angezeigt | 6 |
+| **M6** | PCI-Geräteliste und enumerierte USB-Geräte werden auf dem Bildschirm angezeigt *(QEMU/OVMF verifiziert; echte Hardware offen)* | 6 ✅ |
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen | 7 |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt | 8 |
 | **M9** | Verzeichnisinhalt einer FAT-Partition wird angezeigt | 9 |
@@ -139,18 +139,19 @@ echte MacBook-Hardware noch offen)*.
 **Milestone M5:** ✅ **Erreicht** (`v0.5.0`) – Sichtbarer Sekundenzähler auf dem Bildschirm läuft über echten `1000-Hz`-APIC-Timer-IRQ *(offene
 Restpunkte im [`docs/backlog-plan.md`](backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5))*.
 
-## Sprint 6 – PCI und USB-Grundlagen (Woche 16–18, `v0.6.0` auf `dev`)
+## Sprint 6 – PCI und USB-Grundlagen (Woche 16–18, `v0.6.0` auf `dev`) ✅
 
 **Ziel:** Geräte sind auffindbar, USB-Controller initialisiert.
 
-- [ ] PCI-Enumeration (Bus, Gerät, Funktion, BARs)
-- [ ] Geräteliste mit Vendor-/Device-ID auf dem Bildschirm
-- [ ] Interrupt-Routing (MSI oder Legacy über ACPI)
-- [ ] EHCI-Controller initialisieren (A1278 2011/2012), Ports erkennen
-- [ ] Gerät am Port erkennen (Enumeration bis zur Geräteadresse)
+- [x] Hybride PCI-/PCIe-Enumeration (`MCFG`-ECAM + `0xCF8`/`0xCFC`-Fallback, Bridge-Rekursion, Capabilities, nicht-destruktives Read-Only-BAR-Sizing für aktives GOP/HDA)
+- [x] Geräteliste mit Vendor-/Device-ID auf dem Bildschirm (`PCIe / PCI FABRIC` | `USB CONTROLLERS & DEVICES` Cards im „Forge Glass“-Panel) sowie `lspci`/`lsusb`/`usb --ports`/`usb --rescan`-Shell
+- [x] Zweistufiges Interrupt-Routing (MSI/MSI-X bevorzugt, Legacy `INTx` → I/O-APIC GSI mit Level-Trigger-Auto-Masking auf Zero-SIMD-IRQs `0x40..=0x4F`)
+- [x] Neues zyklusfreies `ferrum-hal-usb` (`xHCI` + `EHCI` mit Companion-`PortOwner`-Handoff + `OHCI`, modellspezifisch ge-gatet für `A1181`..`A1502`)
+- [x] Geräte am Root-Port enumeriert bis zur USB-Adresse (`QEMU USB Keyboard` & `QEMU USB Tablet` live in QEMU/OVMF bestätigt)
+- [x] Backlog & Security-Hardening (`v0.6.0`): `16-KiB`-Kernel-Stack (`kernel.ld` + `scripts/check-stack-sizes.py`), `overflow-checks = true` im Release, SLUB-Freelist-XOR & 512-Bit-Double-Free-Bitmap, Buddy-Release-Guards, kryptografische Ed25519-Kernel-Signatur (`FRLZ4K v2` Verify-before-Decompress, RFC 8032 `verify_strict`)
+- [ ] Echte MacBook-Hardware-Verifikation (`A1181` `MacBook5,2`, `A1278`, `A1425`, `A1502`)
 
-**Milestone M6:** PCI-Liste und erkannte USB-Geräte werden angezeigt.
-**Risiko:** USB ist aufwendig. Plane Puffer ein.
+**Milestone M6:** ✅ **Erreicht** (`v0.6.0`, QEMU/OVMF verifiziert) – PCI-Liste (`MCFG-ECAM`) und über `xHCI` enumerierte USB-Geräte werden live auf dem Bildschirm angezeigt; Ed25519-Signaturprüfung (inkl. 1-Bit-Tamper-Negativtest) bestätigt. *Hinweis: Echte MacBook-Hardware-Tests sowie die finale Stack-Reduktion einzelner Funktionen (`kernel_main` `6,3 KiB`) stehen als Follow-up offen.*
 
 ## Sprint 7 – USB-Tastatur (Woche 19–21)
 

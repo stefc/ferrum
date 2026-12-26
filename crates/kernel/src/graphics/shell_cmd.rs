@@ -70,6 +70,8 @@ pub enum ShellAction {
     Clear,
     /// Zeichnet die Split-Card mit aktualisierten Live-KPIs neu.
     RefreshPanel,
+    /// Führt einen Live-Rescan der USB-Root-Ports aus und aktualisiert die HUD-Card.
+    RescanUsb,
 }
 
 fn parse_hh_mm(s: &str) -> Option<(u8, u8)> {
@@ -117,6 +119,9 @@ pub fn execute_command<F: FnMut(&str)>(
     fps_mode: FpsPacingMode,
     current_fps: u32,
     current_frame_us: u64,
+    pci_devs: &[ferrum_hal::bus::pci_scan::PciDeviceInfo],
+    pci_used_ecam: bool,
+    usb_sub: &crate::drivers::usb::UsbSubsystem,
     tty_srv: &mut TtySessionServer,
     mut serial_write_str: F,
 ) -> ShellAction {
@@ -134,9 +139,218 @@ pub fn execute_command<F: FnMut(&str)>(
         "help" => {
             emit_msg(
                 tty_srv,
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | audio | tty | history | clear\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | audio | tty | history | clear\n  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
+        }
+        "pci" | "lspci" => {
+            use ferrum_hal::bus::pci_ids::{
+                class_short_name, lookup_device_name, vendor_short_name,
+            };
+            let _ = writeln!(
+                out,
+                "[PCI] {} functions (bus mode={}):",
+                pci_devs.len(),
+                if pci_used_ecam {
+                    "MCFG-ECAM"
+                } else {
+                    "Port-0xCF8"
+                }
+            );
+            for d in pci_devs {
+                let name = lookup_device_name(d.vendor_id, d.device_id)
+                    .unwrap_or_else(|| class_short_name(d.class, d.subclass, d.prog_if));
+                let _ = writeln!(
+                    out,
+                    "  {:04X}:{:02X}:{:02X}.{} {:04X}:{:04X} [{:02X}{:02X}:{:02X}] {} {} (BAR0=0x{:X}{})",
+                    d.bdf.seg,
+                    d.bdf.bus,
+                    d.bdf.dev,
+                    d.bdf.func,
+                    d.vendor_id,
+                    d.device_id,
+                    d.class,
+                    d.subclass,
+                    d.prog_if,
+                    vendor_short_name(d.vendor_id),
+                    name,
+                    d.bars[0].base_u64(),
+                    if d.bar_sizing_skipped { ", RO" } else { "" }
+                );
+            }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "pci -v" | "lspci -v" => {
+            use ferrum_hal::bus::pci_ids::{class_short_name, lookup_device_name};
+            use ferrum_hal::bus::pci_scan::PciBar;
+            let _ = writeln!(
+                out,
+                "[PCI -v] {} functions ({}):",
+                pci_devs.len(),
+                if pci_used_ecam {
+                    "MCFG-ECAM"
+                } else {
+                    "Port-0xCF8"
+                }
+            );
+            for d in pci_devs {
+                let name = lookup_device_name(d.vendor_id, d.device_id)
+                    .unwrap_or_else(|| class_short_name(d.class, d.subclass, d.prog_if));
+                let _ = writeln!(
+                    out,
+                    "  {:02X}:{:02X}.{} {:04X}:{:04X} {} cmd=0x{:04X} pin={} line={} caps=[PM:{} MSI:{} MSIX:{} PCIe:{}]",
+                    d.bdf.bus,
+                    d.bdf.dev,
+                    d.bdf.func,
+                    d.vendor_id,
+                    d.device_id,
+                    name,
+                    d.command,
+                    d.irq_pin,
+                    d.irq_line,
+                    d.caps.pm.map_or("no", |_| "yes"),
+                    d.caps.msi.map_or("no", |m| if m.is_64bit { "64b" } else { "32b" }),
+                    d.caps.msix.map_or("no", |_| "yes"),
+                    d.caps.pcie.map_or("no", |_| "yes"),
+                );
+                for (bi, bar) in d.bars.iter().enumerate() {
+                    match *bar {
+                        PciBar::None => {}
+                        PciBar::Io { base, size } => {
+                            let _ =
+                                writeln!(out, "    BAR{}: I/O 0x{:X} (size={} B)", bi, base, size);
+                        }
+                        PciBar::Mem32 {
+                            base,
+                            size,
+                            prefetchable,
+                        } => {
+                            let _ = writeln!(
+                                out,
+                                "    BAR{}: Mem32 0x{:X} (size={} B, pref={})",
+                                bi, base, size, prefetchable
+                            );
+                        }
+                        PciBar::Mem64 {
+                            base,
+                            size,
+                            prefetchable,
+                        } => {
+                            let _ = writeln!(
+                                out,
+                                "    BAR{}: Mem64 0x{:X} (size={} B, pref={})",
+                                bi, base, size, prefetchable
+                            );
+                        }
+                    }
+                }
+            }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "usb" | "lsusb" => {
+            let _ = writeln!(
+                out,
+                "[USB] {} controller(s), {} enumerated device(s):",
+                usb_sub.controllers.len(),
+                usb_sub.total_devices()
+            );
+            for (ci, hc) in usb_sub.controllers.iter().enumerate() {
+                let irq_str = match hc.irq.mode {
+                    crate::arch::pci_irq::PciIrqMode::Msi { vector } => {
+                        alloc::format!(
+                            "MSI 0x{:02X} (hits={})",
+                            vector,
+                            crate::arch::irq::pci_irq_count(vector)
+                        )
+                    }
+                    crate::arch::pci_irq::PciIrqMode::MsiX { vector } => {
+                        alloc::format!(
+                            "MSIX 0x{:02X} (hits={})",
+                            vector,
+                            crate::arch::irq::pci_irq_count(vector)
+                        )
+                    }
+                    crate::arch::pci_irq::PciIrqMode::IoApicGsi { gsi, vector, .. } => {
+                        alloc::format!(
+                            "GSI {}->0x{:02X} (hits={})",
+                            gsi,
+                            vector,
+                            crate::arch::irq::pci_irq_count(vector)
+                        )
+                    }
+                    crate::arch::pci_irq::PciIrqMode::PolledFallback => {
+                        alloc::string::String::from("polled")
+                    }
+                    crate::arch::pci_irq::PciIrqMode::None => alloc::string::String::from("none"),
+                };
+                let _ = writeln!(
+                    out,
+                    "  HC{} {} [{:02X}:{:02X}.{}] {:04X}:{:04X} BAR0=0x{:X} ports={} irq={} (handoffs={} fail={})",
+                    ci,
+                    hc.kind.as_str(),
+                    hc.bdf.bus,
+                    hc.bdf.dev,
+                    hc.bdf.func,
+                    hc.vendor_id,
+                    hc.device_id,
+                    hc.mmio_base,
+                    hc.controller.as_controller().port_count(),
+                    irq_str,
+                    hc.inventory.companion_handoffs,
+                    hc.inventory.failed_ports,
+                );
+                for d in hc.inventory.as_slice() {
+                    let _ = writeln!(
+                        out,
+                        "    P{} -> Addr {} [{}] {:04X}:{:04X} {} mps={} | '{}' '{}'",
+                        d.port,
+                        d.address,
+                        d.speed.as_str(),
+                        d.vendor_id,
+                        d.product_id,
+                        d.iface_class.as_str(),
+                        d.max_packet0,
+                        d.manufacturer_str(),
+                        d.product_str()
+                    );
+                }
+            }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "usb --ports" => {
+            for (ci, hc) in usb_sub.controllers.iter().enumerate() {
+                let c = hc.controller.as_controller();
+                let _ = writeln!(
+                    out,
+                    "[USB] HC{} {} ({} ports):",
+                    ci,
+                    hc.kind.as_str(),
+                    c.port_count()
+                );
+                for p in 1..=c.port_count() {
+                    let st = c.port_status(p);
+                    let _ = writeln!(
+                        out,
+                        "  P{}: conn={} en={} pwr={} rst={} owner_comp={} speed={:?}",
+                        p,
+                        st.connected,
+                        st.enabled,
+                        st.powered,
+                        st.reset,
+                        st.owner_companion,
+                        st.speed_hint
+                    );
+                }
+            }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "usb --rescan" => {
+            emit_msg(tty_srv, "[USB] Triggering live root-port rescan...\n");
+            ShellAction::RescanUsb
         }
         "fps" => {
             let _ = writeln!(

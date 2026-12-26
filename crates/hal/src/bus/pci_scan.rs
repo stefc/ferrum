@@ -155,7 +155,7 @@ pub struct PciCapabilities {
 }
 
 /// Vollständige Bestandsaufnahme einer erkannten PCI-/PCIe-Funktion.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct PciDeviceInfo {
     pub bdf: PciBdf,
     pub vendor_id: u16,

@@ -103,6 +103,10 @@ test:
 	cargo test -p ferrum-hal-gpu --no-default-features --features softpipe
 	cargo test -p ferrum-hal-gpu --no-default-features --features intel-gen7
 	cargo test -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7"
+	cargo test -p ferrum-hal-usb --no-default-features --features ehci
+	cargo test -p ferrum-hal-usb --no-default-features --features xhci
+	cargo test -p ferrum-hal-usb --no-default-features --features ohci
+	cargo test -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci"
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1181
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1278
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
@@ -122,6 +126,10 @@ check:
 	cargo check -p ferrum-hal-gpu --no-default-features --features softpipe
 	cargo check -p ferrum-hal-gpu --no-default-features --features intel-gen7
 	cargo check -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7"
+	cargo check -p ferrum-hal-usb --no-default-features --features ehci
+	cargo check -p ferrum-hal-usb --no-default-features --features xhci
+	cargo check -p ferrum-hal-usb --no-default-features --features ohci
+	cargo check -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci"
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425
@@ -145,6 +153,10 @@ clippy:
 	cargo clippy -p ferrum-hal-gpu --no-default-features --features softpipe -- -D warnings
 	cargo clippy -p ferrum-hal-gpu --no-default-features --features intel-gen7 -- -D warnings
 	cargo clippy -p ferrum-hal-gpu --no-default-features --features "softpipe,intel-gen7" -- -D warnings
+	cargo clippy -p ferrum-hal-usb --no-default-features --features ehci -- -D warnings
+	cargo clippy -p ferrum-hal-usb --no-default-features --features xhci -- -D warnings
+	cargo clippy -p ferrum-hal-usb --no-default-features --features ohci -- -D warnings
+	cargo clippy -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci" -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 -- -D warnings
