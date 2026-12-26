@@ -1445,20 +1445,31 @@ pub fn lookup_glyph(ch: u8) -> Glyph {
     }
 }
 
+/// Berechnet die vorberechnete Fixpunkt-Reziproke `(1 << 32) / (bax² + bay²)` für
+/// divisionsfreie Distanzberechnung.
+#[inline]
+fn calc_inv_len_sq_q32(ax: i32, ay: i32, bx: i32, by: i32) -> u32 {
+    let bax = bx - ax;
+    let bay = by - ay;
+    let len_sq = (bax as i64) * (bax as i64) + (bay as i64) * (bay as i64);
+    if len_sq > 0 && len_sq <= (1i64 << 32) {
+        ((1u64 << 32) / (len_sq as u64)).min(u32::MAX as u64) as u32
+    } else {
+        0
+    }
+}
+
 /// Ein tesselliertes Liniensegment in Fixpunkt-Koordinaten (`1/16 px`).
 ///
-/// Speichert neben den Endpunkten die Differenzvektoren (`bax`, `bay`),
-/// die Bounding-Box (für Scanline-Y-Pruning) sowie die Fixpunkt-Reziproke
-/// `inv_len_sq_q32 = (1 << 32) / (bax² + bay²)` für divisionsfreie
-/// Distanzberechnung in [`dist_sq_seg_fast`].
+/// Speichert neben den Endpunkten die Bounding-Box (für Scanline-Y-Pruning)
+/// sowie die Fixpunkt-Reziproke `inv_len_sq_q32 = (1 << 32) / (bax² + bay²)`
+/// für divisionsfreie Distanzberechnung in [`dist_sq_seg_fast`].
 #[derive(Clone, Copy, Default)]
 pub struct SegI32 {
     pub ax: i32,
     pub ay: i32,
     pub bx: i32,
     pub by: i32,
-    pub bax: i32,
-    pub bay: i32,
     pub min_x: i32,
     pub max_x: i32,
     pub min_y: i32,
@@ -1467,29 +1478,46 @@ pub struct SegI32 {
 }
 
 impl SegI32 {
-    /// Erzeugt ein Segment und berechnet Vektor, Bounding-Box und `inv_len_sq_q32` vor.
+    /// Erzeugt ein Segment und berechnet Bounding-Box und `inv_len_sq_q32` vor.
     #[inline]
     pub fn new(ax: i32, ay: i32, bx: i32, by: i32) -> Self {
-        let bax = bx - ax;
-        let bay = by - ay;
-        let len_sq = (bax as i64) * (bax as i64) + (bay as i64) * (bay as i64);
-        let inv_len_sq_q32 = if len_sq > 0 && len_sq <= (1i64 << 32) {
-            ((1u64 << 32) / (len_sq as u64)).min(u32::MAX as u64) as u32
-        } else {
-            0
-        };
         Self {
             ax,
             ay,
             bx,
             by,
-            bax,
-            bay,
             min_x: ax.min(bx),
             max_x: ax.max(bx),
             min_y: ay.min(by),
             max_y: ay.max(by),
-            inv_len_sq_q32,
+            inv_len_sq_q32: calc_inv_len_sq_q32(ax, ay, bx, by),
+        }
+    }
+}
+
+/// Kompaktes tesselliertes Liniensegment (`20 B`) in Fixpunkt-Koordinaten (`1/16 px`)
+/// für stack-sparsame Renderer ohne vorberechnete Bounding-Box.
+///
+/// `[SegCompact; 64]` belegt nur `1.280 B` auf dem Stack (statt `2.816 B` bei `SegI32`).
+#[derive(Clone, Copy, Default)]
+pub struct SegCompact {
+    pub ax: i32,
+    pub ay: i32,
+    pub bx: i32,
+    pub by: i32,
+    pub inv_len_sq_q32: u32,
+}
+
+impl SegCompact {
+    /// Erzeugt ein kompaktes Segment und berechnet `inv_len_sq_q32` vor.
+    #[inline]
+    pub fn new(ax: i32, ay: i32, bx: i32, by: i32) -> Self {
+        Self {
+            ax,
+            ay,
+            bx,
+            by,
+            inv_len_sq_q32: calc_inv_len_sq_q32(ax, ay, bx, by),
         }
     }
 }
@@ -1506,14 +1534,9 @@ pub fn sin_lut(phase: u32) -> i32 {
     SIN_LUT_32[(phase as usize) & 31] as i32
 }
 
-/// Tesselliert die Spline-Glyphe in lokale Fixpunkt-Segmente (`1/16 px`).
-///
-/// `cap_h_q4` ist die Versalhöhe in `1/16`-Pixeln (z. B. `12 * 16 = 192` für 12 px Höhe).
-/// `quad_steps` steuert die Kurven-Unterteilung pro quadratischem Bézier-Spline.
-/// `morph_phase` und `morph_amp_q4` variieren die Bézier-Kontrollpunkte minimal
-/// für lebendiges, organisches Atmen der Glyphen.
+/// Gemeinsamer Tessellierungs-Kern für [`tessellate_glyph`] und [`tessellate_glyph_compact`].
 #[allow(clippy::too_many_arguments)]
-pub fn tessellate_glyph(
+fn tessellate_glyph_with<F: FnMut(usize, i32, i32, i32, i32)>(
     glyph: Glyph,
     origin_x_q4: i32,
     origin_y_q4: i32,
@@ -1522,7 +1545,8 @@ pub fn tessellate_glyph(
     morph_phase: u32,
     morph_amp_q4: i32,
     slant_q8: i32,
-    out: &mut [SegI32],
+    max_out: usize,
+    mut emit: F,
 ) -> usize {
     let baseline_y_q4 = origin_y_q4 + cap_h_q4;
     let scale_x = |vx: u8, y_q4: i32| -> i32 {
@@ -1563,8 +1587,8 @@ pub fn tessellate_glyph(
                     nx += (sin_lut(morph_phase + pt_idx * 5) * morph_amp_q4) >> 8;
                     ny += (sin_lut(morph_phase + pt_idx * 5 + 8) * morph_amp_q4) >> 8;
                 }
-                if count < out.len() {
-                    out[count] = SegI32::new(cx, cy, nx, ny);
+                if count < max_out {
+                    emit(count, cx, cy, nx, ny);
                     count += 1;
                 }
                 cx = nx;
@@ -1598,8 +1622,8 @@ pub fn tessellate_glyph(
                     let w2 = s * s;
                     let nx = (w0 * p0x + w1 * p1x + w2 * p2x) / denom;
                     let ny = (w0 * p0y + w1 * p1y + w2 * p2y) / denom;
-                    if count < out.len() {
-                        out[count] = SegI32::new(cx, cy, nx, ny);
+                    if count < max_out {
+                        emit(count, cx, cy, nx, ny);
                         count += 1;
                     }
                     cx = nx;
@@ -1615,13 +1639,78 @@ pub fn tessellate_glyph(
     count
 }
 
-/// Berechnet den quadrierten Abstand `(1/16 px)²` eines Punkts zu einem Segment.
+/// Tesselliert die Spline-Glyphe in lokale Fixpunkt-Segmente (`1/16 px`).
+///
+/// `cap_h_q4` ist die Versalhöhe in `1/16`-Pixeln (z. B. `12 * 16 = 192` für 12 px Höhe).
+/// `quad_steps` steuert die Kurven-Unterteilung pro quadratischem Bézier-Spline.
+/// `morph_phase` und `morph_amp_q4` variieren die Bézier-Kontrollpunkte minimal
+/// für lebendiges, organisches Atmen der Glyphen.
+#[allow(clippy::too_many_arguments)]
+pub fn tessellate_glyph(
+    glyph: Glyph,
+    origin_x_q4: i32,
+    origin_y_q4: i32,
+    cap_h_q4: i32,
+    quad_steps: usize,
+    morph_phase: u32,
+    morph_amp_q4: i32,
+    slant_q8: i32,
+    out: &mut [SegI32],
+) -> usize {
+    let max_out = out.len();
+    tessellate_glyph_with(
+        glyph,
+        origin_x_q4,
+        origin_y_q4,
+        cap_h_q4,
+        quad_steps,
+        morph_phase,
+        morph_amp_q4,
+        slant_q8,
+        max_out,
+        |idx, ax, ay, bx, by| {
+            out[idx] = SegI32::new(ax, ay, bx, by);
+        },
+    )
+}
+
+/// Wie [`tessellate_glyph`], füllt aber kompakte [`SegCompact`]-Segmente (`20 B` je Eintrag).
+#[allow(clippy::too_many_arguments)]
+pub fn tessellate_glyph_compact(
+    glyph: Glyph,
+    origin_x_q4: i32,
+    origin_y_q4: i32,
+    cap_h_q4: i32,
+    quad_steps: usize,
+    morph_phase: u32,
+    morph_amp_q4: i32,
+    slant_q8: i32,
+    out: &mut [SegCompact],
+) -> usize {
+    let max_out = out.len();
+    tessellate_glyph_with(
+        glyph,
+        origin_x_q4,
+        origin_y_q4,
+        cap_h_q4,
+        quad_steps,
+        morph_phase,
+        morph_amp_q4,
+        slant_q8,
+        max_out,
+        |idx, ax, ay, bx, by| {
+            out[idx] = SegCompact::new(ax, ay, bx, by);
+        },
+    )
+}
+
+/// Gemeinsamer Kern für den quadrierten Punktabstand `(1/16 px)²` zu einem Segment.
 #[inline]
-pub fn dist_sq_seg_i32(px: i32, py: i32, seg: SegI32) -> u32 {
-    let bax = (seg.bx - seg.ax) as i64;
-    let bay = (seg.by - seg.ay) as i64;
-    let pax = (px - seg.ax) as i64;
-    let pay = (py - seg.ay) as i64;
+fn dist_sq_endpoints_i32(px: i32, py: i32, ax: i32, ay: i32, bx: i32, by: i32) -> u32 {
+    let bax = (bx - ax) as i64;
+    let bay = (by - ay) as i64;
+    let pax = (px - ax) as i64;
+    let pay = (py - ay) as i64;
     let len_sq = bax * bax + bay * bay;
     let (ex, ey) = if len_sq > 0 {
         let dot = pax * bax + pay * bay;
@@ -1638,22 +1727,29 @@ pub fn dist_sq_seg_i32(px: i32, py: i32, seg: SegI32) -> u32 {
     }
 }
 
-/// Divisionsfreie Distanzfunktion `(1/16 px)²` mittels vorberechneter Fixpunkt-Reziproke
-/// `seg.inv_len_sq_q32` (0 `idiv`-Instruktionen im regulären Font-Pfad).
+/// Gemeinsamer divisionsfreier Kern für `(1/16 px)²` mittels vorberechneter Reziproke.
 #[inline]
-pub fn dist_sq_seg_fast(px: i32, py: i32, seg: SegI32) -> u32 {
-    let pax = (px - seg.ax) as i64;
-    let pay = (py - seg.ay) as i64;
-    let (ex, ey) = if seg.inv_len_sq_q32 != 0 {
-        let bax = seg.bax as i64;
-        let bay = seg.bay as i64;
+fn dist_sq_endpoints_fast(
+    px: i32,
+    py: i32,
+    ax: i32,
+    ay: i32,
+    bx: i32,
+    by: i32,
+    inv_len_sq_q32: u32,
+) -> u32 {
+    let pax = (px - ax) as i64;
+    let pay = (py - ay) as i64;
+    let bax = (bx - ax) as i64;
+    let bay = (by - ay) as i64;
+    let (ex, ey) = if inv_len_sq_q32 != 0 {
         let dot = pax * bax + pay * bay;
-        let t_q8 = ((dot * seg.inv_len_sq_q32 as i64) >> 24).clamp(0, 256);
+        let t_q8 = ((dot * inv_len_sq_q32 as i64) >> 24).clamp(0, 256);
         (pax - ((bax * t_q8) >> 8), pay - ((bay * t_q8) >> 8))
-    } else if seg.bax == 0 && seg.bay == 0 {
+    } else if bax == 0 && bay == 0 {
         (pax, pay)
     } else {
-        return dist_sq_seg_i32(px, py, seg);
+        return dist_sq_endpoints_i32(px, py, ax, ay, bx, by);
     };
     let d2 = ex * ex + ey * ey;
     if d2 > u32::MAX as i64 {
@@ -1661,6 +1757,25 @@ pub fn dist_sq_seg_fast(px: i32, py: i32, seg: SegI32) -> u32 {
     } else {
         d2 as u32
     }
+}
+
+/// Berechnet den quadrierten Abstand `(1/16 px)²` eines Punkts zu einem Segment.
+#[inline]
+pub fn dist_sq_seg_i32(px: i32, py: i32, seg: SegI32) -> u32 {
+    dist_sq_endpoints_i32(px, py, seg.ax, seg.ay, seg.bx, seg.by)
+}
+
+/// Divisionsfreie Distanzfunktion `(1/16 px)²` mittels vorberechneter Fixpunkt-Reziproke
+/// `seg.inv_len_sq_q32` (0 `idiv`-Instruktionen im regulären Font-Pfad).
+#[inline]
+pub fn dist_sq_seg_fast(px: i32, py: i32, seg: SegI32) -> u32 {
+    dist_sq_endpoints_fast(px, py, seg.ax, seg.ay, seg.bx, seg.by, seg.inv_len_sq_q32)
+}
+
+/// Divisionsfreie Distanzfunktion `(1/16 px)²` für [`SegCompact`].
+#[inline]
+pub fn dist_sq_seg_compact(px: i32, py: i32, seg: SegCompact) -> u32 {
+    dist_sq_endpoints_fast(px, py, seg.ax, seg.ay, seg.bx, seg.by, seg.inv_len_sq_q32)
 }
 
 /// Ganzzahlige Quadratwurzel (`floor(sqrt(n))`), überlaufsicher über den gesamten `u32`-Bereich.

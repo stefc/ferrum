@@ -8,12 +8,13 @@ members = [
     "crates/hal-framebuf",
     "crates/hal-gpu",
     "crates/hal-nvram",
+    "crates/hal-usb",
     "crates/boot",
     "crates/kernel",
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -31,3 +32,4 @@ panic = "abort"
 lto = true
 codegen-units = 1
 opt-level = 3
+overflow-checks = true

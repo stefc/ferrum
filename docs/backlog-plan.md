@@ -60,10 +60,10 @@ aktiver Apple-EFI-/VT-d-Audio-DMA-Puffer auf `A1502`).
 **Noch offen:**
 - [ ] **Sicheres Reclaimen von `EfiBootServices*` & `EfiLoader*`:** Nach Abschluss der eigenen Treiber-/Audio- und IOMMU-Initialisierung diese
   Regionen gezielt dem `BuddyAllocator` zuführen (mit expliziter Exclusion laufender DMA-/Handoff-Puffer, insbesondere auf `A1502`/VT-d).
-- [ ] **Kernel-Stack auf `16 KiB` verkleinern (`.bss`- & Stack-Disziplin):** Aktuell reserviert [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld)
-  `64 KiB` Kernel-Stack (`__stack_bottom`..`__stack_top`) hinter der `4 KiB`-Guard-Page, da `kernel_main` selbst noch ~23 KiB lokale Strukturen auf
-  dem Stack hält. Jetzt, da der Kernel-Heap (Buddy + SLUB) verfügbar ist, sollen große lokale Strukturen nach `mm::init()` auf den Heap (`Box`)
-  ausgelagert und der Kernel-Stack auf **`16 KiB`** geschrumpft werden (inkl. Stack-Frame-Budget-Prüfung per `llvm-objdump` / `-Z emit-stack-sizes`).
+- [x] **Kernel-Stack auf `16 KiB` verkleinern (`.bss`- & Stack-Disziplin):** In M6 (`v0.6.0`) in [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld)
+  auf **`16 KiB`** (`16.384 B` hinter `4-KiB`-Guard-Page) reduziert; große Strukturen (`KernelRuntimeState`, `HudRuntimeState`, `UsbBusInventory`,
+  `PciDeviceInfo`) auf den Heap ausgelagert und `scripts/check-stack-sizes.py` eingeführt (`.bss` ≈ `344 KiB`). *Follow-up:* `kernel_main` weiter
+  von `5,1–6,3 KiB` auf `<= 1.536 B` drücken.
 
 ---
 
@@ -75,5 +75,19 @@ dem NVRAM und rechnet UTC mit einer eingebetteten Zeitzonentabelle inkl. DST in 
 **Noch offen:**
 - [ ] **Optionale Erweiterung der TZ-Regionen:** Bei Bedarf weitere feingranulare IANA-Zeitzonen-Regionen bzw. externe `tzdb.bin`-Unterstützung über
   die ESP ergänzen.
+
+---
+
+## 6. Interrupts, Timer & ACPI (Restpunkte aus M5)
+
+**Bereits umgesetzt (M5 / `v0.5.0`):** Zero-copy `#![no_std]`-ACPI-Parser (RSDP/RSDT/XSDT/MADT/FADT inkl. DSDT-`_S5_`/HPET/MCFG),
+`EfiACPIReclaimMemory`-Reclaim, 8259-PIC-Remapping/Maskierung, Local APIC & I/O-APIC, HPET-1000-Hz-Timer (`0x30`), Zero-SIMD-Clobber-IRQ-Fastpaths,
+Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `reboot`, `poweroff`).
+
+**Noch offen:**
+- [ ] **Echte MacBook-Hardware-Verifikation (M5):** Verifikation von ACPI-Parser, PIC/LAPIC/IOAPIC, HPET-1000-Hz-Timer, Zero-SIMD-IRQs,
+  `reboot`/`poweroff` und lokaler Zeitzone auf `A1181`, `A1278`, `A1425` und `A1502`.
+- [ ] **Optionaler kooperativer Scheduler:** Einfacher kooperativer Task-/Coroutine-Scheduler auf Basis des `1000-Hz`-APIC-Timers (bei Bedarf für
+  spätere Treiber- oder Shell-Jobs).
 
 

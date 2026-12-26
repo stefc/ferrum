@@ -181,6 +181,57 @@ Alle verfügbaren Befehle zeigt `make help`.
 
 ---
 
+## Kernel-Signierung (Ed25519-Schlüsselpaar mit OpenSSH)
+
+Alle gepackten Kernel-Images (`kernel.a1181`, `kernel.a1278`, `kernel.a1425`, `kernel.a1502`) werden in Dev/CI standardmäßig als unsignierte `FRLZ4K v1`-Container gebaut und in Release-Builds (`REQUIRE_SIGNED=1` / `.github/workflows/release.yml`) durch `scripts/pack-kernel.py` im `FRLZ4K v2`-Format mit **Ed25519 (RFC 8032)** signiert sowie beim Booten in `ferrum-boot` (`--features require-signed-kernel`) vor dem Entpacken strikt geprüft.
+
+Da `scripts/pack-kernel.py`, `crates/common/build.rs` und die GitHub-Workflows den 32-Byte-Seed (Private Key) bzw. den 32-Byte-Public-Key als **64 Hex-Zeichen** erwarten (nicht direkt im OpenSSH-PEM-Format), wird ein mit OpenSSH erzeugtes Schlüsselpaar in zwei kurzen Schritten in Hex-Form extrahiert.
+
+### 1. Neues Schlüsselpaar mit OpenSSH erzeugen
+
+```bash
+umask 077
+KEY_FILE="/tmp/ferrum-kernel-signing"
+ssh-keygen -t ed25519 -f "$KEY_FILE" -N "" -C "ferrum-kernel-signing"
+```
+
+> **Wichtig:** Bei `ssh-keygen` **immer** explizit einen eigenen Dateinamen per `-f <dateiname>` angeben (z. B. `-f /tmp/ferrum-kernel-signing`), damit kein bestehender Standard-SSH-Schlüssel (`~/.ssh/id_ed25519`) überschrieben wird. `-N ""` (ohne Passphrase) ist notwendig, damit der 32-Byte-Ed25519-Seed im nächsten Schritt direkt aus dem unverschlüsselten OpenSSH-Container ausgelesen werden kann. Die temporären OpenSSH-Dateien anschließend wieder löschen.
+
+### 2. Private Key (Seed) und Public Key als 64 Hex-Zeichen extrahieren
+
+Das Hilfsskript [`scripts/extract-openssh-signing-key.py`](scripts/extract-openssh-signing-key.py) (nur Python-3-Standardbibliothek) liest Private- und Public-Key aus `"$KEY_FILE"`, schreibt sie nach `target/dev-keys/kernel-signing.key` (`0600`) bzw. `config/kernel-signing.pub` und lässt sich anschließend gegen `scripts/gen-dev-signing-key.py` gegenprüfen:
+
+```bash
+python3 scripts/extract-openssh-signing-key.py "$KEY_FILE"
+
+# Gegenprüfung: Abgeleiteter Public Key muss exakt zu config/kernel-signing.pub passen
+diff -u <(python3 scripts/gen-dev-signing-key.py --derive-pub target/dev-keys/kernel-signing.key) config/kernel-signing.pub
+
+# Temporäre OpenSSH-Dateien entfernen
+rm -f "$KEY_FILE" "${KEY_FILE}.pub"
+```
+
+### 3. Wo Private Key (`priv`) und Public Key (`pub`) eingetragen werden
+
+| Schlüssel | Zielort | Format | Hinweise |
+|---|---|---|---|
+| **Public Key (`pub`)** | [`config/kernel-signing.pub`](config/kernel-signing.pub) (im Git-Repo) | 1 Zeile, **64 Hex-Zeichen** | Wird eingecheckt und von `crates/common/build.rs` als `EMBEDDED_KERNEL_SIGNING_PUBKEY` fest in `ferrum-boot` eingebettet. Optional lokal per Umgebungsvariable `FERRUM_SIGNING_PUBKEY=<pfad>` überschreibbar. |
+| **Private Key (`priv`) – GitHub CI / Releases** | GitHub Repository-Secret **`FERRUM_SIGNING_KEY`** (*Settings → Secrets and variables → Actions*) | **64 Hex-Zeichen** (der 32-Byte-Seed, **nicht** die OpenSSH-PEM-Datei) | `.github/workflows/ci.yml` und `.github/workflows/release.yml` prüfen automatisch, ob der daraus abgeleitete Public Key mit `config/kernel-signing.pub` übereinstimmt. |
+| **Private Key (`priv`) – lokale Builds** | Lokale Datei außerhalb von Git mit `chmod 600` (z. B. `target/dev-keys/kernel-signing.key` oder `~/.config/ferrum/kernel-signing.key`) | 1 Zeile, **64 Hex-Zeichen** (oder 32 Bytes raw) | **Niemals ins Git-Repo committen** (`*.key`, `*.pem`, `config/*.key` und `target/dev-keys/` sind in `.gitignore` gesperrt). Übergabe beim Bauen über die Umgebungsvariable `FERRUM_SIGNING_KEY`. |
+
+#### Lokalen signierten Release-Build mit eigenem Schlüssel ausführen
+
+```bash
+REQUIRE_SIGNED=1 \
+FERRUM_SIGNING_KEY=target/dev-keys/kernel-signing.key \
+FERRUM_SIGNING_PUBKEY=config/kernel-signing.pub \
+make esp-release
+```
+
+> **Hinweis für lokale Entwicklung ohne eigenen Release-Key:** Im Standard-Dev-/CI-Build (`make esp-release` ohne `FERRUM_SIGNING_KEY`) wird deterministisch das unsignierte `FRLZ4K v1`-Format erzeugt — ganz ohne privaten Schlüssel. Nur Release-Builds (`REQUIRE_SIGNED=1`) erzwingen Ed25519-signierte `FRLZ4K v2`-Kernel.
+
+---
+
 ## NVRAM-Konfiguration unter macOS
 
 ϜerrumΩΣ speichert seine kompakte **5-Byte-Konfiguration** gemäß [`docs/NVRAM_SPEC.md`](docs/NVRAM_SPEC.md) unter der privaten Vendor-GUID `a4197816-64ad-4d16-b3aa-c177894e8021`:

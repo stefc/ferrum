@@ -31,6 +31,12 @@ esp/
 SHA256SUMS.txt
 *.log
 
+# Private Signaturschlüssel & lokale Dev-Keys
+*.key
+*.pem
+config/*.key
+target/dev-keys/
+
 # Generierte Icon-Artefakte
 assets/Ferrum.iconset/
 *.icns

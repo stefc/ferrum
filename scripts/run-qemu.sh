@@ -90,11 +90,22 @@ elif [[ -n "${QEMU_CPU:-}" ]]; then
   echo "TCG-Emulation mit CPU: ${QEMU_CPU}"
 fi
 
+USB_ARGS=()
+if [[ "${QEMU_USB:-1}" != "0" ]]; then
+  USB_ARGS=(
+    -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d
+    -device qemu-xhci,id=xhci
+    -device usb-kbd,bus=xhci.0,port=1
+    -device usb-tablet,bus=xhci.0,port=2
+  )
+fi
+
 echo "Starte FerrumOS in QEMU mit OVMF: ${OVMF_CODE}"
 exec qemu-system-x86_64 \
   "${KVM_ARGS[@]}" \
   -machine q35 \
   -m 512M \
+  "${USB_ARGS[@]}" \
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
   "${OVMF_VARS_ARGS[@]}" \
   "${DISK_ARGS[@]}" \

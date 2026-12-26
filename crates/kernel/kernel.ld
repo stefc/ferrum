@@ -3,7 +3,7 @@
  * Lädt die Segmente physisch ab 64 MiB (0x0400_0000), damit sie kollisionsfrei
  * gegenüber QEMU/OVMF-UEFI-Strukturen liegen.
  * Exportiert 4-KiB-ausgerichtete Sektionssymbole für W^X-Paging (M4) sowie eine
- * 4-KiB-Stack-Guard-Page vor dem dedizierten 64-KiB-Kernel-Stack.
+ * 4-KiB-Stack-Guard-Page vor dem dedizierten 16-KiB-Kernel-Stack.
  */
 
 OUTPUT_FORMAT(elf64-x86-64)
@@ -44,7 +44,7 @@ SECTIONS
         __stack_guard_page = .;
         . += 4096;
         __stack_bottom = .;
-        . += 65536;
+        . += 16384;
         __stack_top = .;
         __bss_end = .;
     }

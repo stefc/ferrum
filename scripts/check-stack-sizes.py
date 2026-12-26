@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Prüft Stack-Layout und Stack-Frame-Größen aller Release-Kernel-ELF64-Binaries.
+
+Anforderungen (M6 Phase 1):
+- `__stack_top - __stack_bottom == 16384` (16 KiB Kernel-Stack)
+- `__stack_bottom - __stack_guard_page == 4096` (4 KiB Guard-Page)
+- Keine Funktion darf `> 2048` Bytes Stack-Frame reservieren
+- `kernel_main` darf `<= 1536` Bytes Stack-Frame reservieren
+
+Nutzt ausschließlich die Python-3-Standardbibliothek sowie `llvm-objdump`/`objdump`
+und `llvm-nm`/`nm` (automatische Erkennung im Rustup-Sysroot oder System-`PATH`).
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+EXPECTED_STACK_BYTES = 16384
+EXPECTED_GUARD_BYTES = 4096
+MAX_FN_FRAME_BYTES = 2048
+MAX_KERNEL_MAIN_BYTES = 1536
+TOP_N = 10
+
+# Beispiel-Ausgaben:
+#   llvm-objdump -d:
+#     0000000004001234 <kernel_main>:
+#     4001240: 48 81 ec d8 03 00 00    subq    $0x3d8, %rsp
+#     4001240: 48 81 ec d8 03 00 00    sub     rsp, 0x3d8
+#     4001240: 48 83 c4 80             addq    $-0x80, %rsp
+#   objdump -d:
+#     0000000004001234 <kernel_main>:
+#     4001240: 48 81 ec d8 03 00 00    sub    $0x3d8,%rsp
+#     4001240: 48 83 c4 80             add    $0xffffffffffffff80,%rsp
+RE_FN_HEADER = re.compile(r"^[0-9a-fA-F]+\s+<([^>]+)>:\s*$")
+RE_SUB_RSP_ATT = re.compile(r"\bsubq?\s+\$(0x[0-9a-fA-F]+|\d+),\s*%rsp\b")
+RE_SUB_RSP_INTEL = re.compile(r"\bsub\s+rsp,\s*(0x[0-9a-fA-F]+|\d+)\b")
+RE_ADD_RSP_ATT = re.compile(r"\baddq?\s+\$(-?0x[0-9a-fA-F]+|-?\d+),\s*%rsp\b")
+RE_ADD_RSP_INTEL = re.compile(r"\badd\s+rsp,\s*(-?0x[0-9a-fA-F]+|-?\d+)\b")
+RE_NM_LINE = re.compile(r"^([0-9a-fA-F]+)\s+[A-Za-z]\s+(\S+)\s*$")
+
+
+def find_rustup_llvm_bin() -> str | None:
+    """Sucht den `llvm-tools`-bin-Ordner im aktiven Rustup-Sysroot."""
+    rustc = shutil.which("rustc")
+    if not rustc:
+        return None
+    try:
+        sysroot = subprocess.check_output(
+            [rustc, "--print", "sysroot"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    pattern = os.path.join(sysroot, "lib", "rustlib", "*", "bin")
+    for candidate in sorted(glob.glob(pattern)):
+        if os.path.isdir(candidate):
+            return candidate
+    return None
+
+
+def find_tool(candidates: list[str], extra_dir: str | None) -> str | None:
+    if extra_dir:
+        for name in candidates:
+            path = os.path.join(extra_dir, name)
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+    for name in candidates:
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def parse_signed_i64(token: str) -> int:
+    val = int(token, 0)
+    if val >= (1 << 63):
+        val -= 1 << 64
+    return val
+
+
+def read_stack_symbols(nm_tool: str, elf_path: str) -> dict[str, int]:
+    out = subprocess.check_output([nm_tool, elf_path], text=True)
+    syms: dict[str, int] = {}
+    targets = {"__stack_guard_page", "__stack_bottom", "__stack_top"}
+    for line in out.splitlines():
+        m = RE_NM_LINE.match(line.strip())
+        if not m:
+            continue
+        addr_s, name = m.groups()
+        if name in targets:
+            syms[name] = int(addr_s, 16)
+    return syms
+
+
+def analyze_frames(objdump_tool: str, elf_path: str) -> list[tuple[str, int]]:
+    out = subprocess.check_output([objdump_tool, "-d", elf_path], text=True)
+    frames: dict[str, int] = {}
+    cur_fn: str | None = None
+    cur_bytes = 0
+
+    for line in out.splitlines():
+        m_fn = RE_FN_HEADER.match(line.strip())
+        if m_fn:
+            if cur_fn is not None:
+                frames[cur_fn] = max(frames.get(cur_fn, 0), cur_bytes)
+            cur_fn = m_fn.group(1)
+            cur_bytes = 0
+            continue
+
+        if cur_fn is None:
+            continue
+
+        m_sub = RE_SUB_RSP_ATT.search(line) or RE_SUB_RSP_INTEL.search(line)
+        if m_sub:
+            amt = int(m_sub.group(1), 0)
+            if 0 < amt < (1 << 31):
+                cur_bytes += amt
+            continue
+
+        m_add = RE_ADD_RSP_ATT.search(line) or RE_ADD_RSP_INTEL.search(line)
+        if m_add:
+            delta = parse_signed_i64(m_add.group(1))
+            if delta < 0:
+                cur_bytes += -delta
+
+    if cur_fn is not None:
+        frames[cur_fn] = max(frames.get(cur_fn, 0), cur_bytes)
+
+    return sorted(frames.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def discover_kernels(args: list[str]) -> list[str]:
+    if args:
+        return args
+    found = sorted(glob.glob("target/x86_64-unknown-none-*/release/ferrum-kernel"))
+    return [p for p in found if os.path.isfile(p)]
+
+
+def check_kernel(elf_path: str, objdump_tool: str, nm_tool: str) -> bool:
+    ok = True
+    print(f"=== {elf_path} ===")
+
+    syms = read_stack_symbols(nm_tool, elf_path)
+    missing = [
+        s
+        for s in ("__stack_guard_page", "__stack_bottom", "__stack_top")
+        if s not in syms
+    ]
+    if missing:
+        print(f"  [FEHLER] Fehlende Stack-Symbole: {', '.join(missing)}")
+        ok = False
+    else:
+        guard = syms["__stack_guard_page"]
+        bottom = syms["__stack_bottom"]
+        top = syms["__stack_top"]
+        guard_size = bottom - guard
+        stack_size = top - bottom
+        print(
+            f"  Stack-Symbole: guard=0x{guard:X} bottom=0x{bottom:X} top=0x{top:X} "
+            f"| guard={guard_size} B stack={stack_size} B"
+        )
+        if guard_size != EXPECTED_GUARD_BYTES:
+            print(
+                f"  [FEHLER] Guard-Page-Größe {guard_size} B != {EXPECTED_GUARD_BYTES} B"
+            )
+            ok = False
+        if stack_size != EXPECTED_STACK_BYTES:
+            print(
+                f"  [FEHLER] Kernel-Stack-Größe {stack_size} B != {EXPECTED_STACK_BYTES} B"
+            )
+            ok = False
+
+    ranked = analyze_frames(objdump_tool, elf_path)
+    print(f"  Top-{TOP_N} Stack-Frames:")
+    for name, sz in ranked[:TOP_N]:
+        flag = ""
+        if sz > MAX_FN_FRAME_BYTES:
+            flag = f"  <-- FEHLER (>{MAX_FN_FRAME_BYTES} B)"
+        elif name == "kernel_main" and sz > MAX_KERNEL_MAIN_BYTES:
+            flag = f"  <-- FEHLER (>{MAX_KERNEL_MAIN_BYTES} B)"
+        print(f"    {sz:6d} B  {name}{flag}")
+
+    for name, sz in ranked:
+        if sz > MAX_FN_FRAME_BYTES:
+            print(
+                f"  [FEHLER] Funktion '{name}' überschreitet Limit: "
+                f"{sz} B > {MAX_FN_FRAME_BYTES} B"
+            )
+            ok = False
+        if name == "kernel_main" and sz > MAX_KERNEL_MAIN_BYTES:
+            print(
+                f"  [FEHLER] 'kernel_main' überschreitet Limit: "
+                f"{sz} B > {MAX_KERNEL_MAIN_BYTES} B"
+            )
+            ok = False
+
+    # Auch wenn kernel_main nicht in den Top-N wäre, explizit prüfen/melden:
+    km_bytes = next((sz for n, sz in ranked if n == "kernel_main"), None)
+    if km_bytes is None:
+        print("  [FEHLER] Symbol 'kernel_main' im Disassembly nicht gefunden")
+        ok = False
+    elif not any(n == "kernel_main" for n, _ in ranked[:TOP_N]):
+        print(f"  kernel_main: {km_bytes:6d} B (Limit <= {MAX_KERNEL_MAIN_BYTES} B)")
+
+    return ok
+
+
+def main() -> int:
+    kernels = discover_kernels(sys.argv[1:])
+    if not kernels:
+        print(
+            "[FEHLER] Keine Release-Kernel gefunden "
+            "(erwartet: target/x86_64-unknown-none-*/release/ferrum-kernel).",
+            file=sys.stderr,
+        )
+        return 1
+
+    extra_dir = find_rustup_llvm_bin()
+    objdump_tool = find_tool(["llvm-objdump", "objdump"], extra_dir)
+    nm_tool = find_tool(["llvm-nm", "nm"], extra_dir)
+    if not objdump_tool or not nm_tool:
+        print(
+            "[FEHLER] Benötigtes Tool fehlt (llvm-objdump/objdump oder llvm-nm/nm).",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"Nutze objdump={objdump_tool}, nm={nm_tool}")
+    all_ok = True
+    for k in kernels:
+        if not check_kernel(k, objdump_tool, nm_tool):
+            all_ok = False
+
+    if not all_ok:
+        print("\n[FEHLER] Stack-Budget-Prüfung fehlgeschlagen!", file=sys.stderr)
+        return 1
+    print("\n[OK] Alle Stack-Budget-Prüfungen bestanden.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

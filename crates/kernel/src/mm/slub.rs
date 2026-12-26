@@ -31,7 +31,13 @@ pub const SLUB_ORDERS: [usize; NUM_SLUB_CLASSES] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 2
 
 const SLAB_MAGIC: u32 = 0x51AB_F322;
 
-/// Kopfzeile am Anfang jeder Slab-Seite (`64 Bytes`, aligned).
+/// Fester Nicht-Null-Fallback für die Freelist-Obfuskierung vor `mm::init`.
+const DEFAULT_FREELIST_SECRET: usize = 0xA55A_9E37_79B9_7F4A_u64 as usize;
+
+/// Kopfzeile am Anfang jeder Slab-Seite (`128 Bytes`, 2 Cachelines, aligned).
+///
+/// Cacheline 0 hält Metadaten und doppelt verkettete Partial-Liste; Cacheline 1
+/// hält die `512`-Bit-Belegungs-Bitmap für $O(1)$-Double-Free-Erkennung.
 #[repr(C, align(64))]
 struct SlabPageHeader {
     magic: u32,
@@ -45,19 +51,85 @@ struct SlabPageHeader {
     free_head: *mut u8,
     next_partial: *mut SlabPageHeader,
     prev_partial: *mut SlabPageHeader,
+    _pad_cl0: [u64; 3],
+    /// 512-Bit-Belegungs-Bitmap (1 Bit pro Objekt-Slot, max. 496 Slots bei 8-B-Klasse).
+    in_use_bitmap: [u64; 8],
 }
 
-const _: () = assert!(core::mem::size_of::<SlabPageHeader>() <= 64);
+const _: () = assert!(core::mem::size_of::<SlabPageHeader>() == 128);
 
 /// Offset des ersten Objekt-Slots innerhalb eines Slabs (garantiert natürliches Alignment).
 #[inline]
 const fn first_slot_offset(class_size: usize) -> usize {
     match class_size {
-        8 | 16 | 32 | 64 => 64,
-        96 => 64,  // 64 % 32 == 0, `select_class` erlaubt für 96 nur align <= 32
-        192 => 64, // 64 % 64 == 0, `select_class` erlaubt für 192 nur align <= 64
+        8 | 16 | 32 | 64 | 128 => 128,
+        96 => 128,  // 128 % 32 == 0, `select_class` erlaubt für 96 nur align <= 32
+        192 => 128, // 128 % 64 == 0, `select_class` erlaubt für 192 nur align <= 64
         other => other,
     }
+}
+
+/// Kodiert den nächsten Freelist-Zeiger mittels XOR mit Geheimnis und Byte-geswappter Slot-Adresse.
+#[inline]
+fn write_free_next(secret: usize, slot_ptr: *mut u8, next_ptr: *mut u8) {
+    let encoded = (next_ptr as usize) ^ secret ^ (slot_ptr as usize).swap_bytes();
+    unsafe { (slot_ptr as *mut usize).write(encoded) };
+}
+
+/// Dekodiert den nächsten Freelist-Zeiger aus einem freien Slot.
+#[inline]
+fn read_free_next(secret: usize, slot_ptr: *mut u8) -> *mut u8 {
+    let raw = unsafe { (slot_ptr as *const usize).read() };
+    (raw ^ secret ^ (slot_ptr as usize).swap_bytes()) as *mut u8
+}
+
+#[inline]
+fn bitmap_test(hdr: &SlabPageHeader, slot_idx: usize) -> bool {
+    let word = slot_idx >> 6;
+    let bit = slot_idx & 63;
+    (hdr.in_use_bitmap[word] & (1u64 << bit)) != 0
+}
+
+#[inline]
+fn bitmap_set(hdr: &mut SlabPageHeader, slot_idx: usize) {
+    let word = slot_idx >> 6;
+    let bit = slot_idx & 63;
+    hdr.in_use_bitmap[word] |= 1u64 << bit;
+}
+
+#[inline]
+fn bitmap_clear(hdr: &mut SlabPageHeader, slot_idx: usize) {
+    let word = slot_idx >> 6;
+    let bit = slot_idx & 63;
+    hdr.in_use_bitmap[word] &= !(1u64 << bit);
+}
+
+/// Validiert einen Slot-Zeiger gegen Slab-Grenzen, `first_slot_offset`, Alignment und `capacity`.
+#[inline]
+unsafe fn slot_index_of(
+    slab: *const SlabPageHeader,
+    slot: *const u8,
+    class_size: usize,
+    slab_bytes: usize,
+) -> usize {
+    let slab_start = slab as usize;
+    let slot_addr = slot as usize;
+    let slab_off = slot_addr
+        .checked_sub(slab_start)
+        .expect("slub: slot pointer below slab base");
+    assert!(slab_off < slab_bytes, "slub: slot pointer outside slab");
+    let first_off = first_slot_offset(class_size);
+    let rel = slab_off
+        .checked_sub(first_off)
+        .expect("slub: slot pointer inside slab header");
+    assert!(
+        rel.is_multiple_of(class_size),
+        "slub: misaligned interior slot pointer"
+    );
+    let idx = rel / class_size;
+    let cap = unsafe { (*slab).capacity as usize };
+    assert!(idx < cap, "slub: slot index out of slab capacity");
+    idx
 }
 
 /// Wählt die kleinste passende SLUB-Klasse, die sowohl Größe als auch Alignment erfüllt.
@@ -155,6 +227,7 @@ impl SlubCache {
 /// Kernel-Heap-Kern (SLUB + Direct-Buddy), synchronisiert über [`IrqSpinLock`].
 pub struct SlubAllocator {
     caches: [SlubCache; NUM_SLUB_CLASSES],
+    freelist_secret: usize,
     allocated_bytes: usize,
     peak_allocated_bytes: usize,
     slub_used_bytes: usize,
@@ -177,6 +250,7 @@ impl SlubAllocator {
     pub const fn empty() -> Self {
         Self {
             caches: [SlubCache::empty(); NUM_SLUB_CLASSES],
+            freelist_secret: DEFAULT_FREELIST_SECRET,
             allocated_bytes: 0,
             peak_allocated_bytes: 0,
             slub_used_bytes: 0,
@@ -191,6 +265,16 @@ impl SlubAllocator {
             last_alloc_cycles: 0,
             avg_alloc_cycles: 0,
         }
+    }
+
+    /// Setzt das Pro-Boot-Geheimnis für die XOR-Freelist-Obfuskierung (0 wird abgefangen).
+    #[inline]
+    pub fn set_freelist_secret(&mut self, secret: usize) {
+        self.freelist_secret = if secret == 0 {
+            DEFAULT_FREELIST_SECRET
+        } else {
+            secret
+        };
     }
 
     fn link_partial(&mut self, class_idx: usize, slab: *mut SlabPageHeader) {
@@ -240,13 +324,16 @@ impl SlubAllocator {
         let slab_bytes = PAGE_SIZE << order;
         let offset = first_slot_offset(class_size);
         let capacity = (slab_bytes.saturating_sub(offset)) / class_size;
-        debug_assert!(capacity >= 1);
+        assert!(
+            (1..=512).contains(&capacity),
+            "slub: capacity out of bitmap range"
+        );
 
-        // Intrusive Freelist rückwärts aufbauen, sodass der erste Slot vorne liegt.
+        // Intrusive Freelist rückwärts aufbauen und mit Geheimnis + Slot-Adresse obfuskieren.
         let mut head: *mut u8 = ptr::null_mut();
         for i in (0..capacity).rev() {
             let slot = unsafe { slab_ptr.add(offset + i * class_size) };
-            unsafe { (slot as *mut *mut u8).write(head) };
+            write_free_next(self.freelist_secret, slot, head);
             head = slot;
         }
 
@@ -264,6 +351,8 @@ impl SlubAllocator {
                 free_head: head,
                 next_partial: ptr::null_mut(),
                 prev_partial: ptr::null_mut(),
+                _pad_cl0: [0; 3],
+                in_use_bitmap: [0; 8],
             });
         }
         self.caches[class_idx].active_slabs = self.caches[class_idx].active_slabs.saturating_add(1);
@@ -304,8 +393,33 @@ impl SlubAllocator {
             if slot.is_null() {
                 return ptr::null_mut();
             }
+            let slab_bytes = PAGE_SIZE << order;
             unsafe {
-                (*slab).free_head = *(slot as *const *mut u8);
+                assert_eq!(
+                    (*slab).magic,
+                    SLAB_MAGIC,
+                    "slub: invalid slab magic on alloc"
+                );
+                assert_eq!(
+                    (*slab).class_idx as usize,
+                    class_idx,
+                    "slub: slab class mismatch on alloc"
+                );
+                let slot_idx = slot_index_of(slab, slot, class_size, slab_bytes);
+                assert!(
+                    !bitmap_test(&*slab, slot_idx),
+                    "slub: corrupted freelist (slot already in use)"
+                );
+                let next = read_free_next(self.freelist_secret, slot);
+                if !next.is_null() {
+                    let next_idx = slot_index_of(slab, next, class_size, slab_bytes);
+                    assert!(
+                        !bitmap_test(&*slab, next_idx),
+                        "slub: corrupted freelist (next slot already in use)"
+                    );
+                }
+                bitmap_set(&mut *slab, slot_idx);
+                (*slab).free_head = next;
                 (*slab).in_use += 1;
                 if (*slab).in_use == (*slab).capacity {
                     self.unlink_partial(class_idx, slab);
@@ -364,10 +478,24 @@ impl SlubAllocator {
             let slab_rel = rel_addr & !(slab_bytes - 1);
             let slab = virt_base.wrapping_add(slab_rel) as *mut SlabPageHeader;
             unsafe {
-                debug_assert_eq!((*slab).magic, SLAB_MAGIC);
-                debug_assert_eq!((*slab).class_idx as usize, class_idx);
+                assert_eq!((*slab).magic, SLAB_MAGIC, "slub: invalid slab magic");
+                assert_eq!(
+                    (*slab).class_idx as usize,
+                    class_idx,
+                    "slub: slab class mismatch"
+                );
+                assert!(
+                    (*slab).in_use > 0,
+                    "slub: slab underflow (double free detected)"
+                );
+                let slot_idx = slot_index_of(slab, ptr, class_size, slab_bytes);
+                assert!(bitmap_test(&*slab, slot_idx), "slub: double free detected");
+                bitmap_clear(&mut *slab, slot_idx);
+                if cfg!(feature = "heap-zero-on-free") {
+                    ptr::write_bytes(ptr, 0, class_size);
+                }
                 let was_full = (*slab).in_use == (*slab).capacity;
-                (ptr as *mut *mut u8).write((*slab).free_head);
+                write_free_next(self.freelist_secret, ptr, (*slab).free_head);
                 (*slab).free_head = ptr;
                 (*slab).in_use = (*slab).in_use.saturating_sub(1);
                 if was_full {
@@ -573,5 +701,108 @@ mod tests {
         assert_eq!(st.buddy_large_hits, 2);
         assert!(st.slub_fast_hits >= 88);
         assert!(buddy.stats().free_pages() < initial_free); // Je 1 Reserve-Slab bleibt warm.
+    }
+
+    fn setup_test_allocator() -> (
+        alloc::vec::Vec<Aligned16k>,
+        usize,
+        BuddyAllocator,
+        SlubAllocator,
+    ) {
+        let mut arena: alloc::vec::Vec<Aligned16k> =
+            (0..8).map(|_| Aligned16k([0u8; PAGE_SIZE * 4])).collect();
+        let base_ptr = arena.as_mut_ptr() as usize;
+        let start = 0x0080_0000u64;
+        let total = (8 * PAGE_SIZE * 4) as u64;
+        let free = [PhysRegion::from_start_len(start, total)];
+        let virt_base = base_ptr.wrapping_sub(start as usize);
+
+        let mut buddy = BuddyAllocator::empty();
+        assert!(unsafe { buddy.init_with_base(virt_base, &free, &[], DMA32_LIMIT) });
+        let mut slub = SlubAllocator::empty();
+        slub.set_freelist_secret(0xDEAD_BEEF_CAFE_BABE_u64 as usize);
+        (arena, virt_base, buddy, slub)
+    }
+
+    #[test]
+    fn freelist_pointers_are_obfuscated_in_memory() {
+        let (_arena, virt_base, mut buddy, mut slub) = setup_test_allocator();
+        let layout = Layout::from_size_align(64, 64).unwrap();
+        let a = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+        let b = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+        assert!(!a.is_null() && !b.is_null());
+
+        unsafe {
+            slub.dealloc_with_buddy(&mut buddy, virt_base, a, layout);
+            let raw_a = (a as *const usize).read();
+            assert_ne!(raw_a, 0, "tail/next must not be stored as plaintext null");
+            slub.dealloc_with_buddy(&mut buddy, virt_base, b, layout);
+            let raw_b = (b as *const usize).read();
+            assert_ne!(
+                raw_b, a as usize,
+                "freelist next pointer must be XOR-obfuscated"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "double free")]
+    fn detects_direct_and_delayed_double_free() {
+        let (_arena, virt_base, mut buddy, mut slub) = setup_test_allocator();
+        let layout = Layout::from_size_align(32, 32).unwrap();
+        let a = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+        let b = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+        unsafe {
+            slub.dealloc_with_buddy(&mut buddy, virt_base, a, layout);
+            slub.dealloc_with_buddy(&mut buddy, virt_base, b, layout);
+            // Verzögertes Double-Free (`a` ist nicht mehr `free_head`).
+            slub.dealloc_with_buddy(&mut buddy, virt_base, a, layout);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "misaligned interior")]
+    fn rejects_misaligned_interior_pointer_free() {
+        let (_arena, virt_base, mut buddy, mut slub) = setup_test_allocator();
+        let layout = Layout::from_size_align(64, 64).unwrap();
+        let a = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+        unsafe {
+            slub.dealloc_with_buddy(&mut buddy, virt_base, a.add(4), layout);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "slub:")]
+    fn detects_corrupted_freelist_on_next_alloc() {
+        let (_arena, virt_base, mut buddy, mut slub) = setup_test_allocator();
+        let layout = Layout::from_size_align(64, 64).unwrap();
+        let a = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+        unsafe {
+            slub.dealloc_with_buddy(&mut buddy, virt_base, a, layout);
+            // Simulierter Use-After-Free-Schreibzugriff in den Freelist-Zeiger.
+            (a as *mut usize).write(0x4141_4141_4141_4141_u64 as usize);
+        }
+        let _b = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+    }
+
+    #[cfg(feature = "heap-zero-on-free")]
+    #[test]
+    fn zero_on_free_scrubs_payload_bytes() {
+        let (_arena, virt_base, mut buddy, mut slub) = setup_test_allocator();
+        let layout = Layout::from_size_align(64, 64).unwrap();
+        let p = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+        assert!(!p.is_null());
+        unsafe {
+            ptr::write_bytes(p, 0xA5, 64);
+            slub.dealloc_with_buddy(&mut buddy, virt_base, p, layout);
+            // Bytes 0..size_of::<usize>() tragen den XOR-obfuskierten Freelist-Zeiger;
+            // alle übrigen Payload-Bytes des 64-Byte-Slots müssen genullt sein.
+            let hdr_bytes = core::mem::size_of::<usize>();
+            let tail = core::slice::from_raw_parts(p.add(hdr_bytes), 64 - hdr_bytes);
+            assert!(
+                tail.iter().all(|&b| b == 0),
+                "heap-zero-on-free must zero payload bytes after freelist pointer"
+            );
+        }
     }
 }

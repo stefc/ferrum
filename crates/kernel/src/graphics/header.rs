@@ -6,28 +6,31 @@
 //! - 3 schwebende Apple-„Liquid Glass“-Status-Widgets oben rechts
 
 use ferrum_common::font::{
-    dist_sq_seg_fast, fast_isqrt_u32, lookup_char, tessellate_glyph, SegI32,
+    dist_sq_seg_compact, fast_isqrt_u32, lookup_char, tessellate_glyph_compact, SegCompact,
 };
 use ferrum_common::HardwareTarget;
 use ferrum_hal::gpu::shaders::{render_apple_liquid_glass_pill, render_textured_sprite_bilinear};
-use ferrum_hal::gpu::{LightingRig, SPRITE_DEFAULT_COLOR_KEY};
+use ferrum_hal::gpu::SPRITE_DEFAULT_COLOR_KEY;
+
+use crate::graphics::HudCanvas;
 
 /// Zeichnet anti-aliased UTF-8-Text über die prozedurale Spline-Font direkt in
-/// `sprite_buf` (inkl. `ϜerrumΩΣ`). Liefert die gezeichnete Breite in Pixeln.
-#[allow(clippy::too_many_arguments)]
+/// `canvas.spr` (inkl. `ϜerrumΩΣ`). Liefert die gezeichnete Breite in Pixeln.
+#[inline(never)]
 pub fn draw_spline_text_on_sprite(
-    sprite_buf: &mut [u32],
-    sprite_stride_px: usize,
-    panel_w: usize,
-    panel_h: usize,
+    canvas: &mut HudCanvas<'_>,
     text: &str,
-    start_x: i32,
-    center_y: i32,
+    pos: (i32, i32),
     cap_h_px: i32,
     stroke_r_q4: i32,
     tracking_units: i32,
     fg_rgb: (u8, u8, u8),
 ) -> i32 {
+    let (start_x, center_y) = pos;
+    let sprite_buf = &mut *canvas.spr;
+    let sprite_stride_px = canvas.stride;
+    let panel_w = canvas.width;
+    let panel_h = canvas.height;
     if text.is_empty() || cap_h_px <= 0 {
         return 0;
     }
@@ -39,11 +42,12 @@ pub fn draw_spline_text_on_sprite(
     let outer_q4 = stroke_r_q4 + aa_q4;
     let outer_sq = (outer_q4 as u32) * (outer_q4 as u32);
     let pad_px = (outer_q4 >> 4) + 2;
-    let mut segs: [SegI32; 64] = core::array::from_fn(|_| SegI32::default());
+    // Kompaktes 20-B-Segmentarray (1.280 B statt 2.816 B Stack-Belegung).
+    let mut segs: [SegCompact; 64] = [SegCompact::default(); 64];
 
     for ch in text.chars() {
         let glyph = lookup_char(ch);
-        let n_segs = tessellate_glyph(
+        let n_segs = tessellate_glyph_compact(
             glyph,
             pen_x_q4,
             origin_y_q4,
@@ -76,7 +80,7 @@ pub fn draw_spline_text_on_sprite(
                     let px_q4 = (px << 4) + 8;
                     let mut best = u32::MAX;
                     for seg in &segs[..n_segs] {
-                        let d2 = dist_sq_seg_fast(px_q4, py_q4, *seg);
+                        let d2 = dist_sq_seg_compact(px_q4, py_q4, *seg);
                         if d2 < best {
                             best = d2;
                         }
@@ -126,21 +130,16 @@ fn measure_utf8_px(text: &str, cap_h_px: i32, tracking_units: i32) -> i32 {
     pen_q4 >> 4
 }
 
-/// Rendert den kompletten `[E3]`-HUD-Header in `sprite_buf`.
+/// Rendert den kompletten `[E3]`-HUD-Header in `canvas.spr`.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub fn render_hud_header(
-    sprite_buf: &mut [u32],
-    sprite_stride_px: usize,
-    panel_w: usize,
-    panel_h: usize,
+    canvas: &mut HudCanvas<'_>,
     crab_sprite: &[u32],
     crab_w: usize,
     crab_h: usize,
     target: HardwareTarget,
-    scale: f32,
-    light: &LightingRig,
 ) {
+    let scale = canvas.scale;
     let bezel_px = (11.5 * scale) as usize;
     let header_h = (54.0 * scale) as usize;
     let header_cy = (bezel_px + header_h / 2) as i32;
@@ -151,10 +150,10 @@ pub fn render_hud_header(
     let icon_y = bezel_px + header_h.saturating_sub(icon_sz) / 2;
     if !crab_sprite.is_empty() && crab_w > 0 && crab_h > 0 {
         render_textured_sprite_bilinear(
-            sprite_buf,
-            sprite_stride_px,
-            panel_w,
-            panel_h,
+            canvas.spr,
+            canvas.stride,
+            canvas.width,
+            canvas.height,
             crab_sprite,
             crab_w,
             crab_h,
@@ -173,26 +172,21 @@ pub fn render_hud_header(
     let brand_tracking = 3;
     // Leichter Kontaktschatten für Plastizität unter dem Sonnenbogen.
     let _ = draw_spline_text_on_sprite(
-        sprite_buf,
-        sprite_stride_px,
-        panel_w,
-        panel_h,
+        canvas,
         "ϜerrumΩΣ",
-        text_x + (1.0 * scale) as i32,
-        header_cy - (7.0 * scale) as i32 + (1.0 * scale) as i32,
+        (
+            text_x + (1.0 * scale) as i32,
+            header_cy - (7.0 * scale) as i32 + (1.0 * scale) as i32,
+        ),
         brand_h,
         brand_stroke,
         brand_tracking,
         (0x12, 0x0A, 0x06),
     );
     let _ = draw_spline_text_on_sprite(
-        sprite_buf,
-        sprite_stride_px,
-        panel_w,
-        panel_h,
+        canvas,
         "ϜerrumΩΣ",
-        text_x,
-        header_cy - (7.0 * scale) as i32,
+        (text_x, header_cy - (7.0 * scale) as i32),
         brand_h,
         brand_stroke,
         brand_tracking,
@@ -210,13 +204,9 @@ pub fn render_hud_header(
     sub_buf[p_len..p_len + v_len].copy_from_slice(&ver[..v_len]);
     let sub_text = core::str::from_utf8(&sub_buf[..p_len + v_len]).unwrap_or("KERNEL CONSOLE");
     let _ = draw_spline_text_on_sprite(
-        sprite_buf,
-        sprite_stride_px,
-        panel_w,
-        panel_h,
+        canvas,
         sub_text,
-        text_x,
-        header_cy + (12.0 * scale) as i32,
+        (text_x, header_cy + (12.0 * scale) as i32),
         sub_h,
         sub_stroke,
         2,
@@ -261,7 +251,9 @@ pub fn render_hud_header(
     let lbl_stroke = (lbl_h * 16 * 50 / 1000).max(8);
     let lbl_tracking = 2;
 
-    let mut right_edge = panel_w.saturating_sub(bezel_px + (18.0 * scale) as usize);
+    let mut right_edge = canvas
+        .width
+        .saturating_sub(bezel_px + (18.0 * scale) as usize);
     for pill in pills.iter().rev() {
         let tw = measure_utf8_px(pill.label, lbl_h, lbl_tracking).max(20) as usize;
         let pw = tw + pill_pad_x * 2;
@@ -270,26 +262,22 @@ pub fn render_hud_header(
         }
         let px = right_edge - pw;
         render_apple_liquid_glass_pill(
-            sprite_buf,
-            sprite_stride_px,
-            panel_w,
-            panel_h,
+            canvas.spr,
+            canvas.stride,
+            canvas.width,
+            canvas.height,
             px,
             pill_y,
             pw,
             pill_h,
             pill.tint,
-            light,
+            canvas.light,
             scale,
         );
         let _ = draw_spline_text_on_sprite(
-            sprite_buf,
-            sprite_stride_px,
-            panel_w,
-            panel_h,
+            canvas,
             pill.label,
-            (px + pill_pad_x) as i32,
-            (pill_y + pill_h / 2) as i32,
+            ((px + pill_pad_x) as i32, (pill_y + pill_h / 2) as i32),
             lbl_h,
             lbl_stroke,
             lbl_tracking,

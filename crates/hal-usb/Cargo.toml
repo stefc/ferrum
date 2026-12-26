@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-hal-usb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "USB Host Controller HAL component for FerrumOS (EHCI, xHCI & OHCI)"
+
+[features]
+default = []
+ehci = []
+xhci = []
+ohci = []
+
+[dependencies]
+ferrum-common = { path = "../common" }
+
+[lints]
+workspace = true

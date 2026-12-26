@@ -13,10 +13,11 @@ bench = false
 
 [features]
 default = []
-target-a1181 = ["ferrum-hal/hw-a1181", "ferrum-hal/gpu-softpipe"]
-target-a1278 = ["ferrum-hal/hw-a1278", "ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7", "ferrum-hal/gpu-virtio"]
-target-a1425 = ["ferrum-hal/hw-a1425", "ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7"]
-target-a1502 = ["ferrum-hal/hw-a1502", "ferrum-hal/gpu-softpipe"]
+target-a1181 = ["ferrum-hal/hw-a1181", "ferrum-hal/gpu-softpipe", "ferrum-hal/usb-ehci", "ferrum-hal/usb-ohci"]
+target-a1278 = ["ferrum-hal/hw-a1278", "ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7", "ferrum-hal/gpu-virtio", "ferrum-hal/usb-ehci", "ferrum-hal/usb-xhci"]
+target-a1425 = ["ferrum-hal/hw-a1425", "ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7", "ferrum-hal/usb-ehci", "ferrum-hal/usb-xhci"]
+target-a1502 = ["ferrum-hal/hw-a1502", "ferrum-hal/gpu-softpipe", "ferrum-hal/usb-xhci"]
+heap-zero-on-free = []
 
 [dependencies]
 ferrum-common = { path = "../common", features = ["splash"] }

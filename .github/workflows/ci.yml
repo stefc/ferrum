@@ -33,5 +33,5 @@ jobs:
       - name: Clippy (host, kernel & UEFI targets)
         run: make clippy
 
-      - name: Build UEFI bootloader and kernels (release)
+      - name: Build UEFI bootloader and kernels (release, unsigned FRLZ4K v1 + stack-check)
         run: make esp-release

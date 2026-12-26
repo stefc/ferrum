@@ -536,16 +536,42 @@ unsafe fn try_load_and_jump_kernel(
 
     let file_slice =
         unsafe { core::slice::from_raw_parts(file_addr as usize as *const u8, file_len) };
-    let img_kind = match ferrum_common::kimg::inspect_kernel_image(file_slice) {
+    let expected_target = ferrum_common::kimg::KernelTargetId::from_hardware_target(target);
+    let allow_unsigned = !cfg!(feature = "require-signed-kernel");
+    let pubkey = &ferrum_common::EMBEDDED_KERNEL_SIGNING_PUBKEY;
+    let img_kind = match ferrum_common::kimg::verify_and_inspect_kernel(
+        file_slice,
+        expected_target,
+        pubkey,
+        allow_unsigned,
+    ) {
         Ok(k) => k,
-        Err(_) => {
+        Err(err) => {
             if !st.boot_services.is_null() {
                 unsafe {
                     let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
                 }
             }
-            let _ = writeln!(boot_log, "kernel: unbekanntes Image-Format ({})", kname);
-            return "invalid kernel format";
+            let (log_msg, ui_msg) = match err {
+                ferrum_common::kimg::KernelImageError::SignatureInvalid => (
+                    "Kernel-Signatur ungueltig (Ed25519)",
+                    "Kernel-Signatur ungueltig (Ed25519)",
+                ),
+                ferrum_common::kimg::KernelImageError::TargetMismatch => (
+                    "Kernel-Target passt nicht zum MacBook-Modell",
+                    "kernel target mismatch",
+                ),
+                ferrum_common::kimg::KernelImageError::UnsignedRejected => (
+                    "Unsignierter Kernel im Strict-Mode abgelehnt",
+                    "unsigned kernel rejected",
+                ),
+                _ => (
+                    "unbekanntes oder defektes Image-Format",
+                    "invalid kernel format",
+                ),
+            };
+            let _ = writeln!(boot_log, "kernel: {} ({})", log_msg, kname);
+            return ui_msg;
         }
     };
 
@@ -603,7 +629,67 @@ unsafe fn try_load_and_jump_kernel(
                 raw_addr,
                 raw_len,
                 raw_pages,
-                Some((hdr.uncompressed_crc32, decomp_us)),
+                Some((hdr.uncompressed_crc32, decomp_us, false, "legacy")),
+            )
+        }
+        ferrum_common::kimg::KernelImageKind::Lz4V2(hdr) => {
+            let raw_len = hdr.uncompressed_size as usize;
+            let raw_pages = raw_len.div_ceil(4096);
+            let Some(raw_addr) = (unsafe { allocate_pages_any(st.boot_services, raw_pages) })
+            else {
+                if !st.boot_services.is_null() {
+                    unsafe {
+                        let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+                    }
+                }
+                let _ = writeln!(
+                    boot_log,
+                    "kernel: LZ4-Zielpuffer ({} Seiten) fehlgeschlagen",
+                    raw_pages
+                );
+                return "kernel lz4 alloc failed";
+            };
+            let raw_slice =
+                unsafe { core::slice::from_raw_parts_mut(raw_addr as usize as *mut u8, raw_len) };
+            let t0 = read_tsc();
+            let unpack_res = ferrum_common::kimg::unpack_verified_v2(file_slice, &hdr, raw_slice);
+            let t1 = read_tsc();
+            if let Some(ref mut player) = bg_audio {
+                player.pump();
+            }
+            if !st.boot_services.is_null() {
+                unsafe {
+                    let _ = ((*st.boot_services).free_pages)(file_addr, file_pages);
+                }
+            }
+            if unpack_res.is_err() {
+                if !st.boot_services.is_null() {
+                    unsafe {
+                        let _ = ((*st.boot_services).free_pages)(raw_addr, raw_pages);
+                    }
+                }
+                let _ = writeln!(
+                    boot_log,
+                    "kernel: LZ4-Entpacken/CRC-32 fehlgeschlagen ({})",
+                    kname
+                );
+                return "kernel lz4 unpack/crc failed";
+            }
+            let decomp_us = if anim_state.tsc_hz > 0 {
+                ((t1.wrapping_sub(t0) as u128 * 1_000_000) / anim_state.tsc_hz as u128) as u64
+            } else {
+                0
+            };
+            (
+                raw_addr,
+                raw_len,
+                raw_pages,
+                Some((
+                    hdr.uncompressed_crc32,
+                    decomp_us,
+                    true,
+                    hdr.target_id.as_str(),
+                )),
             )
         }
     };
@@ -680,20 +766,41 @@ unsafe fn try_load_and_jump_kernel(
     }
 
     let _ = writeln!(boot_log, "--- Kernel-Handoff ---");
-    if let Some((crc32, decomp_us)) = lz4_info {
-        let _ = writeln!(
-            boot_log,
-            "kernel: {} (lz4 {} -> {} B, crc32=0x{:08X}, {} us, {} PT_LOAD) [0x{:X}..0x{:X}] entry=0x{:X}",
-            kname,
-            file_len,
-            elf_len,
-            crc32,
-            decomp_us,
-            loaded.load_segments,
-            loaded.load_start,
-            loaded.load_end,
-            loaded.entry_addr
-        );
+    if let Some((crc32, decomp_us, signed_v2, target_str)) = lz4_info {
+        if signed_v2 {
+            let _ = writeln!(
+                boot_log,
+                "kernel: {} FRLZ4K v2 (Ed25519 OK, target={}, pubkey={:02x}{:02x}{:02x}{:02x}..., lz4 {} -> {} B, crc32=0x{:08X}, {} us, {} PT_LOAD) [0x{:X}..0x{:X}] entry=0x{:X}",
+                kname,
+                target_str,
+                pubkey[0],
+                pubkey[1],
+                pubkey[2],
+                pubkey[3],
+                file_len,
+                elf_len,
+                crc32,
+                decomp_us,
+                loaded.load_segments,
+                loaded.load_start,
+                loaded.load_end,
+                loaded.entry_addr
+            );
+        } else {
+            let _ = writeln!(
+                boot_log,
+                "kernel: {} FRLZ4K v1 (unsigned dev/ci build, lz4 {} -> {} B, crc32=0x{:08X}, {} us, {} PT_LOAD) [0x{:X}..0x{:X}] entry=0x{:X}",
+                kname,
+                file_len,
+                elf_len,
+                crc32,
+                decomp_us,
+                loaded.load_segments,
+                loaded.load_start,
+                loaded.load_end,
+                loaded.entry_addr
+            );
+        }
     } else {
         let _ = writeln!(
             boot_log,

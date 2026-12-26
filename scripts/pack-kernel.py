@@ -1,30 +1,88 @@
 #!/usr/bin/env python3
-"""Packt ein ELF64-Kernel-Image in einen FerrumOS-LZ4-Container (`kernel.<modell>`).
+"""Packt ein ELF64-Kernel-Image in einen `FRLZ4K`-Container (`v1` Dev/CI, `v2` Release).
 
-Format (24-Byte-Header, Little-Endian + Raw-LZ4-Block):
-  0x00 (8 B): magic = b"FRLZ4K\\x00\\x01"
-  0x08 (4 B): uncompressed_size (u32 LE)
-  0x0C (4 B): compressed_size (u32 LE)
-  0x10 (4 B): uncompressed_crc32 (IEEE 802.3, u32 LE)
-  0x14 (4 B): flags (u32 LE, 0)
+Ohne `FERRUM_SIGNING_KEY` / `--sign` wird deterministisch ein unsignierter
+`FRLZ4K v1`-Container (24-Byte-Header + Raw-LZ4-Block) erzeugt:
+  0x00 ( 8 B): magic = b"FRLZ4K\\x00\\x01"
+  0x08 ( 4 B): uncompressed_size (u32 LE)
+  0x0C ( 4 B): compressed_size (u32 LE)
+  0x10 ( 4 B): uncompressed_crc32 (IEEE 802.3, u32 LE)
+  0x14 ( 4 B): flags = 0 (u32 LE)
   0x18 (...): Raw-LZ4-Block
 
-Verwendet ausschliesslich die Python-3-Standardbibliothek und fuehrt nach dem
-Packen sofort einen vollstaendigen Self-Verify-Decompress inklusive CRC-32-Check
-durch.
+Mit `FERRUM_SIGNING_KEY` oder `--sign` wird ein Ed25519-signierter
+`FRLZ4K v2`-Container (88-Byte-Header + Raw-LZ4-Block) erzeugt:
+  0x00 ( 8 B): magic = b"FRLZ4K\\x00\\x02"
+  0x08 ( 4 B): uncompressed_size (u32 LE)
+  0x0C ( 4 B): compressed_size (u32 LE)
+  0x10 ( 4 B): uncompressed_crc32 (IEEE 802.3, u32 LE)
+  0x14 ( 4 B): flags (u32 LE; Bits 0..7 = KernelTargetId, Bits 8..31 = 0)
+  0x18 (64 B): ed25519_signature (R || S gemäß RFC 8032)
+  0x58 (...): Raw-LZ4-Block
+
+Signierte Nachricht (`v2`):
+  b"FerrumOS-Kernel-v2\\x00" || header[0x00..0x18] || lz4_payload
+
+Verwendet ausschließlich die Python-3-Standardbibliothek und führt vor dem
+atomaren `os.replace` einen LZ4-Decompress-Roundtrip inkl. CRC-32-Check
+(sowie bei `v2` einen Ed25519-Self-Verify) durch.
 """
 
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import os
 import struct
 import sys
 import zlib
 
-MAGIC = b"FRLZ4K\x00\x01"
-HEADER_FMT = "<8sIIII"
-HEADER_SIZE = struct.calcsize(HEADER_FMT)
+MAGIC_V1 = b"FRLZ4K\x00\x01"
+MAGIC_V2 = b"FRLZ4K\x00\x02"
+SIGN_DOMAIN = b"FerrumOS-Kernel-v2\x00"
+HEADER_V1_FMT = "<8sIIII"
+HEADER_V1_SIZE = struct.calcsize(HEADER_V1_FMT)
+HEADER_PREFIX_FMT = "<8sIIII"
+HEADER_V2_FMT = "<8sIIII64s"
+HEADER_V2_SIZE = struct.calcsize(HEADER_V2_FMT)
 MAX_KERNEL_RAW_BYTES = 32 * 1024 * 1024
+
+TARGET_IDS = {
+    "any": 0,
+    "a1181": 1,
+    "a1278": 2,
+    "a1425": 3,
+    "a1502": 4,
+}
+
+
+def _load_ed25519_module():
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    mod_path = os.path.join(script_dir, "gen-dev-signing-key.py")
+    spec = importlib.util.spec_from_file_location("ferrum_gen_dev_signing_key", mod_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Konnte {mod_path} nicht laden.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def infer_target_id(out_path: str, explicit: str | None) -> tuple[str, int]:
+    if explicit is not None:
+        key = explicit.strip().lower()
+        if key not in TARGET_IDS:
+            raise ValueError(
+                f"Unbekanntes Target '{explicit}' (erlaubt: {', '.join(TARGET_IDS)})."
+            )
+        return key, TARGET_IDS[key]
+
+    base = os.path.basename(out_path).lower()
+    for name, tid in TARGET_IDS.items():
+        if name != "any" and base == f"kernel.{name}":
+            return name, tid
+    raise ValueError(
+        f"Kann KernelTargetId nicht aus Dateinamen '{base}' ableiten; bitte --target angeben."
+    )
 
 
 def validate_elf64_x86_64(data: bytes) -> None:
@@ -146,7 +204,23 @@ def lz4_decompress_block(src: bytes, expected_len: int) -> bytes:
     return bytes(out)
 
 
-def pack_kernel(in_path: str, out_path: str) -> None:
+def _resolve_signing_seed(ed_mod, force_sign: bool) -> bytes | None:
+    env_key = os.environ.get("FERRUM_SIGNING_KEY", "").strip()
+    if env_key:
+        return ed_mod.load_key_bytes(env_key, 32)
+    if force_sign:
+        raise RuntimeError(
+            "--sign angegeben, aber Umgebungsvariable FERRUM_SIGNING_KEY ist nicht gesetzt."
+        )
+    return None
+
+
+def pack_kernel(
+    in_path: str,
+    out_path: str,
+    target_arg: str | None = None,
+    force_sign: bool = False,
+) -> None:
     with open(in_path, "rb") as fh:
         raw = fh.read()
     validate_elf64_x86_64(raw)
@@ -154,13 +228,38 @@ def pack_kernel(in_path: str, out_path: str) -> None:
     crc = zlib.crc32(raw) & 0xFFFF_FFFF
     payload = lz4_compress_block(raw)
 
-    # Sofortiger Roundtrip-Self-Check
+    # Sofortiger Roundtrip-Self-Check für LZ4 + CRC-32
     unpacked = lz4_decompress_block(payload, len(raw))
     if unpacked != raw or (zlib.crc32(unpacked) & 0xFFFF_FFFF) != crc:
         raise RuntimeError("LZ4-Self-Check fehlgeschlagen!")
 
-    header = struct.pack(HEADER_FMT, MAGIC, len(raw), len(payload), crc, 0)
-    container = header + payload
+    env_key = os.environ.get("FERRUM_SIGNING_KEY", "").strip()
+    if force_sign or env_key:
+        target_name, target_id = infer_target_id(out_path, target_arg)
+        ed_mod = _load_ed25519_module()
+        seed = _resolve_signing_seed(ed_mod, force_sign)
+        assert seed is not None
+        pubkey = ed_mod.ed25519_pubkey(seed)
+
+        header_prefix = struct.pack(
+            HEADER_PREFIX_FMT, MAGIC_V2, len(raw), len(payload), crc, target_id
+        )
+        signed_msg = SIGN_DOMAIN + header_prefix + payload
+        signature = ed_mod.ed25519_sign(seed, signed_msg)
+        if not ed_mod.ed25519_verify(pubkey, signed_msg, signature):
+            raise RuntimeError("Ed25519-Self-Verify fehlgeschlagen!")
+
+        header = struct.pack(
+            HEADER_V2_FMT, MAGIC_V2, len(raw), len(payload), crc, target_id, signature
+        )
+        assert len(header) == HEADER_V2_SIZE
+        container = header + payload
+        mode_desc = f"FRLZ4K v2, target={target_name}, pubkey={pubkey.hex()[:8]}..."
+    else:
+        header = struct.pack(HEADER_V1_FMT, MAGIC_V1, len(raw), len(payload), crc, 0)
+        assert len(header) == HEADER_V1_SIZE
+        container = header + payload
+        mode_desc = "FRLZ4K v1 (unsigned dev/ci)"
 
     out_dir = os.path.dirname(os.path.abspath(out_path))
     os.makedirs(out_dir, exist_ok=True)
@@ -170,14 +269,26 @@ def pack_kernel(in_path: str, out_path: str) -> None:
     os.replace(tmp_path, out_path)
 
     ratio = 100.0 * len(container) / len(raw)
-    print(f"{os.path.basename(out_path)}: {len(raw)} -> {len(container)} B ({ratio:.1f}%, crc32=0x{crc:08X})")
+    print(
+        f"{os.path.basename(out_path)}: {len(raw)} -> {len(container)} B "
+        f"({ratio:.1f}%, crc32=0x{crc:08X}, {mode_desc})"
+    )
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print(f"Verwendung: {sys.argv[0]} <input-elf64> <output-kernel.<modell>>", file=sys.stderr)
-        return 2
-    pack_kernel(sys.argv[1], sys.argv[2])
+    parser = argparse.ArgumentParser(
+        description="Packt einen FerrumOS-ELF64-Kernel als FRLZ4K v1 (Dev/CI) oder v2 (Ed25519-signiert)."
+    )
+    parser.add_argument("--target", help="Explizite KernelTargetId (any|a1181|a1278|a1425|a1502)")
+    parser.add_argument(
+        "--sign",
+        action="store_true",
+        help="Erzwingt Ed25519-Signierung als FRLZ4K v2 über FERRUM_SIGNING_KEY",
+    )
+    parser.add_argument("input_elf", help="Pfad zum unkomprimierten ELF64-Kernel")
+    parser.add_argument("output_img", help="Zielpfad (z. B. kernel.a1278)")
+    args = parser.parse_args()
+    pack_kernel(args.input_elf, args.output_img, args.target, force_sign=args.sign)
     return 0
 
 

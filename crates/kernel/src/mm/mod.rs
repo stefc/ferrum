@@ -51,6 +51,7 @@ static PAGING_STATS: IrqSpinLock<PagingStats> = IrqSpinLock::new(PagingStats {
     pt_frames_used: 0,
     fb_pat_wc_active: false,
     wx_active: false,
+    rwx_pages: 0,
     null_guard_unmapped: false,
     stack_guard_unmapped: false,
 });
@@ -492,6 +493,68 @@ pub fn reclaim_acpi_memory(_boot_info: &BootInfo) -> u64 {
     0
 }
 
+/// Statischer `.bss`-Puffer für die UEFI-`EfiConventionalMemory`-Bereiche während `mm::init`,
+/// damit `mm::init` nicht `4 KiB` auf dem 16-KiB-Kernel-Stack belegt.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MAX_INIT_FREE_RANGES: usize = 256;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static INIT_FREE_RANGES: IrqSpinLock<[PhysRegion; MAX_INIT_FREE_RANGES]> =
+    IrqSpinLock::new([PhysRegion { start: 0, end: 0 }; MAX_INIT_FREE_RANGES]);
+
+/// SplitMix64-Finalizer für die Pro-Boot-Heap-Entropie.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline]
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Erzeugt ein Pro-Boot-Geheimnis für die SLUB-Freelist-Obfuskierung.
+///
+/// Prüft strikt `CPUID.01H:ECX[30]` vor dem Einsatz von `rdrand` (Core-2-Duo-sicher:
+/// `A1181` unterstützt kein `RDRAND` und würde sonst `#UD` auslösen).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+fn generate_heap_secret(boot_info: &BootInfo, tsc_hz: u64) -> usize {
+    let mut seed = read_tsc();
+    seed = splitmix64(seed ^ paging::read_cr3());
+    seed = splitmix64(seed ^ (boot_info as *const BootInfo as u64));
+    seed = splitmix64(seed ^ tsc_hz);
+
+    // CPUID.01H:ECX[30] == RDRAND-Verfügbarkeit prüfen.
+    let ecx = core::arch::x86_64::__cpuid(1).ecx;
+    if (ecx & (1 << 30)) != 0 {
+        for _ in 0..4 {
+            let val: u64;
+            let ok: u8;
+            unsafe {
+                core::arch::asm!(
+                    "rdrand {val}",
+                    "setc {ok}",
+                    val = out(reg) val,
+                    ok = out(reg_byte) ok,
+                    options(nomem, nostack),
+                );
+            }
+            if ok != 0 {
+                seed = splitmix64(seed ^ val);
+                break;
+            }
+        }
+    }
+
+    let final_val = splitmix64(seed);
+    let secret = if final_val == 0 {
+        0x9E37_79B9_7F4A_7C15
+    } else {
+        final_val
+    };
+    secret as usize
+}
+
 /// Initialisiert physischen Buddy-Allocator, 4-Level-Paging (`PAT-WC` + `W^X`),
 /// SLUB-Heap (`alloc`) und führt den `Vec`/`String`/`Box`-Selbsttest aus.
 ///
@@ -506,34 +569,32 @@ pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitRe
 
     // 1. UEFI-Memory-Map einlesen: nur EfiConventionalMemory (Typ 7) in den Buddy!
     //    EfiBootServicesData (Typ 4) bleibt bewusst geschützt (A1502 VT-d-Audio-DMA!).
-    const MAX_FREE_RANGES: usize = 256;
-    let mut free_ranges = [PhysRegion::default(); MAX_FREE_RANGES];
-    let mut free_count = 0usize;
-
-    let map_base = boot_info.memory_map_ptr as usize;
-    let desc_size = boot_info.memory_map_desc_size as usize;
-    let desc_count = if map_base != 0 && desc_size >= 40 {
-        (boot_info.memory_map_len as usize) / desc_size
-    } else {
-        0
-    };
-
-    for i in 0..desc_count {
-        let ptr = (map_base + i * desc_size) as *const u8;
-        let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
-        let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
-        let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
-        if mem_type == 7 && num_pages > 0 && free_count < MAX_FREE_RANGES {
-            let len = num_pages.saturating_mul(PAGE_SIZE as u64);
-            free_ranges[free_count] = PhysRegion::from_start_len(phys_start, len);
-            free_count += 1;
-        }
-    }
-
-    // 2. Alle Handoff- und Kernel-Bereiche explizit vor Allokation schützen.
-    let (exclusions, ex_count) = collect_handoff_exclusions(boot_info, true);
-
     let buddy_ok = {
+        let mut free_ranges = INIT_FREE_RANGES.lock();
+        let mut free_count = 0usize;
+
+        let map_base = boot_info.memory_map_ptr as usize;
+        let desc_size = boot_info.memory_map_desc_size as usize;
+        let desc_count = if map_base != 0 && desc_size >= 40 {
+            (boot_info.memory_map_len as usize) / desc_size
+        } else {
+            0
+        };
+
+        for i in 0..desc_count {
+            let ptr = (map_base + i * desc_size) as *const u8;
+            let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
+            let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
+            let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
+            if mem_type == 7 && num_pages > 0 && free_count < MAX_INIT_FREE_RANGES {
+                let len = num_pages.saturating_mul(PAGE_SIZE as u64);
+                free_ranges[free_count] = PhysRegion::from_start_len(phys_start, len);
+                free_count += 1;
+            }
+        }
+
+        // 2. Alle Handoff- und Kernel-Bereiche explizit vor Allokation schützen.
+        let (exclusions, ex_count) = collect_handoff_exclusions(boot_info, true);
         let mut buddy = BUDDY_ALLOC.lock();
         unsafe {
             buddy.init_with_base(
@@ -556,7 +617,11 @@ pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitRe
         *PAGING_STATS.lock() = ps;
     }
 
-    // 4. Live-Selbsttest für Rust `alloc` (`Box`, `Vec`, `String`).
+    // 4. Pro-Boot-Geheimnis für SLUB-Freelist-Obfuskierung vor der ersten Allokation setzen.
+    let secret = generate_heap_secret(boot_info, tsc_hz);
+    SLUB_ALLOC.lock().set_freelist_secret(secret);
+
+    // 5. Live-Selbsttest für Rust `alloc` (`Box`, `Vec`, `String`).
     let selftest_ok = verify_alloc_primitives();
     HEAP_SELFTEST_OK.store(selftest_ok, Ordering::Relaxed);
 
@@ -615,9 +680,9 @@ unsafe fn build_and_activate_paging(
         }
         let reg = PhysRegion::new(phys_start, phys_end);
         match mem_type {
-            // EfiRuntimeServicesCode: ausführbar lassen (für SetVariable NVRAM)!
+            // EfiRuntimeServicesCode: strikt R+X (kein WRITABLE, kein NX -> 0 RWX-Seiten).
             5 => {
-                builder.map_range(reg, PTE_PRESENT | PTE_WRITABLE, CacheMode::Wb)?;
+                builder.map_range(reg, PTE_PRESENT, CacheMode::Wb)?;
             }
             // MMIO & MMIO-PortSpace: Strong Uncacheable (UC) + NX.
             11 | 12 => {
@@ -725,6 +790,7 @@ unsafe fn build_and_activate_paging(
     let mapped_2m_pages = builder.mapped_2m_pages;
     let mapped_4k_pages = builder.mapped_4k_pages;
     let pt_frames_used = builder.pt_frames_used;
+    let rwx_pages = builder.count_rwx_leaf_pages();
     drop(buddy);
 
     // EFER.NXE + IA32_PAT + CR3 + CR0.WP scharfschalten!
@@ -738,7 +804,8 @@ unsafe fn build_and_activate_paging(
         mapped_4k_pages,
         pt_frames_used,
         fb_pat_wc_active,
-        wx_active: true,
+        wx_active: rwx_pages == 0,
+        rwx_pages,
         null_guard_unmapped: true,
         stack_guard_unmapped,
     })

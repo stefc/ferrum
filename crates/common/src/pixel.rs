@@ -53,7 +53,7 @@ impl ColorMasks {
         }
         let shift = mask.trailing_zeros();
         let max_val = mask >> shift;
-        let scaled = ((value as u32).saturating_mul(max_val) + 127) / 255;
+        let scaled = (value as u32).saturating_mul(max_val).saturating_add(127) / 255;
         (scaled << shift) & mask
     }
 
@@ -68,7 +68,7 @@ impl ColorMasks {
             return 0;
         }
         let raw = (px & mask) >> shift;
-        (((raw.saturating_mul(255)) + (max_val / 2)) / max_val) as u8
+        (raw.saturating_mul(255).saturating_add(max_val / 2) / max_val) as u8
     }
 
     /// Packt `(r, g, b)` gemäß dieser Bitmasken in ein 32-Bit-Pixel.

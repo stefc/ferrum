@@ -8,9 +8,9 @@ use alloc::format;
 
 use ferrum_common::{BootInfo, HardwareTarget};
 use ferrum_hal::gpu::shaders::render_rounded_card_frame;
-use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
+use ferrum_hal::gpu::GpuProbeInfo;
 
-use crate::graphics::atlas::{GlyphAtlas, CELL_H, CELL_W};
+use crate::graphics::atlas::{CELL_H, CELL_W};
 use crate::mm::buddy::BuddyStats;
 use crate::mm::MmKpiSnapshot;
 
@@ -155,61 +155,60 @@ const fn target_label(target: HardwareTarget) -> &'static str {
 }
 
 /// Zeichnet eine `KEY: value`-Zeile (Key in Bold-Acryl, Value in flachem Regular).
-#[allow(clippy::too_many_arguments)]
 fn draw_kv_row(
-    atlas: &GlyphAtlas,
-    spr: &mut [u32],
-    spr_stride: usize,
-    panel_w: usize,
-    panel_h: usize,
+    canvas: &mut crate::graphics::HudCanvas<'_>,
     x: usize,
     y: usize,
     key: &str,
     val: &str,
     key_rgb: (u8, u8, u8),
     val_rgb: (u8, u8, u8),
-    light: &LightingRig,
-    scale: f32,
 ) {
-    atlas.draw_text(
-        spr, spr_stride, panel_w, panel_h, key, x, y, key_rgb, true, light, scale,
+    canvas.atlas.draw_text(
+        canvas.spr,
+        canvas.stride,
+        canvas.width,
+        canvas.height,
+        key,
+        x,
+        y,
+        key_rgb,
+        true,
+        canvas.light,
+        canvas.scale,
     );
-    atlas.draw_text(
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+    canvas.atlas.draw_text(
+        canvas.spr,
+        canvas.stride,
+        canvas.width,
+        canvas.height,
         val,
         x + key.len() * CELL_W,
         y,
         val_rgb,
         false,
-        light,
-        scale,
+        canvas.light,
+        canvas.scale,
     );
 }
 
-/// Rendert beide nebeneinanderliegenden Rex-Split-Cards (`[E5]`) in `spr`.
+/// Rendert beide nebeneinanderliegenden Rex-Split-Cards (`[E5]`) in `canvas.spr`.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub fn render_split_cards(
-    atlas: &GlyphAtlas,
-    spr: &mut [u32],
-    spr_stride: usize,
-    panel_w: usize,
-    panel_h: usize,
+    canvas: &mut crate::graphics::HudCanvas<'_>,
     boot_info: &BootInfo,
     gpu_info: &GpuProbeInfo,
     _memmap: &MemoryMapSummary,
     mm_kpi: &MmKpiSnapshot,
-    light: &LightingRig,
-    scale: f32,
 ) {
+    let scale = canvas.scale;
+    let panel_w = canvas.width;
+    let panel_h = canvas.height;
     let bezel_px = (11.5 * scale) as usize;
     let pad_x = (22.0 * scale) as usize;
     let gap_x = (18.0 * scale) as usize;
     let card_y = bezel_px + (54.0 * scale) as usize + (24.0 * scale) as usize;
-    let card_h = (256.0 * scale) as usize;
+    let card_h = (224.0 * scale) as usize;
     let inner_w = panel_w.saturating_sub((bezel_px + pad_x) * 2);
     let card_w = inner_w.saturating_sub(gap_x) / 2;
     let left_x = bezel_px + pad_x;
@@ -227,8 +226,8 @@ pub fn render_split_cards(
     let lt_x = left_x + (18.0 * scale) as usize;
     let lt_w = left_title.len() * CELL_W;
     render_rounded_card_frame(
-        spr,
-        spr_stride,
+        canvas.spr,
+        canvas.stride,
         panel_w,
         panel_h,
         left_x,
@@ -239,12 +238,12 @@ pub fn render_split_cards(
         lt_x.saturating_sub((8.0 * scale) as usize),
         lt_x + lt_w + (8.0 * scale) as usize,
         copper,
-        light,
+        canvas.light,
         scale,
     );
-    atlas.draw_text(
-        spr,
-        spr_stride,
+    canvas.atlas.draw_text(
+        canvas.spr,
+        canvas.stride,
         panel_w,
         panel_h,
         left_title,
@@ -252,29 +251,23 @@ pub fn render_split_cards(
         card_y.saturating_sub(CELL_H / 2),
         title_rgb,
         true,
-        light,
+        canvas.light,
         scale,
     );
 
     let (cr0, cr4, xcr0) = read_control_regs();
-    let row_h = CELL_H + (6.0 * scale) as usize;
+    let row_h = CELL_H + (3.0 * scale) as usize;
     let tx_l = left_x + (18.0 * scale) as usize;
-    let ty0 = card_y + (22.0 * scale) as usize;
+    let ty0 = card_y + (18.0 * scale) as usize;
 
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0,
         "TARGET  ",
         target_label(boot_info.target),
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
     let line = format!(
         "{:04X}:{:04X} ({}x{})",
@@ -284,48 +277,33 @@ pub fn render_split_cards(
         boot_info.framebuffer.height
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h,
         "DISPLAY ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
     let line = format!("0x{:X} / 0x{:X}", cr0, cr4);
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 2,
         "CR0/CR4 ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
     let line = format!(
-        "0x{:X} ({}b PA)  W^X:{}",
+        "0x{:X} ({}b) W^X:{} RWX:{} STK:16K",
         mm_kpi.paging.cr3,
         mm_kpi.paging.max_phys_bits,
-        if mm_kpi.paging.wx_active { "ON" } else { "OFF" }
+        if mm_kpi.paging.wx_active { "ON" } else { "OFF" },
+        mm_kpi.paging.rwx_pages
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 3,
         "CR3/MMU ",
@@ -336,43 +314,29 @@ pub fn render_split_cards(
         } else {
             warn_rgb
         },
-        light,
-        scale,
     );
     let line = format!("0x{:X}  RSDP 0x{:X}", xcr0, boot_info.rsdp_addr);
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 4,
         "XCR0    ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
     let line = format!(
         "0x{:X} - 0x{:X}",
         boot_info.kernel_load_start, boot_info.kernel_load_end
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 5,
         "KERNEL  ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
 
     let acpi = crate::arch::acpi::info();
@@ -394,11 +358,7 @@ pub fn render_split_cards(
         format!("n/a ({} {}Hz)", timer.source.label(), timer.target_hz)
     };
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 6,
         "ACPI/IRQ",
@@ -409,8 +369,6 @@ pub fn render_split_cards(
         } else {
             warn_rgb
         },
-        light,
-        scale,
     );
 
     // 2. Rechte Card: MEMORY & LINUX-SLUB HEAP KPIs
@@ -418,8 +376,8 @@ pub fn render_split_cards(
     let rt_x = right_x + (18.0 * scale) as usize;
     let rt_w = right_title.len() * CELL_W;
     render_rounded_card_frame(
-        spr,
-        spr_stride,
+        canvas.spr,
+        canvas.stride,
         panel_w,
         panel_h,
         right_x,
@@ -430,12 +388,12 @@ pub fn render_split_cards(
         rt_x.saturating_sub((8.0 * scale) as usize),
         rt_x + rt_w + (8.0 * scale) as usize,
         copper,
-        light,
+        canvas.light,
         scale,
     );
-    atlas.draw_text(
-        spr,
-        spr_stride,
+    canvas.atlas.draw_text(
+        canvas.spr,
+        canvas.stride,
         panel_w,
         panel_h,
         right_title,
@@ -443,7 +401,7 @@ pub fn render_split_cards(
         card_y.saturating_sub(CELL_H / 2),
         title_rgb,
         true,
-        light,
+        canvas.light,
         scale,
     );
 
@@ -461,10 +419,7 @@ pub fn render_split_cards(
         ),
         fmt_u64_commas(mm_kpi.buddy.free_pages(), &mut n3)
     );
-    draw_kv_row(
-        atlas, spr, spr_stride, panel_w, panel_h, tx_r, ty0, "BUDDY   ", &line, key_rgb, ok_rgb,
-        light, scale,
-    );
+    draw_kv_row(canvas, tx_r, ty0, "BUDDY   ", &line, key_rgb, ok_rgb);
 
     let line = format!(
         "DMA32 {} MiB | NORM {} MiB",
@@ -478,19 +433,13 @@ pub fn render_split_cards(
         )
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h,
         "ZONES   ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
 
     let line = format!(
@@ -504,11 +453,7 @@ pub fn render_split_cards(
         }
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h * 2,
         "PAGING  ",
@@ -519,8 +464,6 @@ pub fn render_split_cards(
         } else {
             warn_rgb
         },
-        light,
-        scale,
     );
 
     let used_kib = (mm_kpi.slub.allocated_bytes as u64).div_ceil(1024);
@@ -530,26 +473,20 @@ pub fn render_split_cards(
         .saturating_add(mm_kpi.slub.large_alloc_bytes) as u64)
         .div_ceil(1024);
     let peak_kib = (mm_kpi.slub.peak_allocated_bytes as u64).div_ceil(1024);
+    let _ = peak_kib;
     let line = format!(
-        "{} / {} KiB (pk {} KiB)",
+        "{} / {} KiB (XOR+BMAP)",
         fmt_u64_commas(used_kib, &mut n1),
-        fmt_u64_commas(res_kib, &mut n2),
-        fmt_u64_commas(peak_kib, &mut n3)
+        fmt_u64_commas(res_kib, &mut n2)
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h * 3,
         "SLUB    ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
 
     let line = format!(
@@ -559,19 +496,13 @@ pub fn render_split_cards(
         mm_kpi.slub.fast_hit_pct()
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h * 4,
         "OPS/HIT ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
 
     let line = format!(
@@ -581,18 +512,338 @@ pub fn render_split_cards(
         mm_kpi.slub.frag_pct()
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h * 5,
         "LATENCY ",
         &line,
         key_rgb,
         if mm_kpi.selftest_ok { ok_rgb } else { warn_rgb },
+    );
+}
+
+/// Priorität für die kompakte On-Screen-PCI-Ansicht (wichtigste Bus-/Systemgeräte zuerst).
+#[inline]
+fn pci_display_priority(d: &ferrum_hal::bus::pci_scan::PciDeviceInfo) -> u8 {
+    match (d.class, d.subclass) {
+        (0x0C, 0x03) => 0, // USB-Controller (xHCI/EHCI/OHCI)
+        (0x03, _) => 1,    // Display / GPU
+        (0x04, 0x03) => 2, // HD Audio
+        (0x01, _) => 3,    // SATA / NVMe
+        (0x02, _) => 4,    // Netzwerk
+        (0x06, 0x00) => 5, // Host Bridge
+        (0x06, 0x01) => 6, // LPC / ISA
+        _ => 9,
+    }
+}
+
+/// Rendert die M6-Cards `PCIe / PCI FABRIC` (links) und `USB CONTROLLERS & DEVICES` (rechts)
+/// direkt unterhalb der oberen Split-Cards in den RAM-Sprite-Puffer (`0` Hz Zusatzlast im Hauptloop).
+#[inline(never)]
+pub fn render_pci_usb_cards(
+    canvas: &mut crate::graphics::HudCanvas<'_>,
+    pci_devs: &[ferrum_hal::bus::pci_scan::PciDeviceInfo],
+    used_ecam: bool,
+    usb: &crate::drivers::usb::UsbSubsystem,
+) {
+    use alloc::vec::Vec;
+    use ferrum_hal::bus::pci_ids::class_short_name;
+
+    let atlas = canvas.atlas;
+    let spr = &mut *canvas.spr;
+    let spr_stride = canvas.stride;
+    let panel_w = canvas.width;
+    let panel_h = canvas.height;
+    let light = canvas.light;
+    let scale = canvas.scale;
+
+    let bezel_px = (11.5 * scale) as usize;
+    let pad_x = (22.0 * scale) as usize;
+    let gap_x = (18.0 * scale) as usize;
+    let card_y = bezel_px
+        + (54.0 * scale) as usize
+        + (24.0 * scale) as usize
+        + (224.0 * scale) as usize
+        + (26.0 * scale) as usize;
+    let card_h = (212.0 * scale) as usize;
+    let inner_w = panel_w.saturating_sub((bezel_px + pad_x) * 2);
+    let card_w = inner_w.saturating_sub(gap_x) / 2;
+    let left_x = bezel_px + pad_x;
+    let right_x = left_x + card_w + gap_x;
+    let corner_r = 12.0 * scale;
+    let copper = [0.84, 0.48, 0.24];
+    let title_rgb = (0xFF, 0xCC, 0x88);
+    let key_rgb = (0x8E, 0xC6, 0xFF);
+    let val_rgb = (0xDE, 0xE4, 0xEC);
+    let ok_rgb = (0x78, 0xE8, 0xA8);
+    let muted_rgb = (0x98, 0xA4, 0xB4);
+    let row_h = CELL_H + (3.0 * scale) as usize;
+    let max_rows = 8usize;
+    let max_chars = card_w
+        .saturating_sub((30.0 * scale) as usize)
+        .checked_div(CELL_W)
+        .unwrap_or(0);
+
+    // 1. Linke Card: PCIe / PCI FABRIC
+    let left_title = format!(
+        "PCIe / PCI FABRIC ({} funcs, {})",
+        pci_devs.len(),
+        if used_ecam { "ECAM" } else { "PORT" }
+    );
+    let lt_x = left_x + (18.0 * scale) as usize;
+    render_rounded_card_frame(
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        left_x,
+        card_y,
+        card_w,
+        card_h,
+        corner_r,
+        lt_x.saturating_sub((8.0 * scale) as usize),
+        lt_x + left_title.len() * CELL_W + (8.0 * scale) as usize,
+        copper,
         light,
         scale,
     );
+    atlas.draw_text(
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        &left_title,
+        lt_x,
+        card_y.saturating_sub(CELL_H / 2),
+        title_rgb,
+        true,
+        light,
+        scale,
+    );
+
+    let mut ordered: Vec<&ferrum_hal::bus::pci_scan::PciDeviceInfo> = pci_devs.iter().collect();
+    ordered.sort_unstable_by_key(|d| (pci_display_priority(d), d.bdf.bus, d.bdf.dev, d.bdf.func));
+
+    let tx_l = left_x + (16.0 * scale) as usize;
+    let ty0 = card_y + (20.0 * scale) as usize;
+    let show_count = if ordered.len() > max_rows {
+        max_rows - 1
+    } else {
+        ordered.len()
+    };
+    for (i, d) in ordered.iter().take(show_count).enumerate() {
+        let tag = if d.bar_sizing_skipped {
+            " RO"
+        } else if d.caps.msi.is_some() {
+            " MSI"
+        } else {
+            ""
+        };
+        let mut line = format!(
+            "{:02X}:{:02X}.{} {:04X}:{:04X} {}{}",
+            d.bdf.bus,
+            d.bdf.dev,
+            d.bdf.func,
+            d.vendor_id,
+            d.device_id,
+            class_short_name(d.class, d.subclass, d.prog_if),
+            tag
+        );
+        if line.len() > max_chars {
+            line.truncate(max_chars);
+        }
+        let rgb = if d.class == 0x0C && d.subclass == 0x03 {
+            ok_rgb
+        } else if d.bar_sizing_skipped {
+            key_rgb
+        } else {
+            val_rgb
+        };
+        atlas.draw_text(
+            spr,
+            spr_stride,
+            panel_w,
+            panel_h,
+            &line,
+            tx_l,
+            ty0 + i * row_h,
+            rgb,
+            false,
+            light,
+            scale,
+        );
+    }
+    if ordered.len() > show_count {
+        let more = format!(
+            "+{} more (run 'lspci')",
+            ordered.len().saturating_sub(show_count)
+        );
+        atlas.draw_text(
+            spr,
+            spr_stride,
+            panel_w,
+            panel_h,
+            &more,
+            tx_l,
+            ty0 + show_count * row_h,
+            muted_rgb,
+            false,
+            light,
+            scale,
+        );
+    }
+
+    // 2. Rechte Card: USB CONTROLLERS & DEVICES
+    let total_usb_devs = usb.total_devices();
+    let right_title = format!(
+        "USB CONTROLLERS & DEVICES ({} HC, {} dev)",
+        usb.controllers.len(),
+        total_usb_devs
+    );
+    let rt_x = right_x + (18.0 * scale) as usize;
+    render_rounded_card_frame(
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        right_x,
+        card_y,
+        card_w,
+        card_h,
+        corner_r,
+        rt_x.saturating_sub((8.0 * scale) as usize),
+        rt_x + right_title.len() * CELL_W + (8.0 * scale) as usize,
+        copper,
+        light,
+        scale,
+    );
+    atlas.draw_text(
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        &right_title,
+        rt_x,
+        card_y.saturating_sub(CELL_H / 2),
+        title_rgb,
+        true,
+        light,
+        scale,
+    );
+
+    let tx_r = right_x + (16.0 * scale) as usize;
+    let mut row_idx = 0usize;
+    if usb.controllers.is_empty() {
+        atlas.draw_text(
+            spr,
+            spr_stride,
+            panel_w,
+            panel_h,
+            "No active USB host controllers",
+            tx_r,
+            ty0,
+            muted_rgb,
+            false,
+            light,
+            scale,
+        );
+        return;
+    }
+
+    for (ci, hc) in usb.controllers.iter().enumerate() {
+        if row_idx >= max_rows {
+            break;
+        }
+        let irq_txt = match hc.irq.mode {
+            crate::arch::pci_irq::PciIrqMode::Msi { vector } => format!("MSI 0x{:02X}", vector),
+            crate::arch::pci_irq::PciIrqMode::MsiX { vector } => format!("MSIX 0x{:02X}", vector),
+            crate::arch::pci_irq::PciIrqMode::IoApicGsi { gsi, .. } => format!("GSI {}", gsi),
+            crate::arch::pci_irq::PciIrqMode::PolledFallback => alloc::string::String::from("poll"),
+            crate::arch::pci_irq::PciIrqMode::None => alloc::string::String::from("none"),
+        };
+        let mut hc_line = format!(
+            "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
+            ci,
+            hc.kind.as_str(),
+            hc.bdf.bus,
+            hc.bdf.dev,
+            hc.bdf.func,
+            hc.controller.as_controller().port_count(),
+            irq_txt
+        );
+        if hc_line.len() > max_chars {
+            hc_line.truncate(max_chars);
+        }
+        atlas.draw_text(
+            spr,
+            spr_stride,
+            panel_w,
+            panel_h,
+            &hc_line,
+            tx_r,
+            ty0 + row_idx * row_h,
+            key_rgb,
+            true,
+            light,
+            scale,
+        );
+        row_idx += 1;
+
+        if hc.inventory.count == 0 {
+            if row_idx < max_rows {
+                atlas.draw_text(
+                    spr,
+                    spr_stride,
+                    panel_w,
+                    panel_h,
+                    "+- (no root devices)",
+                    tx_r + CELL_W,
+                    ty0 + row_idx * row_h,
+                    muted_rgb,
+                    false,
+                    light,
+                    scale,
+                );
+                row_idx += 1;
+            }
+            continue;
+        }
+
+        for d in hc.inventory.as_slice() {
+            if row_idx >= max_rows {
+                break;
+            }
+            let name = if !d.product_str().is_empty() {
+                d.product_str()
+            } else {
+                d.iface_class.as_str()
+            };
+            let mut d_line = format!(
+                "+- P{}->A{} [{}] {:04X}:{:04X} {}",
+                d.port,
+                d.address,
+                d.speed.as_str(),
+                d.vendor_id,
+                d.product_id,
+                name
+            );
+            if d_line.len() > max_chars.saturating_sub(1) {
+                d_line.truncate(max_chars.saturating_sub(1));
+            }
+            atlas.draw_text(
+                spr,
+                spr_stride,
+                panel_w,
+                panel_h,
+                &d_line,
+                tx_r + CELL_W,
+                ty0 + row_idx * row_h,
+                ok_rgb,
+                false,
+                light,
+                scale,
+            );
+            row_idx += 1;
+        }
+    }
 }
