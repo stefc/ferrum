@@ -83,5 +83,5 @@ Milestone 6 wurde in sechs regulären Entwicklungsphasen (vgl. [`docs/planning/M
 
 ## 4. Offene Punkte (Follow-ups nach M6)
 
-1. **Verifikation der signierten Release-Images (`FRLZ4K v2`, `REQUIRE_SIGNED=1`) auf echter MacBook-Hardware:** Nach Veröffentlichung von `v0.6.0` das von GitHub Actions signierte `ferrumos-a1278.img` einmalig auf den physischen `FERRUMOS`-Stick schreiben und den `FRLZ4K v2 (Ed25519 OK)`-Boot auf echten Geräten gegenprüfen.
-2. **Nächster Meilenstein – Milestone M7 (`v0.7.0`, USB-Tastatur & HID-Eingabe):** USB-Hub-Unterstützung (für interne Apple-Tastaturen hinter dem Intel Rate-Matching-Hub auf `A1278`/`A1425`), HID-Boot-Protokoll (`Interrupt IN`-Transfers auf `xHCI`/`EHCI`/`OHCI`), deutsches Tastaturlayout (`Shift`/`AltGr`/Key-Repeat) und Event-Queue zur Live-Eingabe direkt in der „Forge Glass“-Konsole (vgl. [`docs/roadmap.md`](roadmap.md)).
+1. **Nächster Meilenstein – Milestone M7 (`v0.7.0`, USB-Tastatur & HID-Eingabe):** USB-Hub-Unterstützung (für interne Apple-Tastaturen hinter dem Intel Rate-Matching-Hub auf `A1278`/`A1425`), HID-Boot-Protokoll (`Interrupt IN`-Transfers auf `xHCI`/`EHCI`/`OHCI`),
+ deutsches Tastaturlayout (`Shift`/`AltGr`/Key-Repeat) und Event-Queue zur Live-Eingabe direkt in der „Forge Glass“-Konsole (vgl. [`docs/roadmap.md`](roadmap.md)).

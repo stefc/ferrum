@@ -107,32 +107,56 @@ Der Entwicklungsplan umfasst **14 Sprints à 3 Wochen** (~42 Wochen bei Teilzeit
 
 ```text
 ferrum/
-├── assets/
-│   └── bootscreen.gif         # Designter ϜerrumΩΣ-Bootscreen
+├── assets/                          # Bootscreen-GIF, Volume-Icon (ferrum.png), Diagramme & FGF-Showcase
+├── config/
+│   ├── cities.yml                   # Städte-/Zeitzonen- & H3-Koordinatenliste
+│   └── kernel-signing.pub           # Eingebetteter Ed25519-Public-Key für FRLZ4K-v2-Kernel
 ├── crates/
-│   ├── boot/                  # UEFI-Bootloader (ferrum-boot, x86_64-unknown-uefi)
-│   ├── common/                # Gemeinsame no_std-Typen & BootInfo-Schnittstelle
-│   └── kernel/                # Bare-Metal-Kernel (ferrum-kernel)
+│   ├── boot/                        # Dual-EFI-Bootloader (ferrum-boot: 64-/32-Bit-EFI, ELF64, GOP/UGA)
+│   ├── common/                      # no_std-Typen, BootInfo-ABI, Ed25519, FRLZ4K, Splash-Font & Audio-Synth
+│   ├── hal/                         # Bus-Abstraktion: MMIO, PCI-Config-Space, PCI-Scan & IDs (ferrum-hal)
+│   ├── hal-audio/                   # HDA-Transport & Codec-Strategien (intel_hda, cirrus, realtek)
+│   ├── hal-clock/                   # CMOS-RTC, Zeitzonen/DST & NOAA-Sonnenstand
+│   ├── hal-framebuf/                # Framebuffer-Surface, MTRR-Write-Combining & RAM→VRAM-Transfer
+│   ├── hal-gpu/                     # Intel-Gen7-Display-Planes, SoftPipe-Renderer, Lighting & Shader
+│   ├── hal-nvram/                   # 5-Byte-UEFI-NVRAM (BootConfig, ChimeVolume, GeoPosition/H3)
+│   ├── hal-usb/                     # USB-Host-Controller (xHCI, EHCI, OHCI) & Chapter-9-Enumeration
+│   └── kernel/                      # Bare-Metal-Kernel (ferrum-kernel, kernel.ld, 16-KiB-Stack)
 │       └── src/
-│           ├── arch/          # GDT, IDT, Exceptions, ACPI, APIC, Timer
-│           ├── audio/         # PCM-Streaming & WAV-Boot-Sound
-│           ├── drivers/       # PCI, USB/EHCI/HID, AHCI, Intel HDA
-│           ├── fs/            # Block-Device-Trait, GPT, FAT32
-│           ├── graphics/      # Framebuffer, Splash, Bitmap-Font
-│           ├── mm/            # Frame-Allocator, Paging, Heap
-│           ├── shell/         # Eingebaute Shell (uutils-orientiert)
-│           └── terminal/      # TTF/Nerd-Font-Rendering, VTE, Scrollback
+│           ├── arch/                # GDT, IDT, Exceptions, ACPI, APIC/PIC, Timer, PCI-IRQs, Power
+│           ├── audio/               # Kernel-Audio-Fortsetzung (One-Shot-Boot-Sound)
+│           ├── drivers/             # Kernel-Treiberanbindung (USB-Inventory & Controller)
+│           ├── fs/                  # Dateisystem-Schicht (Vorbereitung GPT/FAT32)
+│           ├── graphics/            # HUD (Header, Footer, Diagnose), GlyphAtlas (JetBrains Mono), Shell-UI
+│           ├── mm/                  # Buddy-Allocator, 4-Level-Paging (R+X/W^X), SLUB-Heap
+│           ├── shell/               # Eingebaute Shell
+│           ├── terminal/            # Terminal-Schicht (Vorbereitung VTE/Scrollback)
+│           └── tty/                 # Line-Discipline, Virtuelles Terminal (VT) & Serial-Client
 ├── docs/
-│   ├── architecture.md        # Architektur-Überblick & Boot-Ablauf
-│   ├── hardware-targets.md    # Zielgeräte-Matrix (A1278 … A1181)
-│   └── roadmap.md             # Vollständiger Sprint- und Risikoplan
+│   ├── architecture.md              # Architektur-Überblick & Boot-Ablauf (inkl. architecture.pdf)
+│   ├── hardware-targets.md          # Zielgeräte-Matrix (A1278 … A1181)
+│   ├── roadmap.md                   # Vollständiger Sprint- und Risikoplan
+│   ├── NVRAM_SPEC.md                # 5-Byte-NVRAM-Spezifikation (inkl. H3-Bitlayout)
+│   ├── FGF_SPEC.md                  # Ferrum Glyph Format (FGF) Spezifikation
+│   ├── planning/                    # Meilenstein-/Phasenpläne (M5, M6) & Tech-Debt-Dokumente
+│   ├── topics/                      # Release- und Themennotizen (v0.2.0 – v0.5.0)
+│   └── milestone-*-abschlussbericht.md # Meilenstein-Abschlussberichte (M2–M6), Benchmarks & KPIs
 ├── scripts/
-│   ├── make-usb-img.sh        # Erstellt bootfähige GPT/FAT32-USB-Images
-│   └── run-qemu.sh            # QEMU + OVMF Start-Skript
-├── .github/                   # CI-/Release-Workflows & Issue-Templates
-├── Cargo.toml                 # Cargo-Workspace
-├── Makefile                   # Build-, Test- und QEMU-Befehle
-└── rust-toolchain.toml        # Rust nightly + rust-src + x86_64-unknown-uefi
+│   ├── make-usb-img.sh              # Erstellt bootfähige GPT/FAT32-USB-Images (auch Multi-Target)
+│   ├── update-usb-efi.sh            # Aktualisiert EFI-Binaries, Kernel & Labels auf vorhandenem USB-Stick
+│   ├── make-volume-icon.sh          # Apple-EFI-.VolumeIcon.icns-Pipeline (inkl. make-disk-label.sh)
+│   ├── pack-kernel.py               # LZ4-Kernel-Packer & Ed25519-Signierung (FRLZ4K v1/v2)
+│   ├── check-stack-sizes.py         # Prüft maximale Release-Kernel-Stack-Größen
+│   ├── run-qemu.sh                  # QEMU + OVMF Start-Skript
+│   └── ...                          # Key-Hilfsskripte, USB-Mount-Helfer & Font-/FGF-Generatoren
+├── targets/                         # Custom-JSON-Targets (UEFI SSE2/AVX, Bare-Metal core2/ivy/broadwell)
+├── tools/
+│   └── audio-ddsp/                  # Python-DSP-Optimierung & Rust-Codegen für Boot-Chime-Synth
+├── .github/                         # CI-/Release-Workflows & Issue-Templates
+├── AGENTS.md                        # Projektregeln, Sicherheitsleitplanken & Build-Invarianten
+├── Cargo.toml                       # Cargo-Workspace (10 Crates)
+├── Makefile                         # Build-, Test-, Clippy-, Kernel-Pack- und QEMU-Befehle
+└── rust-toolchain.toml              # Rust nightly + rust-src + x86_64-unknown-uefi
 ```
 
 ---
