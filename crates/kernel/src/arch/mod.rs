@@ -4,6 +4,7 @@
 //! - Sprint 3 (M3): GDT, TSS (`IST1`), IDT, Exception-Handler (`0..=31`)
 //! - Sprint 5 (M5): ACPI (RSDP, MADT, FADT), Local APIC, I/O-APIC, Timer, Uptime
 
+pub mod acpi;
 pub mod exceptions;
 pub mod gdt;
 pub mod idt;

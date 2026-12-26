@@ -277,6 +277,224 @@ fn current_kernel_layout() -> KernelLayout {
     }
 }
 
+/// Sammelt alle Handoff- und Kernel-Bereiche, die nicht vom Buddy-Allocator vergeben werden dürfen.
+///
+/// `include_rsdp = false` darf erst nach dem vollständigen Kopieren von `AcpiInfo` verwendet werden,
+/// wenn `EfiACPIReclaimMemory` (UEFI-Typ `9`) gereclaimt wird.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) fn collect_handoff_exclusions(
+    boot_info: &BootInfo,
+    include_rsdp: bool,
+) -> ([PhysRegion; 16], usize) {
+    let mut exclusions = [PhysRegion::default(); 16];
+    let mut ex_count = 0usize;
+    let mut push_ex = |start: u64, len: u64| {
+        if start != 0 && len != 0 && ex_count < exclusions.len() {
+            exclusions[ex_count] = PhysRegion::from_start_len(start, len);
+            ex_count += 1;
+        }
+    };
+
+    push_ex(
+        boot_info.kernel_load_start,
+        boot_info
+            .kernel_load_end
+            .saturating_sub(boot_info.kernel_load_start),
+    );
+    push_ex(
+        boot_info as *const BootInfo as u64,
+        core::mem::size_of::<BootInfo>() as u64,
+    );
+    push_ex(boot_info.memory_map_ptr, boot_info.memory_map_len);
+    push_ex(
+        boot_info.anim.backbuffer_addr,
+        boot_info.anim.backbuffer_bytes,
+    );
+    push_ex(boot_info.anim.scratch_addr, boot_info.anim.scratch_bytes);
+    let sprite_bytes = (boot_info.anim.logo_sprite_w as u64)
+        .saturating_mul(boot_info.anim.logo_sprite_h as u64)
+        .saturating_mul(4);
+    push_ex(boot_info.anim.logo_gear_addr, sprite_bytes);
+    push_ex(boot_info.anim.logo_crab_addr, sprite_bytes);
+    push_ex(boot_info.audio.pcm_phys, boot_info.audio.ring_total_bytes);
+    push_ex(
+        boot_info.audio.song_addr,
+        core::mem::size_of::<ferrum_common::audio_dt::Song>() as u64,
+    );
+    if include_rsdp {
+        push_ex(boot_info.rsdp_addr, PAGE_SIZE as u64);
+    }
+    push_ex(boot_info.smbios_addr, PAGE_SIZE as u64);
+
+    (exclusions, ex_count)
+}
+
+/// Stellt sicher, dass jede 4-KiB-Seite in `[phys_start, phys_start + len)` als
+/// `PTE_PRESENT | PTE_WRITABLE | PTE_NX` (`CacheMode::Wb`) gemappt ist.
+///
+/// Strikte Lock-Reihenfolge: erst `BUDDY_ALLOC`, dann `PAGING_STATS`.
+#[allow(dead_code)]
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn ensure_mapped_wb(phys_start: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let mut buddy = BUDDY_ALLOC.lock();
+    let mut pstats = PAGING_STATS.lock();
+    if !pstats.active {
+        return false;
+    }
+    let max_addr = phys_addr_mask(pstats.max_phys_bits).saturating_add(PAGE_SIZE as u64);
+    let first = phys_start & !0xFFF;
+    let end = phys_start
+        .saturating_add(len)
+        .saturating_add(PAGE_SIZE as u64 - 1)
+        & !0xFFF;
+    if first >= max_addr || end > max_addr {
+        return false;
+    }
+
+    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
+        buddy
+            .alloc_order(0, ZonePolicy::NormalPreferred)
+            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+    });
+
+    let mut changed = false;
+    let mut addr = first;
+    while addr < end {
+        if !builder.is_page_mapped(addr) {
+            if builder
+                .map_4k(addr, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Wb)
+                .is_none()
+            {
+                return false;
+            }
+            changed = true;
+        }
+        addr = addr.saturating_add(PAGE_SIZE as u64);
+    }
+
+    pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
+    pstats.mapped_4k_pages = pstats
+        .mapped_4k_pages
+        .saturating_add(builder.mapped_4k_pages);
+    drop(pstats);
+    drop(buddy);
+
+    if changed {
+        paging::invlpg_range(phys_start, len);
+    }
+    true
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub fn ensure_mapped_wb(_phys_start: u64, len: u64) -> bool {
+    len == 0
+}
+
+/// Erzwingt für alle 4-KiB-Seiten in `[phys_start, phys_start + len)` ein
+/// `PTE_PRESENT | PTE_WRITABLE | PTE_NX`-Mapping mit `CacheMode::Uc` (splittet
+/// vorhandene 2-MiB-WB-HugePages automatisch).
+///
+/// Strikte Lock-Reihenfolge: erst `BUDDY_ALLOC`, dann `PAGING_STATS`.
+#[allow(dead_code)]
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn map_mmio_uc(phys_start: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let mut buddy = BUDDY_ALLOC.lock();
+    let mut pstats = PAGING_STATS.lock();
+    if !pstats.active {
+        return false;
+    }
+    let max_addr = phys_addr_mask(pstats.max_phys_bits).saturating_add(PAGE_SIZE as u64);
+    let first = phys_start & !0xFFF;
+    let end = phys_start
+        .saturating_add(len)
+        .saturating_add(PAGE_SIZE as u64 - 1)
+        & !0xFFF;
+    if first >= max_addr || end > max_addr {
+        return false;
+    }
+
+    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
+        buddy
+            .alloc_order(0, ZonePolicy::NormalPreferred)
+            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+    });
+
+    let mut addr = first;
+    while addr < end {
+        if builder
+            .map_4k(addr, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Uc)
+            .is_none()
+        {
+            return false;
+        }
+        addr = addr.saturating_add(PAGE_SIZE as u64);
+    }
+
+    pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
+    pstats.mapped_4k_pages = pstats
+        .mapped_4k_pages
+        .saturating_add(builder.mapped_4k_pages);
+    drop(pstats);
+    drop(buddy);
+
+    paging::invlpg_range(phys_start, len);
+    true
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub fn map_mmio_uc(_phys_start: u64, len: u64) -> bool {
+    len == 0
+}
+
+/// Führt ausschließlich `EfiACPIReclaimMemory` (UEFI-Typ `9`) dem `BuddyAllocator` zu.
+///
+/// # Safety
+/// Darf erst aufgerufen werden, nachdem alle benötigten ACPI-Informationen als
+/// zeigerfreier Wert-Snapshot (z. B. [`crate::arch::acpi::AcpiInfo`]) kopiert wurden.
+/// `EfiACPIMemoryNVS` (Typ `10`) und `EfiBootServicesData` (Typ `4`) bleiben unberührt.
+#[allow(dead_code)]
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn reclaim_acpi_memory(boot_info: &BootInfo) -> u64 {
+    let map_base = boot_info.memory_map_ptr as usize;
+    let desc_size = boot_info.memory_map_desc_size as usize;
+    let desc_count = if map_base != 0 && desc_size >= 40 {
+        (boot_info.memory_map_len as usize) / desc_size
+    } else {
+        return 0;
+    };
+
+    let (exclusions, ex_count) = collect_handoff_exclusions(boot_info, false);
+    let mut total_reclaimed = 0u64;
+    let mut buddy = BUDDY_ALLOC.lock();
+
+    for i in 0..desc_count {
+        let ptr = (map_base + i * desc_size) as *const u8;
+        let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
+        let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
+        let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
+        // Ausschließlich UEFI-Typ 9 (`EfiACPIReclaimMemory`) zurückführen!
+        if mem_type == 9 && num_pages > 0 {
+            let len = num_pages.saturating_mul(PAGE_SIZE as u64);
+            let reg = PhysRegion::from_start_len(phys_start, len);
+            total_reclaimed =
+                total_reclaimed.saturating_add(buddy.reclaim_region(reg, &exclusions[..ex_count]));
+        }
+    }
+
+    total_reclaimed
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub fn reclaim_acpi_memory(_boot_info: &BootInfo) -> u64 {
+    0
+}
+
 /// Initialisiert physischen Buddy-Allocator, 4-Level-Paging (`PAT-WC` + `W^X`),
 /// SLUB-Heap (`alloc`) und führt den `Vec`/`String`/`Box`-Selbsttest aus.
 ///
@@ -316,43 +534,7 @@ pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitRe
     }
 
     // 2. Alle Handoff- und Kernel-Bereiche explizit vor Allokation schützen.
-    let mut exclusions = [PhysRegion::default(); 16];
-    let mut ex_count = 0usize;
-    let mut push_ex = |start: u64, len: u64| {
-        if start != 0 && len != 0 && ex_count < exclusions.len() {
-            exclusions[ex_count] = PhysRegion::from_start_len(start, len);
-            ex_count += 1;
-        }
-    };
-
-    push_ex(
-        boot_info.kernel_load_start,
-        boot_info
-            .kernel_load_end
-            .saturating_sub(boot_info.kernel_load_start),
-    );
-    push_ex(
-        boot_info as *const BootInfo as u64,
-        core::mem::size_of::<BootInfo>() as u64,
-    );
-    push_ex(boot_info.memory_map_ptr, boot_info.memory_map_len);
-    push_ex(
-        boot_info.anim.backbuffer_addr,
-        boot_info.anim.backbuffer_bytes,
-    );
-    push_ex(boot_info.anim.scratch_addr, boot_info.anim.scratch_bytes);
-    let sprite_bytes = (boot_info.anim.logo_sprite_w as u64)
-        .saturating_mul(boot_info.anim.logo_sprite_h as u64)
-        .saturating_mul(4);
-    push_ex(boot_info.anim.logo_gear_addr, sprite_bytes);
-    push_ex(boot_info.anim.logo_crab_addr, sprite_bytes);
-    push_ex(boot_info.audio.pcm_phys, boot_info.audio.ring_total_bytes);
-    push_ex(
-        boot_info.audio.song_addr,
-        core::mem::size_of::<ferrum_common::audio_dt::Song>() as u64,
-    );
-    push_ex(boot_info.rsdp_addr, PAGE_SIZE as u64);
-    push_ex(boot_info.smbios_addr, PAGE_SIZE as u64);
+    let (exclusions, ex_count) = collect_handoff_exclusions(boot_info, true);
 
     let buddy_ok = {
         let mut buddy = BUDDY_ALLOC.lock();
