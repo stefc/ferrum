@@ -43,15 +43,19 @@ use core::panic::PanicInfo;
     feature = "target-a1502"
 ))]
 use ferrum_common::audio_dt::Song;
+use ferrum_common::splash::BootScreenRenderer;
 use ferrum_common::{BootInfo, BootMode, HalPlatform, HardwareTarget};
-use ferrum_hal::clock::{format_hhmm_utc, CmosRtc, RealtimeClock, SolarDayState, SolarRamCache};
+use ferrum_hal::clock::{
+    format_hhmm_utc, resolve_local_time, CmosRtc, RealtimeClock, SolarDayState, SolarRamCache,
+};
+use ferrum_hal::framebuf::{
+    inspect_framebuffer_caching, reconstruct_splash_buffers, LinearFramebuffer,
+};
 use ferrum_hal::nvram::{
     boot_time_code, chime_muted, chime_volume, compute_boot_progress, decode_boot_time_ms,
     geo::fmt_hex_geo_or_na, get_chime, round_up_5ms, BootTimeCommitOutcome, EfiGetVariableReader,
     EfiRuntimeNvramBackend, NvramKernelStore, NvramReader,
 };
-use ferrum_hal::video::inspect_framebuffer_caching;
-use ferrum_hal::video::splash::BootScreenRenderer;
 use platform::{read_tsc, serial_write_byte, serial_write_str, KernelHalPlatform};
 
 #[cfg(any(
@@ -85,9 +89,9 @@ use ferrum_hal::gpu::{
 /// Statischer `.bss`-Puffer für das Rex-TTY-Backend (0 Bytes Heap).
 static mut TTY_SERVER: tty::TtySessionServer = tty::TtySessionServer::new();
 
-/// Modellspezifische `.bss`-Puffergröße für die `SpriteOverlay Plane` (64-Byte-Stride).
-/// - A1278 / QEMU (`1280×800`): `1216×728` (~3,38 MiB `.bss`, 0 B auf Disk)
-/// - A1425 / A1502 Retina (`2560×1600`): `2432×1456` (~13,5 MiB `.bss`, 0 B auf Disk)
+/// Maximale Abmessungen für die `SpriteOverlay Plane` (64-Byte-Stride).
+/// - A1278 / QEMU (`1280×800`): `1216×728` (~3,38 MiB Heap in `ZoneNormal`)
+/// - A1425 / A1502 Retina (`2560×1600`): `2432×1456` (~13,5 MiB Heap in `ZoneNormal`)
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 const SPRITE_MAX_W: usize = 1216;
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
@@ -97,22 +101,11 @@ const SPRITE_MAX_W: usize = 2432;
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
 const SPRITE_MAX_H: usize = 1456;
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-#[repr(align(4096))]
-struct AlignedSpriteBuf([u32; SPRITE_MAX_W * SPRITE_MAX_H]);
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-static mut SPRITE_OVERLAY_BUF: AlignedSpriteBuf =
-    AlignedSpriteBuf([0; SPRITE_MAX_W * SPRITE_MAX_H]);
+/// Maximale Pixelzahl des RAM-Streifenpuffers für das 10-Hz-Footer-Update.
+#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
+const FOOTER_MAX_PIXELS: usize = 1200 * 40;
+#[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
+const FOOTER_MAX_PIXELS: usize = 2400 * 72;
 
 /// RAM-Zeilenpuffer für flackerfreies Zero-VRAM-Read-Compositing (`<= 2560 px` breit).
 #[cfg(any(
@@ -124,6 +117,7 @@ static mut SPRITE_OVERLAY_BUF: AlignedSpriteBuf =
 static mut ROW_SCRATCH_BUF: [u32; 2560] = [0; 2560];
 
 /// `Cursor Plane` (`256×256` Premultiplied `ARGB8888`, 16-KiB-aligned für Exception-Morph).
+/// Muss für den lock- und heap-freien Crash-/IST1-Pfad zwingend statisch in `.bss` bleiben.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -141,20 +135,34 @@ struct AlignedCursorBuf([u32; 256 * 256]);
 ))]
 static mut CURSOR_PLANE_BUF: AlignedCursorBuf = AlignedCursorBuf([0; 256 * 256]);
 
-/// Statischer 2-Kanal-`RG8Unorm`-Glyphen-Atlas in `.bss` (0 Bytes Heap).
+/// Kompakter Header für den heap-basierten 2-Kanal-`RG8Unorm`-Glyphen-Atlas.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
-static mut GLYPH_ATLAS: graphics::atlas::GlyphAtlas = graphics::atlas::GlyphAtlas::new();
+static mut GLYPH_ATLAS: graphics::atlas::GlyphAtlas = graphics::atlas::GlyphAtlas::empty();
 
-/// RAM-Streifenpuffer für das 10-Hz-Live-Telemetrie-Footer-Update (0 VRAM-Reads, 0 Flackern).
-#[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
-static mut FOOTER_BAND_BUF: [u32; 1200 * 40] = [0; 1200 * 40];
-#[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
-static mut FOOTER_BAND_BUF: [u32; 2400 * 72] = [0; 2400 * 72];
+/// Alloziert die großen Phase-C-Offscreen-Puffer einmalig nach `mm::init()` in `ZoneNormal`
+/// (Fallback `ZoneDma32`), außerhalb von `kernel_main` für einen sauberen L1I-Cache.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn alloc_phase_c_buffers(
+    atlas: &mut graphics::atlas::GlyphAtlas,
+    sprite_pixels: usize,
+    footer_pixels: usize,
+) -> (alloc::vec::Vec<u32>, alloc::vec::Vec<u32>) {
+    let _ = atlas.allocate_storage();
+    let sprite_buf = alloc::vec![0u32; sprite_pixels];
+    let footer_buf = alloc::vec![0u32; footer_pixels];
+    (sprite_buf, footer_buf)
+}
 
 #[cfg(any(
     feature = "target-a1181",
@@ -318,14 +326,24 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     let stride = boot_info.framebuffer.stride as usize;
 
     // Bootscreen-Renderer vorab übernehmen, damit die echten Bootsteps sofort sichtbar sind.
-    let mut renderer = if boot_info.has_framebuffer {
-        unsafe {
-            BootScreenRenderer::from_shared_state(
-                &anim_state,
-                &boot_info.framebuffer,
-                ferrum_common::FERRUM_VERSION_LABEL,
-            )
-        }
+    let mut fb_sink = if boot_info.has_framebuffer {
+        unsafe { LinearFramebuffer::from_info(boot_info.framebuffer) }
+    } else {
+        None
+    };
+    let mut renderer = if boot_info.has_framebuffer && anim_state.active {
+        unsafe { reconstruct_splash_buffers(&anim_state, &boot_info.framebuffer) }.and_then(
+            |bufs| {
+                BootScreenRenderer::from_handoff_slices(
+                    bufs.backbuffer,
+                    bufs.scratch,
+                    bufs.logo_gear,
+                    bufs.logo_crab,
+                    &boot_info.framebuffer,
+                    ferrum_common::FERRUM_VERSION_LABEL,
+                )
+            },
+        )
     } else {
         None
     };
@@ -343,7 +361,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             let mut line = StackBuf::<160>::new();
             let _ = writeln!(line, "[STAGE] {} ({} ms)", header, step_ms);
             serial_write_str(line.as_str());
-            if let Some(ref mut ren) = r {
+            if let (Some(ref mut ren), Some(ref mut sink)) = (r, fb_sink.as_mut()) {
                 let total_ms = anim_state
                     .elapsed_ms(now)
                     .unwrap_or(handoff_elapsed_ms.saturating_add(step_ms));
@@ -351,9 +369,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                 // Monoton steigend und hart auf 100 % (1.0) begrenzt, kein Rücksprung/Ruckeln.
                 let target = est.max(frac.clamp(0.0, 1.0)).clamp(0.0, 1.0);
                 anim_state.progress = anim_state.progress.max(target).clamp(0.0, 1.0);
-                unsafe {
-                    ren.tick(fb_ptr, stride, &mut anim_state, now, header, detail);
-                }
+                ren.tick(*sink, &mut anim_state, now, header, detail);
             }
         };
 
@@ -369,10 +385,6 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         arch::init_protection(panic::handle_exception);
     }
     serial_write_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv (64-KiB-Stack + Guard)\n");
-
-    // Rex-TTY-Backend sofort starten, damit alle folgenden Logs gepuffert werden.
-    let tty_srv = unsafe { &mut *core::ptr::addr_of_mut!(TTY_SERVER) };
-    tty_srv.push_log_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv\n");
 
     // ---- Bootstep 7 (M4 – vorgezogen!): Buddy, 4-Level-Paging (PAT-WC) & SLUB-Heap ----
     report_step(
@@ -429,7 +441,75 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         mm_report.kpi.avg_alloc_ns()
     );
     serial_write_str(mm_diag.as_str());
+    // Rex-TTY-Backend erst nach `mm::init()` befüllen, da der Scrollback auf dem Heap liegt.
+    let tty_srv = unsafe { &mut *core::ptr::addr_of_mut!(TTY_SERVER) };
+    tty_srv.push_log_str("[KERNEL] GDT/TSS(IST1)/IDT & MM/SLUB aktiv\n");
     tty_srv.push_log_str(mm_diag.as_str());
+
+    // ---- M5: ACPI-Parser, ACPI-Reclaim, PIC/APIC/I/O-APIC & 1000-Hz-Timer ----
+    let acpi_info = arch::acpi::init(boot_info.rsdp_addr);
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables)
+    )]
+    let reclaimed_acpi_pages = mm::reclaim_acpi_memory(boot_info);
+    let irq_init = unsafe { arch::init_interrupts_and_timer(&acpi_info, tsc_hz) };
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables)
+    )]
+    let irq_start_tsc = read_tsc();
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables)
+    )]
+    let boot_irq_offset_ms = boot_info
+        .anim
+        .elapsed_ms(irq_start_tsc)
+        .unwrap_or(handoff_elapsed_ms);
+    unsafe { arch::enable_interrupts() };
+    let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
+    let mut irq_diag = StackBuf::<224>::new();
+    let _ = writeln!(
+        irq_diag,
+        "[ACPI] valid={} rev={} root={} tables={} CPUs={}/{} reclaimed={} pg ({} KiB)",
+        acpi_info.valid,
+        acpi_info.rsdp_revision,
+        if acpi_info.used_xsdt { "XSDT" } else { "RSDT" },
+        acpi_info.table_count,
+        acpi_info.enabled_cpu_count,
+        acpi_info.cpu_count,
+        reclaimed_acpi_pages,
+        reclaimed_acpi_pages.saturating_mul(4)
+    );
+    let _ = writeln!(
+        irq_diag,
+        "[IRQ] PIC=masked LAPIC=0x{:X} IOAPIC={} HPET={}.{:02}MHz CAL={} TIMER={}Hz(vec=0x30) IF={}",
+        irq_init.apic.lapic_phys,
+        irq_init.apic.ioapic_count,
+        irq_init.timer.hpet_freq_hz / 1_000_000,
+        (irq_init.timer.hpet_freq_hz % 1_000_000) / 10_000,
+        irq_init.timer.source.label(),
+        irq_init.timer.target_hz,
+        irq_if_flag
+    );
+    serial_write_str(irq_diag.as_str());
+    tty_srv.push_log_str(irq_diag.as_str());
 
     let serial_client = tty::SerialTtyClient::probe();
     #[cfg_attr(
@@ -457,6 +537,16 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     };
     let mut solar_cache = SolarRamCache::new();
     let mut rtc_now = CmosRtc.read_utc();
+    #[cfg_attr(
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        )),
+        allow(unused_variables, unused_mut)
+    )]
+    let mut local_now = resolve_local_time(rtc_now, geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)));
     let mut solar_state = solar_cache.get_or_compute(
         rtc_now.year,
         rtc_now.month,
@@ -504,7 +594,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                 )]
                 {
                     fb_is_wc = mm_report.kpi.paging.fb_pat_wc_active
-                        || ci.fb_type == ferrum_hal::video::MtrrMemType::Wc;
+                        || ci.fb_type == ferrum_hal::framebuf::MtrrMemType::Wc;
                 }
                 let _ = writeln!(
                     diag_buf,
@@ -679,6 +769,26 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         (
             pipe, gpu_info, px, py_target, pw, ph, pstride_px, corner_r, spring,
         )
+    };
+    #[cfg(any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    let (mut sprite_overlay_buf, mut footer_band_buf) = {
+        let atlas = unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS) };
+        let sprite_pixels = if boot_info.has_framebuffer {
+            panel_stride_px * panel_h
+        } else {
+            0
+        };
+        let footer_pixels = if boot_info.has_framebuffer {
+            FOOTER_MAX_PIXELS
+        } else {
+            0
+        };
+        alloc_phase_c_buffers(atlas, sprite_pixels, footer_pixels)
     };
     #[cfg(any(
         feature = "target-a1181",
@@ -952,10 +1062,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                 let rem = 1.0 - t_fade;
                 let eased = (rem * rem * (3.0 - 2.0 * rem)).clamp(0.0, 1.0);
                 let fg_alpha = (eased * 255.0) as u8;
-                unsafe {
+                if let Some(ref mut sink) = fb_sink {
                     r.tick_fade_out(
-                        fb_ptr,
-                        stride,
+                        sink,
                         &mut anim_state,
                         now_tsc,
                         fg_alpha,
@@ -970,7 +1079,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                     serial_write_str(
                         "[KERNEL] Phase C aktiv (Stufe 1: Smoked-Glass + Magnet-Slide-In)\n",
                     );
-                    unsafe { r.clear_foreground_once(fb_ptr, stride) };
+                    if let Some(ref mut sink) = fb_sink {
+                        r.clear_foreground_once(sink);
+                    }
                 }
                 #[cfg(any(
                     feature = "target-a1181",
@@ -986,7 +1097,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                     let bb_ptr = anim_state.backbuffer_addr as *const u32;
                     if !bb_ptr.is_null() && fb.base != 0 {
                         let backbuffer = unsafe { core::slice::from_raw_parts(bb_ptr, bb_len) };
-                        let spr = unsafe { &mut (*core::ptr::addr_of_mut!(SPRITE_OVERLAY_BUF)).0 };
+                        let spr: &mut [u32] = &mut sprite_overlay_buf;
                         let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
 
                         if !panel_rendered_once {
@@ -1288,7 +1399,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                         prev_panel_vis.0,
                                         prev_panel_vis.1,
                                     );
-                                    ferrum_hal::video::flush_wc();
+                                    ferrum_hal::framebuf::flush_wc();
                                 }
                                 prev_panel_vis = (panel_y_target, panel_y_target + panel_h);
                             } else {
@@ -1364,7 +1475,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     prev_panel_vis.0,
                                     prev_panel_vis.1,
                                 );
-                                ferrum_hal::video::flush_wc();
+                                ferrum_hal::framebuf::flush_wc();
                             }
                             prev_panel_vis = (cur_y0, cur_y1);
 
@@ -1544,7 +1655,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                                 };
                                                 if fb.format == ferrum_common::PixelFormat::Bgr {
                                                     unsafe {
-                                                        ferrum_hal::video::blit_span_nt(
+                                                        ferrum_hal::framebuf::blit_span_nt(
                                                             dst,
                                                             spr.as_ptr().add(spr_row),
                                                             row_w,
@@ -1554,7 +1665,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                                     for dx in 0..row_w {
                                                         let p = spr[spr_row + dx];
                                                         row_scratch[dx] =
-                                                            ferrum_hal::gpu::softpipe::pack_rgb(
+                                                            ferrum_common::pixel::pack_rgb(
                                                                 fb,
                                                                 ((p >> 16) & 0xFF) as u8,
                                                                 ((p >> 8) & 0xFF) as u8,
@@ -1562,7 +1673,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                                             );
                                                     }
                                                     unsafe {
-                                                        ferrum_hal::video::blit_span_nt(
+                                                        ferrum_hal::framebuf::blit_span_nt(
                                                             dst,
                                                             row_scratch.as_ptr(),
                                                             row_w,
@@ -1570,7 +1681,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                                     }
                                                 }
                                             }
-                                            ferrum_hal::video::flush_wc();
+                                            ferrum_hal::framebuf::flush_wc();
                                             // FNV-1a-Hash nach dem legitimen In-Place-NVRAM-Update aktualisieren,
                                             // damit `[CURSOR]` weiter 0 Bytes Mutation durch den Cursor belegt.
                                             let mut h = 0xCBF2_9CE4_8422_2325u64;
@@ -1618,25 +1729,29 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     }
                                     tty::LdiscEvent::LineReady(_) => {
                                         serial_write_str("\n");
-                                        let line_bytes = tty_srv.ldisc.take_line();
                                         let line_str =
-                                            core::str::from_utf8(line_bytes).unwrap_or("");
+                                            alloc::string::String::from(tty_srv.ldisc.take_line());
                                         let act = graphics::shell_cmd::execute_command(
-                                            line_str,
+                                            &line_str,
                                             boot_info,
                                             &gpu_info,
                                             &last_memmap,
                                             &soft_pipe.state,
                                             rtc_now,
+                                            local_now,
                                             &geo_info,
                                             solar_state,
                                             boot_duration_raw_ms,
                                             boot_duration_5ms,
+                                            reclaimed_acpi_pages,
+                                            irq_start_tsc,
+                                            tsc_hz,
                                             nvram_commit_msg.as_str(),
                                             light_override,
                                             fps_mode,
                                             measured_fps,
                                             last_frame_us,
+                                            tty_srv,
                                             serial_write_str,
                                         );
                                         match act {
@@ -1673,10 +1788,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
 
                             // Eingerastet: Hintergrund-Funken & Swirls scheinen weich durch das
                             // 22-%-Rauchglas (0 VRAM-Reads, 0 Flackern durch RAM-Patch-Blits).
-                            unsafe {
+                            if let Some(ref mut sink) = fb_sink {
                                 r.tick_background_through_sprite(
-                                    fb_ptr,
-                                    stride,
+                                    sink,
                                     &mut anim_state,
                                     now_tsc,
                                     panel_x,
@@ -1750,7 +1864,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                         base_rgb,
                                         cur_buf[cy * cur_sz + cx],
                                     );
-                                    row_scratch[cx] = ferrum_hal::gpu::softpipe::pack_rgb(
+                                    row_scratch[cx] = ferrum_common::pixel::pack_rgb(
                                         fb, mixed.0, mixed.1, mixed.2,
                                     );
                                     w_out = cx + 1;
@@ -1758,7 +1872,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 if w_out > 0 {
                                     unsafe {
                                         let dst = fb_ptr.add(sy * stride + cur_x0);
-                                        ferrum_hal::video::blit_span_nt(
+                                        ferrum_hal::framebuf::blit_span_nt(
                                             dst,
                                             row_scratch.as_ptr(),
                                             w_out,
@@ -1766,7 +1880,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     }
                                 }
                             }
-                            ferrum_hal::video::flush_wc();
+                            ferrum_hal::framebuf::flush_wc();
 
                             cursor_frames = cursor_frames.saturating_add(1);
                             if cursor_frames == 60 && !logged_cursor_verify {
@@ -1787,7 +1901,12 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                             }
 
                             // Stufe 7 [E8]: 10-Hz-Live-Telemetrie-Footer & pulsierende Status-LED.
-                            let uptime_ms = anim_state.elapsed_ms(now_tsc).unwrap_or(fallback_ms);
+                            let irq_ms = arch::irq::timer_ticks_ms();
+                            let uptime_ms = if irq_ms > 0 {
+                                boot_irq_offset_ms.saturating_add(irq_ms)
+                            } else {
+                                anim_state.elapsed_ms(now_tsc).unwrap_or(fallback_ms)
+                            };
                             fps_frame_count = fps_frame_count.saturating_add(1);
                             if fps_window_start_ms == 0 {
                                 fps_window_start_ms = uptime_ms;
@@ -1813,6 +1932,10 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                 if cur_sec != last_rtc_sec {
                                     last_rtc_sec = cur_sec;
                                     rtc_now = CmosRtc.read_utc();
+                                    local_now = resolve_local_time(
+                                        rtc_now,
+                                        geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
+                                    );
                                     solar_state = solar_cache.get_or_compute(
                                         rtc_now.year,
                                         rtc_now.month,
@@ -1851,9 +1974,10 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     fps: measured_fps,
                                     frame_us: last_frame_us,
                                     is_wc: fb_is_wc || live_mm.paging.fb_pat_wc_active,
-                                    weekday: rtc_now.weekday_short(),
-                                    rtc_hour: rtc_now.hour,
-                                    rtc_min: rtc_now.minute,
+                                    local_weekday: local_now.local.weekday_short(),
+                                    local_hour: local_now.local.hour,
+                                    local_min: local_now.local.minute,
+                                    tz_abbr: local_now.tz_abbr,
                                     geo_coord: geo_info
                                         .coord
                                         .map(|c| (c.lat_deg as f32, c.lng_deg as f32)),
@@ -1863,8 +1987,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                                     session_state: tty_srv.session_state(),
                                 };
                                 let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
-                                let band_buf =
-                                    unsafe { &mut *core::ptr::addr_of_mut!(FOOTER_BAND_BUF) };
+                                let band_buf: &mut [u32] = &mut footer_band_buf;
                                 unsafe {
                                     graphics::footer::render_telemetry_footer(
                                         atlas,
@@ -1953,8 +2076,31 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             } else {
                 next_deadline_tsc = next_deadline_tsc.wrapping_add(period_ticks);
             }
-            while next_deadline_tsc.wrapping_sub(read_tsc()) < (1u64 << 63) {
-                core::hint::spin_loop();
+            #[cfg(any(
+                feature = "target-a1181",
+                feature = "target-a1278",
+                feature = "target-a1425",
+                feature = "target-a1502"
+            ))]
+            let audio_active = audio_ctx.is_some();
+            #[cfg(not(any(
+                feature = "target-a1181",
+                feature = "target-a1278",
+                feature = "target-a1425",
+                feature = "target-a1502"
+            )))]
+            let audio_active = false;
+            let hlt_thresh_ticks = ((tsc_hz as u128).saturating_mul(1_500) / 1_000_000) as u64;
+            loop {
+                let rem = next_deadline_tsc.wrapping_sub(read_tsc());
+                if rem >= (1u64 << 63) {
+                    break;
+                }
+                if !audio_active && arch::interrupts_enabled() && rem > hlt_thresh_ticks {
+                    arch::halt_until_next_irq();
+                } else {
+                    core::hint::spin_loop();
+                }
             }
         } else if target_us > 0 {
             plat.stall_us(target_us);

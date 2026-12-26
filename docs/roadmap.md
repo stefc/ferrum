@@ -6,9 +6,11 @@
 
 ## Projektziel (Version 1.0)
 
-Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt Tastatureingaben entgegen, liest und schreibt eine FAT-Partition und startet einen eigenen Terminalemulator mit Nerd Font und einer kleinen Shell (Befehle orientiert an den Rust-Coreutils `uutils`).
+Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt Tastatureingaben entgegen, liest und schreibt eine FAT-Partition und
+startet einen eigenen Terminalemulator mit Nerd Font und einer kleinen Shell (Befehle orientiert an den Rust-Coreutils `uutils`).
 
-**Nicht im Umfang von 1.0:** WLAN, 3D-Beschleunigung, Sway/Wayland, Linux-Syscall-Kompatibilität, echte `uutils`-Binaries, andere Dateisysteme als FAT.
+**Nicht im Umfang von 1.0:** WLAN, 3D-Beschleunigung, Sway/Wayland, Linux-Syscall-Kompatibilität, echte `uutils`-Binaries, andere Dateisysteme als
+FAT.
 
 ## Meilensteine im Überblick
 
@@ -18,7 +20,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 | **M2** | Prozeduraler GOP-Splash läuft auf A1278 *(zusätzlich A1425, A1502)* | 2 ✅ |
 | **M3** | Exceptions werden als lesbarer Text angezeigt, Kernel läuft nach `ExitBootServices` *(inkl. „Forge Glass“-Konsole auf A1278, A1425, A1502)* | 3 ✅ |
 | **M4** | Heap läuft (`Vec`, `String`, `Box` funktionieren) *(Zoned Binary Buddy + 4-Level-Paging/`PAT-WC` + SLUB-Heap in QEMU verifiziert; echte Hardware offen)* | 4 |
-| **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen | 5 |
+| **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen *(no_std ACPI, PIC/LAPIC/IOAPIC, HPET 1000 Hz, Zero-SIMD-IRQs, ACPI-Reclaim, lokale TZ)* | 5 |
 | **M6** | PCI-Geräteliste wird auf dem Bildschirm angezeigt | 6 |
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen | 7 |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt | 8 |
@@ -42,7 +44,8 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 - [x] Textausgabe über UEFI-Console (inkl. `EFI_CONSOLE_CONTROL_PROTOCOL` für Apple EFI)
 - [x] Start am A1278 mit gedrückter Option-Taste testen *(auch auf A1425 und A1502 bestätigt)*
 - [x] Modell am Gerät prüfen (SMBIOS/CPUID/UEFI-Memory-Map)
-- [x] Bonus: früher PCI/Intel-HDA-Startup-Chime (F#-Akkord) auf `8086:1E20` / CS4206 über Lautsprecher & Kopfhörer bestätigt; CS4208-GPIO0-Fixup für A1502 (`8086:9C20`/`8C20`/`9CA0`) eingebaut *(Hardware-Hörtest auf A1425/A1502 noch offen)*
+- [x] Bonus: früher PCI/Intel-HDA-Startup-Chime (F#-Akkord) auf `8086:1E20` / CS4206 über Lautsprecher & Kopfhörer bestätigt; CS4208-GPIO0-Fixup für
+  A1502 (`8086:9C20`/`8C20`/`9CA0`) eingebaut *(Hardware-Hörtest auf A1425/A1502 noch offen)*
 
 **Milestone M1:** ✅ **Erreicht** – „Hello ϜerrumΩΣ!“ läuft in QEMU/OVMF sowie auf echter Hardware (**A1278**, **A1425**, **A1502**).
 **Risiko:** Apple-EFI bootet den Stick nicht. Gegenmaßnahme: Partitionierung (GPT) und Dateipfad prüfen.
@@ -52,28 +55,40 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 **Ziel:** Grafikausgabe funktioniert, prozeduraler Bootscreen wird beim Start angezeigt.
 
 - [x] GOP-Framebuffer holen (Auflösung, Pixelformat `RGBR`/`BGRR`/`Bitmask`, Stride)
-- [x] Prozeduraler `#![no_std]`-Renderer (Radialverlauf, PCB-Leiterbahnen, animierte Energie-Swirls mit Funken, zweischichtiges rostiges Parallax-Logo Zahnrad + Krabbe, prozedurale Bézier-Spline-Font mit proportionalem Kerning, `ϜerrumΩΣ` mit dezenter synchroner Bold/Normal/Italic-Animation, Versionsnummer `v0.2.0`, Boot-Stages `1.`–`6.`)
+- [x] Prozeduraler `#![no_std]`-Renderer (Radialverlauf, PCB-Leiterbahnen, animierte Energie-Swirls mit Funken, zweischichtiges rostiges Parallax-Logo
+  Zahnrad + Krabbe, prozedurale Bézier-Spline-Font mit proportionalem Kerning, `ϜerrumΩΣ` mit dezenter synchroner Bold/Normal/Italic-Animation,
+  Versionsnummer `v0.2.0`, Boot-Stages `1.`–`6.`)
 - [x] Gestaffeltes Smooth-Fade-In, Zonen-Trennung, Zone-3-Caching, RAM-Zeilen-Bursts sowie Retina-2×2-Upscaling (`height >= 1200`)
-- [x] AVX als Hardware-FP-Basis (`targets/x86_64-unknown-uefi-avx.json`, reiner Integer-Prolog `efi_start`) + `#[repr(C)]` Shared State (`BootAnimState`) & `RDTSC`-Zeitbasis
+- [x] AVX als Hardware-FP-Basis (`targets/x86_64-unknown-uefi-avx.json`, reiner Integer-Prolog `efi_start`) + `#[repr(C)]` Shared State
+  (`BootAnimState`) & `RDTSC`-Zeitbasis
 - [x] Dual-Boot-Modus: Default = grafischer Bootscreen ohne Pflicht-Tastendruck; `Esc` beim Start = Textkonsolen-Boot (`FerrumOS`)
 - [x] Persistentes `<timestamp>-boot.log` auf dem Boot-Volume *(veraltete `TestString`/`HII`-Checks nach negativem Apple-EFI-Test entfernt)*
 - [x] Persistente Bootdauer-Messung im UEFI-NVRAM (`ferrum_boot_duration`, Standard beim ersten Start: `10000 ms`)
-- [x] Hintergrundaudio (`audio_dt.rs`, Intel-HDA 4×500-ms-Ring-DMA) auf A1278 und A1425 bestätigt *(A1502 `CS4208` erkannt & DMA aktiv, aber noch ohne Ton; Lautstärke später dezenter)*
+- [x] Hintergrundaudio (`audio_dt.rs`, Intel-HDA 4×500-ms-Ring-DMA) auf A1278 und A1425 bestätigt *(A1502 `CS4208` erkannt & DMA aktiv, aber noch ohne
+  Ton; Lautstärke später dezenter)*
 - [x] Speicherkarte (Memory Map) auslesen und ausgeben *(bereits aus M1 übernommen)*
-- [x] In QEMU/OVMF-KVM sowie auf echter Hardware (**A1278**, **A1425**, **A1502**) verifiziert – Details siehe [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)
+- [x] In QEMU/OVMF-KVM sowie auf echter Hardware (**A1278**, **A1425**, **A1502**) verifiziert – Details siehe
+  [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)
 
-**Milestone M2:** ✅ **Erreicht** – prozeduraler GOP-Bootscreen mit Parallax-Logo, AVX, Zone-3-Caching, Retina-2×2-Upscaling, `Esc`-Konsolenboot, NVRAM-Bootdauer und `<timestamp>-boot.log` auf A1278, A1425 und A1502 bestätigt (Abschlussbericht: [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)).
-**Offene Follow-ups (nach M2):** Tonausgabe auf A1502 (`CS4208` Pin-/Vendor-Init), etwas dezentere Audio-Lautstärke, Bereinigung der `ferrum_boot_duration`-Messung bei Endlos-Splash, **akustisches Feedback bei erkanntem `Esc`-Tastendruck** (z. B. ca. 1 s Sägezahn-Noise als sofortige Bestätigung).
+**Milestone M2:** ✅ **Erreicht** – prozeduraler GOP-Bootscreen mit Parallax-Logo, AVX, Zone-3-Caching, Retina-2×2-Upscaling, `Esc`-Konsolenboot,
+NVRAM-Bootdauer und `<timestamp>-boot.log` auf A1278, A1425 und A1502 bestätigt (Abschlussbericht:
+[`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)).
+**Offene Follow-ups (nach M2):** Tonausgabe auf A1502 (`CS4208` Pin-/Vendor-Init), etwas dezentere Audio-Lautstärke, Bereinigung der
+`ferrum_boot_duration`-Messung bei Endlos-Splash, **akustisches Feedback bei erkanntem `Esc`-Tastendruck** (z. B. ca. 1 s Sägezahn-Noise als sofortige
+Bestätigung).
 
 ## Sprint 3 – Kernel-Grundlagen I (Woche 7–9, `v0.3` auf `dev`) ✅
 
 **Ziel:** Kontrolle über die Maschine, Fehler sind sichtbar.
 
-- [x] `ExitBootServices` aufrufen, Framebuffer und Memory Map übergeben *(inkl. modellspezifischer ELF64-Kernel `a1278`/`a1425`/`a1502`, Audio-/Grafik-Handoff & `COM1`-Sofort-Byte)*
-- [x] Schrift-Rendering, Kernel-Logger und frühe Terminal-Konsole *(„Forge Glass“: `ferrum-hal-gpu` 3-Plane-Modell, Rex-TTY-Backend, echte JetBrains Mono Regular & Bold im `RG8Unorm`-Acryl-Atlas, Live-Telemetrie-Footer mit CMOS-RTC-Wochentag, `COM1`-Diagnose-Shell)*
+- [x] `ExitBootServices` aufrufen, Framebuffer und Memory Map übergeben *(inkl. modellspezifischer ELF64-Kernel `a1278`/`a1425`/`a1502`,
+  Audio-/Grafik-Handoff & `COM1`-Sofort-Byte)*
+- [x] Schrift-Rendering, Kernel-Logger und frühe Terminal-Konsole *(„Forge Glass“: `ferrum-hal-gpu` 3-Plane-Modell, Rex-TTY-Backend, echte JetBrains
+  Mono Regular & Bold im `RG8Unorm`-Acryl-Atlas, Live-Telemetrie-Footer mit CMOS-RTC-Wochentag, `COM1`-Diagnose-Shell)*
 - [x] GDT, TSS (`IST1` 32 KiB) und IDT (`256` Einträge) einrichten
 - [x] Exception-Handler (`0..=31` inkl. `#PF`/`CR2`, `#DF` auf `IST1`, `#GP`, `#BP`, `#UD`, …)
-- [x] Panic-Handler mit Bildschirmausgabe *(2-Plane-Exception-Modus: `SPRCTL_A` aus, zentrierte `256×256`-Fehler-Krabbe in der `Cursor Plane`: blau = leicht, gelb = Warnung/`panic!`, lila = kritisch + großer Brand-Spline-Banner ab `y >= 67 %` + HDA-Stop)*
+- [x] Panic-Handler mit Bildschirmausgabe *(2-Plane-Exception-Modus: `SPRCTL_A` aus, zentrierte `256×256`-Fehler-Krabbe in der `Cursor Plane`: blau =
+  leicht, gelb = Warnung/`panic!`, lila = kritisch + großer Brand-Spline-Banner ab `y >= 67 %` + HDA-Stop)*
 
 **Milestone M3:** ✅ **Erreicht** – In QEMU/OVMF-KVM sowie auf allen drei Zielgeräten (**A1278**, **A1425**, **A1502**) verifiziert.
 **Risiko:** Triple Fault ohne Ausgabe. Gegenmaßnahme: in QEMU mit `-d int` debuggen.
@@ -82,32 +97,46 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 
 **Ziel:** Dynamischer Speicher steht zur Verfügung.
 
-- [x] Physischen Frame-Allocator bauen (Linux-Zoned-Binary-Buddy: `ZoneDma32 < 4 GiB`, `ZoneNormal >= 4 GiB`, Orders `0..=10`, Schutz von `EfiBootServicesData`/A1502-VT-d-DMA)
-- [x] Paging: eigene 4-Level-Seitentabellen (`2 MiB` + `4 KiB`, `MAXPHYADDR` 36/39 Bit), `W^X` (`CR0.WP` + `EFER.NXE`), Null-/Stack-Guard-Pages, `IA32_PAT` `WC` für GOP-Framebuffer, `UC` für MMIO
+- [x] Physischen Frame-Allocator bauen (Linux-Zoned-Binary-Buddy: `ZoneDma32 < 4 GiB`, `ZoneNormal >= 4 GiB`, Orders `0..=10`, Schutz von
+  `EfiBootServicesData`/A1502-VT-d-DMA)
+- [x] Paging: eigene 4-Level-Seitentabellen (`2 MiB` + `4 KiB`, `MAXPHYADDR` 36/39 Bit), `W^X` (`CR0.WP` + `EFER.NXE`), Null-/Stack-Guard-Pages,
+  `IA32_PAT` `WC` für GOP-Framebuffer, `UC` für MMIO
 - [x] Heap-Allocator (Linux-SLUB: 11 Größenklassen `8..2048 B`, $O(1)$ headerfrei + Direct-Buddy für Großobjekte, ohne externe Crates)
 - [x] `alloc`-Crate nutzbar machen (`Box`, `Vec`, `String` + Selbsttest & Live-KPIs in Split-Card, 10-Hz-Footer und `mem`/`heap`/`heap --bench`-Shell)
 - [x] Bootsteps in Echtzeit vorgezogen (`10,1-s`-Simulationszeit entfernt, Boot-Sound auf `5 %` Hintergrundpegel)
-- [x] Bonus: LZ4-Kernel-Komprimierung (`FRLZ4K\0\x01`, `kernel.<modell>`), 5-Byte-NVRAM-Spec (`BootConfig`/`ChimeVolume`/`GeoPosition`) & DDSP-Stufe-A-Presets + Offline-Toolchain (`tools/audio-ddsp/`)
+- [x] Bonus: LZ4-Kernel-Komprimierung (`FRLZ4K\0\x01`, `kernel.<modell>`), 5-Byte-NVRAM-Spec (`BootConfig`/`ChimeVolume`/`GeoPosition`) &
+  DDSP-Stufe-A-Presets + Offline-Toolchain (`tools/audio-ddsp/`)
 - [ ] Echter Hardware-Test auf A1278, A1425 und A1502 (inkl. `PAT-WC`-Durchsatz, `DMA32`/`NORM`-Split, VT-d-Handoff & LZ4-`kernel.<modell>`)
-- [ ] Follow-up gemäß [`docs/console-heap-plan.md`](console-heap-plan.md): TTY-Scrollback/History (`VecDeque<String>`), `String`/`format!`, Heap-Glyphen-Atlas sowie `FOOTER_BAND_BUF`/`SPRITE_OVERLAY_BUF` in `ZoneNormal` (`MAX_ORDER = 12`, `.bss` → `~370 KiB`)
+- [x] Follow-up (in M5 abgeschlossen): TTY-Scrollback/History (`VecDeque<String>`), `String`/`format!`, Heap-Glyphen-Atlas sowie
+  `FOOTER_BAND_BUF`/`SPRITE_OVERLAY_BUF` in `ZoneNormal` (`MAX_ORDER = 12`, `.bss < 420 KiB`)
 - [ ] **Backlog A1181 (`feature/a1181`, [`docs/backlog-plan.md`](backlog-plan.md)):**
-  - Dual-EFI (`BOOTX64.EFI` SSE2+dyn. AVX + `BOOTIA32.EFI` 32→64-Bit-Trampolin) und `kernel.a1181` (Core 2 Duo, Strategie `realtek`) implementiert *(echtes `MacBook5,2` bestätigt: GOP `1280×800`, NVRAM `BootConfig`, Sound über `realtek`/MCP79 `10DE:0AC0` + `CORBRP_SELF_CLEAR`, `2,0 s` Bootzeit, `101 fps`; `OVMF32.fd`/`MacBook2,1`-Test noch offen)*
+  - Dual-EFI (`BOOTX64.EFI` SSE2+dyn. AVX + `BOOTIA32.EFI` 32→64-Bit-Trampolin) und `kernel.a1181` (Core 2 Duo, Strategie `realtek`) implementiert
+    *(echtes `MacBook5,2` bestätigt: GOP `1280×800`, NVRAM `BootConfig`, Sound über `realtek`/MCP79 `10DE:0AC0` + `CORBRP_SELF_CLEAR`, `2,0 s`
+    Bootzeit, `101 fps`; `OVMF32.fd`/`MacBook2,1`-Test noch offen)*
   - **32-Bit-EFI-NVRAM-Schreibpfad:** Mixed-Mode 64→32-Bit-Thunk (oder ESP-Fallback-Persistenz) für `SetVariable` auf 32-Bit-EFI-A1181 (`MacBook2,1`)
-  - **A1181-Audio-HAL:** Eigene Strategie `realtek.rs` (`10DE:0AC0` + `ALC885`/`ALC889A` GPIO `0x03`, auf `MacBook5,2` bestätigt); ältere Intel ICH7-M/ICH8-M (`8086:27D8`/`284B` + SigmaTel `STAC9221`) weiter offen
-  - **Startup-Manager-Label auf `MacBook5,2` (`MB52.0088`, EFI `0x0001000A`):** `.disk_label` / `.disk_label_2x` (auch mit `mattrib +h` und korrigierter Graustufen-CLUT ohne `0xD5`) werden auf removable FAT32-USB ignoriert → zeigt weiterhin `"EFI Boot"`. Gegentest mit macOS-`bless --label` bzw. HFS+-Volume offen.
+  - **A1181-Audio-HAL:** Eigene Strategie `realtek.rs` (`10DE:0AC0` + `ALC885`/`ALC889A` GPIO `0x03`, auf `MacBook5,2` bestätigt); ältere Intel
+    ICH7-M/ICH8-M (`8086:27D8`/`284B` + SigmaTel `STAC9221`) weiter offen
+  - **Startup-Manager-Label auf `MacBook5,2` (`MB52.0088`, EFI `0x0001000A`):** `.disk_label` / `.disk_label_2x` (auch mit `mattrib +h` und
+    korrigierter Graustufen-CLUT ohne `0xD5`) werden auf removable FAT32-USB ignoriert → zeigt weiterhin `"EFI Boot"`. Gegentest mit
+    macOS-`bless --label` bzw. HFS+-Volume offen.
 
-**Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel *(in QEMU/OVMF-KVM `-m 512M` & `-m 6144M` inkl. `NULL-GUARD`-`#PF` verifiziert; echte MacBook-Hardware noch offen)*.
+**Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel *(in QEMU/OVMF-KVM `-m 512M` & `-m 6144M` inkl. `NULL-GUARD`-`#PF` verifiziert;
+echte MacBook-Hardware noch offen)*.
 
-## Sprint 5 – Interrupts, Timer, ACPI (Woche 13–15)
+## Sprint 5 – Interrupts, Timer, ACPI (Woche 13–15, `v0.6.0`)
 
 **Ziel:** Zeitgeber und Hardware-Beschreibung verfügbar.
 
-- [ ] ACPI-Tabellen finden und parsen (RSDP, MADT, FADT; Crate `acpi`)
-- [ ] Local APIC und I/O-APIC initialisieren, altes PIC abschalten
-- [ ] Timer-Interrupt (APIC-Timer oder HPET), Uptime-Zähler
+- [x] Zero-copy `#![no_std]`-ACPI-Parser (RSDP v1/v2, RSDT/XSDT, MADT, FADT inkl. DSDT-`_S5_`, HPET, MCFG) + `EfiACPIReclaimMemory`-Reclaim
+  (`mm::reclaim_acpi_memory`)
+- [x] Legacy-8259A-PIC remappen (`0x20..=0x2F`) & vollständig maskieren; Local APIC (`xAPIC` `UC`-MMIO) & I/O-APIC initialisieren (`route_isa_irq`)
+- [x] HPET-Initialisierung & dreistufige Kalibrierung des Local-APIC-Timers (`HPET` → `PM_TMR` → `RDTSC`) auf `1000 Hz` (Vektor `0x30`)
+- [x] Zero-SIMD-Clobber `global_asm!`-IRQ-Fastpaths (`0x27`/`0x2F`, `0x30`, `0xFE`, `0xFF`), `sti` & Hybrid-Pacer (`hlt`/RDTSC)
+- [x] System-Shell (`acpi`, `timer`/`irq`/`uptime`, `reboot`, `poweroff`/`shutdown`), `ACPI/IRQ`-Split-Card-Zeile & Live-Uptime im Footer
 - [ ] Optional: einfacher kooperativer Scheduler
+- [ ] Echte MacBook-Hardware-Verifikation (`A1181`, `A1278`, `A1425`, `A1502`)
 
-**Milestone M5:** Sichtbarer Sekundenzähler auf dem Bildschirm läuft.
+**Milestone M5:** Sichtbarer Sekundenzähler auf dem Bildschirm läuft (über echten `1000-Hz`-APIC-Timer-IRQ).
 
 ## Sprint 6 – PCI und USB-Grundlagen (Woche 16–18)
 
@@ -210,7 +239,8 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 
 **Ziel:** Nutzbare Shell, stabile Version.
 
-- [ ] Eingebaute Befehle nach `uutils`-Vorbild (Optionen und Ausgabeformat): `ls`, `cat`, `cd`, `pwd`, `echo`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `clear`
+- [ ] Eingebaute Befehle nach `uutils`-Vorbild (Optionen und Ausgabeformat): `ls`, `cat`, `cd`, `pwd`, `echo`, `cp`, `mv`, `rm`, `mkdir`, `touch`,
+  `clear`
 - [ ] Zusatz: `help`, `reboot`, `poweroff` (über ACPI)
 - [ ] Fehlerbehandlung und Stresstests (viele Dateien, lange Ausgaben)
 - [ ] Dokumentation: Bauen, Booten, Hardware-Hinweise

@@ -5,6 +5,7 @@
 //! Subpixel-SDF-Anti-Aliasing in reiner Integer-Fixpunkt-Arithmetik (`1/16 px`) gerendert
 //! werden – ideal für das `x86_64-unknown-uefi`-Target (`+soft-float`).
 
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
 /// Bytecode-Opcodes für die kompakte Spline-Kodierung (Koordinaten nutzen nur `0..=15`).
@@ -1682,29 +1683,7 @@ pub fn isqrt_u32(mut n: u32) -> u32 {
     res
 }
 
-/// Schnelle ganzzahlige Quadratwurzel (`floor(sqrt(n))`) mit Hardware-SSE2 `sqrtss`
-/// für alle Font-Distanzen `n < 2^23` (bit-genau durch Korrekturschritt; sonst `isqrt_u32`).
-#[inline]
-pub fn fast_isqrt_u32(n: u32) -> u32 {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        if n < (1 << 23) {
-            #[cfg(target_arch = "x86")]
-            use core::arch::x86::{_mm_cvtsi32_ss, _mm_cvtss_f32, _mm_setzero_ps, _mm_sqrt_ss};
-            #[cfg(target_arch = "x86_64")]
-            use core::arch::x86_64::{_mm_cvtsi32_ss, _mm_cvtss_f32, _mm_setzero_ps, _mm_sqrt_ss};
-            // SAFETY: SSE2 ist auf x86_64 sowie unseren i686-Core2-SSE2-Targets immer verfügbar.
-            let mut r = unsafe {
-                _mm_cvtss_f32(_mm_sqrt_ss(_mm_cvtsi32_ss(_mm_setzero_ps(), n as i32))) as u32
-            };
-            if r.saturating_mul(r) > n {
-                r -= 1;
-            }
-            return r;
-        }
-    }
-    isqrt_u32(n)
-}
+pub use crate::pixel::fast_isqrt_u32;
 
 /// Berechnet die Gesamtbreite einer UTF-8-Zeichenkette in Pixeln (`cap_h_px` Höhe).
 pub fn measure_text_px(text: &str, cap_h_px: i32, tracking_units: i32) -> i32 {

@@ -46,22 +46,7 @@ fn shade_smoked_glass_pixel_int(bg_rgb: (u8, u8, u8), x: usize, y: usize, key_rg
     packed
 }
 
-/// Entpackt einen GOP-Pixel aus dem RAM-Backbuffer in `(r, g, b)`.
-#[inline]
-fn unpack_bb_rgb(format: PixelFormat, px: u32) -> (u8, u8, u8) {
-    match format {
-        PixelFormat::Rgb => (
-            (px & 0xFF) as u8,
-            ((px >> 8) & 0xFF) as u8,
-            ((px >> 16) & 0xFF) as u8,
-        ),
-        PixelFormat::Bgr | PixelFormat::Bitmask => (
-            ((px >> 16) & 0xFF) as u8,
-            ((px >> 8) & 0xFF) as u8,
-            (px & 0xFF) as u8,
-        ),
-    }
-}
+use ferrum_common::pixel::unpack_rgb;
 
 /// Rendert `[E1]` (`FS_SMOKED_PAPER_GLASS`) einmalig in die `SpriteOverlaySurface`:
 /// - Vier $G^2$-stetige Apple-Mac-mini-Außenecken ($L_4$-Superellipse) werden mit
@@ -142,7 +127,7 @@ pub fn render_smoked_paper_glass(
                 }
                 let bb_x = (panel_x + x).min(bb_max_x);
                 let bg = if row_bb + bb_x < backbuffer.len() {
-                    unpack_bb_rgb(fb.format, backbuffer[row_bb + bb_x])
+                    unpack_rgb(fb, backbuffer[row_bb + bb_x])
                 } else {
                     (0, 0, 0)
                 };
@@ -171,7 +156,7 @@ pub fn render_smoked_paper_glass(
 
                 let bb_x = (panel_x + x).min(bb_max_x);
                 let (bg_r, bg_g, bg_b) = if row_bb + bb_x < backbuffer.len() {
-                    let (r, g, b) = unpack_bb_rgb(fb.format, backbuffer[row_bb + bb_x]);
+                    let (r, g, b) = unpack_rgb(fb, backbuffer[row_bb + bb_x]);
                     (r as f32 * inv_255, g as f32 * inv_255, b as f32 * inv_255)
                 } else {
                     (0.0, 0.0, 0.0)
@@ -1075,7 +1060,7 @@ mod tests {
         for y in 36..(h - 36) {
             for x in 36..(w - 36) {
                 let got = spr[y * w + x];
-                let (br, bg, bb_c) = unpack_bb_rgb(fb.format, bb[y * w + x]);
+                let (br, bg, bb_c) = unpack_rgb(&fb, bb[y * w + x]);
                 let g = paper_grain(x, y);
                 let exp_r = (clamp_f32(
                     (9.0 / 255.0) * 0.84 + (br as f32 / 255.0) * 0.16 + g,

@@ -5,6 +5,10 @@
 //! - `Bold`-Slots (`bold == true`): `R8 = Coverage α` (echtes JetBrains Mono Bold),
 //!   **`G8 = Acryl-Meniskus-Höhenfeld h`** für das 3D-Impasto-Relief.
 
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use ferrum_hal::gpu::math::{clamp_f32, sqrt_f32};
 use ferrum_hal::gpu::shaders::shade_acrylic_glyph_cell;
 use ferrum_hal::gpu::LightingRig;
@@ -40,22 +44,26 @@ pub const GUTTER_PX: usize = 2;
 pub const SLOT_W: usize = CELL_W + GUTTER_PX * 2;
 pub const SLOT_H: usize = CELL_H + GUTTER_PX * 2;
 pub const SLOTS_PER_ROW: usize = ATLAS_W / SLOT_W;
+pub const TOTAL_ROWS: usize = ATLAS_H / SLOT_H;
+pub const MAX_SLOTS: usize = SLOTS_PER_ROW * TOTAL_ROWS;
 /// ASCII `0x20..=0x7E` = 95 Zeichen × 2 Schnitte (Regular + Bold) = 190 Slots.
 const ASCII_COUNT: usize = 95;
+/// Erster dynamisch vergebener Unicode-Slot hinter den 190 ASCII-Slots.
+pub const DYNAMIC_SLOT_START: usize = ASCII_COUNT * 2;
 /// JetBrains Mono Monospace-Advance in Font-Einheiten (`EM = 1000`, Advance = `600`).
 const JB_ADVANCE: f32 = 600.0;
 
-/// Statischer `RG8Unorm`-Atlas in `.bss` (`0 Bytes Heap`).
-#[repr(align(4096))]
+/// Heap-basierter `RG8Unorm`-Atlas (`Vec<[u8; 2]>` + dynamischer `BTreeMap`-Slot-Cache).
 pub struct GlyphAtlas {
-    pub data: [[u8; 2]; ATLAS_W * ATLAS_H],
+    pub data: Vec<[u8; 2]>,
+    dynamic_slots: BTreeMap<(char, bool), usize>,
+    next_dynamic_slot: usize,
     pub initialized: bool,
 }
 
 impl Default for GlyphAtlas {
-    #[allow(clippy::large_unopt_stack_frames)]
     fn default() -> Self {
-        Self::new()
+        Self::empty()
     }
 }
 
@@ -99,12 +107,25 @@ fn collect_scanline_hits(
 }
 
 impl GlyphAtlas {
-    #[allow(clippy::large_unopt_stack_frames)]
-    pub const fn new() -> Self {
+    /// Erzeugt einen leeren Atlas-Header ohne Heap-Allokation.
+    pub const fn empty() -> Self {
         Self {
-            data: [[0, 0]; ATLAS_W * ATLAS_H],
+            data: Vec::new(),
+            dynamic_slots: BTreeMap::new(),
+            next_dynamic_slot: DYNAMIC_SLOT_START,
             initialized: false,
         }
+    }
+
+    /// Alloziert den `RG8Unorm`-Pixelpuffer einmalig nach `mm::init()` (bevorzugt `ZoneNormal`).
+    #[inline(never)]
+    pub fn allocate_storage(&mut self) -> bool {
+        let needed = ATLAS_W * ATLAS_H;
+        if self.data.len() == needed {
+            return true;
+        }
+        self.data = vec![[0u8, 0u8]; needed];
+        self.data.len() == needed
     }
 
     #[inline]
@@ -122,13 +143,35 @@ impl GlyphAtlas {
         }
     }
 
+    /// Liefert den Atlas-Slot für `(ch, bold)`.
+    ///
+    /// ASCII `0x20..=0x7E` nutzt den $O(1)$-Direktpfad (`0..190`), Unicode-Zeichen
+    /// erhalten dynamisch einen freien Slot ab `DYNAMIC_SLOT_START` (`190`).
+    #[allow(dead_code)]
+    pub fn lookup_or_reserve_slot(&mut self, ch: char, bold: bool) -> Option<usize> {
+        let code = ch as u32;
+        if code >= JETBRAINS_FIRST_CHAR as u32 && code <= JETBRAINS_LAST_CHAR as u32 {
+            return Some(Self::slot_index(ch, bold));
+        }
+        if let Some(&slot) = self.dynamic_slots.get(&(ch, bold)) {
+            return Some(slot);
+        }
+        if self.next_dynamic_slot >= MAX_SLOTS {
+            return None;
+        }
+        let slot = self.next_dynamic_slot;
+        self.next_dynamic_slot += 1;
+        self.dynamic_slots.insert((ch, bold), slot);
+        Some(slot)
+    }
+
     /// Rasterisiert alle ASCII-Glyphen (`0x20..=0x7E`) aus **JetBrains Mono Regular & Bold**
     /// mit SSAA Even-Odd-Fill (Non-Retina 4×4, Retina 2×2) und Scanline-Y-Vorfilterung.
     /// `on_slice` wird regelmäßig aufgerufen, damit der Audio-Ring-DMA auf Retina-Macs
     /// (z. B. A1425) während des Backens niemals leerläuft.
     #[inline(never)]
     pub fn bake_ascii_with_pump<F: FnMut()>(&mut self, scale: f32, mut on_slice: F) {
-        if self.initialized {
+        if self.initialized || !self.allocate_storage() {
             return;
         }
         // Exakte Monospace-Skalierung: Advance 600 -> CELL_W (12 px => 20 px Em-Höhe!).
@@ -142,8 +185,9 @@ impl GlyphAtlas {
         let ss_total = (ss * ss) as u32;
         let bevel_w_px = 1.85 * scale;
 
-        let mut cov_tmp = [0u8; SLOT_W * SLOT_H];
-        let mut dist_tmp = [0u8; SLOT_W * SLOT_H];
+        // Temporäre Rasterpuffer auf dem Heap schonen den 64-KiB-Kernel-Stack.
+        let mut cov_tmp = vec![0u8; SLOT_W * SLOT_H];
+        let mut dist_tmp = vec![0u8; SLOT_W * SLOT_H];
         let mut hits_buf = [0.0f32; 48];
 
         for bold in [false, true] {
@@ -312,5 +356,31 @@ impl GlyphAtlas {
             );
             x += CELL_W as i32;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_slot_allocation_preserves_ascii_fastpath() {
+        let mut atlas = GlyphAtlas::empty();
+        // ASCII 0x20..=0x7E nutzt den direkten O(1)-Bereich 0..190.
+        assert_eq!(atlas.lookup_or_reserve_slot(' ', false), Some(0));
+        assert_eq!(atlas.lookup_or_reserve_slot('A', false), Some(33));
+        assert_eq!(atlas.lookup_or_reserve_slot('~', false), Some(94));
+        assert_eq!(atlas.lookup_or_reserve_slot(' ', true), Some(95));
+        assert_eq!(atlas.lookup_or_reserve_slot('~', true), Some(189));
+
+        // Nicht-ASCII erhält dynamische Slots ab DYNAMIC_SLOT_START (190).
+        let s_omega = atlas.lookup_or_reserve_slot('Ω', false);
+        let s_sigma = atlas.lookup_or_reserve_slot('Σ', false);
+        let s_omega_bold = atlas.lookup_or_reserve_slot('Ω', true);
+        assert_eq!(s_omega, Some(DYNAMIC_SLOT_START));
+        assert_eq!(s_sigma, Some(DYNAMIC_SLOT_START + 1));
+        assert_eq!(s_omega_bold, Some(DYNAMIC_SLOT_START + 2));
+        // Wiederholter Zugriff liefert denselben gecachten Slot.
+        assert_eq!(atlas.lookup_or_reserve_slot('Ω', false), s_omega);
     }
 }

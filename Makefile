@@ -90,7 +90,8 @@ run-debug: esp
 	./scripts/run-qemu.sh $(ESP_DIR)
 
 test:
-	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock
+	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf
+	cargo test -p ferrum-common --features splash
 	cargo test -p ferrum-hal-nvram --no-default-features
 	cargo test -p ferrum-hal-nvram --no-default-features --features "write,geo"
 	cargo test -p ferrum-kernel --lib
@@ -108,7 +109,8 @@ test:
 
 check:
 	cargo fmt --all -- --check
-	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock
+	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf
+	cargo check -p ferrum-common --features splash
 	cargo check -p ferrum-hal-nvram --no-default-features
 	cargo check -p ferrum-hal-nvram --no-default-features --features "write,geo"
 	cargo check -p ferrum-kernel --lib
@@ -130,7 +132,8 @@ fmt:
 	cargo fmt --all
 
 clippy:
-	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -- -D warnings
+	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -- -D warnings
+	cargo clippy -p ferrum-common --features splash -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features --features "write,geo" -- -D warnings
 	cargo clippy -p ferrum-kernel --lib -- -D warnings

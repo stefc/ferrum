@@ -123,6 +123,26 @@ pub unsafe fn init(stubs: &[u64; 32]) {
 #[cfg(not(target_arch = "x86_64"))]
 pub unsafe fn init(_stubs: &[u64; 32]) {}
 
+/// Registriert nachträglich einen einzelnen Hardware-IRQ-Handler in der geladenen `IDT`.
+///
+/// # Safety
+/// Muss vor dem Freigeben von Interrupts (`sti`) für diesen Vektor aufgerufen werden.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn set_irq_handler(vector: u8, handler_addr: u64) {
+    unsafe {
+        let idt_ptr = core::ptr::addr_of_mut!(IDT);
+        (*idt_ptr).set_handler(vector as usize, handler_addr, 0);
+    }
+}
+
+/// Host-No-op-Stub für [`set_irq_handler`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub unsafe fn set_irq_handler(_vector: u8, _handler_addr: u64) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

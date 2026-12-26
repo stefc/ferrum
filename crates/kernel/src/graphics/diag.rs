@@ -4,7 +4,7 @@
 //! Liest ausschließlich **echte Live-Werte** aus `BootInfo`, x86_64-Kontrollregistern
 //! (`CR0`, `CR3`, `CR4`, `XCR0`) sowie dem Zoned-Buddy-/Paging-/SLUB-Subsystem (`mm`).
 
-use core::fmt::Write;
+use alloc::format;
 
 use ferrum_common::{BootInfo, HardwareTarget};
 use ferrum_hal::gpu::shaders::render_rounded_card_frame;
@@ -13,40 +13,6 @@ use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
 use crate::graphics::atlas::{GlyphAtlas, CELL_H, CELL_W};
 use crate::mm::buddy::BuddyStats;
 use crate::mm::MmKpiSnapshot;
-
-/// Kompakter Stack-Textpuffer ohne Heap.
-struct LineBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> LineBuf<N> {
-    const fn new() -> Self {
-        Self {
-            buf: [0; N],
-            len: 0,
-        }
-    }
-
-    fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-}
-
-impl<const N: usize> Write for LineBuf<N> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let bytes = s.as_bytes();
-        let avail = N.saturating_sub(self.len);
-        let n = bytes.len().min(avail);
-        self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
-        self.len += n;
-        Ok(())
-    }
-}
 
 /// Formatiert eine `u64`-Zahl mit englischem Tausendertrennzeichen (`,`), z. B.
 /// `8067` -> `"8,067"`, `115212` -> `"115,212"`. 100 % `#![no_std]` & heap-frei.
@@ -294,7 +260,6 @@ pub fn render_split_cards(
     let row_h = CELL_H + (6.0 * scale) as usize;
     let tx_l = left_x + (18.0 * scale) as usize;
     let ty0 = card_y + (22.0 * scale) as usize;
-    let mut b = LineBuf::<48>::new();
 
     draw_kv_row(
         atlas,
@@ -311,9 +276,7 @@ pub fn render_split_cards(
         light,
         scale,
     );
-    b.clear();
-    let _ = write!(
-        b,
+    let line = format!(
         "{:04X}:{:04X} ({}x{})",
         gpu_info.vendor_id,
         gpu_info.device_id,
@@ -329,14 +292,13 @@ pub fn render_split_cards(
         tx_l,
         ty0 + row_h,
         "DISPLAY ",
-        b.as_str(),
+        &line,
         key_rgb,
         val_rgb,
         light,
         scale,
     );
-    b.clear();
-    let _ = write!(b, "0x{:X} / 0x{:X}", cr0, cr4);
+    let line = format!("0x{:X} / 0x{:X}", cr0, cr4);
     draw_kv_row(
         atlas,
         spr,
@@ -346,15 +308,13 @@ pub fn render_split_cards(
         tx_l,
         ty0 + row_h * 2,
         "CR0/CR4 ",
-        b.as_str(),
+        &line,
         key_rgb,
         val_rgb,
         light,
         scale,
     );
-    b.clear();
-    let _ = write!(
-        b,
+    let line = format!(
         "0x{:X} ({}b PA)  W^X:{}",
         mm_kpi.paging.cr3,
         mm_kpi.paging.max_phys_bits,
@@ -369,7 +329,7 @@ pub fn render_split_cards(
         tx_l,
         ty0 + row_h * 3,
         "CR3/MMU ",
-        b.as_str(),
+        &line,
         key_rgb,
         if mm_kpi.paging.wx_active {
             ok_rgb
@@ -379,8 +339,7 @@ pub fn render_split_cards(
         light,
         scale,
     );
-    b.clear();
-    let _ = write!(b, "0x{:X}  RSDP 0x{:X}", xcr0, boot_info.rsdp_addr);
+    let line = format!("0x{:X}  RSDP 0x{:X}", xcr0, boot_info.rsdp_addr);
     draw_kv_row(
         atlas,
         spr,
@@ -390,15 +349,13 @@ pub fn render_split_cards(
         tx_l,
         ty0 + row_h * 4,
         "XCR0    ",
-        b.as_str(),
+        &line,
         key_rgb,
         val_rgb,
         light,
         scale,
     );
-    b.clear();
-    let _ = write!(
-        b,
+    let line = format!(
         "0x{:X} - 0x{:X}",
         boot_info.kernel_load_start, boot_info.kernel_load_end
     );
@@ -411,9 +368,47 @@ pub fn render_split_cards(
         tx_l,
         ty0 + row_h * 5,
         "KERNEL  ",
-        b.as_str(),
+        &line,
         key_rgb,
         val_rgb,
+        light,
+        scale,
+    );
+
+    let acpi = crate::arch::acpi::info();
+    let timer = crate::arch::timer::info();
+    let acpi_line = if acpi.valid {
+        format!(
+            "v{} {}C {} {} {}Hz",
+            acpi.rsdp_revision,
+            acpi.enabled_cpu_count,
+            if acpi.ioapic_count > 0 {
+                "IOAPIC"
+            } else {
+                "LAPIC"
+            },
+            timer.source.label(),
+            if timer.target_hz >= 1000 { "1k" } else { "0" }
+        )
+    } else {
+        format!("n/a ({} {}Hz)", timer.source.label(), timer.target_hz)
+    };
+    draw_kv_row(
+        atlas,
+        spr,
+        spr_stride,
+        panel_w,
+        panel_h,
+        tx_l,
+        ty0 + row_h * 6,
+        "ACPI/IRQ",
+        &acpi_line,
+        key_rgb,
+        if acpi.valid && timer.lapic_ticks_per_ms > 0 {
+            ok_rgb
+        } else {
+            warn_rgb
+        },
         light,
         scale,
     );
@@ -457,9 +452,7 @@ pub fn render_split_cards(
     let mut n2 = [0u8; 32];
     let mut n3 = [0u8; 32];
 
-    b.clear();
-    let _ = write!(
-        b,
+    let line = format!(
         "{} / {} MiB ({} pg)",
         fmt_u64_commas(BuddyStats::pages_to_mib(mm_kpi.buddy.free_pages()), &mut n1),
         fmt_u64_commas(
@@ -469,24 +462,11 @@ pub fn render_split_cards(
         fmt_u64_commas(mm_kpi.buddy.free_pages(), &mut n3)
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        tx_r,
-        ty0,
-        "BUDDY   ",
-        b.as_str(),
-        key_rgb,
-        ok_rgb,
-        light,
-        scale,
+        atlas, spr, spr_stride, panel_w, panel_h, tx_r, ty0, "BUDDY   ", &line, key_rgb, ok_rgb,
+        light, scale,
     );
 
-    b.clear();
-    let _ = write!(
-        b,
+    let line = format!(
         "DMA32 {} MiB | NORM {} MiB",
         fmt_u64_commas(
             BuddyStats::pages_to_mib(mm_kpi.buddy.dma32_free_pages),
@@ -506,16 +486,14 @@ pub fn render_split_cards(
         tx_r,
         ty0 + row_h,
         "ZONES   ",
-        b.as_str(),
+        &line,
         key_rgb,
         val_rgb,
         light,
         scale,
     );
 
-    b.clear();
-    let _ = write!(
-        b,
+    let line = format!(
         "2M:{} 4K:{} | FB:{}",
         fmt_u64_commas(mm_kpi.paging.mapped_2m_pages, &mut n1),
         fmt_u64_commas(mm_kpi.paging.mapped_4k_pages, &mut n2),
@@ -534,7 +512,7 @@ pub fn render_split_cards(
         tx_r,
         ty0 + row_h * 2,
         "PAGING  ",
-        b.as_str(),
+        &line,
         key_rgb,
         if mm_kpi.paging.fb_pat_wc_active {
             ok_rgb
@@ -545,7 +523,6 @@ pub fn render_split_cards(
         scale,
     );
 
-    b.clear();
     let used_kib = (mm_kpi.slub.allocated_bytes as u64).div_ceil(1024);
     let res_kib = (mm_kpi
         .slub
@@ -553,8 +530,7 @@ pub fn render_split_cards(
         .saturating_add(mm_kpi.slub.large_alloc_bytes) as u64)
         .div_ceil(1024);
     let peak_kib = (mm_kpi.slub.peak_allocated_bytes as u64).div_ceil(1024);
-    let _ = write!(
-        b,
+    let line = format!(
         "{} / {} KiB (pk {} KiB)",
         fmt_u64_commas(used_kib, &mut n1),
         fmt_u64_commas(res_kib, &mut n2),
@@ -569,16 +545,14 @@ pub fn render_split_cards(
         tx_r,
         ty0 + row_h * 3,
         "SLUB    ",
-        b.as_str(),
+        &line,
         key_rgb,
         val_rgb,
         light,
         scale,
     );
 
-    b.clear();
-    let _ = write!(
-        b,
+    let line = format!(
         "{} / {} | O(1) hit {}%",
         fmt_u64_commas(mm_kpi.slub.alloc_count, &mut n1),
         fmt_u64_commas(mm_kpi.slub.free_count, &mut n2),
@@ -593,16 +567,14 @@ pub fn render_split_cards(
         tx_r,
         ty0 + row_h * 4,
         "OPS/HIT ",
-        b.as_str(),
+        &line,
         key_rgb,
         val_rgb,
         light,
         scale,
     );
 
-    b.clear();
-    let _ = write!(
-        b,
+    let line = format!(
         "{} cyc (~{} ns) | frag {}%",
         fmt_u64_commas(mm_kpi.slub.avg_alloc_cycles, &mut n1),
         fmt_u64_commas(mm_kpi.avg_alloc_ns(), &mut n2),
@@ -617,7 +589,7 @@ pub fn render_split_cards(
         tx_r,
         ty0 + row_h * 5,
         "LATENCY ",
-        b.as_str(),
+        &line,
         key_rgb,
         if mm_kpi.selftest_ok { ok_rgb } else { warn_rgb },
         light,

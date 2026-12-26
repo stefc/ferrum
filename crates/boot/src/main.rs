@@ -26,18 +26,19 @@ use core::fmt::Write;
 use core::panic::PanicInfo;
 
 use ferrum_common::audio_dt::Song;
+use ferrum_common::splash::{BootScreenRenderer, ColorMasks};
 use ferrum_common::{
     AudioHandoffState, BootInfo, BootMode, HardwareTarget, NvramBootHandoff, PixelFormat,
     FERRUM_BOOT_ABI_VERSION, FERRUM_BOOT_MAGIC, FERRUM_VERSION, FERRUM_VERSION_LABEL,
 };
 use ferrum_hal::audio::{codec_description, AudioOutput, AudioStatus};
 use ferrum_hal::bus::pci::X86PortPciBus;
+use ferrum_hal::framebuf::LinearFramebuffer;
 use ferrum_hal::nvram::{
     chime_muted, chime_volume, compute_boot_progress, decode_boot_time_ms, fmt_hex_u8_or_na,
     get_chime, should_play_available_asset, volume_to_gain_q15, EfiGetVariableReader, NvramReader,
     DEFAULT_FIRST_BOOT_EST_MS, EFI_VAR_NV_BS_RT,
 };
-use ferrum_hal::video::splash::{BootScreenRenderer, ColorMasks};
 use ferrum_hal::HalPlatform;
 use hal_platform::UefiHalPlatform;
 use sysinfo::{
@@ -854,7 +855,6 @@ unsafe fn run_gop_bootscreen(
 ) -> Option<BootKeyEvent> {
     let width = gop.info.width as usize;
     let height = gop.info.height as usize;
-    let stride = gop.info.stride as usize;
     let pixels = width.checked_mul(height)?;
     let bb_bytes = pixels.checked_mul(4)?;
     let bb_pages = bb_bytes.div_ceil(4096);
@@ -879,7 +879,6 @@ unsafe fn run_gop_bootscreen(
         unsafe { core::slice::from_raw_parts_mut(gear_addr as usize as *mut u32, logo_pixels) };
     let logo_crab =
         unsafe { core::slice::from_raw_parts_mut(crab_addr as usize as *mut u32, logo_pixels) };
-    let fb_ptr = gop.info.base as usize as *mut u32;
 
     // Referenzzeitpunkt `t = 0.0` für die gemeinsame `RDTSC`-Zeitbasis (Eintritt in `efi_main`).
     let boot_start_tsc = boot_entry_tsc;
@@ -909,57 +908,55 @@ unsafe fn run_gop_bootscreen(
     let bg_audio_ptr: *mut Option<BackgroundAudio> = bg_audio;
     let mut polled_key = BootKeyEvent::None;
     let polled_key_ptr: *mut BootKeyEvent = &mut polled_key;
-    let mut renderer = unsafe {
-        BootScreenRenderer::init_layered(
-            backbuffer,
-            prev_buffer,
-            hero_scratch,
-            logo_gear,
-            logo_crab,
-            fb_ptr,
-            stride,
-            width,
-            height,
-            gop.info.format,
-            masks,
-            FERRUM_VERSION_LABEL,
-            &init_stages,
-            compute_boot_progress(
-                if tsc_hz > 0 {
-                    ((splash_init_t0.wrapping_sub(boot_start_tsc) as u128 * 1_000) / tsc_hz as u128)
-                        as u64
-                } else {
-                    0
-                }
-                .saturating_add(160),
-                splash_target_ms,
-            )
-            .min(0.65),
-            || {
-                if let Some(ref mut player) = *bg_audio_ptr {
-                    player.pump();
-                }
-                if *polled_key_ptr == BootKeyEvent::None {
-                    let k = poll_boot_key(st.con_in);
-                    if k != BootKeyEvent::None {
-                        *polled_key_ptr = k;
-                    }
-                }
-                stall_us(st.boot_services, 3_000);
-            },
-            || {
-                if let Some(ref mut player) = *bg_audio_ptr {
-                    player.pump();
-                }
-                if *polled_key_ptr == BootKeyEvent::None {
-                    let k = poll_boot_key(st.con_in);
-                    if k != BootKeyEvent::None {
-                        *polled_key_ptr = k;
-                    }
-                }
-            },
+    let mut fb_sink = unsafe { LinearFramebuffer::from_info(gop.info) }?;
+    let mut renderer = BootScreenRenderer::init_layered(
+        backbuffer,
+        prev_buffer,
+        hero_scratch,
+        logo_gear,
+        logo_crab,
+        &mut fb_sink,
+        width,
+        height,
+        gop.info.format,
+        masks,
+        FERRUM_VERSION_LABEL,
+        &init_stages,
+        compute_boot_progress(
+            if tsc_hz > 0 {
+                ((splash_init_t0.wrapping_sub(boot_start_tsc) as u128 * 1_000) / tsc_hz as u128)
+                    as u64
+            } else {
+                0
+            }
+            .saturating_add(160),
+            splash_target_ms,
         )
-    };
+        .min(0.65),
+        || unsafe {
+            if let Some(ref mut player) = *bg_audio_ptr {
+                player.pump();
+            }
+            if *polled_key_ptr == BootKeyEvent::None {
+                let k = poll_boot_key(st.con_in);
+                if k != BootKeyEvent::None {
+                    *polled_key_ptr = k;
+                }
+            }
+            stall_us(st.boot_services, 3_000);
+        },
+        || unsafe {
+            if let Some(ref mut player) = *bg_audio_ptr {
+                player.pump();
+            }
+            if *polled_key_ptr == BootKeyEvent::None {
+                let k = poll_boot_key(st.con_in);
+                if k != BootKeyEvent::None {
+                    *polled_key_ptr = k;
+                }
+            }
+        },
+    );
 
     // `prev_buffer` wird nur während `init_layered` benötigt -> sofort wieder freigeben
     // (gibt auf Retina-Displays `2560×1600×4` ≈ `16,38 MiB` RAM frei).
@@ -1115,7 +1112,7 @@ unsafe fn run_gop_bootscreen(
         };
 
         // SAFETY: Framebuffer-Größe wurde durch `locate_gop` validiert.
-        unsafe { renderer.tick(fb_ptr, stride, &mut anim_state, now_tsc, line1, line2) };
+        renderer.tick(&mut fb_sink, &mut anim_state, now_tsc, line1, line2);
         if !logged_ticks && renderer.tick_count() >= 60 {
             let avg_us = renderer.avg_tick_us(tsc_hz);
             let max_us = renderer.max_tick_us(tsc_hz);
@@ -1169,7 +1166,7 @@ pub unsafe extern "efiapi" fn efi_main(
     let (_, cr4_boot, xcr0_boot) = read_fp_control_regs();
     let avx_runtime_ok = (cr4_boot & (1 << 18)) != 0 && (xcr0_boot & 0x7) == 0x7;
     ferrum_common::audio_dt::set_runtime_avx(avx_runtime_ok);
-    ferrum_hal::video::set_runtime_avx(avx_runtime_ok);
+    ferrum_hal::framebuf::set_runtime_avx(avx_runtime_ok);
 
     // SAFETY: Die UEFI-Firmware übergibt einen gültigen `EFI_SYSTEM_TABLE`-Pointer.
     let st = unsafe { &*system_table };
@@ -1428,7 +1425,7 @@ pub unsafe extern "efiapi" fn efi_main(
                 .saturating_mul(fb.info.height as u64)
                 .saturating_mul(4);
             if let Some(cache) =
-                ferrum_hal::video::inspect_framebuffer_caching(fb.info.base, fb_size)
+                ferrum_hal::framebuf::inspect_framebuffer_caching(fb.info.base, fb_size)
             {
                 let _ = writeln!(
                     out,

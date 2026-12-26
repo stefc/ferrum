@@ -7,7 +7,8 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod bus;
-pub mod video;
+
+pub use ferrum_hal_framebuf as framebuf;
 
 pub use ferrum_common::{
     AudioHandoffState, AudioStrategyKind, HalPlatform, PciConfigBus, PcmSource,

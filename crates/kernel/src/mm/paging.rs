@@ -169,6 +169,33 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
         })
     }
 
+    /// Öffnet eine bereits aktive 4-Level-Seitentabelle (`cr3_phys`) für Live-Nachmappings.
+    #[allow(dead_code)]
+    pub fn from_existing(
+        pml4_phys: u64,
+        virt_base: usize,
+        max_phys_bits: u8,
+        alloc_frame: F,
+    ) -> Self {
+        let addr_mask = phys_addr_mask(max_phys_bits);
+        Self {
+            pml4_phys: pml4_phys & addr_mask,
+            virt_base,
+            addr_mask,
+            alloc_frame,
+            mapped_2m_pages: 0,
+            mapped_4k_pages: 0,
+            pt_frames_used: 0,
+        }
+    }
+
+    /// Prüft, ob eine 4-KiB-Seite bereits mit `PTE_PRESENT` (4K oder 2M) gemappt ist.
+    #[inline]
+    #[allow(dead_code)]
+    pub fn is_page_mapped(&self, phys: u64) -> bool {
+        self.lookup(phys & !0xFFF).is_some()
+    }
+
     #[inline]
     pub const fn pml4_phys(&self) -> u64 {
         self.pml4_phys
@@ -480,6 +507,37 @@ pub unsafe fn activate_paging(pml4_phys: u64) {
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 pub unsafe fn activate_paging(_pml4_phys: u64) {}
 
+/// Invalidiert den TLB für jede 4-KiB-Seite im Intervall `[start, start + len)`.
+#[inline]
+pub fn invlpg_range(start: u64, len: u64) {
+    if len == 0 {
+        return;
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    {
+        let first = start & !0xFFF;
+        let end = start
+            .saturating_add(len)
+            .saturating_add(PAGE_SIZE as u64 - 1)
+            & !0xFFF;
+        let mut addr = first;
+        while addr < end {
+            unsafe {
+                core::arch::asm!(
+                    "invlpg [{0}]",
+                    in(reg) addr,
+                    options(nostack, preserves_flags)
+                );
+            }
+            addr = addr.saturating_add(PAGE_SIZE as u64);
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    {
+        let _ = (start, len);
+    }
+}
+
 /// Liest das aktuelle `CR3`-Register.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[inline]
@@ -576,5 +634,67 @@ mod tests {
         builder.unmap_4k(0).unwrap();
         assert!(builder.lookup(0).is_none());
         assert!(builder.lookup(0x1000).is_some());
+    }
+
+    #[test]
+    fn live_map_mmio_uc_splits_2m_wb_page() {
+        let mut frames: alloc::vec::Vec<TableFrame> =
+            (0..32).map(|_| TableFrame([0u8; PAGE_SIZE])).collect();
+        let base = frames.as_mut_ptr() as usize;
+        let mut next = 0usize;
+
+        let pml4 = {
+            let mut builder = PageTableBuilder::new(base, 36, || {
+                if next >= frames.len() {
+                    return None;
+                }
+                let off = (next * PAGE_SIZE) as u64;
+                next += 1;
+                Some(off)
+            })
+            .unwrap();
+            builder
+                .map_range(
+                    PhysRegion::from_start_len(0xFEC0_0000, HUGE_PAGE_2M),
+                    PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                    CacheMode::Wb,
+                )
+                .unwrap();
+            builder.pml4_phys()
+        };
+
+        let mut live = PageTableBuilder::from_existing(pml4, base, 36, || {
+            if next >= frames.len() {
+                return None;
+            }
+            let off = (next * PAGE_SIZE) as u64;
+            next += 1;
+            Some(off)
+        });
+
+        assert!(live.is_page_mapped(0xFEC0_0000));
+        assert!(live.is_page_mapped(0xFEC0_1000));
+        assert!(!live.is_page_mapped(0xFEE0_0000));
+
+        // Eine 4-KiB-Seite mitten in der 2-MiB-WB-HugePage als UC nachmappen.
+        live.map_4k(
+            0xFEC0_1000,
+            PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+            CacheMode::Uc,
+        )
+        .unwrap();
+        invlpg_range(0xFEC0_1000, PAGE_SIZE as u64);
+
+        let (uc_entry, uc_is_2m) = live.lookup(0xFEC0_1000).unwrap();
+        assert!(!uc_is_2m);
+        assert_eq!(uc_entry & (PTE_PCD | PTE_PWT), PTE_PCD | PTE_PWT);
+        assert_eq!(uc_entry & PTE_PAT_4K, 0);
+
+        // Nachbarseiten müssen 4 KiB WB bleiben (weder PCD/PWT noch PAT gesetzt).
+        for neighbor in [0xFEC0_0000u64, 0xFEC0_2000u64] {
+            let (entry, is_2m) = live.lookup(neighbor).unwrap();
+            assert!(!is_2m);
+            assert_eq!(entry & (PTE_PCD | PTE_PWT | PTE_PAT_4K), 0);
+        }
     }
 }

@@ -19,7 +19,7 @@ target-a1425 = ["ferrum-hal/hw-a1425", "ferrum-hal/gpu-softpipe", "ferrum-hal/gp
 target-a1502 = ["ferrum-hal/hw-a1502", "ferrum-hal/gpu-softpipe"]
 
 [dependencies]
-ferrum-common = { path = "../common" }
+ferrum-common = { path = "../common", features = ["splash"] }
 ferrum-hal = { path = "../hal", features = ["nvram-write", "nvram-geo", "clock"] }
 
 [lints]

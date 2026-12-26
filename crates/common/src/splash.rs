@@ -10,55 +10,22 @@
 //!   für Haupttitel (`FERRUM OS`), Subtitel, Versionsnummer und Statuszeilen – ohne Pixelfonts!
 //! - Dynamischer Ladebalken (Dirty-Rect-Overlay aus RAM-Backbuffer) + animierte Funken
 
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
 use super::font::{
     dist_sq_seg_fast, fast_isqrt_u32, lookup_char, measure_glyphs_px, measure_text_px, sin_lut,
     tessellate_glyph, Glyph, SegI32, TITLE_GREEK_GLYPHS, TITLE_IS_GREEK,
 };
-use super::{
-    add_glow_pixel_swar, add_glow_row_sse2, blend_alpha_row_swar, blend_half_row_sse2,
-    blit_span_nt, flush_wc,
+pub use super::pixel::ColorMasks;
+use super::pixel::{
+    add_glow_pixel_swar, add_glow_row, blend_alpha_row, blend_half_row, fast_sqrt_f32,
 };
-use ferrum_common::{BootAnimState, FramebufferInfo, PixelFormat};
+use super::{BootAnimState, FrameSink, FramebufferInfo, PixelFormat};
 
 // ---------------------------------------------------------------------------
 // Farb- und Pixelformat-Unterstützung
 // ---------------------------------------------------------------------------
-
-/// Beschreibung einer GOP-Bitmaske für `PixelFormat::Bitmask`.
-#[derive(Clone, Copy, Debug)]
-pub struct ColorMasks {
-    pub red: u32,
-    pub green: u32,
-    pub blue: u32,
-}
-
-impl ColorMasks {
-    pub const DEFAULT_BGR: Self = Self {
-        red: 0x00FF_0000,
-        green: 0x0000_FF00,
-        blue: 0x0000_00FF,
-    };
-
-    #[inline]
-    fn encode_channel(value: u8, mask: u32) -> u32 {
-        if mask == 0 {
-            return 0;
-        }
-        let shift = mask.trailing_zeros();
-        let max_val = mask >> shift;
-        let scaled = ((value as u32).saturating_mul(max_val) + 127) / 255;
-        (scaled << shift) & mask
-    }
-
-    #[inline]
-    pub fn pack(self, r: u8, g: u8, b: u8) -> u32 {
-        Self::encode_channel(r, self.red)
-            | Self::encode_channel(g, self.green)
-            | Self::encode_channel(b, self.blue)
-    }
-}
 
 /// Wandelt RGB (je 0..=255) in das Ziel-Pixelformat des GOP-Framebuffers um.
 #[inline]
@@ -183,34 +150,7 @@ fn max_f(a: f32, b: f32) -> f32 {
 
 #[inline]
 fn sqrt_f(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    #[cfg(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        target_feature = "sse"
-    ))]
-    {
-        #[cfg(target_arch = "x86")]
-        use core::arch::x86::{_mm_cvtss_f32, _mm_set_ss, _mm_sqrt_ss};
-        #[cfg(target_arch = "x86_64")]
-        use core::arch::x86_64::{_mm_cvtss_f32, _mm_set_ss, _mm_sqrt_ss};
-        // SAFETY: SSE ist durch `target_feature = "sse"` garantiert.
-        unsafe {
-            let v = _mm_set_ss(x);
-            _mm_cvtss_f32(_mm_sqrt_ss(v))
-        }
-    }
-    #[cfg(not(all(
-        any(target_arch = "x86", target_arch = "x86_64"),
-        target_feature = "sse"
-    )))]
-    {
-        let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC0_0000);
-        y = 0.5 * (y + x / y);
-        y = 0.5 * (y + x / y);
-        0.5 * (y + x / y)
-    }
+    fast_sqrt_f32(x)
 }
 
 #[inline]
@@ -956,10 +896,10 @@ struct TextAnim {
 /// `dst` muss mindestens `height * dst_stride` und `bg` mindestens `height * bg_stride`
 /// `u32`-Pixel umfassen.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_spline_text_raw(
-    dst: *mut u32,
+fn draw_spline_text_raw(
+    dst: &mut [u32],
     dst_stride: usize,
-    bg: *const u32,
+    bg: Option<&[u32]>,
     bg_stride: usize,
     width: usize,
     height: usize,
@@ -997,36 +937,34 @@ unsafe fn draw_spline_text_raw(
     for (idx, ch) in text.chars().enumerate() {
         let glyph = lookup_char(ch);
         let is_ok = matches!(ok_start, Some(pos) if idx >= pos + 2 && idx < pos + 4);
-        unsafe {
-            draw_one_spline_glyph(
-                dst,
-                dst_stride,
-                bg,
-                bg_stride,
-                width,
-                height,
-                format,
-                masks,
-                glyph,
-                pen_x_q4,
-                top_y,
-                cap_h_px,
-                box_h_px,
-                stroke_r_q4,
-                glow_r_q4,
-                quad_steps,
-                color_top,
-                color_bot,
-                glow_color,
-                glow_strength,
-                is_ok,
-                true,
-                TextAnim {
-                    morph_phase: anim.morph_phase.wrapping_add(idx as u32 * 3),
-                    ..anim
-                },
-            );
-        }
+        draw_one_spline_glyph(
+            dst,
+            dst_stride,
+            bg,
+            bg_stride,
+            width,
+            height,
+            format,
+            masks,
+            glyph,
+            pen_x_q4,
+            top_y,
+            cap_h_px,
+            box_h_px,
+            stroke_r_q4,
+            glow_r_q4,
+            quad_steps,
+            color_top,
+            color_bot,
+            glow_color,
+            glow_strength,
+            is_ok,
+            true,
+            TextAnim {
+                morph_phase: anim.morph_phase.wrapping_add(idx as u32 * 3),
+                ..anim
+            },
+        );
         pen_x_q4 += ((glyph.advance as i32 + tracking_units) * cap_h_q4) / 14;
     }
 }
@@ -1040,10 +978,10 @@ unsafe fn draw_spline_text_raw(
 /// `dst` muss mindestens `height * dst_stride` und `bg` mindestens `height * bg_stride`
 /// `u32`-Pixel umfassen.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_spline_glyphs_raw(
-    dst: *mut u32,
+fn draw_spline_glyphs_raw(
+    dst: &mut [u32],
     dst_stride: usize,
-    bg: *const u32,
+    bg: Option<&[u32]>,
     bg_stride: usize,
     width: usize,
     height: usize,
@@ -1077,33 +1015,31 @@ unsafe fn draw_spline_glyphs_raw(
     if glow_r_q4 > 0 && glow_strength > 0 {
         let mut pen_x_q4 = start_x_q4;
         for &glyph in glyphs {
-            unsafe {
-                draw_one_spline_glyph(
-                    dst,
-                    dst_stride,
-                    bg,
-                    bg_stride,
-                    width,
-                    height,
-                    format,
-                    masks,
-                    glyph,
-                    pen_x_q4,
-                    top_y,
-                    cap_h_px,
-                    box_h_px,
-                    stroke_r_q4,
-                    glow_r_q4,
-                    quad_steps,
-                    color_top,
-                    color_bot,
-                    glow_color,
-                    glow_strength,
-                    false,
-                    false,
-                    anim,
-                );
-            }
+            draw_one_spline_glyph(
+                dst,
+                dst_stride,
+                bg,
+                bg_stride,
+                width,
+                height,
+                format,
+                masks,
+                glyph,
+                pen_x_q4,
+                top_y,
+                cap_h_px,
+                box_h_px,
+                stroke_r_q4,
+                glow_r_q4,
+                quad_steps,
+                color_top,
+                color_bot,
+                glow_color,
+                glow_strength,
+                false,
+                false,
+                anim,
+            );
             pen_x_q4 += ((glyph.advance as i32 + tracking_units) * cap_h_q4) / 14;
         }
     }
@@ -1123,36 +1059,34 @@ unsafe fn draw_spline_glyphs_raw(
             (stroke_r_q4, anim.slant_q8)
         };
 
-        unsafe {
-            draw_one_spline_glyph(
-                dst,
-                dst_stride,
-                bg,
-                bg_stride,
-                width,
-                height,
-                format,
-                masks,
-                glyph,
-                pen_x_q4,
-                top_y,
-                cap_h_px,
-                box_h_px,
-                eff_stroke_r,
-                0,
-                quad_steps,
-                color_top,
-                color_bot,
-                glow_color,
-                0,
-                false,
-                true,
-                TextAnim {
-                    slant_q8: eff_slant_q8,
-                    ..anim
-                },
-            );
-        }
+        draw_one_spline_glyph(
+            dst,
+            dst_stride,
+            bg,
+            bg_stride,
+            width,
+            height,
+            format,
+            masks,
+            glyph,
+            pen_x_q4,
+            top_y,
+            cap_h_px,
+            box_h_px,
+            eff_stroke_r,
+            0,
+            quad_steps,
+            color_top,
+            color_bot,
+            glow_color,
+            0,
+            false,
+            true,
+            TextAnim {
+                slant_q8: eff_slant_q8,
+                ..anim
+            },
+        );
         pen_x_q4 += ((glyph.advance as i32 + tracking_units) * cap_h_q4) / 14;
     }
 }
@@ -1160,10 +1094,10 @@ unsafe fn draw_spline_glyphs_raw(
 /// Rastert eine einzelne Spline-Glyphe mit Subpixel-SDF-Anti-Aliasing, optionalem Glow,
 /// Bézier-Kontrollpunkt-Variation und wanderndem Schimmer.
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_one_spline_glyph(
-    dst: *mut u32,
+fn draw_one_spline_glyph(
+    dst: &mut [u32],
     dst_stride: usize,
-    bg: *const u32,
+    bg: Option<&[u32]>,
     bg_stride: usize,
     width: usize,
     height: usize,
@@ -1280,8 +1214,11 @@ unsafe fn draw_one_spline_glyph(
                 continue;
             }
 
-            let mut px = unsafe { *bg.add(y * bg_stride + x) };
-            let cur_dst = unsafe { *dst.add(y * dst_stride + x) };
+            let cur_dst = dst[y * dst_stride + x];
+            let mut px = match bg {
+                Some(bg_slice) => bg_slice[y * bg_stride + x],
+                None => cur_dst,
+            };
             // Falls bei großem Glow mehrere Glyphen überlappen, vorhandenen Glow erhalten.
             if cur_dst != px {
                 px = cur_dst;
@@ -1331,7 +1268,7 @@ unsafe fn draw_one_spline_glyph(
                 px = blend_packed_rgb(px, fill, alpha, format, masks);
             }
 
-            unsafe { *dst.add(y * dst_stride + x) = px };
+            dst[y * dst_stride + x] = px;
         }
     }
 }
@@ -1650,17 +1587,14 @@ impl<'a> Canvas<'a> {
     ///
     /// # Safety
     /// `fb_ptr` muss mindestens `height * stride` `u32`-Pixel umfassen.
-    unsafe fn blit_interlaced(&self, fb_ptr: *mut u32, stride: usize, offset: usize, step: usize) {
-        if fb_ptr.is_null() || stride < self.width || step == 0 {
+    fn blit_interlaced(&self, sink: &mut impl FrameSink, offset: usize, step: usize) {
+        if step == 0 {
             return;
         }
         let mut y = offset;
         while y < self.height {
-            unsafe {
-                let src = self.buf.as_ptr().add(y * self.width);
-                let dst = fb_ptr.add(y * stride);
-                core::ptr::copy_nonoverlapping(src, dst, self.width);
-            }
+            let start = y * self.width;
+            sink.write_span(0, y, &self.buf[start..start + self.width]);
             y += step;
         }
     }
@@ -2277,37 +2211,34 @@ impl<'a> BootScreenRenderer<'a> {
         };
 
         // 1. Statischen Glow aller 8 Glyphen als `0x00RRGGBB` in `glow_buf` rendern.
-        let glow_ptr = glow_buf.as_mut_ptr();
         let mut pen_x_q4 = start_x_q4;
         for &glyph in TITLE_GREEK_GLYPHS {
             on_pump();
-            unsafe {
-                draw_one_spline_glyph(
-                    glow_ptr,
-                    tr.w,
-                    glow_ptr as *const u32,
-                    tr.w,
-                    tr.w,
-                    tr.h,
-                    PixelFormat::Bgr,
-                    ColorMasks::DEFAULT_BGR,
-                    glyph,
-                    pen_x_q4,
-                    top_y,
-                    title_cap_h,
-                    box_h_px,
-                    stroke_r_q4,
-                    glow_r_q4,
-                    quad_steps,
-                    color_top,
-                    color_bot,
-                    glow_color,
-                    glow_strength,
-                    false,
-                    false,
-                    static_anim,
-                );
-            }
+            draw_one_spline_glyph(
+                &mut glow_buf[..band_px],
+                tr.w,
+                None,
+                tr.w,
+                tr.w,
+                tr.h,
+                PixelFormat::Bgr,
+                ColorMasks::DEFAULT_BGR,
+                glyph,
+                pen_x_q4,
+                top_y,
+                title_cap_h,
+                box_h_px,
+                stroke_r_q4,
+                glow_r_q4,
+                quad_steps,
+                color_top,
+                color_bot,
+                glow_color,
+                glow_strength,
+                false,
+                false,
+                static_anim,
+            );
             pen_x_q4 += ((glyph.advance as i32 + tracking_units) * cap_h_q4) / 14;
         }
 
@@ -2508,10 +2439,9 @@ impl<'a> BootScreenRenderer<'a> {
 
     /// Zeichnet den Bereich `logo_union_rect` oberhalb von `hero_rect` atomar über `hero_scratch`.
     /// Der untere Überlappungsstreifen (`y >= hero_rect.y`) wird sauber im Hero-Compositing gezeichnet.
-    unsafe fn blit_logo_upper(
+    fn blit_logo_upper(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         offsets: (i32, i32, i32, i32),
         fade: Option<(u32, &[u32])>,
     ) {
@@ -2546,13 +2476,8 @@ impl<'a> BootScreenRenderer<'a> {
         }
         for row in 0..uh {
             let y = lr.y + row;
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    self.hero_scratch.as_ptr().add(row * lr.w),
-                    fb_ptr.add(y * stride + lr.x),
-                    lr.w,
-                );
-            }
+            let start = row * lr.w;
+            sink.write_span(lr.x, y, &self.hero_scratch[start..start + lr.w]);
         }
     }
 
@@ -2560,11 +2485,10 @@ impl<'a> BootScreenRenderer<'a> {
     /// 4 Alpha-Stufen per **RAM-Zeilen-Burst** (`copy_nonoverlapping`) in den GOP-Framebuffer ein.
     /// `on_pump` wird währenddessen kooperativ aufgerufen (ohne künstlichen Stall), damit
     /// Intel-HDA-Ring-DMA selbst auf Retina-Auflösungen (2560×1600) niemals abreißt.
-    unsafe fn fade_layer_in(
+    fn fade_layer_in(
         &mut self,
         prev: &mut [u32],
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         bar_progress: f32,
         on_step: &mut impl FnMut(),
         on_pump: &mut impl FnMut(),
@@ -2589,44 +2513,30 @@ impl<'a> BootScreenRenderer<'a> {
         // → halbiert den langsamen UC-VRAM-Traffic im UEFI-Bootloader.
         let alphas: &[u32] = &[128u32, 255];
         for &alpha in alphas {
-            unsafe { self.fade_rows(prev, fb_ptr, stride, 0, logo_y0, alpha, on_pump) };
+            self.fade_rows(prev, sink, 0, logo_y0, alpha, on_pump);
             for y in logo_y0..logo_y1 {
                 if (y - logo_y0) % 32 == 0 {
                     on_pump();
                 }
-                unsafe { self.fade_span_burst(prev, fb_ptr, stride, y, 0, lr.x, alpha) };
-                unsafe {
-                    self.fade_span_burst(prev, fb_ptr, stride, y, lr.x + lr.w, self.width, alpha)
-                };
+                self.fade_span_burst(prev, sink, y, 0, lr.x, alpha);
+                self.fade_span_burst(prev, sink, y, lr.x + lr.w, self.width, alpha);
             }
-            unsafe { self.blit_logo_upper(fb_ptr, stride, (0, 0, 0, 0), Some((alpha, prev))) };
+            self.blit_logo_upper(sink, (0, 0, 0, 0), Some((alpha, prev)));
             on_pump();
-            unsafe { self.fade_rows(prev, fb_ptr, stride, logo_y1, hr.y, alpha, on_pump) };
-            unsafe { self.draw_animated_hero_text_alpha(fb_ptr, stride, 0, alpha, prev) };
+            self.fade_rows(prev, sink, logo_y1, hr.y, alpha, on_pump);
+            self.draw_animated_hero_text_alpha(sink, 0, alpha, prev);
             on_pump();
-            unsafe { self.fade_rows(prev, fb_ptr, stride, hr.y + hr.h, br.y, alpha, on_pump) };
+            self.fade_rows(prev, sink, hr.y + hr.h, br.y, alpha, on_pump);
             for y in br.y..br.y + br.h {
-                unsafe { self.fade_span_burst(prev, fb_ptr, stride, y, 0, br.x, alpha) };
-                unsafe {
-                    self.fade_span_burst(prev, fb_ptr, stride, y, br.x + br.w, self.width, alpha)
-                };
+                self.fade_span_burst(prev, sink, y, 0, br.x, alpha);
+                self.fade_span_burst(prev, sink, y, br.x + br.w, self.width, alpha);
             }
-            unsafe { self.draw_progress_bar_alpha(fb_ptr, stride, bar_progress, 0.0, alpha, prev) };
+            self.draw_progress_bar_alpha(sink, bar_progress, 0.0, alpha, prev);
             on_pump();
-            unsafe { self.fade_rows(prev, fb_ptr, stride, br.y + br.h, tr.y, alpha, on_pump) };
-            unsafe { self.draw_status_text_alpha(fb_ptr, stride, line1, line2, alpha, prev) };
+            self.fade_rows(prev, sink, br.y + br.h, tr.y, alpha, on_pump);
+            self.draw_status_text_alpha(sink, line1, line2, alpha, prev);
             on_pump();
-            unsafe {
-                self.fade_rows(
-                    prev,
-                    fb_ptr,
-                    stride,
-                    tr.y + tr.h,
-                    self.height,
-                    alpha,
-                    on_pump,
-                )
-            };
+            self.fade_rows(prev, sink, tr.y + tr.h, self.height, alpha, on_pump);
             on_step();
         }
         prev[..pixels].copy_from_slice(&self.backbuffer[..pixels]);
@@ -2636,11 +2546,10 @@ impl<'a> BootScreenRenderer<'a> {
     /// und kopiert ihn dann als einen einzigen Burst in den GOP-Framebuffer.
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    unsafe fn fade_span_burst(
+    fn fade_span_burst(
         &mut self,
         prev: &[u32],
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         y: usize,
         x0: usize,
         x1: usize,
@@ -2657,33 +2566,27 @@ impl<'a> BootScreenRenderer<'a> {
         if bg_slice == fg_slice {
             return;
         }
-        let dst_ptr = unsafe { fb_ptr.add(y * stride + x0) };
         // Direktes Non-Temporal-Streaming bei voller Deckkraft (`alpha == 255`).
         if alpha >= 255 {
-            unsafe {
-                blit_span_nt(dst_ptr, fg_slice.as_ptr(), len);
-            }
+            sink.write_span(x0, y, fg_slice);
             return;
         }
-        // Schneller SSE2-/SWAR-Blend-Pfad im RAM (`hero_scratch`) -> danach `vmovntdq`-Burst.
-        let bg_ptr = bg_slice.as_ptr();
-        let fg_ptr = fg_slice.as_ptr();
-        let out_ptr = self.hero_scratch.as_mut_ptr();
+        // Schneller SSE2-/SWAR-Blend-Pfad im RAM (`hero_scratch`) -> danach `FrameSink::write_span`.
+        let out_slice = &mut self.hero_scratch[..len];
         if alpha == 128 {
-            unsafe { blend_half_row_sse2(out_ptr, bg_ptr, fg_ptr, len) };
+            blend_half_row(out_slice, bg_slice, fg_slice);
         } else {
-            unsafe { blend_alpha_row_swar(out_ptr, bg_ptr, fg_ptr, len, alpha) };
+            blend_alpha_row(out_slice, bg_slice, fg_slice, alpha);
         }
-        unsafe { blit_span_nt(dst_ptr, out_ptr, len) };
+        sink.write_span(x0, y, out_slice);
     }
 
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    unsafe fn fade_rows(
+    fn fade_rows(
         &mut self,
         prev: &[u32],
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         y0: usize,
         y1: usize,
         alpha: u32,
@@ -2695,18 +2598,12 @@ impl<'a> BootScreenRenderer<'a> {
             if (y - start) % 32 == 0 {
                 on_pump();
             }
-            unsafe { self.fade_span_burst(prev, fb_ptr, stride, y, 0, self.width, alpha) };
+            self.fade_span_burst(prev, sink, y, 0, self.width, alpha);
         }
     }
 
     /// Speichert die aktuellen Statuszeilen und zeichnet sie statisch/flackerfrei.
-    unsafe fn set_status_text(
-        &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
-        line1: &str,
-        line2: &str,
-    ) {
+    fn set_status_text(&mut self, sink: &mut impl FrameSink, line1: &str, line2: &str) {
         let b1 = line1.as_bytes();
         let b2 = line2.as_bytes();
         let n1 = b1.len().min(self.last_line1.len());
@@ -2716,15 +2613,14 @@ impl<'a> BootScreenRenderer<'a> {
         self.last_line2[..n2].copy_from_slice(&b2[..n2]);
         self.last_line2_len = n2;
         self.status_drawn = true;
-        unsafe { self.draw_status_text_cached(fb_ptr, stride, line1, line2) };
+        self.draw_status_text_cached(sink, line1, line2);
     }
 
     /// Blendet den initialen Layer 0 (Titel `ϜerrumΩΣ`, Subtitel, Version, Ladebalken & Status)
     /// sanft aus der dunklen Anthrazit-Basis ein.
-    unsafe fn fade_hero_from_base(
+    fn fade_hero_from_base(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         base_px: u32,
         mut on_step: impl FnMut(),
     ) {
@@ -2734,24 +2630,18 @@ impl<'a> BootScreenRenderer<'a> {
             return;
         }
         self.hero_scratch[..band_px].fill(base_px);
-        unsafe { self.compose_hero_into_scratch(0, (0, 0, 0, 0)) };
+        self.compose_hero_into_scratch(0, (0, 0, 0, 0));
 
         let mut chunk_buf = [0u32; 256];
         for alpha in [96u32, 192, 255] {
             for row in 0..hr.h {
-                let dst_row = unsafe { fb_ptr.add((hr.y + row) * stride) };
+                let y = hr.y + row;
                 let src_row = row * hr.w;
                 let mut x = 0usize;
                 while x < hr.w {
                     let n = (hr.w - x).min(chunk_buf.len());
                     if alpha >= 255 {
-                        unsafe {
-                            blit_span_nt(
-                                dst_row.add(x),
-                                self.hero_scratch.as_ptr().add(src_row + x),
-                                n,
-                            );
-                        }
+                        sink.write_span(x, y, &self.hero_scratch[src_row + x..src_row + x + n]);
                     } else {
                         for i in 0..n {
                             let fg = self.hero_scratch[src_row + x + i];
@@ -2761,9 +2651,7 @@ impl<'a> BootScreenRenderer<'a> {
                                 blend_two_packed(base_px, fg, alpha, self.format, self.masks)
                             };
                         }
-                        unsafe {
-                            blit_span_nt(dst_row.add(x), chunk_buf.as_ptr(), n);
-                        }
+                        sink.write_span(x, y, &chunk_buf[..n]);
                     }
                     x += n;
                 }
@@ -2776,17 +2664,14 @@ impl<'a> BootScreenRenderer<'a> {
     /// jeden Layer smooth (Alpha-Fade-In) ein. `backbuffer` bleibt logo-frei, damit die
     /// getrennten Parallax-Sprites (`logo_gear`, `logo_crab`) ruckelfrei bewegt werden können.
     ///
-    /// # Safety
-    /// `fb_ptr` muss mindestens `height * stride` `u32`-Pixel umfassen.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn init_layered(
+    pub fn init_layered(
         backbuffer: &'a mut [u32],
         prev_buffer: &mut [u32],
         hero_scratch: &'a mut [u32],
         logo_gear: &'a mut [u32],
         logo_crab: &'a mut [u32],
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         width: usize,
         height: usize,
         format: PixelFormat,
@@ -2818,22 +2703,14 @@ impl<'a> BootScreenRenderer<'a> {
             if y % 64 == 0 {
                 on_pump();
             }
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    renderer.hero_scratch.as_ptr(),
-                    fb_ptr.add(y * stride),
-                    width,
-                );
-            }
+            sink.write_span(0, y, &renderer.hero_scratch[..width]);
         }
         renderer.backbuffer[..pixels].fill(base_px);
         prev_buffer[..pixels].fill(base_px);
 
-        unsafe {
-            renderer.fade_hero_from_base(fb_ptr, stride, base_px, &mut on_step);
-            renderer.draw_progress_bar(fb_ptr, stride, 0.08, 0.0);
-            renderer.set_status_text(fb_ptr, stride, stage_msgs[0].0, stage_msgs[0].1);
-        }
+        renderer.fade_hero_from_base(sink, base_px, &mut on_step);
+        renderer.draw_progress_bar(sink, 0.08, 0.0);
+        renderer.set_status_text(sink, stage_msgs[0].0, stage_msgs[0].1);
 
         // Layer 1+2 kombiniert im schnellen Write-Back-RAM: Radialer Verlauf + PCB-Leiterbahnen
         // → nur ein gemeinsamer UC-VRAM-Fade statt zweier Vollbild-Überblendungen.
@@ -2848,19 +2725,8 @@ impl<'a> BootScreenRenderer<'a> {
             canvas.render_background(&mut on_pump);
             canvas.render_pcb(&mut on_pump);
         }
-        unsafe {
-            renderer.fade_layer_in(
-                prev_buffer,
-                fb_ptr,
-                stride,
-                0.50 * ratio,
-                &mut on_step,
-                &mut on_pump,
-            )
-        };
-        unsafe {
-            renderer.set_status_text(fb_ptr, stride, stage_msgs[2].0, stage_msgs[2].1);
-        }
+        renderer.fade_layer_in(prev_buffer, sink, 0.50 * ratio, &mut on_step, &mut on_pump);
+        renderer.set_status_text(sink, stage_msgs[2].0, stage_msgs[2].1);
 
         // Layer 3 (aufwendiger): 2 getrennte Rost-Logo-Sprites (Zahnrad + Krabbe) einblenden.
         renderer.render_logo_sprites(&mut on_pump);
@@ -2868,14 +2734,12 @@ impl<'a> BootScreenRenderer<'a> {
         let alphas: &[u32] = &[128u32, 255];
         for &alpha in alphas {
             renderer.logo_alpha = alpha;
-            unsafe { renderer.blit_logo_upper(fb_ptr, stride, (0, 0, 0, 0), None) };
-            unsafe { renderer.draw_animated_hero_text(fb_ptr, stride, 0, (0, 0, 0, 0)) };
+            renderer.blit_logo_upper(sink, (0, 0, 0, 0), None);
+            renderer.draw_animated_hero_text(sink, 0, (0, 0, 0, 0));
             on_step();
         }
         renderer.logo_alpha = 255;
-        unsafe {
-            renderer.set_status_text(fb_ptr, stride, stage_msgs[3].0, stage_msgs[3].1);
-        }
+        renderer.set_status_text(sink, stage_msgs[3].0, stage_msgs[3].1);
 
         // Layer 4 (am aufwendigsten): Energie-Swirls & Funken (ohne das Logo in den Backbuffer zu brennen).
         {
@@ -2888,19 +2752,8 @@ impl<'a> BootScreenRenderer<'a> {
             );
             canvas.render_swirls_and_sparks(&mut on_pump);
         }
-        unsafe {
-            renderer.fade_layer_in(
-                prev_buffer,
-                fb_ptr,
-                stride,
-                0.90 * ratio,
-                &mut on_step,
-                &mut on_pump,
-            )
-        };
-        unsafe {
-            renderer.set_status_text(fb_ptr, stride, stage_msgs[4].0, stage_msgs[4].1);
-        }
+        renderer.fade_layer_in(prev_buffer, sink, 0.90 * ratio, &mut on_step, &mut on_pump);
+        renderer.set_status_text(sink, stage_msgs[4].0, stage_msgs[4].1);
         renderer.status_drawn = false;
         renderer
     }
@@ -3166,57 +3019,35 @@ impl<'a> BootScreenRenderer<'a> {
         }
     }
 
-    /// Rekonstruiert den Renderer allein aus `BootAnimState` und `FramebufferInfo`
-    /// (exakt das Muster, das der Kernel nach `ExitBootServices()` verwendet).
-    ///
-    /// # Safety
-    /// `state.backbuffer_addr`, `state.scratch_addr`, `state.logo_gear_addr` und
-    /// `state.logo_crab_addr` müssen auf gültige, exklusiv nutzbare RAM-Bereiche zeigen.
-    pub unsafe fn from_shared_state(
-        state: &BootAnimState,
+    /// Rekonstruiert den Renderer zeigerfrei aus bereits validierten Handoff-Slices
+    /// (die einmalige `unsafe`-Rekonstruktion aus `BootAnimState` liegt in `ferrum-hal-framebuf`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_handoff_slices(
+        backbuffer: &'a mut [u32],
+        hero_scratch: &'a mut [u32],
+        logo_gear: &'a mut [u32],
+        logo_crab: &'a mut [u32],
         fb: &FramebufferInfo,
         version: &str,
     ) -> Option<Self> {
-        if !state.active
-            || state.backbuffer_addr == 0
-            || state.scratch_addr == 0
-            || state.logo_gear_addr == 0
-            || state.logo_crab_addr == 0
-        {
-            return None;
-        }
         let fb_w = fb.width as usize;
         let fb_h = fb.height as usize;
         let pixels = fb_w.checked_mul(fb_h)?;
-        if state.backbuffer_bytes < (pixels.checked_mul(4)? as u64) {
-            return None;
-        }
         let scratch_min = Self::hero_scratch_pixels(fb_w, fb_h);
-        if state.scratch_bytes < (scratch_min.checked_mul(4)? as u64) {
+        let (_lw, _lh, lpx) = Self::logo_sprite_dims(fb_h);
+        if backbuffer.len() < pixels
+            || hero_scratch.len() < scratch_min
+            || logo_gear.len() < lpx
+            || logo_crab.len() < lpx
+        {
             return None;
         }
-        let (lw, lh, lpx) = Self::logo_sprite_dims(fb_h);
-        if state.logo_sprite_w as usize != lw || state.logo_sprite_h as usize != lh {
-            return None;
-        }
-        let backbuffer =
-            unsafe { core::slice::from_raw_parts_mut(state.backbuffer_addr as *mut u32, pixels) };
-        let hero_scratch =
-            unsafe { core::slice::from_raw_parts_mut(state.scratch_addr as *mut u32, scratch_min) };
-        let logo_gear =
-            unsafe { core::slice::from_raw_parts_mut(state.logo_gear_addr as *mut u32, lpx) };
-        let logo_crab =
-            unsafe { core::slice::from_raw_parts_mut(state.logo_crab_addr as *mut u32, lpx) };
-        let masks = ColorMasks {
-            red: fb.red_mask,
-            green: fb.green_mask,
-            blue: fb.blue_mask,
-        };
+        let masks = ColorMasks::from_fb(fb);
         let mut r = Self::new_layout(
-            backbuffer,
-            hero_scratch,
-            logo_gear,
-            logo_crab,
+            &mut backbuffer[..pixels],
+            &mut hero_scratch[..scratch_min],
+            &mut logo_gear[..lpx],
+            &mut logo_crab[..lpx],
             fb_w,
             fb_h,
             fb.format,
@@ -3341,29 +3172,12 @@ impl<'a> BootScreenRenderer<'a> {
 
     /// Kopiert den kompletten statischen Backbuffer einmalig in den GOP-Framebuffer.
     ///
-    /// # Safety
-    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
-    /// `height * stride` `u32`-Pixeln zeigen.
-    pub unsafe fn present_full(&self, fb_ptr: *mut u32, stride: usize) {
-        if fb_ptr.is_null() || stride < self.width {
-            return;
+    pub fn present_full(&self, sink: &mut impl FrameSink) {
+        for y in 0..self.height {
+            let start = y * self.width;
+            sink.write_span(0, y, &self.backbuffer[start..start + self.width]);
         }
-        if stride == self.width {
-            let count = self.width.saturating_mul(self.height);
-            // SAFETY: Backbuffer hat `count` Einträge, Aufrufer garantiert gültigen Framebuffer.
-            unsafe {
-                core::ptr::copy_nonoverlapping(self.backbuffer.as_ptr(), fb_ptr, count);
-            }
-        } else {
-            for y in 0..self.height {
-                // SAFETY: Zeile liegt innerhalb `0..self.height` und `stride >= width`.
-                unsafe {
-                    let src = self.backbuffer.as_ptr().add(y * self.width);
-                    let dst = fb_ptr.add(y * stride);
-                    core::ptr::copy_nonoverlapping(src, dst, self.width);
-                }
-            }
-        }
+        sink.flush();
     }
 
     /// Aktualisiert die dynamische Bootscreen-Animation über den gemeinsamen `RDTSC`-Zeitstempel.
@@ -3373,19 +3187,15 @@ impl<'a> BootScreenRenderer<'a> {
     /// restauriert (niemals VRAM-Read!). Danach werden die neuen Positionen für `t_now`
     /// gezeichnet und `state.last_t = t_now` gespeichert.
     ///
-    /// # Safety
-    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
-    /// `height * stride` `u32`-Pixeln zeigen.
-    pub unsafe fn tick(
+    pub fn tick(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         state: &mut BootAnimState,
         now_tsc: u64,
         line1: &str,
         line2: &str,
     ) {
-        if !state.active || fb_ptr.is_null() || stride < self.width {
+        if !state.active {
             return;
         }
         let t_now = state.elapsed_s(now_tsc);
@@ -3394,26 +3204,21 @@ impl<'a> BootScreenRenderer<'a> {
             return;
         }
         let p = clamp01(state.progress);
-        #[cfg(target_arch = "x86_64")]
-        let tick_t0 = unsafe { core::arch::x86_64::_rdtsc() };
-        #[cfg(target_arch = "x86")]
-        let tick_t0 = unsafe { core::arch::x86::_rdtsc() };
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-        let tick_t0 = 0u64;
+        let tick_t0 = crate::pixel::read_tsc();
 
         // 2. Alte Rechtecke aus `state.last_t` deterministisch rekonstruieren und restaurieren.
         if state.has_prev_frame() {
             let t_prev = state.last_t;
             for i in 0..36usize {
                 if let Some(sp) = self.spark_sample(i, t_prev) {
-                    unsafe { self.restore_rect(fb_ptr, stride, sp.rect) };
+                    self.restore_rect(sink, sp.rect);
                 }
             }
             for ci in 0..self.swirl_curves.len() {
                 for pi in 0..2usize {
                     for tail in 0..3usize {
                         if let Some(ps) = self.pulse_sample(ci, pi, tail, t_prev) {
-                            unsafe { self.restore_rect(fb_ptr, stride, ps.rect) };
+                            self.restore_rect(sink, ps.rect);
                         }
                     }
                 }
@@ -3429,19 +3234,16 @@ impl<'a> BootScreenRenderer<'a> {
                     let Some(ps) = self.pulse_sample(ci, pi, tail, t_now) else {
                         continue;
                     };
-                    unsafe {
-                        self.draw_glow_patch_nt(
-                            fb_ptr,
-                            stride,
-                            &mut patch_buf,
-                            ps.rect,
-                            ps.px,
-                            ps.py,
-                            ps.rad,
-                            pulse_col,
-                            ps.env,
-                        );
-                    }
+                    self.draw_glow_patch_nt(
+                        sink,
+                        &mut patch_buf,
+                        ps.rect,
+                        ps.px,
+                        ps.py,
+                        ps.rad,
+                        pulse_col,
+                        ps.env,
+                    );
                 }
             }
         }
@@ -3452,19 +3254,16 @@ impl<'a> BootScreenRenderer<'a> {
                 continue;
             };
             let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
-            unsafe {
-                self.draw_glow_patch_nt(
-                    fb_ptr,
-                    stride,
-                    &mut patch_buf,
-                    sp.rect,
-                    sp.px,
-                    sp.py,
-                    sp.rad,
-                    col,
-                    sp.twinkle * 0.78,
-                );
-            }
+            self.draw_glow_patch_nt(
+                sink,
+                &mut patch_buf,
+                sp.rect,
+                sp.px,
+                sp.py,
+                sp.rad,
+                col,
+                sp.twinkle * 0.78,
+            );
         }
 
         // 3c. Endloser 2-Ebenen-Parallax-Effekt des Rost-Logos (Zahnrad hinten, Krabbe vorne).
@@ -3472,7 +3271,7 @@ impl<'a> BootScreenRenderer<'a> {
         let logo_moved = self.last_logo_offsets != Some(logo_offsets);
         if logo_moved {
             self.last_logo_offsets = Some(logo_offsets);
-            unsafe { self.blit_logo_upper(fb_ptr, stride, logo_offsets, None) };
+            self.blit_logo_upper(sink, logo_offsets, None);
         }
 
         // 4. `Ϝ`, `Ω`, `Σ` über gemeinsame `RDTSC`-Phase synchron & dezent animieren.
@@ -3481,7 +3280,7 @@ impl<'a> BootScreenRenderer<'a> {
         let hero_phase = (t_now * HERO_PHASE_HZ) as u32;
         if logo_moved || self.last_hero_phase != Some(hero_phase) {
             self.last_hero_phase = Some(hero_phase);
-            unsafe { self.draw_animated_title_zone(fb_ptr, stride, hero_phase, logo_offsets) };
+            self.draw_animated_title_zone(sink, hero_phase, logo_offsets);
         }
 
         // 5. Ladebalken-Zone nur bei echter Änderung (Fortschritt oder Schimmer-Schritt) aktualisieren.
@@ -3490,7 +3289,7 @@ impl<'a> BootScreenRenderer<'a> {
         let bar_key = (bar_p_key, shimmer_key);
         if self.last_bar_key != Some(bar_key) {
             self.last_bar_key = Some(bar_key);
-            unsafe { self.draw_progress_bar(fb_ptr, stride, p, t_now * 2.0) };
+            self.draw_progress_bar(sink, p, t_now * 2.0);
         }
 
         // 6. Status-Textzeilen nur bei tatsächlicher Änderung neu zeichnen.
@@ -3509,17 +3308,12 @@ impl<'a> BootScreenRenderer<'a> {
             self.last_line2[..n2].copy_from_slice(&b2[..n2]);
             self.last_line2_len = n2;
             self.status_drawn = true;
-            unsafe { self.draw_status_text_cached(fb_ptr, stride, line1, line2) };
+            self.draw_status_text_cached(sink, line1, line2);
         }
 
         // 7. Write-Combining-Stores sichtbar abschließen & Shared State fortschreiben.
-        flush_wc();
-        #[cfg(target_arch = "x86_64")]
-        let tick_dt = unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(tick_t0);
-        #[cfg(target_arch = "x86")]
-        let tick_dt = unsafe { core::arch::x86::_rdtsc() }.wrapping_sub(tick_t0);
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-        let tick_dt = 0u64;
+        sink.flush();
+        let tick_dt = crate::pixel::read_tsc().wrapping_sub(tick_t0);
         self.tick_count = self.tick_count.saturating_add(1);
         self.tick_total_cycles = self.tick_total_cycles.saturating_add(tick_dt);
         if tick_dt > self.tick_max_cycles {
@@ -3533,21 +3327,17 @@ impl<'a> BootScreenRenderer<'a> {
     /// Statuszeilen) mit `fg_alpha` (`255` = voll sichtbar, `0` = ausgeblendet)
     /// sanft gegen den RAM-Backbuffer aus.
     ///
-    /// # Safety
-    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
-    /// `height * stride` `u32`-Pixeln zeigen.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn tick_fade_out(
+    pub fn tick_fade_out(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         state: &mut BootAnimState,
         now_tsc: u64,
         fg_alpha: u8,
         line1: &str,
         line2: &str,
     ) {
-        if !state.active || fb_ptr.is_null() || stride < self.width {
+        if !state.active {
             return;
         }
         let t_now = state.elapsed_s(now_tsc);
@@ -3556,7 +3346,7 @@ impl<'a> BootScreenRenderer<'a> {
         }
 
         // 1. Hintergrund-Funken & Swirl-Pulse unverändert weiterlaufen lassen.
-        unsafe { self.step_ambient_particles(fb_ptr, stride, state, t_now) };
+        self.step_ambient_particles(sink, state, t_now);
 
         // 2. Vordergrund-Ebenen per Alpha gegen den RAM-Backbuffer ausblenden.
         let alpha = fg_alpha as u32;
@@ -3564,28 +3354,24 @@ impl<'a> BootScreenRenderer<'a> {
         let hero_phase = (t_now * HERO_PHASE_HZ) as u32;
         self.logo_alpha = alpha;
         if alpha == 0 {
-            unsafe {
-                self.restore_rect(fb_ptr, stride, self.logo_union_rect);
-                self.restore_rect(fb_ptr, stride, self.hero_rect);
-                self.restore_rect(fb_ptr, stride, self.bar_rect);
-                self.restore_rect(fb_ptr, stride, self.text_rect);
-            }
+            self.restore_rect(sink, self.logo_union_rect);
+            self.restore_rect(sink, self.hero_rect);
+            self.restore_rect(sink, self.bar_rect);
+            self.restore_rect(sink, self.text_rect);
             self.status_drawn = false;
         } else {
-            unsafe {
-                self.blit_logo_upper(fb_ptr, stride, logo_offsets, None);
-                self.draw_hero_foreground_fade(fb_ptr, stride, hero_phase, logo_offsets, alpha);
-                self.draw_status_text_fade(fb_ptr, stride, line1, line2, alpha);
-                if alpha <= 16 {
-                    self.restore_rect(fb_ptr, stride, self.bar_rect);
-                } else {
-                    self.draw_progress_bar(fb_ptr, stride, 1.0, t_now * 2.0);
-                    self.fade_rect_over_backbuffer(fb_ptr, stride, self.bar_rect, alpha);
-                }
+            self.blit_logo_upper(sink, logo_offsets, None);
+            self.draw_hero_foreground_fade(sink, hero_phase, logo_offsets, alpha);
+            self.draw_status_text_fade(sink, line1, line2, alpha);
+            if alpha <= 16 {
+                self.restore_rect(sink, self.bar_rect);
+            } else {
+                self.draw_progress_bar(sink, 1.0, t_now * 2.0);
+                self.fade_rect_over_backbuffer(sink, self.bar_rect, alpha);
             }
         }
 
-        flush_wc();
+        sink.flush();
         state.last_t = t_now;
     }
 
@@ -3593,17 +3379,13 @@ impl<'a> BootScreenRenderer<'a> {
     /// Stellt alle Vordergrund-Zonen einmalig aus dem Backbuffer her und animiert
     /// anschließend nur noch die Funken und Energie-Swirls endlos weiter.
     ///
-    /// # Safety
-    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
-    /// `height * stride` `u32`-Pixeln zeigen.
-    pub unsafe fn tick_background_only(
+    pub fn tick_background_only(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         state: &mut BootAnimState,
         now_tsc: u64,
     ) {
-        if !state.active || fb_ptr.is_null() || stride < self.width {
+        if !state.active {
             return;
         }
         let t_now = state.elapsed_s(now_tsc);
@@ -3614,16 +3396,14 @@ impl<'a> BootScreenRenderer<'a> {
         if self.logo_alpha != 0 || self.status_drawn {
             self.logo_alpha = 0;
             self.status_drawn = false;
-            unsafe {
-                self.restore_rect(fb_ptr, stride, self.logo_union_rect);
-                self.restore_rect(fb_ptr, stride, self.hero_rect);
-                self.restore_rect(fb_ptr, stride, self.bar_rect);
-                self.restore_rect(fb_ptr, stride, self.text_rect);
-            }
+            self.restore_rect(sink, self.logo_union_rect);
+            self.restore_rect(sink, self.hero_rect);
+            self.restore_rect(sink, self.bar_rect);
+            self.restore_rect(sink, self.text_rect);
         }
 
-        unsafe { self.step_ambient_particles(fb_ptr, stride, state, t_now) };
-        flush_wc();
+        self.step_ambient_particles(sink, state, t_now);
+        sink.flush();
         state.last_t = t_now;
     }
 
@@ -3631,14 +3411,10 @@ impl<'a> BootScreenRenderer<'a> {
     /// angegebenen Rechtecks `(ex, ey, ew, eh)`, sodass ein darüberliegendes Fenster
     /// (`SpriteOverlay`) zu 0 Pixeln überschrieben wird und absolut flackerfrei bleibt.
     ///
-    /// # Safety
-    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
-    /// `height * stride` `u32`-Pixeln zeigen.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn tick_background_outside_rect(
+    pub fn tick_background_outside_rect(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         state: &mut BootAnimState,
         now_tsc: u64,
         ex: usize,
@@ -3646,7 +3422,7 @@ impl<'a> BootScreenRenderer<'a> {
         ew: usize,
         eh: usize,
     ) {
-        if !state.active || fb_ptr.is_null() || stride < self.width {
+        if !state.active {
             return;
         }
         let t_now = state.elapsed_s(now_tsc);
@@ -3657,12 +3433,10 @@ impl<'a> BootScreenRenderer<'a> {
         if self.logo_alpha != 0 || self.status_drawn {
             self.logo_alpha = 0;
             self.status_drawn = false;
-            unsafe {
-                self.restore_rect(fb_ptr, stride, self.logo_union_rect);
-                self.restore_rect(fb_ptr, stride, self.hero_rect);
-                self.restore_rect(fb_ptr, stride, self.bar_rect);
-                self.restore_rect(fb_ptr, stride, self.text_rect);
-            }
+            self.restore_rect(sink, self.logo_union_rect);
+            self.restore_rect(sink, self.hero_rect);
+            self.restore_rect(sink, self.bar_rect);
+            self.restore_rect(sink, self.text_rect);
         }
 
         let overlaps = |r: Rect| -> bool {
@@ -3674,7 +3448,7 @@ impl<'a> BootScreenRenderer<'a> {
             for i in 0..36usize {
                 if let Some(sp) = self.spark_sample(i, t_prev) {
                     if !overlaps(sp.rect) {
-                        unsafe { self.restore_rect(fb_ptr, stride, sp.rect) };
+                        self.restore_rect(sink, sp.rect);
                     }
                 }
             }
@@ -3683,7 +3457,7 @@ impl<'a> BootScreenRenderer<'a> {
                     for tail in 0..3usize {
                         if let Some(ps) = self.pulse_sample(ci, pi, tail, t_prev) {
                             if !overlaps(ps.rect) {
-                                unsafe { self.restore_rect(fb_ptr, stride, ps.rect) };
+                                self.restore_rect(sink, ps.rect);
                             }
                         }
                     }
@@ -3702,19 +3476,16 @@ impl<'a> BootScreenRenderer<'a> {
                     if overlaps(ps.rect) {
                         continue;
                     }
-                    unsafe {
-                        self.draw_glow_patch_nt(
-                            fb_ptr,
-                            stride,
-                            &mut patch_buf,
-                            ps.rect,
-                            ps.px,
-                            ps.py,
-                            ps.rad,
-                            pulse_col,
-                            ps.env,
-                        );
-                    }
+                    self.draw_glow_patch_nt(
+                        sink,
+                        &mut patch_buf,
+                        ps.rect,
+                        ps.px,
+                        ps.py,
+                        ps.rad,
+                        pulse_col,
+                        ps.env,
+                    );
                 }
             }
         }
@@ -3726,22 +3497,19 @@ impl<'a> BootScreenRenderer<'a> {
                 continue;
             }
             let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
-            unsafe {
-                self.draw_glow_patch_nt(
-                    fb_ptr,
-                    stride,
-                    &mut patch_buf,
-                    sp.rect,
-                    sp.px,
-                    sp.py,
-                    sp.rad,
-                    col,
-                    sp.twinkle * 0.78,
-                );
-            }
+            self.draw_glow_patch_nt(
+                sink,
+                &mut patch_buf,
+                sp.rect,
+                sp.px,
+                sp.py,
+                sp.rad,
+                col,
+                sp.twinkle * 0.78,
+            );
         }
 
-        flush_wc();
+        sink.flush();
         state.last_t = t_now;
     }
 
@@ -3749,14 +3517,10 @@ impl<'a> BootScreenRenderer<'a> {
     /// `SpriteOverlay`-Panel (`16–22 %` Rauchglas-Durchscheinen) in einem einzigen
     /// RAM-Patch-Durchlauf (**0 VRAM-Reads, 0 Doppel-Löschen des Panels**).
     ///
-    /// # Safety
-    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer mit mindestens
-    /// `height * stride` `u32`-Pixeln zeigen.
     #[allow(clippy::too_many_arguments)]
-    pub unsafe fn tick_background_through_sprite(
+    pub fn tick_background_through_sprite(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         state: &mut BootAnimState,
         now_tsc: u64,
         panel_x: usize,
@@ -3768,7 +3532,7 @@ impl<'a> BootScreenRenderer<'a> {
         color_key_rgb: u32,
         glass_translucency: f32,
     ) {
-        if !state.active || fb_ptr.is_null() || stride < self.width {
+        if !state.active {
             return;
         }
         let t_now = state.elapsed_s(now_tsc);
@@ -3798,7 +3562,7 @@ impl<'a> BootScreenRenderer<'a> {
         };
 
         let mut patch_buf = [0u32; 48 * 48];
-        let restore_sprite_rect = |r: Rect, patch: &mut [u32; 48 * 48]| {
+        let mut restore_sprite_rect = |r: Rect, patch: &mut [u32; 48 * 48]| {
             if r.w == 0 || r.h == 0 || r.w > 48 || r.h > 48 {
                 return;
             }
@@ -3809,10 +3573,7 @@ impl<'a> BootScreenRenderer<'a> {
                     let x = r.x + col_i;
                     patch[dst_row + col_i] = sample_base(x, y).0;
                 }
-                unsafe {
-                    let dst = fb_ptr.add(y * stride + r.x);
-                    blit_span_nt(dst, patch.as_ptr().add(dst_row), r.w);
-                }
+                sink.write_span(r.x, y, &patch[dst_row..dst_row + r.w]);
             }
         };
 
@@ -3834,13 +3595,13 @@ impl<'a> BootScreenRenderer<'a> {
             }
         }
 
-        let draw_sprite_glow = |r: Rect,
-                                cx: i32,
-                                cy: i32,
-                                rad: i32,
-                                color: Rgb,
-                                intensity: f32,
-                                patch: &mut [u32; 48 * 48]| {
+        let mut draw_sprite_glow = |r: Rect,
+                                    cx: i32,
+                                    cy: i32,
+                                    rad: i32,
+                                    color: Rgb,
+                                    intensity: f32,
+                                    patch: &mut [u32; 48 * 48]| {
             if r.w == 0 || r.h == 0 || r.w > 48 || r.h > 48 {
                 return;
             }
@@ -3869,10 +3630,7 @@ impl<'a> BootScreenRenderer<'a> {
                         base_px
                     };
                 }
-                unsafe {
-                    let dst = fb_ptr.add(y * stride + r.x);
-                    blit_span_nt(dst, patch.as_ptr().add(dst_row), r.w);
-                }
+                sink.write_span(r.x, y, &patch[dst_row..dst_row + r.w]);
             }
         };
 
@@ -3911,33 +3669,28 @@ impl<'a> BootScreenRenderer<'a> {
             );
         }
 
-        flush_wc();
+        sink.flush();
         state.last_t = t_now;
     }
 
     /// Einmaliges Entfernen der ausgeblendeten Bootscreen-Elemente (Logo, Titel, Balken, Text).
     ///
-    /// # Safety
-    /// `fb_ptr` muss auf einen gültigen, beschreibbaren Framebuffer zeigen.
-    pub unsafe fn clear_foreground_once(&mut self, fb_ptr: *mut u32, stride: usize) {
+    pub fn clear_foreground_once(&mut self, sink: &mut impl FrameSink) {
         if self.logo_alpha != 0 || self.status_drawn {
             self.logo_alpha = 0;
             self.status_drawn = false;
-            unsafe {
-                self.restore_rect(fb_ptr, stride, self.logo_union_rect);
-                self.restore_rect(fb_ptr, stride, self.hero_rect);
-                self.restore_rect(fb_ptr, stride, self.bar_rect);
-                self.restore_rect(fb_ptr, stride, self.text_rect);
-            }
-            flush_wc();
+            self.restore_rect(sink, self.logo_union_rect);
+            self.restore_rect(sink, self.hero_rect);
+            self.restore_rect(sink, self.bar_rect);
+            self.restore_rect(sink, self.text_rect);
+            sink.flush();
         }
     }
 
     /// Restauriert und zeichnet alle deterministischen Funken und Swirl-Pulse.
-    unsafe fn step_ambient_particles(
+    fn step_ambient_particles(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         state: &BootAnimState,
         t_now: f32,
     ) {
@@ -3945,14 +3698,14 @@ impl<'a> BootScreenRenderer<'a> {
             let t_prev = state.last_t;
             for i in 0..36usize {
                 if let Some(sp) = self.spark_sample(i, t_prev) {
-                    unsafe { self.restore_rect(fb_ptr, stride, sp.rect) };
+                    self.restore_rect(sink, sp.rect);
                 }
             }
             for ci in 0..self.swirl_curves.len() {
                 for pi in 0..2usize {
                     for tail in 0..3usize {
                         if let Some(ps) = self.pulse_sample(ci, pi, tail, t_prev) {
-                            unsafe { self.restore_rect(fb_ptr, stride, ps.rect) };
+                            self.restore_rect(sink, ps.rect);
                         }
                     }
                 }
@@ -3967,19 +3720,16 @@ impl<'a> BootScreenRenderer<'a> {
                     let Some(ps) = self.pulse_sample(ci, pi, tail, t_now) else {
                         continue;
                     };
-                    unsafe {
-                        self.draw_glow_patch_nt(
-                            fb_ptr,
-                            stride,
-                            &mut patch_buf,
-                            ps.rect,
-                            ps.px,
-                            ps.py,
-                            ps.rad,
-                            pulse_col,
-                            ps.env,
-                        );
-                    }
+                    self.draw_glow_patch_nt(
+                        sink,
+                        &mut patch_buf,
+                        ps.rect,
+                        ps.px,
+                        ps.py,
+                        ps.rad,
+                        pulse_col,
+                        ps.env,
+                    );
                 }
             }
         }
@@ -3988,28 +3738,24 @@ impl<'a> BootScreenRenderer<'a> {
                 continue;
             };
             let col = Rgb::new(1.0, 0.45 + sp.warm * 0.45, 0.12 + sp.warm * 0.48);
-            unsafe {
-                self.draw_glow_patch_nt(
-                    fb_ptr,
-                    stride,
-                    &mut patch_buf,
-                    sp.rect,
-                    sp.px,
-                    sp.py,
-                    sp.rad,
-                    col,
-                    sp.twinkle * 0.78,
-                );
-            }
+            self.draw_glow_patch_nt(
+                sink,
+                &mut patch_buf,
+                sp.rect,
+                sp.px,
+                sp.py,
+                sp.rad,
+                col,
+                sp.twinkle * 0.78,
+            );
         }
     }
 
     /// Rendert `hero_rect` (Logo-Überlapp + `ϜerrumΩΣ` + Subtitel/Version) in den
     /// `hero_scratch` und blendet ihn per `fg_alpha` gegen den sauberen RAM-Backbuffer.
-    unsafe fn draw_hero_foreground_fade(
+    fn draw_hero_foreground_fade(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         style_phase: u32,
         logo_offsets: (i32, i32, i32, i32),
         fg_alpha: u32,
@@ -4022,7 +3768,7 @@ impl<'a> BootScreenRenderer<'a> {
         let src_start = hr.y * self.width;
         self.hero_scratch[..band_px]
             .copy_from_slice(&self.backbuffer[src_start..src_start + band_px]);
-        unsafe { self.compose_hero_into_scratch(style_phase, logo_offsets) };
+        self.compose_hero_into_scratch(style_phase, logo_offsets);
         if fg_alpha < 255 {
             for i in 0..band_px {
                 self.hero_scratch[i] = blend_two_packed(
@@ -4034,14 +3780,13 @@ impl<'a> BootScreenRenderer<'a> {
                 );
             }
         }
-        unsafe { self.blit_hero_scratch(fb_ptr, stride) };
+        self.blit_hero_scratch(sink);
     }
 
     /// Überblendet `text_rect` (Statuszeilen) per `fg_alpha` gegen den RAM-Backbuffer.
-    unsafe fn draw_status_text_fade(
+    fn draw_status_text_fade(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         line1: &str,
         line2: &str,
         fg_alpha: u32,
@@ -4054,7 +3799,7 @@ impl<'a> BootScreenRenderer<'a> {
         let src_start = tr.y * self.width;
         self.hero_scratch[..band_px]
             .copy_from_slice(&self.backbuffer[src_start..src_start + band_px]);
-        unsafe { self.compose_and_blit_status(fb_ptr, stride, line1, line2) };
+        self.compose_and_blit_status(sink, line1, line2);
         if fg_alpha < 255 {
             for i in 0..band_px {
                 self.hero_scratch[i] = blend_two_packed(
@@ -4065,36 +3810,15 @@ impl<'a> BootScreenRenderer<'a> {
                     self.masks,
                 );
             }
-            if stride == tr.w && tr.x == 0 {
-                unsafe {
-                    blit_span_nt(
-                        fb_ptr.add(tr.y * stride),
-                        self.hero_scratch.as_ptr(),
-                        band_px,
-                    );
-                }
-            } else {
-                for row in 0..tr.h {
-                    unsafe {
-                        blit_span_nt(
-                            fb_ptr.add((tr.y + row) * stride + tr.x),
-                            self.hero_scratch.as_ptr().add(row * tr.w),
-                            tr.w,
-                        );
-                    }
-                }
+            for row in 0..tr.h {
+                let start = row * tr.w;
+                sink.write_span(tr.x, tr.y + row, &self.hero_scratch[start..start + tr.w]);
             }
         }
     }
 
     /// Dimmt ein rechteckiges Band nach dem Zeichnen per `fg_alpha` weich in den Backbuffer.
-    unsafe fn fade_rect_over_backbuffer(
-        &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
-        r: Rect,
-        fg_alpha: u32,
-    ) {
+    fn fade_rect_over_backbuffer(&mut self, sink: &mut impl FrameSink, r: Rect, fg_alpha: u32) {
         if r.w == 0 || r.h == 0 || self.hero_scratch.len() < r.w {
             return;
         }
@@ -4109,13 +3833,7 @@ impl<'a> BootScreenRenderer<'a> {
                 self.hero_scratch[col] = px;
             }
             if alpha_inv > 200 {
-                unsafe {
-                    blit_span_nt(
-                        fb_ptr.add(y * stride + r.x),
-                        self.hero_scratch.as_ptr(),
-                        r.w,
-                    );
-                }
+                sink.write_span(r.x, y, &self.hero_scratch[..r.w]);
             }
         }
     }
@@ -4125,10 +3843,9 @@ impl<'a> BootScreenRenderer<'a> {
     /// per `blit_span_nt` ins VRAM (0 Einzelpixel-VRAM-Writes).
     #[allow(clippy::too_many_arguments)]
     #[inline]
-    unsafe fn draw_glow_patch_nt(
+    fn draw_glow_patch_nt(
         &self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         patch_buf: &mut [u32; 48 * 48],
         r: Rect,
         cx: i32,
@@ -4167,13 +3884,7 @@ impl<'a> BootScreenRenderer<'a> {
                         bb_px
                     };
                 }
-                unsafe {
-                    blit_span_nt(
-                        fb_ptr.add(y * stride + r.x),
-                        patch_buf.as_ptr().add(dst_row),
-                        r.w,
-                    );
-                }
+                sink.write_span(r.x, y, &patch_buf[dst_row..dst_row + r.w]);
             }
         } else {
             for row in 0..r.h {
@@ -4202,13 +3913,7 @@ impl<'a> BootScreenRenderer<'a> {
                             bb_px
                         };
                     }
-                    unsafe {
-                        blit_span_nt(
-                            fb_ptr.add(y * stride + r.x + x_off),
-                            patch_buf.as_ptr(),
-                            chunk,
-                        );
-                    }
+                    sink.write_span(r.x + x_off, y, &patch_buf[..chunk]);
                     x_off += chunk;
                 }
             }
@@ -4217,10 +3922,9 @@ impl<'a> BootScreenRenderer<'a> {
 
     /// Rendert im Live-Loop ausschließlich **Zone 3** (`title_rect`: Logo-Überlapp + `ϜerrumΩΣ`)
     /// und lässt die statische Zone 4 (Subtitel + Versionsnummer) komplett unberührt.
-    unsafe fn draw_animated_title_zone(
+    fn draw_animated_title_zone(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         style_phase: u32,
         logo_offsets: (i32, i32, i32, i32),
     ) {
@@ -4274,7 +3978,6 @@ impl<'a> BootScreenRenderer<'a> {
             shimmer_color: [255, 248, 224],
             slant_q8: 0,
         };
-        let scratch_ptr = self.hero_scratch.as_mut_ptr();
 
         // Schneller Pfad: statischer Glow (SSE2 `paddusb` bei BGR) + statische `errum`-Fills
         // aus dem Zone-3-Cache, danach werden `Ϝ`, `Ω`, `Σ` aus dem Phasen-Cache geblendet
@@ -4284,9 +3987,7 @@ impl<'a> BootScreenRenderer<'a> {
             self.title_static_cache.as_deref(),
         ) {
             if self.format == PixelFormat::Bgr {
-                unsafe {
-                    add_glow_row_sse2(scratch_ptr, glow_cache.as_ptr(), band_px);
-                }
+                add_glow_row(&mut self.hero_scratch[..band_px], glow_cache);
             } else {
                 for i in 0..band_px {
                     let g = glow_cache[i];
@@ -4479,97 +4180,77 @@ impl<'a> BootScreenRenderer<'a> {
                 let mut pen_x_q4 = start_x_q4;
                 for (idx, &glyph) in TITLE_GREEK_GLYPHS.iter().enumerate() {
                     if TITLE_IS_GREEK[idx] {
-                        unsafe {
-                            draw_one_spline_glyph(
-                                scratch_ptr,
-                                tr.w,
-                                scratch_ptr as *const u32,
-                                tr.w,
-                                tr.w,
-                                tr.h,
-                                self.format,
-                                self.masks,
-                                glyph,
-                                pen_x_q4,
-                                top_y,
-                                title_cap_h,
-                                box_h_px,
-                                greek_bold_r,
-                                0,
-                                5,
-                                [255, 244, 232],
-                                [238, 198, 166],
-                                [245, 98, 24],
-                                0,
-                                false,
-                                true,
-                                TextAnim {
-                                    slant_q8: greek_slant,
-                                    ..static_anim
-                                },
-                            );
-                        }
+                        draw_one_spline_glyph(
+                            &mut self.hero_scratch[..band_px],
+                            tr.w,
+                            None,
+                            tr.w,
+                            tr.w,
+                            tr.h,
+                            self.format,
+                            self.masks,
+                            glyph,
+                            pen_x_q4,
+                            top_y,
+                            title_cap_h,
+                            box_h_px,
+                            greek_bold_r,
+                            0,
+                            5,
+                            [255, 244, 232],
+                            [238, 198, 166],
+                            [245, 98, 24],
+                            0,
+                            false,
+                            true,
+                            TextAnim {
+                                slant_q8: greek_slant,
+                                ..static_anim
+                            },
+                        );
                     }
                     pen_x_q4 += ((glyph.advance as i32 + 2) * cap_h_q4) / 14;
                 }
             }
         } else {
-            unsafe {
-                draw_spline_glyphs_raw(
-                    scratch_ptr,
-                    tr.w,
-                    scratch_ptr as *const u32,
-                    tr.w,
-                    tr.w,
-                    tr.h,
-                    self.format,
-                    self.masks,
-                    TITLE_GREEK_GLYPHS,
-                    &TITLE_IS_GREEK,
-                    style_phase,
-                    title_cy,
-                    title_cap_h,
-                    stroke_r_q4,
-                    (title_cap_h * 16) * 8 / 18,
-                    2,
-                    5,
-                    [255, 244, 232],
-                    [238, 198, 166],
-                    [245, 98, 24],
-                    142,
-                    static_anim,
-                );
-            }
+            draw_spline_glyphs_raw(
+                &mut self.hero_scratch[..band_px],
+                tr.w,
+                None,
+                tr.w,
+                tr.w,
+                tr.h,
+                self.format,
+                self.masks,
+                TITLE_GREEK_GLYPHS,
+                &TITLE_IS_GREEK,
+                style_phase,
+                title_cy,
+                title_cap_h,
+                stroke_r_q4,
+                (title_cap_h * 16) * 8 / 18,
+                2,
+                5,
+                [255, 244, 232],
+                [238, 198, 166],
+                [245, 98, 24],
+                142,
+                static_anim,
+            );
         }
 
-        if stride == tr.w && tr.x == 0 {
-            unsafe {
-                blit_span_nt(
-                    fb_ptr.add(tr.y * stride),
-                    self.hero_scratch.as_ptr(),
-                    band_px,
-                );
-            }
-        } else {
-            for row in 0..tr.h {
-                unsafe {
-                    blit_span_nt(
-                        fb_ptr.add((tr.y + row) * stride + tr.x),
-                        self.hero_scratch.as_ptr().add(row * tr.w),
-                        tr.w,
-                    );
-                }
-            }
+        for row in 0..tr.h {
+            let start = row * tr.w;
+            sink.write_span(tr.x, tr.y + row, &self.hero_scratch[start..start + tr.w]);
         }
     }
 
     /// Rendert den Hero-Überlapp des Parallax-Logos sowie `ϜerrumΩΣ`, Subtitel und Version
     /// flackerfrei in den RAM-Scratch-Puffer und blittet das Band atomar in den Framebuffer.
     /// Der Glow ist bewusst statisch; nur `Ϝ`, `Ω`, `Σ` animieren synchron und sehr dezent.
-    unsafe fn draw_animated_hero_text(
+    fn draw_animated_hero_text(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         style_phase: u32,
         logo_offsets: (i32, i32, i32, i32),
     ) {
@@ -4581,15 +4262,14 @@ impl<'a> BootScreenRenderer<'a> {
         let src_start = hr.y * self.width;
         self.hero_scratch[..band_px]
             .copy_from_slice(&self.backbuffer[src_start..src_start + band_px]);
-        unsafe { self.compose_hero_into_scratch(style_phase, logo_offsets) };
-        unsafe { self.blit_hero_scratch(fb_ptr, stride) };
+        self.compose_hero_into_scratch(style_phase, logo_offsets);
+        self.blit_hero_scratch(sink);
     }
 
     /// Überblendet das Hero-Band beim Layer-Fade-In smooth zwischen `prev_bg` und `backbuffer`.
-    unsafe fn draw_animated_hero_text_alpha(
+    fn draw_animated_hero_text_alpha(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         style_phase: u32,
         alpha: u32,
         prev_bg: &[u32],
@@ -4609,16 +4289,13 @@ impl<'a> BootScreenRenderer<'a> {
                 self.masks,
             );
         }
-        unsafe { self.compose_hero_into_scratch(style_phase, (0, 0, 0, 0)) };
-        unsafe { self.blit_hero_scratch(fb_ptr, stride) };
+        self.compose_hero_into_scratch(style_phase, (0, 0, 0, 0));
+        self.blit_hero_scratch(sink);
     }
 
-    unsafe fn compose_hero_into_scratch(
-        &mut self,
-        style_phase: u32,
-        logo_offsets: (i32, i32, i32, i32),
-    ) {
+    fn compose_hero_into_scratch(&mut self, style_phase: u32, logo_offsets: (i32, i32, i32, i32)) {
         let hr = self.hero_rect;
+        let band_px = hr.w.saturating_mul(hr.h);
         // Unteren Überlappungsstreifen des Parallax-Logos sauber hinter Titel & Glow mischen.
         if self.logo_alpha > 0 {
             let lr = self.logo_union_rect;
@@ -4634,7 +4311,6 @@ impl<'a> BootScreenRenderer<'a> {
         }
         let half_h = self.height as f32 * 0.5;
         let w = self.width as i32;
-        let scratch_ptr = self.hero_scratch.as_mut_ptr();
         let scratch_h = hr.h;
         let y_off = hr.y as i32;
 
@@ -4650,131 +4326,106 @@ impl<'a> BootScreenRenderer<'a> {
             shimmer_color: [255, 248, 224],
             slant_q8: 0,
         };
-        unsafe {
-            draw_spline_glyphs_raw(
-                scratch_ptr,
-                hr.w,
-                scratch_ptr as *const u32,
-                hr.w,
-                hr.w,
-                scratch_h,
-                self.format,
-                self.masks,
-                TITLE_GREEK_GLYPHS,
-                &TITLE_IS_GREEK,
-                style_phase,
-                title_cy,
-                title_cap_h,
-                (title_cap_h * 16) / 15,
-                (title_cap_h * 16) * 8 / 18,
-                2,
-                5,
-                [255, 244, 232],
-                [238, 198, 166],
-                [245, 98, 24],
-                142, // konstanter, statischer Glow
-                static_anim,
-            );
-        }
+        draw_spline_glyphs_raw(
+            &mut self.hero_scratch[..band_px],
+            hr.w,
+            None,
+            hr.w,
+            hr.w,
+            scratch_h,
+            self.format,
+            self.masks,
+            TITLE_GREEK_GLYPHS,
+            &TITLE_IS_GREEK,
+            style_phase,
+            title_cy,
+            title_cap_h,
+            (title_cap_h * 16) / 15,
+            (title_cap_h * 16) * 8 / 18,
+            2,
+            5,
+            [255, 244, 232],
+            [238, 198, 166],
+            [245, 98, 24],
+            142, // konstanter, statischer Glow
+            static_anim,
+        );
 
         // 2. Subtitel ruhig & statisch (kein Wackeln, kein Glow).
         let sub_cap_h = (self.height as i32 / 54).max(9);
         let sub_cy = (half_h + 0.422 * half_h) as i32 - y_off;
-        unsafe {
-            draw_spline_text_raw(
-                scratch_ptr,
-                hr.w,
-                scratch_ptr as *const u32,
-                hr.w,
-                hr.w,
-                scratch_h,
-                self.format,
-                self.masks,
-                "The Rust Powered Operating System",
-                sub_cy,
-                sub_cap_h,
-                (sub_cap_h * 16) / 18 + 3,
-                0,
-                1,
-                4,
-                [202, 190, 178],
-                [168, 156, 146],
-                [0, 0, 0],
-                0,
-                false,
-                static_anim,
-            );
-        }
+        draw_spline_text_raw(
+            &mut self.hero_scratch[..band_px],
+            hr.w,
+            None,
+            hr.w,
+            hr.w,
+            scratch_h,
+            self.format,
+            self.masks,
+            "The Rust Powered Operating System",
+            sub_cy,
+            sub_cap_h,
+            (sub_cap_h * 16) / 18 + 3,
+            0,
+            1,
+            4,
+            [202, 190, 178],
+            [168, 156, 146],
+            [0, 0, 0],
+            0,
+            false,
+            static_anim,
+        );
 
         // 3. Versionsnummer (aus `CARGO_PKG_VERSION`) mit statischem Rost-Glow.
         if self.version_len > 0 {
             let ver = core::str::from_utf8(&self.version_buf[..self.version_len]).unwrap_or("");
             let ver_cap_h = (self.height as i32 / 60).max(8);
             let ver_cy = (half_h + 0.480 * half_h) as i32 - y_off;
-            unsafe {
-                draw_spline_text_raw(
-                    scratch_ptr,
-                    hr.w,
-                    scratch_ptr as *const u32,
-                    hr.w,
-                    hr.w,
-                    scratch_h,
-                    self.format,
-                    self.masks,
-                    ver,
-                    ver_cy,
-                    ver_cap_h,
-                    (ver_cap_h * 16) / 15 + 3,
-                    (ver_cap_h * 16) / 2,
-                    1,
-                    4,
-                    [236, 144, 82],
-                    [176, 78, 36],
-                    [210, 82, 24],
-                    68, // statischer Glow
-                    false,
-                    static_anim,
-                );
-            }
+            draw_spline_text_raw(
+                &mut self.hero_scratch[..band_px],
+                hr.w,
+                None,
+                hr.w,
+                hr.w,
+                scratch_h,
+                self.format,
+                self.masks,
+                ver,
+                ver_cy,
+                ver_cap_h,
+                (ver_cap_h * 16) / 15 + 3,
+                (ver_cap_h * 16) / 2,
+                1,
+                4,
+                [236, 144, 82],
+                [176, 78, 36],
+                [210, 82, 24],
+                68, // statischer Glow
+                false,
+                static_anim,
+            );
         }
     }
 
-    unsafe fn blit_hero_scratch(&self, fb_ptr: *mut u32, stride: usize) {
+    fn blit_hero_scratch(&self, sink: &mut impl FrameSink) {
         let hr = self.hero_rect;
-        let band_px = hr.w.saturating_mul(hr.h);
-        if stride == hr.w {
-            unsafe {
-                blit_span_nt(
-                    fb_ptr.add(hr.y * stride),
-                    self.hero_scratch.as_ptr(),
-                    band_px,
-                );
-            }
-        } else {
-            for row in 0..hr.h {
-                unsafe {
-                    blit_span_nt(
-                        fb_ptr.add((hr.y + row) * stride),
-                        self.hero_scratch.as_ptr().add(row * hr.w),
-                        hr.w,
-                    );
-                }
-            }
+        for row in 0..hr.h {
+            let start = row * hr.w;
+            sink.write_span(hr.x, hr.y + row, &self.hero_scratch[start..start + hr.w]);
         }
     }
 
     #[inline]
-    unsafe fn restore_rect(&self, fb_ptr: *mut u32, stride: usize, r: Rect) {
+    fn restore_rect(&self, sink: &mut impl FrameSink, r: Rect) {
         if r.w == 0 || r.h == 0 {
             return;
         }
         for row in 0..r.h {
             let y = r.y + row;
-            unsafe {
-                let src = self.backbuffer.as_ptr().add(y * self.width + r.x);
-                let dst = fb_ptr.add(y * stride + r.x);
-                blit_span_nt(dst, src, r.w);
-            }
+            let start = y * self.width + r.x;
+            sink.write_span(r.x, y, &self.backbuffer[start..start + r.w]);
         }
     }
 
@@ -4803,26 +4454,24 @@ impl<'a> BootScreenRenderer<'a> {
         pack_pixel(r, g, b, self.format, self.masks)
     }
 
-    unsafe fn draw_progress_bar(&mut self, fb_ptr: *mut u32, stride: usize, progress: f32, t: f32) {
-        unsafe { self.draw_progress_bar_impl(fb_ptr, stride, progress, t, None) };
+    fn draw_progress_bar(&mut self, sink: &mut impl FrameSink, progress: f32, t: f32) {
+        self.draw_progress_bar_impl(sink, progress, t, None);
     }
 
-    unsafe fn draw_progress_bar_alpha(
+    fn draw_progress_bar_alpha(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         progress: f32,
         t: f32,
         alpha: u32,
         prev_bg: &[u32],
     ) {
-        unsafe { self.draw_progress_bar_impl(fb_ptr, stride, progress, t, Some((alpha, prev_bg))) };
+        self.draw_progress_bar_impl(sink, progress, t, Some((alpha, prev_bg)));
     }
 
-    unsafe fn draw_progress_bar_impl(
+    fn draw_progress_bar_impl(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         progress: f32,
         t: f32,
         blend: Option<(u32, &[u32])>,
@@ -4845,77 +4494,10 @@ impl<'a> BootScreenRenderer<'a> {
         let tip_glow = Rgb::new(1.0, 0.72, 0.34);
 
         let r = self.bar_rect;
-        const MAX_BAR_COLS: usize = 1024;
-        #[derive(Clone, Copy)]
-        struct BarColEntry {
-            u: f32,
-            qx: f32,
-            fill_r: f32,
-            fill_g: f32,
-            fill_b: f32,
-            fill_aa: f32,
-        }
-        let mut col_lut = [BarColEntry {
-            u: 0.0,
-            qx: 0.0,
-            fill_r: 0.0,
-            fill_g: 0.0,
-            fill_b: 0.0,
-            fill_aa: 0.0,
-        }; MAX_BAR_COLS];
-        let use_lut = r.w <= MAX_BAR_COLS;
         let hw_m_r = self.bar_hw - self.bar_r;
         let hh_m_r = self.bar_hh - self.bar_r;
         let inv_fill_max_w = 1.0 / fill_max_w.max(1e-4);
         let draw_tip_bloom = progress > 0.01 && progress < 0.999;
-
-        if use_lut {
-            for (col_i, entry) in col_lut[..r.w].iter_mut().enumerate() {
-                let x = r.x + col_i;
-                let u = (x as f32 - half_w) * inv_half_h;
-                let qx = abs_f(u - self.bar_cx) - hw_m_r;
-                if u <= fill_right && progress > 0.002 {
-                    let frac = clamp01((u - fill_left) * inv_fill_max_w);
-                    let mut fcol = if frac < 0.55 {
-                        fill_start.lerp(fill_mid, frac / 0.55)
-                    } else {
-                        fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
-                    };
-                    // Wanderndes Highlight (rein spaltenabhängig).
-                    let sd = abs_f(u - shimmer_u);
-                    if sd < 0.09 {
-                        let s = (1.0 - sd / 0.09) * 0.22;
-                        fcol = fcol.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
-                    }
-                    // Helle Kante ganz rechts an der Fortschrittsspitze.
-                    if progress < 0.999 {
-                        let tip_d = abs_f(u - fill_right);
-                        if tip_d < 0.024 {
-                            fcol = fcol
-                                .add(Rgb::new(1.0, 0.95, 0.78).scale((1.0 - tip_d / 0.024) * 0.75));
-                        }
-                    }
-                    let fill_aa = 1.0 - smoothstep(-0.002, 0.002, u - fill_right);
-                    *entry = BarColEntry {
-                        u,
-                        qx,
-                        fill_r: fcol.r,
-                        fill_g: fcol.g,
-                        fill_b: fcol.b,
-                        fill_aa,
-                    };
-                } else {
-                    *entry = BarColEntry {
-                        u,
-                        qx,
-                        fill_r: 0.0,
-                        fill_g: 0.0,
-                        fill_b: 0.0,
-                        fill_aa: 0.0,
-                    };
-                }
-            }
-        }
 
         for row in 0..r.h {
             let y = r.y + row;
@@ -4929,18 +4511,12 @@ impl<'a> BootScreenRenderer<'a> {
 
             for col_i in 0..r.w {
                 let x = r.x + col_i;
-                let (u, qx, pre_fill_rgb, pre_fill_aa) = if use_lut {
-                    let e = col_lut[col_i];
-                    (e.u, e.qx, Rgb::new(e.fill_r, e.fill_g, e.fill_b), e.fill_aa)
+                let u = (x as f32 - half_w) * inv_half_h;
+                let qx = abs_f(u - self.bar_cx) - hw_m_r;
+                let pre_fill_aa = if u <= fill_right && progress > 0.002 {
+                    1.0 - smoothstep(-0.002, 0.002, u - fill_right)
                 } else {
-                    let u = (x as f32 - half_w) * inv_half_h;
-                    let qx = abs_f(u - self.bar_cx) - hw_m_r;
-                    let aa = if u <= fill_right && progress > 0.002 {
-                        1.0 - smoothstep(-0.002, 0.002, u - fill_right)
-                    } else {
-                        0.0
-                    };
-                    (u, qx, Rgb::new(0.0, 0.0, 0.0), aa)
+                    0.0
                 };
 
                 // `sqrt_f`-freier Schnellpfad auf der geraden Mittelstrecke (> 95 % der Balkenbreite).
@@ -4983,33 +4559,28 @@ impl<'a> BootScreenRenderer<'a> {
                     let box_aa = 1.0 - smoothstep(-0.0025, 0.0025, d);
                     let mut inside = track_col;
 
-                    // Füllung innerhalb der abgerundeten Schiene (Farbe kommt aus Spalten-LUT).
+                    // Füllung innerhalb der abgerundeten Schiene (0-Stack-Spaltenberechnung).
                     if pre_fill_aa > 0.0 {
-                        let fcol = if use_lut {
-                            pre_fill_rgb.scale(bevel)
+                        let frac = clamp01((u - fill_left) * inv_fill_max_w);
+                        let mut c = if frac < 0.55 {
+                            fill_start.lerp(fill_mid, frac / 0.55)
                         } else {
-                            let frac = clamp01((u - fill_left) * inv_fill_max_w);
-                            let mut c = if frac < 0.55 {
-                                fill_start.lerp(fill_mid, frac / 0.55)
-                            } else {
-                                fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
-                            };
-                            let sd = abs_f(u - shimmer_u);
-                            if sd < 0.09 {
-                                let s = (1.0 - sd / 0.09) * 0.22;
-                                c = c.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
-                            }
-                            if progress < 0.999 {
-                                let tip_d = abs_f(u - fill_right);
-                                if tip_d < 0.024 {
-                                    c = c.add(
-                                        Rgb::new(1.0, 0.95, 0.78)
-                                            .scale((1.0 - tip_d / 0.024) * 0.75),
-                                    );
-                                }
-                            }
-                            c.scale(bevel)
+                            fill_mid.lerp(fill_end, (frac - 0.55) / 0.45)
                         };
+                        let sd = abs_f(u - shimmer_u);
+                        if sd < 0.09 {
+                            let s = (1.0 - sd / 0.09) * 0.22;
+                            c = c.add(Rgb::new(1.0, 0.85, 0.55).scale(s));
+                        }
+                        if progress < 0.999 {
+                            let tip_d = abs_f(u - fill_right);
+                            if tip_d < 0.024 {
+                                c = c.add(
+                                    Rgb::new(1.0, 0.95, 0.78).scale((1.0 - tip_d / 0.024) * 0.75),
+                                );
+                            }
+                        }
+                        let fcol = c.scale(bevel);
                         inside = inside.lerp(fcol, pre_fill_aa);
                     }
 
@@ -5032,26 +4603,14 @@ impl<'a> BootScreenRenderer<'a> {
                 }
             }
             if r.w <= self.hero_scratch.len() {
-                unsafe {
-                    blit_span_nt(
-                        fb_ptr.add(y * stride + r.x),
-                        self.hero_scratch.as_ptr(),
-                        r.w,
-                    );
-                }
+                sink.write_span(r.x, y, &self.hero_scratch[..r.w]);
             }
         }
     }
 
     /// Zeichnet die beiden Statuszeilen statisch und flackerfrei über den RAM-Scratch-Puffer.
     /// Wird nur bei tatsächlicher Textänderung aufgerufen.
-    unsafe fn draw_status_text_cached(
-        &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
-        line1: &str,
-        line2: &str,
-    ) {
+    fn draw_status_text_cached(&mut self, sink: &mut impl FrameSink, line1: &str, line2: &str) {
         let tr = self.text_rect;
         let band_px = tr.w.saturating_mul(tr.h);
         if band_px == 0 || self.hero_scratch.len() < band_px {
@@ -5060,15 +4619,14 @@ impl<'a> BootScreenRenderer<'a> {
         let src_start = tr.y * self.width;
         self.hero_scratch[..band_px]
             .copy_from_slice(&self.backbuffer[src_start..src_start + band_px]);
-        unsafe { self.compose_and_blit_status(fb_ptr, stride, line1, line2) };
+        self.compose_and_blit_status(sink, line1, line2);
     }
 
     /// Überblendet das Status-Band während des Layer-Fade-Ins nahtlos zwischen `prev_bg`
     /// und `self.backbuffer`.
-    unsafe fn draw_status_text_alpha(
+    fn draw_status_text_alpha(
         &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
+        sink: &mut impl FrameSink,
         line1: &str,
         line2: &str,
         alpha: u32,
@@ -5089,16 +4647,10 @@ impl<'a> BootScreenRenderer<'a> {
                 self.masks,
             );
         }
-        unsafe { self.compose_and_blit_status(fb_ptr, stride, line1, line2) };
+        self.compose_and_blit_status(sink, line1, line2);
     }
 
-    unsafe fn compose_and_blit_status(
-        &mut self,
-        fb_ptr: *mut u32,
-        stride: usize,
-        line1: &str,
-        line2: &str,
-    ) {
+    fn compose_and_blit_status(&mut self, sink: &mut impl FrameSink, line1: &str, line2: &str) {
         let tr = self.text_rect;
         let band_px = tr.w.saturating_mul(tr.h);
 
@@ -5107,7 +4659,6 @@ impl<'a> BootScreenRenderer<'a> {
         let cy1 = cap_h / 2 + 3;
         let cy2 = cy1 + line_h;
         let stroke_r = (cap_h * 16) / 18 + 3;
-        let scratch_ptr = self.hero_scratch.as_mut_ptr();
         let static_anim = TextAnim {
             morph_phase: 0,
             morph_amp_q4: 0,
@@ -5117,277 +4668,56 @@ impl<'a> BootScreenRenderer<'a> {
             shimmer_color: [0, 0, 0],
             slant_q8: 0,
         };
-        unsafe {
-            draw_spline_text_raw(
-                scratch_ptr,
-                tr.w,
-                scratch_ptr as *const u32,
-                tr.w,
-                tr.w,
-                tr.h,
-                self.format,
-                self.masks,
-                line1,
-                cy1,
-                cap_h,
-                stroke_r,
-                0,
-                1,
-                4,
-                [226, 214, 202],
-                [198, 186, 174],
-                [0, 0, 0],
-                0,
-                true,
-                static_anim,
-            );
-            draw_spline_text_raw(
-                scratch_ptr,
-                tr.w,
-                scratch_ptr as *const u32,
-                tr.w,
-                tr.w,
-                tr.h,
-                self.format,
-                self.masks,
-                line2,
-                cy2,
-                cap_h,
-                stroke_r,
-                0,
-                1,
-                4,
-                [172, 162, 152],
-                [146, 136, 128],
-                [0, 0, 0],
-                0,
-                false,
-                static_anim,
-            );
+        draw_spline_text_raw(
+            &mut self.hero_scratch[..band_px],
+            tr.w,
+            None,
+            tr.w,
+            tr.w,
+            tr.h,
+            self.format,
+            self.masks,
+            line1,
+            cy1,
+            cap_h,
+            stroke_r,
+            0,
+            1,
+            4,
+            [226, 214, 202],
+            [198, 186, 174],
+            [0, 0, 0],
+            0,
+            true,
+            static_anim,
+        );
+        draw_spline_text_raw(
+            &mut self.hero_scratch[..band_px],
+            tr.w,
+            None,
+            tr.w,
+            tr.w,
+            tr.h,
+            self.format,
+            self.masks,
+            line2,
+            cy2,
+            cap_h,
+            stroke_r,
+            0,
+            1,
+            4,
+            [172, 162, 152],
+            [146, 136, 128],
+            [0, 0, 0],
+            0,
+            false,
+            static_anim,
+        );
+
+        for row in 0..tr.h {
+            let start = row * tr.w;
+            sink.write_span(tr.x, tr.y + row, &self.hero_scratch[start..start + tr.w]);
         }
-
-        if stride == tr.w && tr.x == 0 {
-            unsafe {
-                blit_span_nt(
-                    fb_ptr.add(tr.y * stride),
-                    self.hero_scratch.as_ptr(),
-                    band_px,
-                );
-            }
-        } else {
-            for row in 0..tr.h {
-                unsafe {
-                    blit_span_nt(
-                        fb_ptr.add((tr.y + row) * stride + tr.x),
-                        self.hero_scratch.as_ptr().add(row * tr.w),
-                        tr.w,
-                    );
-                }
-            }
-        }
-    }
-}
-
-/// Packt `(r, g, b)` passend zum GOP-[`PixelFormat`] in ein 32-Bit-Pixel.
-#[inline]
-fn pack_rgb_for_fb(fb: &FramebufferInfo, r: u8, g: u8, b: u8) -> u32 {
-    let masks = ColorMasks {
-        red: fb.red_mask,
-        green: fb.green_mask,
-        blue: fb.blue_mask,
-    };
-    pack_pixel(r, g, b, fb.format, masks)
-}
-
-/// Zeichnet die FerrumOS-Krabbe als kompakten Erfolgs-Indikator oben links (`x = 16, y = 16`).
-///
-/// Nutzt bevorzugt das vom Bootloader vorgerenderte RGBA-Sprite aus
-/// `anim.logo_crab_addr` (`48×48 px`, auf Retina `height >= 1200` `96×96 px`) mit
-/// Alpha-Blending gegen den RAM-Backbuffer (niemals VRAM-Reads). Ohne Sprite wird
-/// ein kleines, prozedurales Integer-Krabben-Emblem gerendert.
-///
-/// # Safety
-/// `fb.base` muss auf einen gültigen, beschreibbaren GOP-Framebuffer mit
-/// `fb.stride * fb.height * 4 <= fb.size` zeigen. Falls `anim.logo_crab_addr != 0`,
-/// muss sie auf ein gültiges `u32`-Sprite der Größe `logo_sprite_w * logo_sprite_h`
-/// zeigen.
-pub unsafe fn draw_crab_sprite_top_left(fb: &FramebufferInfo, anim: &BootAnimState) {
-    let fb_w = fb.width as usize;
-    let fb_h = fb.height as usize;
-    let fb_stride = fb.stride as usize;
-    if fb.base == 0 || fb_w < 64 || fb_h < 64 || fb_stride < fb_w {
-        return;
-    }
-    let scale = if fb_h >= 1200 { 2usize } else { 1usize };
-    let size = 48 * scale;
-    let ox = 16usize;
-    let oy = 16usize;
-    if ox + size > fb_w || oy + size > fb_h {
-        return;
-    }
-
-    let fb_ptr = fb.base as *mut u32;
-    let bb_ptr = if anim.backbuffer_addr != 0
-        && anim.backbuffer_bytes >= (fb_w.saturating_mul(fb_h).saturating_mul(4) as u64)
-    {
-        anim.backbuffer_addr as *const u32
-    } else {
-        core::ptr::null()
-    };
-
-    let sw = anim.logo_sprite_w as usize;
-    let sh = anim.logo_sprite_h as usize;
-    if anim.logo_crab_addr != 0 && sw > 0 && sh > 0 {
-        let crab_ptr = anim.logo_crab_addr as *const u32;
-        for dy in 0..size {
-            let sy = (dy * sh) / size;
-            let dst_y = oy + dy;
-            for dx in 0..size {
-                let sx = (dx * sw) / size;
-                // SAFETY: `sy < sh` und `sx < sw`.
-                let sp = unsafe { *crab_ptr.add(sy * sw + sx) };
-                let a = (sp >> 24) & 0xFF;
-                if a == 0 {
-                    continue;
-                }
-                let dst_x = ox + dx;
-                let sr = (sp >> 16) & 0xFF;
-                let sg = (sp >> 8) & 0xFF;
-                let sb = sp & 0xFF;
-                let out_px = if a >= 250 || bb_ptr.is_null() {
-                    pack_rgb_for_fb(fb, sr as u8, sg as u8, sb as u8)
-                } else {
-                    // Hintergrundpixel ausschließlich aus dem RAM-Backbuffer lesen.
-                    let bg = unsafe { *bb_ptr.add(dst_y * fb_w + dst_x) };
-                    let (br, bg_g, bb) = match fb.format {
-                        PixelFormat::Rgb => (bg & 0xFF, (bg >> 8) & 0xFF, (bg >> 16) & 0xFF),
-                        _ => ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF),
-                    };
-                    let inv = 255 - a;
-                    let r = ((sr * a + br * inv) / 255) as u8;
-                    let g = ((sg * a + bg_g * inv) / 255) as u8;
-                    let b = ((sb * a + bb * inv) / 255) as u8;
-                    pack_rgb_for_fb(fb, r, g, b)
-                };
-                // SAFETY: `dst_y < fb_h` und `dst_x < fb_w <= fb_stride`.
-                unsafe { core::ptr::write_volatile(fb_ptr.add(dst_y * fb_stride + dst_x), out_px) };
-            }
-        }
-        flush_wc();
-        return;
-    }
-
-    // Kompakter Integer-Fallback (12×9 Pixel-Krabbe, skaliert), falls kein Sprite übergeben wurde.
-    const CRAB_BITS: [u16; 9] = [
-        0b0010_0000_0100, // Scheren oben
-        0b0110_0000_0110,
-        0b0101_1111_1010,
-        0b0011_0110_1100, // Augen
-        0b1111_1111_1111, // Körper
-        0b1011_1111_1101,
-        0b1010_0000_0101, // Beine
-        0b0001_0000_1000,
-        0b0000_0000_0000,
-    ];
-    let cell = 4 * scale;
-    let body_px = pack_rgb_for_fb(fb, 0xE8, 0x6A, 0x2C);
-    let highlight_px = pack_rgb_for_fb(fb, 0xFF, 0xB8, 0x4D);
-    for (row, &bits) in CRAB_BITS.iter().enumerate() {
-        for col in 0..12 {
-            if (bits & (1u16 << (11 - col))) == 0 {
-                continue;
-            }
-            let px = if row <= 1 { highlight_px } else { body_px };
-            for sy in 0..cell {
-                let dst_y = oy + row * cell + sy;
-                if dst_y >= fb_h {
-                    continue;
-                }
-                for sx in 0..cell {
-                    let dst_x = ox + col * cell + sx;
-                    if dst_x < fb_w {
-                        unsafe {
-                            core::ptr::write_volatile(fb_ptr.add(dst_y * fb_stride + dst_x), px);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    flush_wc();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn draw_crab_fallback_writes_top_left_only() {
-        let w = 160usize;
-        let h = 120usize;
-        let mut buf = vec![0u32; w * h];
-        let fb = FramebufferInfo {
-            base: buf.as_mut_ptr() as u64,
-            size: (buf.len() * 4) as u64,
-            width: w as u32,
-            height: h as u32,
-            stride: w as u32,
-            format: PixelFormat::Bgr,
-            red_mask: 0x00FF_0000,
-            green_mask: 0x0000_FF00,
-            blue_mask: 0x0000_00FF,
-            _pad: 0,
-        };
-        let anim = BootAnimState::empty();
-        unsafe { draw_crab_sprite_top_left(&fb, &anim) };
-
-        let mut inside = 0usize;
-        let mut outside = 0usize;
-        for y in 0..h {
-            for x in 0..w {
-                if buf[y * w + x] != 0 {
-                    if (16..64).contains(&x) && (16..64).contains(&y) {
-                        inside += 1;
-                    } else {
-                        outside += 1;
-                    }
-                }
-            }
-        }
-        assert!(inside > 0);
-        assert_eq!(outside, 0);
-    }
-
-    #[test]
-    fn draw_crab_sprite_blends_into_top_left() {
-        let w = 160usize;
-        let h = 120usize;
-        let mut buf = vec![0u32; w * h];
-        let mut bb = vec![0x0010_2030u32; w * h];
-        let mut sprite = vec![0x80FF_8020u32; 16 * 16];
-        sprite[0] = 0x0000_0000; // transparent
-        let fb = FramebufferInfo {
-            base: buf.as_mut_ptr() as u64,
-            size: (buf.len() * 4) as u64,
-            width: w as u32,
-            height: h as u32,
-            stride: w as u32,
-            format: PixelFormat::Bgr,
-            red_mask: 0x00FF_0000,
-            green_mask: 0x0000_FF00,
-            blue_mask: 0x0000_00FF,
-            _pad: 0,
-        };
-        let mut anim = BootAnimState::empty();
-        anim.backbuffer_addr = bb.as_mut_ptr() as u64;
-        anim.backbuffer_bytes = (bb.len() * 4) as u64;
-        anim.logo_crab_addr = sprite.as_mut_ptr() as u64;
-        anim.logo_sprite_w = 16;
-        anim.logo_sprite_h = 16;
-
-        unsafe { draw_crab_sprite_top_left(&fb, &anim) };
-        assert_eq!(buf[16 * w + 16], 0); // transparent pixel skipped
-        assert_ne!(buf[20 * w + 20], 0); // blended pixel written
-        assert_eq!(buf[100 * w + 100], 0); // outside quadrant untouched
     }
 }

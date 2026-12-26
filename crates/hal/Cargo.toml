@@ -37,6 +37,7 @@ hw-all = ["audio-intel-hda", "audio-cirrus", "audio-realtek"]
 ferrum-common = { path = "../common" }
 ferrum-hal-audio = { path = "../hal-audio", optional = true }
 ferrum-hal-clock = { path = "../hal-clock", optional = true }
+ferrum-hal-framebuf = { path = "../hal-framebuf" }
 ferrum-hal-gpu = { path = "../hal-gpu", optional = true }
 ferrum-hal-nvram = { path = "../hal-nvram", optional = true }
 

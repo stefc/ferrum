@@ -5,12 +5,12 @@
 //! - Brand-Wortmarke `ϜerrumΩΣ` (`U+03DC`, `U+03A9`, `U+03A3`, nur GOP/GPU!) + Version
 //! - 3 schwebende Apple-„Liquid Glass“-Status-Widgets oben rechts
 
+use ferrum_common::font::{
+    dist_sq_seg_fast, fast_isqrt_u32, lookup_char, tessellate_glyph, SegI32,
+};
 use ferrum_common::HardwareTarget;
 use ferrum_hal::gpu::shaders::{render_apple_liquid_glass_pill, render_textured_sprite_bilinear};
 use ferrum_hal::gpu::{LightingRig, SPRITE_DEFAULT_COLOR_KEY};
-use ferrum_hal::video::font::{
-    dist_sq_seg_fast, fast_isqrt_u32, lookup_char, tessellate_glyph, SegI32,
-};
 
 /// Zeichnet anti-aliased UTF-8-Text über die prozedurale Spline-Font direkt in
 /// `sprite_buf` (inkl. `ϜerrumΩΣ`). Liefert die gezeichnete Breite in Pixeln.

@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-ferrum-common = { path = "../common" }
+ferrum-common = { path = "../common", features = ["splash"] }
 ferrum-hal = { path = "../hal", features = ["hw-all", "nvram-read", "clock"] }
 xmas-elf = "0.10.0"
 
