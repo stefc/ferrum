@@ -90,7 +90,8 @@ Bestätigung).
 - [x] Panic-Handler mit Bildschirmausgabe *(2-Plane-Exception-Modus: `SPRCTL_A` aus, zentrierte `256×256`-Fehler-Krabbe in der `Cursor Plane`: blau =
   leicht, gelb = Warnung/`panic!`, lila = kritisch + großer Brand-Spline-Banner ab `y >= 67 %` + HDA-Stop)*
 
-**Milestone M3:** ✅ **Erreicht** – In QEMU/OVMF-KVM sowie auf allen drei Zielgeräten (**A1278**, **A1425**, **A1502**) verifiziert.
+**Milestone M3:** ✅ **Erreicht** – In QEMU/OVMF-KVM sowie auf allen drei Zielgeräten (**A1278**, **A1425**, **A1502**) verifiziert (Abschlussbericht:
+[`docs/milestone-3-abschlussbericht.md`](milestone-3-abschlussbericht.md)).
 **Risiko:** Triple Fault ohne Ausgabe. Gegenmaßnahme: in QEMU mit `-d int` debuggen.
 
 ## Sprint 4 – Speicherverwaltung (Woche 10–12, `v0.4` abgeschlossen auf `main`)
@@ -121,7 +122,7 @@ Bestätigung).
     macOS-`bless --label` bzw. HFS+-Volume offen.
 
 **Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel *(in QEMU/OVMF-KVM `-m 512M` & `-m 6144M` inkl. `NULL-GUARD`-`#PF` verifiziert;
-echte MacBook-Hardware noch offen)*.
+echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-abschlussbericht.md`](milestone-4-abschlussbericht.md))*.
 
 ## Sprint 5 – Interrupts, Timer, ACPI (Woche 13–15, `v0.5.0` abgeschlossen auf `main`) ✅
 
@@ -136,8 +137,9 @@ echte MacBook-Hardware noch offen)*.
 - [ ] Optional: einfacher kooperativer Scheduler
 - [ ] Echte MacBook-Hardware-Verifikation (`A1181`, `A1278`, `A1425`, `A1502`)
 
-**Milestone M5:** ✅ **Erreicht** (`v0.5.0`) – Sichtbarer Sekundenzähler auf dem Bildschirm läuft über echten `1000-Hz`-APIC-Timer-IRQ *(offene
-Restpunkte im [`docs/backlog-plan.md`](backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5))*.
+**Milestone M5:** ✅ **Erreicht** (`v0.5.0`) – Sichtbarer Sekundenzähler auf dem Bildschirm läuft über echten `1000-Hz`-APIC-Timer-IRQ *(Abschlussbericht:
+[`docs/milestone-5-abschlussbericht.md`](milestone-5-abschlussbericht.md); offene Restpunkte im
+[`docs/backlog-plan.md`](backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5))*.
 
 ## Sprint 6 – PCI und USB-Grundlagen (Woche 16–18, `v0.6.0` auf `dev`) ✅
 
