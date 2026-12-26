@@ -60,6 +60,10 @@ aktiver Apple-EFI-/VT-d-Audio-DMA-Puffer auf `A1502`).
 **Noch offen:**
 - [ ] **Sicheres Reclaimen von `EfiBootServices*` & `EfiLoader*`:** Nach Abschluss der eigenen Treiber-/Audio- und IOMMU-Initialisierung diese
   Regionen gezielt dem `BuddyAllocator` zuführen (mit expliziter Exclusion laufender DMA-/Handoff-Puffer, insbesondere auf `A1502`/VT-d).
+- [ ] **Kernel-Stack auf `16 KiB` verkleinern (`.bss`- & Stack-Disziplin):** Aktuell reserviert [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld)
+  `64 KiB` Kernel-Stack (`__stack_bottom`..`__stack_top`) hinter der `4 KiB`-Guard-Page, da `kernel_main` selbst noch ~23 KiB lokale Strukturen auf
+  dem Stack hält. Jetzt, da der Kernel-Heap (Buddy + SLUB) verfügbar ist, sollen große lokale Strukturen nach `mm::init()` auf den Heap (`Box`)
+  ausgelagert und der Kernel-Stack auf **`16 KiB`** geschrumpft werden (inkl. Stack-Frame-Budget-Prüfung per `llvm-objdump` / `-Z emit-stack-sizes`).
 
 ---
 
