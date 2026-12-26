@@ -161,6 +161,10 @@ fn main() {
         .join("../..")
         .canonicalize()
         .unwrap_or_else(|_| manifest_dir.join("../.."));
+    println!(
+        "cargo:rerun-if-changed={}",
+        repo_root.join("Cargo.toml").display()
+    );
     write_embedded_pubkey(&repo_root);
 
     let major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".to_owned());

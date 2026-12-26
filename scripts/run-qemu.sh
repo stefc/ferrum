@@ -92,12 +92,33 @@ fi
 
 USB_ARGS=()
 if [[ "${QEMU_USB:-1}" != "0" ]]; then
-  USB_ARGS=(
-    -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d
-    -device qemu-xhci,id=xhci
-    -device usb-kbd,bus=xhci.0,port=1
-    -device usb-tablet,bus=xhci.0,port=2
-  )
+  case "${QEMU_USB_KBD_BUS:-xhci}" in
+    dual)
+      USB_ARGS=(
+        -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d
+        -device qemu-xhci,id=xhci
+        -device usb-kbd,bus=xhci.0,port=1
+        -device usb-tablet,bus=xhci.0,port=2
+        -device usb-hub,bus=ehci.0,port=1
+        -device usb-kbd,bus=ehci.0,port=1.1
+      )
+      ;;
+    ehci-hub)
+      USB_ARGS=(
+        -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d
+        -device usb-hub,bus=ehci.0,port=1
+        -device usb-kbd,bus=ehci.0,port=1.1
+      )
+      ;;
+    *)
+      USB_ARGS=(
+        -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d
+        -device qemu-xhci,id=xhci
+        -device usb-kbd,bus=xhci.0,port=1
+        -device usb-tablet,bus=xhci.0,port=2
+      )
+      ;;
+  esac
 fi
 
 echo "Starte FerrumOS in QEMU mit OVMF: ${OVMF_CODE}"

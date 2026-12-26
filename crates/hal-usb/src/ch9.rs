@@ -7,13 +7,27 @@
 pub const BM_DIR_IN: u8 = 0x80;
 /// Richtung Host -> Device (`OUT`).
 pub const BM_DIR_OUT: u8 = 0x00;
+/// Request-Typ: Klassenspezifisch (`Class`).
+pub const BM_TYPE_CLASS: u8 = 0x20;
+/// Empfänger: Gerät (`Device`).
+pub const BM_RECIP_DEVICE: u8 = 0x00;
+/// Empfänger: Sonstige (`Other`, z. B. Hub-Port).
+pub const BM_RECIP_OTHER: u8 = 0x03;
 
+/// Standard-Request: `GET_STATUS`.
+pub const REQ_GET_STATUS: u8 = 0x00;
+/// Standard-Request: `CLEAR_FEATURE`.
+pub const REQ_CLEAR_FEATURE: u8 = 0x01;
+/// Standard-Request: `SET_FEATURE`.
+pub const REQ_SET_FEATURE: u8 = 0x03;
 /// Standard-Request: `SET_ADDRESS`.
 pub const REQ_SET_ADDRESS: u8 = 0x05;
 /// Standard-Request: `GET_DESCRIPTOR`.
 pub const REQ_GET_DESCRIPTOR: u8 = 0x06;
 /// Standard-Request: `SET_CONFIGURATION`.
 pub const REQ_SET_CONFIGURATION: u8 = 0x09;
+/// Hub-Class-Request: `SET_HUB_DEPTH` (USB 3.0 SuperSpeed).
+pub const REQ_SET_HUB_DEPTH: u8 = 0x0C;
 
 /// Deskriptortyp: Device (`18 B`).
 pub const DESC_DEVICE: u8 = 0x01;
@@ -25,6 +39,19 @@ pub const DESC_STRING: u8 = 0x03;
 pub const DESC_INTERFACE: u8 = 0x04;
 /// Deskriptortyp: Endpoint (`7 B`).
 pub const DESC_ENDPOINT: u8 = 0x05;
+/// Deskriptortyp: USB-2.0-Hub (`0x29`).
+pub const DESC_HUB: u8 = 0x29;
+/// Deskriptortyp: USB-3.0-SuperSpeed-Hub (`0x2A`).
+pub const DESC_SUPERSPEED_HUB: u8 = 0x2A;
+
+/// Maximale Anzahl geparster Standard-Interfaces (`bAlternateSetting == 0`).
+pub const MAX_PARSED_INTERFACES: usize = 4;
+/// Maske für den Transfertyp in `bmAttributes` (`Bits 1:0`).
+pub const EP_ATTR_TYPE_MASK: u8 = 0x03;
+/// Transfertyp: Interrupt.
+pub const EP_ATTR_INTERRUPT: u8 = 0x03;
+/// Transfertyp: Bulk.
+pub const EP_ATTR_BULK: u8 = 0x02;
 
 /// Standard-Sprachcode US-Englisch (`LANGID 0x0409`).
 pub const LANGID_EN_US: u16 = 0x0409;
@@ -98,6 +125,61 @@ impl SetupPacket {
             bm_request_type: BM_DIR_OUT,
             b_request: REQ_SET_CONFIGURATION,
             w_value: config_value as u16,
+            w_index: 0,
+            w_length: 0,
+        }
+    }
+
+    /// Erzeugt `GET_HUB_DESCRIPTOR(desc_type, len)` (`0x29` für USB 2.0, `0x2A` für SuperSpeed).
+    pub const fn get_hub_descriptor(desc_type: u8, len: u16) -> Self {
+        Self {
+            bm_request_type: BM_DIR_IN | BM_TYPE_CLASS | BM_RECIP_DEVICE,
+            b_request: REQ_GET_DESCRIPTOR,
+            w_value: (desc_type as u16) << 8,
+            w_index: 0,
+            w_length: len,
+        }
+    }
+
+    /// Erzeugt `GET_PORT_STATUS(port)` für einen Hub-Downstream-Port.
+    pub const fn get_hub_port_status(port: u8) -> Self {
+        Self {
+            bm_request_type: BM_DIR_IN | BM_TYPE_CLASS | BM_RECIP_OTHER,
+            b_request: REQ_GET_STATUS,
+            w_value: 0,
+            w_index: port as u16,
+            w_length: 4,
+        }
+    }
+
+    /// Erzeugt `SET_PORT_FEATURE(port, feature)` für einen Hub-Downstream-Port.
+    pub const fn set_hub_port_feature(port: u8, feature: u16) -> Self {
+        Self {
+            bm_request_type: BM_DIR_OUT | BM_TYPE_CLASS | BM_RECIP_OTHER,
+            b_request: REQ_SET_FEATURE,
+            w_value: feature,
+            w_index: port as u16,
+            w_length: 0,
+        }
+    }
+
+    /// Erzeugt `CLEAR_PORT_FEATURE(port, feature)` für einen Hub-Downstream-Port.
+    pub const fn clear_hub_port_feature(port: u8, feature: u16) -> Self {
+        Self {
+            bm_request_type: BM_DIR_OUT | BM_TYPE_CLASS | BM_RECIP_OTHER,
+            b_request: REQ_CLEAR_FEATURE,
+            w_value: feature,
+            w_index: port as u16,
+            w_length: 0,
+        }
+    }
+
+    /// Erzeugt `SET_HUB_DEPTH(depth)` für USB-3.0-SuperSpeed-Hubs.
+    pub const fn set_hub_depth(depth: u16) -> Self {
+        Self {
+            bm_request_type: BM_DIR_OUT | BM_TYPE_CLASS | BM_RECIP_DEVICE,
+            b_request: REQ_SET_HUB_DEPTH,
+            w_value: depth,
             w_index: 0,
             w_length: 0,
         }
@@ -253,7 +335,74 @@ impl InterfaceClass {
     }
 }
 
-/// Zusammenfassung eines Configuration-Descriptors samt erstem Interface.
+/// Geparster USB-Endpoint-Descriptor (heap-frei).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UsbEndpointInfo {
+    /// `bEndpointAddress` (Bit 7 = `1` für `IN`, Bits `3:0` = Endpoint-Nummer `1..=15`).
+    pub address: u8,
+    /// `bmAttributes` (`Bits 1:0`: `2` = Bulk, `3` = Interrupt).
+    pub attributes: u8,
+    /// Reine Paketgröße (`wMaxPacketSize & 0x07FF`).
+    pub max_packet_size: u16,
+    /// `bInterval` (Rohwert aus dem Endpoint-Descriptor).
+    pub interval: u8,
+}
+
+impl UsbEndpointInfo {
+    /// Liefert `true`, wenn der Endpoint Daten an den Host sendet (`IN`).
+    pub const fn is_in(self) -> bool {
+        (self.address & BM_DIR_IN) != 0
+    }
+
+    /// Liefert die Endpoint-Nummer (`1..=15`).
+    pub const fn number(self) -> u8 {
+        self.address & 0x0F
+    }
+
+    /// Liefert `true`, wenn es sich um einen Interrupt-Endpoint handelt.
+    pub const fn is_interrupt(self) -> bool {
+        (self.attributes & EP_ATTR_TYPE_MASK) == EP_ATTR_INTERRUPT
+    }
+}
+
+/// Geparster Standard-Interface-Descriptor (`bAlternateSetting == 0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbInterfaceInfo {
+    /// Interface-Nummer (`bInterfaceNumber`).
+    pub interface_number: u8,
+    /// Alternate Setting (`bAlternateSetting`, immer `0`).
+    pub alternate_setting: u8,
+    /// Anzahl Endpoints (`bNumEndpoints`).
+    pub num_endpoints: u8,
+    /// Rohe Klasse (`bInterfaceClass`).
+    pub iface_class: u8,
+    /// Rohe Subklasse (`bInterfaceSubClass`).
+    pub iface_subclass: u8,
+    /// Rohes Protokoll (`bInterfaceProtocol`).
+    pub iface_protocol: u8,
+    /// Klassifizierte Interface-Art.
+    pub class_kind: InterfaceClass,
+    /// Erster gefundener `Interrupt-IN`-Endpoint dieses Interfaces (`Some` bei HID/Hub).
+    pub interrupt_in_ep: Option<UsbEndpointInfo>,
+}
+
+impl UsbInterfaceInfo {
+    /// Leerer Platzhalter-Eintrag für statische Arrays.
+    pub const fn empty() -> Self {
+        Self {
+            interface_number: 0,
+            alternate_setting: 0,
+            num_endpoints: 0,
+            iface_class: 0,
+            iface_subclass: 0,
+            iface_protocol: 0,
+            class_kind: InterfaceClass::Other(0),
+            interrupt_in_ep: None,
+        }
+    }
+}
+
+/// Zusammenfassung eines Configuration-Descriptors samt Interfaces und Endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbConfigSummary {
     /// Gesamtlänge des Configuration-Blobs (`wTotalLength`).
@@ -272,10 +421,15 @@ pub struct UsbConfigSummary {
     pub num_endpoints: u8,
     /// Klassifizierte Interface-Art.
     pub class_kind: InterfaceClass,
+    /// Alle geparsten Standard-Interfaces (`0..interface_count`).
+    pub interfaces: [UsbInterfaceInfo; MAX_PARSED_INTERFACES],
+    /// Anzahl gültiger Einträge in [`Self::interfaces`].
+    pub interface_count: u8,
 }
 
 impl UsbConfigSummary {
-    /// Parst den Configuration-Header und (falls vorhanden) den ersten Interface-Descriptor.
+    /// Parst den Configuration-Header sowie bis zu [`MAX_PARSED_INTERFACES`]
+    /// Standard-Interfaces (`bAlternateSetting == 0`) inklusive ihrer ersten `Interrupt-IN`-Endpoints.
     pub fn parse(buf: &[u8]) -> Option<Self> {
         if buf.len() < 9 || buf[0] < 9 || buf[1] != DESC_CONFIGURATION {
             return None;
@@ -284,10 +438,9 @@ impl UsbConfigSummary {
         let num_interfaces = buf[4];
         let configuration_value = buf[5];
 
-        let mut iface_class = 0u8;
-        let mut iface_subclass = 0u8;
-        let mut iface_protocol = 0u8;
-        let mut num_endpoints = 0u8;
+        let mut interfaces = [UsbInterfaceInfo::empty(); MAX_PARSED_INTERFACES];
+        let mut interface_count = 0u8;
+        let mut current_iface_idx: Option<usize> = None;
 
         let limit = buf.len().min(total_length as usize);
         let mut offset = buf[0] as usize;
@@ -298,25 +451,72 @@ impl UsbConfigSummary {
                 break;
             }
             if dtype == DESC_INTERFACE && dlen >= 9 {
-                num_endpoints = buf[offset + 4];
-                iface_class = buf[offset + 5];
-                iface_subclass = buf[offset + 6];
-                iface_protocol = buf[offset + 7];
-                break;
+                let alt = buf[offset + 3];
+                if alt == 0 && (interface_count as usize) < MAX_PARSED_INTERFACES {
+                    let idx = interface_count as usize;
+                    let iface_class = buf[offset + 5];
+                    let iface_subclass = buf[offset + 6];
+                    let iface_protocol = buf[offset + 7];
+                    interfaces[idx] = UsbInterfaceInfo {
+                        interface_number: buf[offset + 2],
+                        alternate_setting: alt,
+                        num_endpoints: buf[offset + 4],
+                        iface_class,
+                        iface_subclass,
+                        iface_protocol,
+                        class_kind: InterfaceClass::from_triple(
+                            iface_class,
+                            iface_subclass,
+                            iface_protocol,
+                        ),
+                        interrupt_in_ep: None,
+                    };
+                    current_iface_idx = Some(idx);
+                    interface_count += 1;
+                } else {
+                    current_iface_idx = None;
+                }
+            } else if dtype == DESC_ENDPOINT && dlen >= 7 {
+                if let Some(idx) = current_iface_idx {
+                    if interfaces[idx].interrupt_in_ep.is_none() {
+                        let ep = UsbEndpointInfo {
+                            address: buf[offset + 2],
+                            attributes: buf[offset + 3],
+                            max_packet_size: u16::from_le_bytes([buf[offset + 4], buf[offset + 5]])
+                                & 0x07FF,
+                            interval: buf[offset + 6],
+                        };
+                        if ep.is_in() && ep.is_interrupt() {
+                            interfaces[idx].interrupt_in_ep = Some(ep);
+                        }
+                    }
+                }
             }
             offset += dlen;
         }
 
+        let first = interfaces[0];
         Some(Self {
             total_length,
             num_interfaces,
             configuration_value,
-            iface_class,
-            iface_subclass,
-            iface_protocol,
-            num_endpoints,
-            class_kind: InterfaceClass::from_triple(iface_class, iface_subclass, iface_protocol),
+            iface_class: first.iface_class,
+            iface_subclass: first.iface_subclass,
+            iface_protocol: first.iface_protocol,
+            num_endpoints: first.num_endpoints,
+            class_kind: first.class_kind,
+            interfaces,
+            interface_count,
         })
+    }
+
+    /// Sucht ein HID-Boot-Keyboard-Interface (`03:01:01`) auf beliebigem Index `0..interface_count`.
+    pub fn find_hid_keyboard_interface(&self, _vendor_id: u16) -> Option<UsbInterfaceInfo> {
+        let count = (self.interface_count as usize).min(MAX_PARSED_INTERFACES);
+        self.interfaces[..count]
+            .iter()
+            .copied()
+            .find(|iface| iface.class_kind == InterfaceClass::HidKeyboard)
     }
 }
 
@@ -546,5 +746,92 @@ mod tests {
         assert_eq!(pkt.to_bytes(), [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 18, 0]);
         let set_addr = SetupPacket::set_address(5);
         assert_eq!(set_addr.to_bytes(), [0x00, 0x05, 5, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn parses_multi_interface_apple_composite_device_and_endpoints() {
+        // Apple Internal Keyboard / Trackpad (3 Interfaces):
+        // IF0: Management / Vendor (FF:00:00)
+        // IF1: HID Boot Keyboard (03:01:01), Interrupt-IN EP 0x81, 8 B, 8 ms
+        // IF2: HID Trackpad (03:00:00), Interrupt-IN EP 0x82, 64 B, 2 ms
+        let blob: [u8; 50] = [
+            // Config (9 B)
+            9,
+            DESC_CONFIGURATION,
+            50,
+            0,
+            3,
+            1,
+            0,
+            0xA0,
+            50,
+            // IF0: Vendor (9 B)
+            9,
+            DESC_INTERFACE,
+            0,
+            0,
+            0,
+            0xFF,
+            0x00,
+            0x00,
+            0,
+            // IF1: HID Boot Keyboard (9 B)
+            9,
+            DESC_INTERFACE,
+            1,
+            0,
+            1,
+            0x03,
+            0x01,
+            0x01,
+            0,
+            // EP 0x81 Interrupt-IN (7 B)
+            7,
+            DESC_ENDPOINT,
+            0x81,
+            EP_ATTR_INTERRUPT,
+            8,
+            0,
+            8,
+            // IF2: HID Trackpad (9 B)
+            9,
+            DESC_INTERFACE,
+            2,
+            0,
+            1,
+            0x03,
+            0x00,
+            0x00,
+            0,
+            // EP 0x82 Interrupt-IN (7 B)
+            7,
+            DESC_ENDPOINT,
+            0x82,
+            EP_ATTR_INTERRUPT,
+            64,
+            0,
+            2,
+        ];
+
+        let cfg = UsbConfigSummary::parse(&blob).expect("Apple Composite Config");
+        assert_eq!(cfg.interface_count, 3);
+        assert_eq!(cfg.interfaces[0].class_kind, InterfaceClass::VendorSpecific);
+        assert_eq!(cfg.interfaces[0].interrupt_in_ep, None);
+
+        let kbd = cfg
+            .find_hid_keyboard_interface(0x05AC)
+            .expect("HID-Keyboard-Interface 1");
+        assert_eq!(kbd.interface_number, 1);
+        let ep1 = kbd.interrupt_in_ep.expect("EP 0x81");
+        assert_eq!(ep1.address, 0x81);
+        assert_eq!(ep1.max_packet_size, 8);
+        assert_eq!(ep1.interval, 8);
+
+        let tp = cfg.interfaces[2];
+        assert_eq!(tp.class_kind, InterfaceClass::HidMouseOrTrackpad);
+        let ep2 = tp.interrupt_in_ep.expect("EP 0x82");
+        assert_eq!(ep2.address, 0x82);
+        assert_eq!(ep2.max_packet_size, 64);
+        assert_eq!(ep2.interval, 2);
     }
 }

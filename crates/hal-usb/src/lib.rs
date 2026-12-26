@@ -2,6 +2,7 @@
 //!
 //! Hängt nach unten ausschließlich von `ferrum-common` ab und kapselt:
 //! - USB-Chapter-9-Protokollstrukturen ([`ch9`])
+//! - den Hub-Klassentreiber ([`hub`])
 //! - den controllerunabhängigen `EP0`-Enumerator ([`enum_core`])
 //! - modellspezifisch per Feature-Gate einbindbare Host-Controller-Treiber:
 //!   - Feature `ehci`: Intel/Nvidia USB 2.0 EHCI (`A1181`, `A1278`, `A1425`)
@@ -12,6 +13,8 @@
 
 pub mod ch9;
 pub mod enum_core;
+pub mod hid;
+pub mod hub;
 
 #[cfg(feature = "ehci")]
 pub mod ehci;
@@ -123,6 +126,117 @@ pub enum UsbError {
     BufferTooSmall,
     /// Unerwartete oder fehlerhafte Controller-/Protokollantwort.
     ProtocolError,
+    /// Funktion wird von diesem Controller oder Mock nicht unterstützt.
+    Unsupported,
+}
+
+/// Maximale Anzahl gleichzeitiger `Interrupt-IN`-Pipes pro Host-Controller.
+pub const MAX_INTERRUPT_PIPES_PER_HC: usize = 4;
+
+/// Opaque Handle für eine geöffnete `Interrupt-IN`-Pipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbPipeHandle(pub u8);
+
+/// Konfigurationsparameter zum Öffnen einer periodischen `Interrupt-IN`-Pipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbInterruptPipeConfig {
+    /// USB-Geräteadresse (bzw. Hardware-Slot-ID bei `xHCI`).
+    pub dev_addr: u8,
+    /// Physischer Pfad inkl. Split-Transaction-TT-Informationen.
+    pub route: UsbRouteInfo,
+    /// Ausgehandelte Verbindungsgeschwindigkeit.
+    pub speed: UsbSpeed,
+    /// Endpoint-Nummer `1..=15` (ohne Richtungsbit `0x80`).
+    pub ep_num: u8,
+    /// Maximale Paketgröße (`1..=64` Bytes für Boot-HID).
+    pub max_packet_size: u16,
+    /// Rohwert `bInterval` aus dem Endpoint-Descriptor.
+    pub interval_raw: u8,
+}
+
+/// Maximale unterstützte Hub-Tiefe hinter einem Root-Hub-Port.
+pub const MAX_HUB_DEPTH: u8 = 4;
+
+/// Vollständiger physischer Pfad vom Host-Controller bis zu einem USB-Gerät.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UsbRouteInfo {
+    /// 1-basierter Root-Hub-Port am Host-Controller.
+    pub root_port: u8,
+    /// Hub-Tiefe (`0` = direkt am Root-Port, `1..=4` = hinter `depth` Hubs).
+    pub depth: u8,
+    /// 20-Bit-xHCI-Route-String (`4 Bit` pro Hub-Tier `0..=4`, Ports `> 15` auf `15` geclampt).
+    pub route_string: u32,
+    /// USB-Adresse des unmittelbaren Eltern-Hubs (`0` bei Root-Port).
+    pub parent_hub_addr: u8,
+    /// 1-basierter Downstream-Port am unmittelbaren Eltern-Hub (`0` bei Root-Port).
+    pub parent_hub_port: u8,
+    /// USB-Adresse des zuständigen High-Speed-Transaction-Translator-Hubs (`0` = kein Split nötig).
+    pub tt_hub_addr: u8,
+    /// Hardware-Slot-ID (für xHCI) des zuständigen High-Speed-TT-Hubs (`0` = keiner).
+    pub tt_hub_slot: u8,
+    /// 1-basierter Downstream-Port am zuständigen High-Speed-TT-Hub (`0` = keiner).
+    pub tt_port: u8,
+}
+
+impl UsbRouteInfo {
+    /// Erzeugt eine Route für ein Gerät direkt an einem 1-basierten Root-Hub-Port.
+    pub const fn from_root_port(root_port: u8) -> Self {
+        Self {
+            root_port,
+            depth: 0,
+            route_string: 0,
+            parent_hub_addr: 0,
+            parent_hub_port: 0,
+            tt_hub_addr: 0,
+            tt_hub_slot: 0,
+            tt_port: 0,
+        }
+    }
+
+    /// Leitet die Kind-Route hinter einem Hub gemäß USB-2.0-§11.14-TT-Vererbungsregel ab.
+    ///
+    /// Liefert `None`, wenn `depth >= MAX_HUB_DEPTH` oder `hub_port == 0`.
+    pub const fn child_route(
+        self,
+        parent_addr: u8,
+        parent_slot: u8,
+        parent_speed: UsbSpeed,
+        hub_port: u8,
+        child_speed: UsbSpeed,
+    ) -> Option<Self> {
+        if self.depth >= MAX_HUB_DEPTH || hub_port == 0 {
+            return None;
+        }
+        let port_nibble = if hub_port > 15 {
+            15u32
+        } else {
+            hub_port as u32
+        };
+        let route_string = self.route_string | (port_nibble << (4 * (self.depth as u32)));
+
+        let (tt_hub_addr, tt_hub_slot, tt_port) = if self.tt_hub_addr != 0 {
+            // TT eines weiter oben liegenden High-Speed-Hubs unverändert vererben.
+            (self.tt_hub_addr, self.tt_hub_slot, self.tt_port)
+        } else if matches!(parent_speed, UsbSpeed::High)
+            && matches!(child_speed, UsbSpeed::Full | UsbSpeed::Low)
+        {
+            // Geschwindigkeitswechsel HS -> FS/LS findet genau hier statt.
+            (parent_addr, parent_slot, hub_port)
+        } else {
+            (0, 0, 0)
+        };
+
+        Some(Self {
+            root_port: self.root_port,
+            depth: self.depth + 1,
+            route_string,
+            parent_hub_addr: parent_addr,
+            parent_hub_port: hub_port,
+            tt_hub_addr,
+            tt_hub_slot,
+            tt_port,
+        })
+    }
 }
 
 /// Einheitliches Trait für alle USB-Host-Controller (`EHCI`, `xHCI`, `OHCI`).
@@ -164,6 +278,30 @@ pub trait UsbHostController {
         Ok(None)
     }
 
+    /// Routenfähige Variante von [`Self::assign_hardware_address`] für Multi-Tier-Hubs.
+    fn assign_hardware_address_routed(
+        &mut self,
+        route: UsbRouteInfo,
+        speed: UsbSpeed,
+        desired_addr: u8,
+        max_packet0: u16,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<Option<u8>, UsbError> {
+        self.assign_hardware_address(route.root_port, speed, desired_addr, max_packet0, plat)
+    }
+
+    /// Konfiguriert einen enumerierten Hub beim Host-Controller (`xHCI`: `Hub = 1`, `num_ports`, `TTT`).
+    fn configure_hub(
+        &mut self,
+        dev_addr: u8,
+        num_ports: u8,
+        tt_think_time: u8,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<(), UsbError> {
+        let _ = (dev_addr, num_ports, tt_think_time, plat);
+        Ok(())
+    }
+
     /// Aktualisiert nach dem ersten 8-Byte-Device-Descriptor die echte `EP0`-MaxPacketSize.
     fn update_ep0_max_packet(
         &mut self,
@@ -188,6 +326,57 @@ pub trait UsbHostController {
         direction_in: bool,
         plat: &mut dyn HalPlatform,
     ) -> Result<usize, UsbError>;
+
+    /// Routenfähige Variante von [`Self::control_transfer`] (inkl. Split-Transaction-TT-Routing).
+    #[allow(clippy::too_many_arguments)]
+    fn control_transfer_routed(
+        &mut self,
+        route: UsbRouteInfo,
+        dev_addr: u8,
+        speed: UsbSpeed,
+        max_packet0: u16,
+        setup: SetupPacket,
+        data: &mut [u8],
+        direction_in: bool,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<usize, UsbError> {
+        self.control_transfer(
+            route.root_port,
+            dev_addr,
+            speed,
+            max_packet0,
+            setup,
+            data,
+            direction_in,
+            plat,
+        )
+    }
+
+    /// Öffnet eine periodische, nicht-blockierende `Interrupt-IN`-Pipe.
+    fn open_interrupt_in(
+        &mut self,
+        cfg: UsbInterruptPipeConfig,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<UsbPipeHandle, UsbError> {
+        let _ = (cfg, plat);
+        Err(UsbError::Unsupported)
+    }
+
+    /// Fragt eine geöffnete `Interrupt-IN`-Pipe strikt nicht-blockierend ab (`0 µs` Wait bei `NAK`).
+    fn poll_interrupt_in(
+        &mut self,
+        pipe: UsbPipeHandle,
+        out: &mut [u8],
+        plat: &mut dyn HalPlatform,
+    ) -> Result<Option<usize>, UsbError> {
+        let _ = (pipe, out, plat);
+        Err(UsbError::Unsupported)
+    }
+
+    /// Schließt eine zuvor geöffnete `Interrupt-IN`-Pipe und gibt den Schedule-Slot frei.
+    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
+        let _ = pipe;
+    }
 
     /// Quittiert Controller-Interrupt-Flags und gibt die gelesene Statusmaske zurück.
     fn ack_interrupts(&mut self) -> u32;
@@ -279,5 +468,61 @@ pub(crate) fn memory_barrier() {
     #[cfg(not(target_arch = "x86_64"))]
     {
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn inherits_high_speed_tt_across_downstream_full_speed_hub() {
+        // A1278-Kaskade:
+        // Root P1 [HS] -> Hub1 Addr 1 [HS], P3 -> Hub2 Addr 2 [HS], P2
+        // -> Hub3 Addr 3 [FS], P4 -> Keyboard [FS]
+        let root = UsbRouteInfo::from_root_port(1);
+        let hub1 = root
+            .child_route(0, 0, UsbSpeed::High, 0, UsbSpeed::High)
+            .is_none();
+        assert!(hub1);
+
+        let hub2 = root
+            .child_route(1, 1, UsbSpeed::High, 3, UsbSpeed::High)
+            .expect("Hub2");
+        assert_eq!(hub2.depth, 1);
+        assert_eq!(hub2.route_string, 0x0003);
+        assert_eq!(hub2.tt_hub_addr, 0);
+
+        let hub3 = hub2
+            .child_route(2, 2, UsbSpeed::High, 2, UsbSpeed::Full)
+            .expect("Hub3");
+        assert_eq!(hub3.depth, 2);
+        assert_eq!(hub3.route_string, 0x0023);
+        assert_eq!(hub3.tt_hub_addr, 2);
+        assert_eq!(hub3.tt_hub_slot, 2);
+        assert_eq!(hub3.tt_port, 2);
+
+        let kb = hub3
+            .child_route(3, 3, UsbSpeed::Full, 4, UsbSpeed::Full)
+            .expect("Keyboard");
+        assert_eq!(kb.depth, 3);
+        assert_eq!(kb.route_string, 0x0423);
+        assert_eq!(kb.root_port, 1);
+        assert_eq!(kb.parent_hub_addr, 3);
+        assert_eq!(kb.parent_hub_port, 4);
+        assert_eq!(kb.tt_hub_addr, 2);
+        assert_eq!(kb.tt_hub_slot, 2);
+        assert_eq!(kb.tt_port, 2);
+
+        // Tier 4 ist noch erlaubt; Tier 5 liefert None.
+        let tier4 = kb
+            .child_route(4, 4, UsbSpeed::Full, 18, UsbSpeed::Low)
+            .expect("Tier 4");
+        assert_eq!(tier4.depth, MAX_HUB_DEPTH);
+        assert_eq!(tier4.route_string, 0xF423);
+        assert_eq!(tier4.tt_hub_addr, 2);
+        assert!(tier4
+            .child_route(5, 5, UsbSpeed::Low, 1, UsbSpeed::Low)
+            .is_none());
     }
 }

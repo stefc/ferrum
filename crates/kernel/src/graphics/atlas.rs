@@ -46,12 +46,32 @@ pub const SLOT_H: usize = CELL_H + GUTTER_PX * 2;
 pub const SLOTS_PER_ROW: usize = ATLAS_W / SLOT_W;
 pub const TOTAL_ROWS: usize = ATLAS_H / SLOT_H;
 pub const MAX_SLOTS: usize = SLOTS_PER_ROW * TOTAL_ROWS;
-/// ASCII `0x20..=0x7E` = 95 Zeichen × 2 Schnitte (Regular + Bold) = 190 Slots.
+/// ASCII `0x20..=0x7E` = 95 Zeichen.
 const ASCII_COUNT: usize = 95;
-/// Erster dynamisch vergebener Unicode-Slot hinter den 190 ASCII-Slots.
-pub const DYNAMIC_SLOT_START: usize = ASCII_COUNT * 2;
+/// 11 fest eingebackene deutsche/europäische Sonderzeichen (`§ ° µ Ä Ö Ü ß ä ö ü €`).
+const EXTRA_COUNT: usize = 11;
+/// Gesamtzahl fest eingebackener Glyphen pro Schnitt (`95 + 11 = 106`).
+pub const TOTAL_BAKED_GLYPHS: usize = ASCII_COUNT + EXTRA_COUNT;
+/// Erster dynamisch vergebener Unicode-Slot hinter den 212 festen Slots (`106 × 2`).
+pub const DYNAMIC_SLOT_START: usize = TOTAL_BAKED_GLYPHS * 2;
 /// JetBrains Mono Monospace-Advance in Font-Einheiten (`EM = 1000`, Advance = `600`).
 const JB_ADVANCE: f32 = 600.0;
+
+/// Berechnet die kontraststärkste Textfarbe (Tiefschwarz vs. Reinweiß) zu einer
+/// Hintergrund-/Cursor-Farbe anhand der relativen sRGB-Luminanz (WCAG-Näherung).
+///
+/// - Auf hellem Ember-Cursor (`#FFD08A`, `Y ≈ 215`) wird Tiefschwarz `(8, 10, 15)` gewählt.
+/// - Auf dunklem Hintergrund/Cursor (`Y < 128`) wird Reinweiß `(255, 255, 255)` gewählt.
+#[inline]
+pub const fn best_contrast_ink_rgb(bg_rgb: (u8, u8, u8)) -> (u8, u8, u8) {
+    let lum = (2126u32 * bg_rgb.0 as u32 + 7152u32 * bg_rgb.1 as u32 + 722u32 * bg_rgb.2 as u32)
+        / 10_000u32;
+    if lum >= 128 {
+        (0x08, 0x0A, 0x0F)
+    } else {
+        (0xFF, 0xFF, 0xFF)
+    }
+}
 
 /// Heap-basierter `RG8Unorm`-Atlas (`Vec<[u8; 2]>` + dynamischer `BTreeMap`-Slot-Cache).
 pub struct GlyphAtlas {
@@ -129,15 +149,36 @@ impl GlyphAtlas {
     }
 
     #[inline]
-    const fn slot_index(ch: char, bold: bool) -> usize {
+    const fn glyph_index(ch: char) -> Option<usize> {
         let code = ch as u32;
-        let base = if code >= JETBRAINS_FIRST_CHAR as u32 && code <= JETBRAINS_LAST_CHAR as u32 {
-            (code - JETBRAINS_FIRST_CHAR as u32) as usize
+        if code >= JETBRAINS_FIRST_CHAR as u32 && code <= JETBRAINS_LAST_CHAR as u32 {
+            Some((code - JETBRAINS_FIRST_CHAR as u32) as usize)
         } else {
-            0
+            match ch {
+                '§' => Some(ASCII_COUNT),
+                '°' => Some(ASCII_COUNT + 1),
+                'µ' => Some(ASCII_COUNT + 2),
+                'Ä' => Some(ASCII_COUNT + 3),
+                'Ö' => Some(ASCII_COUNT + 4),
+                'Ü' => Some(ASCII_COUNT + 5),
+                'ß' => Some(ASCII_COUNT + 6),
+                'ä' => Some(ASCII_COUNT + 7),
+                'ö' => Some(ASCII_COUNT + 8),
+                'ü' => Some(ASCII_COUNT + 9),
+                '€' => Some(ASCII_COUNT + 10),
+                _ => None,
+            }
+        }
+    }
+
+    #[inline]
+    const fn slot_index(ch: char, bold: bool) -> usize {
+        let base = match Self::glyph_index(ch) {
+            Some(idx) => idx,
+            None => 0,
         };
         if bold {
-            ASCII_COUNT + base
+            TOTAL_BAKED_GLYPHS + base
         } else {
             base
         }
@@ -145,12 +186,12 @@ impl GlyphAtlas {
 
     /// Liefert den Atlas-Slot für `(ch, bold)`.
     ///
-    /// ASCII `0x20..=0x7E` nutzt den $O(1)$-Direktpfad (`0..190`), Unicode-Zeichen
-    /// erhalten dynamisch einen freien Slot ab `DYNAMIC_SLOT_START` (`190`).
+    /// ASCII `0x20..=0x7E` sowie `§ ° µ Ä Ö Ü ß ä ö ü €` nutzen den $O(1)$-Direktpfad
+    /// (`0..212`); weitere Unicode-Zeichen erhalten dynamisch einen freien Slot ab
+    /// `DYNAMIC_SLOT_START` (`212`).
     #[allow(dead_code)]
     pub fn lookup_or_reserve_slot(&mut self, ch: char, bold: bool) -> Option<usize> {
-        let code = ch as u32;
-        if code >= JETBRAINS_FIRST_CHAR as u32 && code <= JETBRAINS_LAST_CHAR as u32 {
+        if Self::glyph_index(ch).is_some() {
             return Some(Self::slot_index(ch, bold));
         }
         if let Some(&slot) = self.dynamic_slots.get(&(ch, bold)) {
@@ -165,8 +206,9 @@ impl GlyphAtlas {
         Some(slot)
     }
 
-    /// Rasterisiert alle ASCII-Glyphen (`0x20..=0x7E`) aus **JetBrains Mono Regular & Bold**
-    /// mit SSAA Even-Odd-Fill (Non-Retina 4×4, Retina 2×2) und Scanline-Y-Vorfilterung.
+    /// Rasterisiert alle `106` festen Glyphen (`0x20..=0x7E` + `§ ° µ Ä Ö Ü ß ä ö ü €`)
+    /// aus **JetBrains Mono Regular & Bold** mit SSAA Even-Odd-Fill (Non-Retina 4×4,
+    /// Retina 2×2) und Scanline-Y-Vorfilterung.
     /// `on_slice` wird regelmäßig aufgerufen, damit der Audio-Ring-DMA auf Retina-Macs
     /// (z. B. A1425) während des Backens niemals leerläuft.
     #[inline(never)]
@@ -197,13 +239,15 @@ impl GlyphAtlas {
                 (JB_REGULAR_POINTS, JB_REGULAR_CONTOURS, JB_REGULAR_GLYPHS)
             };
 
-            for code in JETBRAINS_FIRST_CHAR..=JETBRAINS_LAST_CHAR {
-                if (code & 7) == 0 {
+            for (g_idx, &[c_start, c_len]) in glyphs.iter().enumerate().take(TOTAL_BAKED_GLYPHS) {
+                if (g_idx & 7) == 0 {
                     on_slice();
                 }
-                let g_idx = (code - JETBRAINS_FIRST_CHAR) as usize;
-                let [c_start, c_len] = glyphs[g_idx];
-                let slot = Self::slot_index(code as char, bold);
+                let slot = if bold {
+                    TOTAL_BAKED_GLYPHS + g_idx
+                } else {
+                    g_idx
+                };
                 let col = slot % SLOTS_PER_ROW;
                 let row = slot / SLOTS_PER_ROW;
                 let sx0 = col * SLOT_W;
@@ -313,6 +357,21 @@ impl GlyphAtlas {
         self.initialized = true;
     }
 
+    /// Liest die `R8`-Coverage (`0..=255`) einer Glyphe an Zellenposition `(cell_x, cell_y)` aus.
+    #[inline]
+    pub fn glyph_alpha_at(&self, ch: char, bold: bool, cell_x: usize, cell_y: usize) -> u8 {
+        if !self.initialized || cell_x >= CELL_W || cell_y >= CELL_H {
+            return 0;
+        }
+        let slot = Self::slot_index(ch, bold);
+        let col = slot % SLOTS_PER_ROW;
+        let row = slot / SLOTS_PER_ROW;
+        let ax = col * SLOT_W + GUTTER_PX + cell_x;
+        let ay = row * SLOT_H + GUTTER_PX + cell_y;
+        let idx = ay * ATLAS_W + ax;
+        self.data.get(idx).map_or(0, |px| px[0])
+    }
+
     /// Zeichnet einen Monospace-String in die `SpriteOverlaySurface` (`bold=false` flach,
     /// `bold=true` 3D-Acryl-Impasto).
     #[allow(clippy::too_many_arguments)]
@@ -366,14 +425,23 @@ mod tests {
     #[test]
     fn dynamic_slot_allocation_preserves_ascii_fastpath() {
         let mut atlas = GlyphAtlas::empty();
-        // ASCII 0x20..=0x7E nutzt den direkten O(1)-Bereich 0..190.
+        assert_eq!(TOTAL_BAKED_GLYPHS, 106);
+        assert_eq!(DYNAMIC_SLOT_START, 212);
+        // ASCII 0x20..=0x7E + 11 Sonderzeichen nutzen den direkten O(1)-Bereich 0..212.
         assert_eq!(atlas.lookup_or_reserve_slot(' ', false), Some(0));
         assert_eq!(atlas.lookup_or_reserve_slot('A', false), Some(33));
         assert_eq!(atlas.lookup_or_reserve_slot('~', false), Some(94));
-        assert_eq!(atlas.lookup_or_reserve_slot(' ', true), Some(95));
-        assert_eq!(atlas.lookup_or_reserve_slot('~', true), Some(189));
+        assert_eq!(atlas.lookup_or_reserve_slot('§', false), Some(95));
+        assert_eq!(atlas.lookup_or_reserve_slot('ß', false), Some(101));
+        assert_eq!(atlas.lookup_or_reserve_slot('ä', false), Some(102));
+        assert_eq!(atlas.lookup_or_reserve_slot('€', false), Some(105));
+        assert_eq!(atlas.lookup_or_reserve_slot(' ', true), Some(106));
+        assert_eq!(atlas.lookup_or_reserve_slot('~', true), Some(200));
+        assert_eq!(atlas.lookup_or_reserve_slot('ß', true), Some(207));
+        assert_eq!(atlas.lookup_or_reserve_slot('ä', true), Some(208));
+        assert_eq!(atlas.lookup_or_reserve_slot('€', true), Some(211));
 
-        // Nicht-ASCII erhält dynamische Slots ab DYNAMIC_SLOT_START (190).
+        // Weitere Unicode-Zeichen erhalten dynamische Slots ab DYNAMIC_SLOT_START (212).
         let s_omega = atlas.lookup_or_reserve_slot('Ω', false);
         let s_sigma = atlas.lookup_or_reserve_slot('Σ', false);
         let s_omega_bold = atlas.lookup_or_reserve_slot('Ω', true);
@@ -382,5 +450,31 @@ mod tests {
         assert_eq!(s_omega_bold, Some(DYNAMIC_SLOT_START + 2));
         // Wiederholter Zugriff liefert denselben gecachten Slot.
         assert_eq!(atlas.lookup_or_reserve_slot('Ω', false), s_omega);
+    }
+
+    #[test]
+    fn best_contrast_ink_picks_black_on_ember_and_white_on_dark() {
+        // Heller Ember-Cursor (#FFD08A / #E89640) -> tiefschwarze Glyphe.
+        assert_eq!(
+            best_contrast_ink_rgb((0xFF, 0xD0, 0x8A)),
+            (0x08, 0x0A, 0x0F)
+        );
+        assert_eq!(
+            best_contrast_ink_rgb((0xFF, 0xFF, 0xFF)),
+            (0x08, 0x0A, 0x0F)
+        );
+        assert_eq!(
+            best_contrast_ink_rgb((0xE8, 0x96, 0x40)),
+            (0x08, 0x0A, 0x0F)
+        );
+        // Dunkler Hintergrund / Cursor -> reinweiße Glyphe.
+        assert_eq!(
+            best_contrast_ink_rgb((0x09, 0x0C, 0x12)),
+            (0xFF, 0xFF, 0xFF)
+        );
+        assert_eq!(
+            best_contrast_ink_rgb((0x18, 0x24, 0x60)),
+            (0xFF, 0xFF, 0xFF)
+        );
     }
 }

@@ -30,6 +30,21 @@ OUT_PATH = os.path.join(
 
 FIRST_CHAR = 0x20
 LAST_CHAR = 0x7E
+# 11 deutsche/europäische Sonderzeichen (§, °, µ, Ä, Ö, Ü, ß, ä, ö, ü, €).
+EXTRA_CODEPOINTS = [
+    0x00A7,
+    0x00B0,
+    0x00B5,
+    0x00C4,
+    0x00D6,
+    0x00DC,
+    0x00DF,
+    0x00E4,
+    0x00F6,
+    0x00FC,
+    0x20AC,
+]
+ALL_CODEPOINTS = list(range(FIRST_CHAR, LAST_CHAR + 1)) + EXTRA_CODEPOINTS
 # Koordinaten-Skalierung: Font-Einheiten (EM=1000) -> kompakte i16 (x * 1)
 FLATTEN_STEPS = 4
 
@@ -99,15 +114,16 @@ class TtfFont:
                 break
             delta = id_deltas[i]
             ro = id_range_offs[i]
-            for cp in range(max(sc, FIRST_CHAR), min(ec, LAST_CHAR) + 1):
-                if ro == 0:
-                    gid = (cp + delta) & 0xFFFF
-                else:
-                    idx_off = range_off_base + i * 2 + ro + (cp - sc) * 2
-                    gid = struct.unpack_from(">H", self.data, idx_off)[0]
-                    if gid != 0:
-                        gid = (gid + delta) & 0xFFFF
-                mapping[cp] = gid
+            for cp in ALL_CODEPOINTS:
+                if sc <= cp <= ec:
+                    if ro == 0:
+                        gid = (cp + delta) & 0xFFFF
+                    else:
+                        idx_off = range_off_base + i * 2 + ro + (cp - sc) * 2
+                        gid = struct.unpack_from(">H", self.data, idx_off)[0]
+                        if gid != 0:
+                            gid = (gid + delta) & 0xFFFF
+                    mapping[cp] = gid
         return mapping
 
     def get_simple_contours(self, gid: int, depth: int = 0) -> list[list[tuple[float, float]]]:
@@ -268,7 +284,7 @@ def encode_font(font: TtfFont, prefix: str) -> str:
     contours: list[tuple[int, int]] = []  # (point_start, point_len)
     glyphs: list[tuple[int, int]] = []  # (contour_start, contour_len)
 
-    for cp in range(FIRST_CHAR, LAST_CHAR + 1):
+    for cp in ALL_CODEPOINTS:
         gid = font.cmap.get(cp, 0)
         c_start = len(contours)
         polys = font.get_simple_contours(gid) if gid != 0 else []
@@ -305,16 +321,18 @@ def encode_font(font: TtfFont, prefix: str) -> str:
 def generate(reg_path: str, bold_path: str) -> str:
     reg = TtfFont(reg_path)
     bold = TtfFont(bold_path)
+    extra_vals = ", ".join(f"0x{cp:04X}" for cp in EXTRA_CODEPOINTS)
     out = [
         "//! Automatisch erzeugt durch `scripts/gen-jetbrains-spline-font.py`.",
         "//! Quelle: JetBrains Mono (SIL Open Font License 1.1, siehe `THIRD_PARTY_NOTICES.md`).",
-        "//! ASCII `0x20..=0x7E` in `Regular` und `Bold` als geschlossene Polygone.",
+        "//! ASCII `0x20..=0x7E` + 11 Sonderzeichen (`§°µÄÖÜßäöü€`) in `Regular` und `Bold`.",
         "#![allow(dead_code)]",
         "#![cfg_attr(rustfmt, rustfmt::skip)]",
         "",
         f"pub const JETBRAINS_EM: i32 = {reg.units_per_em};",
         f"pub const JETBRAINS_FIRST_CHAR: u8 = 0x{FIRST_CHAR:02X};",
         f"pub const JETBRAINS_LAST_CHAR: u8 = 0x{LAST_CHAR:02X};",
+        f"pub const JETBRAINS_EXTRA_CODEPOINTS: &[u32] = &[{extra_vals}];",
         "",
         encode_font(reg, "JB_REGULAR"),
         "",

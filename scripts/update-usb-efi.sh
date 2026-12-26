@@ -10,8 +10,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
-BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.6.0)}"
-BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.6.0)}"
+BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.7.0)}"
+BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.7.0)}"
 
 PART="${1:-/dev/sda1}"
 EFI_BIN="${2:-${REPO_ROOT}/target/ferrumOs.efi64}"
@@ -101,6 +101,13 @@ sudo mkdir -p "${MOUNT_DIR}/EFI/BOOT"
 sudo rm -f "${MOUNT_DIR}/EFI/BOOT/"*-kernel.img
 sudo cp "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
+
+# Falls ein blessed Apple-EFI-Pfad existiert, diesen zwingend synchron halten (verhindert veraltetes boot.efi!).
+if [[ -d "${MOUNT_DIR}/System/Library/CoreServices" ]]; then
+  sudo cp "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
+  sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
+  echo "OK: ${EFI_BIN} -> ${PART}:/System/Library/CoreServices/boot.efi aktualisiert und geprüft."
+fi
 
 if [[ -f "${EFI32_BIN}" ]]; then
   sudo cp "${EFI32_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTIA32.EFI"

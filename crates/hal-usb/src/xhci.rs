@@ -10,7 +10,8 @@
 use crate::ch9::SetupPacket;
 use crate::{
     cache_flush_range, memory_barrier, mmio_read32, mmio_write32, mmio_write64, UsbControllerKind,
-    UsbError, UsbHostController, UsbPortStatus, UsbSpeed,
+    UsbError, UsbHostController, UsbInterruptPipeConfig, UsbPipeHandle, UsbPortStatus,
+    UsbRouteInfo, UsbSpeed, MAX_INTERRUPT_PIPES_PER_HC,
 };
 use ferrum_common::HalPlatform;
 
@@ -48,9 +49,24 @@ const PORTSC_PP: u32 = 1 << 9;
 const PORTSC_SPEED_MASK: u32 = 0x0F << 10;
 const PORTSC_CSC: u32 = 1 << 17;
 const PORTSC_PEC: u32 = 1 << 18;
+const PORTSC_WRC: u32 = 1 << 19;
 const PORTSC_PRC: u32 = 1 << 21;
 const PORTSC_WPR: u32 = 1 << 31;
+/// Alle Write-1-to-Clear-Change-Bits (Bits 17..=22) laut xHCI-Spec §5.4.8.
 const PORTSC_RWC_MASK: u32 = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20) | (1 << 21) | (1 << 22);
+/// Alle Bits, die bei einem normalen `PORTSC`-Write auf `0` maskiert werden müssen:
+/// `PORTSC_PED` (Bit 1, RW1CS — ein Zurückschreiben von `1` DEAKTIVIERT den Port sofort!)
+/// sowie alle Change-Bits (`17..=22`).
+const PORTSC_PRESERVE_MASK: u32 = !(PORTSC_PED | PORTSC_RWC_MASK);
+
+/// Berechnet den sicheren Basiswert für einen `PORTSC`-Write (xHCI §5.4.8).
+///
+/// Löscht `PED` (Bit 1, RW1CS) und sämtliche Change-Bits (`17..=22`), sodass
+/// weder ein aktiver Port versehentlich deaktiviert noch anstehende Change-Events
+/// ungewollt quittiert werden.
+pub const fn build_portsc_write_base(ps: u32) -> u32 {
+    ps & PORTSC_PRESERVE_MASK
+}
 
 // Runtime Interrupter 0 (Offsets ab rts_base + 0x20)
 const IR0_OFFSET: u64 = 0x20;
@@ -66,18 +82,21 @@ const LEGACY_BIOS_OWNED: u32 = 1 << 16;
 const LEGACY_OS_OWNED: u32 = 1 << 24;
 
 // TRB-Typen
+const TRB_TYPE_NORMAL: u32 = 1;
 const TRB_TYPE_NORMAL_SETUP: u32 = 2;
 const TRB_TYPE_DATA_STAGE: u32 = 3;
 const TRB_TYPE_STATUS_STAGE: u32 = 4;
 const TRB_TYPE_LINK: u32 = 6;
 const TRB_TYPE_ENABLE_SLOT: u32 = 9;
 const TRB_TYPE_ADDRESS_DEVICE: u32 = 11;
+const TRB_TYPE_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_TYPE_EVALUATE_CONTEXT: u32 = 13;
 const TRB_TYPE_TRANSFER_EVENT: u32 = 32;
 const TRB_TYPE_CMD_COMPLETION: u32 = 33;
 
 const TRB_CYCLE: u32 = 1 << 0;
 const TRB_TC: u32 = 1 << 1;
+const TRB_ISP: u32 = 1 << 2;
 const TRB_IOC: u32 = 1 << 5;
 const TRB_IDT: u32 = 1 << 6;
 const TRB_DIR_IN: u32 = 1 << 16;
@@ -93,6 +112,10 @@ const CC_USB_TX_ERR: u8 = 4;
 const CMD_RING_TRBS: usize = 64;
 const EVT_RING_TRBS: usize = 64;
 const EP0_RING_TRBS: usize = 32;
+const INTR_RING_TRBS: usize = 32;
+const INTR_PIPE_STRIDE: usize = 0x400; // 512 B Ring + 64 B Daten-Slot (aligned)
+const INTR_BUF_OFFSET: usize = 0x200;
+const MAX_INTR_PACKET_SIZE: u16 = 64;
 const MAX_PROTOCOL_RANGES: usize = 4;
 const MAX_TRACKED_SLOTS: usize = 16;
 const MAX_SCRATCHPADS: usize = 64;
@@ -123,6 +146,11 @@ impl Trb {
     /// Extrahiert die Slot-ID eines Command-Completion- oder Transfer-Event-TRBs.
     pub const fn slot_id(&self) -> u8 {
         ((self.control >> 24) & 0xFF) as u8
+    }
+
+    /// Extrahiert die Endpoint-ID (`DCI`, `Bits 20:16`) eines Transfer-Event-TRBs.
+    pub const fn endpoint_id(&self) -> u8 {
+        ((self.control >> 16) & 0x1F) as u8
     }
 }
 
@@ -282,11 +310,119 @@ const fn usb_speed_to_xhci_id(speed: UsbSpeed) -> u32 {
     }
 }
 
+/// Berechnet `DWord 4` eines periodischen xHCI-Endpoint-Contexts (xHCI §6.2.3.6).
+///
+/// Bits `15:0` = `Average TRB Length`, Bits `31:16` = `Max ESIT Payload Lo`.
+/// Echte Intel-xHCI-Controller (`8086:9CB1`, `8086:1E31`) lehnen `Max ESIT Payload = 0`
+/// beim `Configure Endpoint` mit `Parameter Error` (`CC = 17`) ab.
+pub const fn build_interrupt_ep_ctx_dw4(max_packet: u16) -> u32 {
+    let mp = max_packet as u32;
+    mp | (mp << 16)
+}
+
+/// Übernimmt einen bestehenden xHCI-`Slot Context` (DWords `0..4`) und aktiviert darin
+/// ausschließlich `Hub = 1`, `Context Entries >= 1`, `Number of Ports` und `TT Think Time`,
+/// ohne `Route String`, `Speed`, `Root Hub Port Number` oder `TT`-Felder zu überschreiben.
+pub const fn patch_hub_slot_ctx(dev_slot: [u32; 4], num_ports: u8, tt_think_time: u8) -> [u32; 4] {
+    let dw0_base = dev_slot[0] | (1 << 26); // Hub = 1
+    let cur_entries = (dw0_base >> 27) & 0x1F;
+    let new_entries = if cur_entries == 0 { 1 } else { cur_entries };
+    let dw0 = (dw0_base & !(0x1F << 27)) | (new_entries << 27);
+    let dw1 = (dev_slot[1] & !(0xFF << 24)) | ((num_ports as u32) << 24);
+    let dw2 = (dev_slot[2] & !(0x3 << 16)) | (((tt_think_time as u32) & 0x3) << 16);
+    [dw0, dw1, dw2, dev_slot[3]]
+}
+
+/// Rechnet den Endpoint-`bInterval`-Rohwert in den xHCI-Exponenten (`Interval`-Feld) um.
+///
+/// - `High`/`Super`: `(b_interval.clamp(1, 16) - 1)` (bereits in `125-µs`-Potenzen).
+/// - `Full`/`Low`: größter Exponent `3..=10`, sodass `2^exp * 125 µs <= b_interval.max(1) * 1000 µs`.
+pub const fn compute_xhci_ep_interval(speed: UsbSpeed, b_interval: u8) -> u8 {
+    match speed {
+        UsbSpeed::High | UsbSpeed::Super => {
+            let clamped = if b_interval == 0 {
+                1
+            } else if b_interval > 16 {
+                16
+            } else {
+                b_interval
+            };
+            clamped - 1
+        }
+        UsbSpeed::Full | UsbSpeed::Low => {
+            let ms = if b_interval == 0 {
+                1u16
+            } else {
+                b_interval as u16
+            };
+            let mut exp = 3u8;
+            let mut frames = 1u16; // 2^(exp - 3) ms
+            while exp < 10 && frames.saturating_mul(2) <= ms {
+                frames *= 2;
+                exp += 1;
+            }
+            exp
+        }
+    }
+}
+
+/// Laufzeit-Zustand einer geöffneten xHCI-`Interrupt-IN`-Pipe.
+#[derive(Clone, Copy)]
+struct IntrPipeState {
+    active: bool,
+    slot_id: u8,
+    dci: u8,
+    max_packet: u16,
+    ring_cpu: u64,
+    ring_enqueue: usize,
+    ring_cycle: bool,
+    buf_cpu: u64,
+    event_ready: bool,
+    completed_cc: u8,
+    completed_residual: u32,
+}
+
+impl IntrPipeState {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            slot_id: 0,
+            dci: 0,
+            max_packet: 0,
+            ring_cpu: 0,
+            ring_enqueue: 0,
+            ring_cycle: true,
+            buf_cpu: 0,
+            event_ready: false,
+            completed_cc: 0,
+            completed_residual: 0,
+        }
+    }
+
+    fn push_normal(&mut self, buf_cpu: u64, max_packet: u16) {
+        let mut ring = TrbRing {
+            cpu_base: self.ring_cpu,
+            dma_base: self.ring_cpu,
+            capacity: INTR_RING_TRBS,
+            enqueue: self.ring_enqueue,
+            cycle: self.ring_cycle,
+        };
+        let _ = ring.push(Trb {
+            param: buf_cpu,
+            status: max_packet as u32,
+            control: (TRB_TYPE_NORMAL << 10) | TRB_ISP | TRB_IOC,
+        });
+        self.ring_enqueue = ring.enqueue;
+        self.ring_cycle = ring.cycle;
+    }
+}
+
 /// Laufzeit-Zustand eines aktiven xHCI-Slots.
 #[derive(Clone, Copy)]
 struct SlotState {
     active: bool,
     slot_id: u8,
+    dev_ctx_cpu: u64,
     input_ctx_cpu: u64,
     ep0_ring_cpu: u64,
     ep0_enqueue: usize,
@@ -295,10 +431,12 @@ struct SlotState {
 }
 
 impl SlotState {
+    #[allow(dead_code)]
     const fn empty() -> Self {
         Self {
             active: false,
             slot_id: 0,
+            dev_ctx_cpu: 0,
             input_ctx_cpu: 0,
             ep0_ring_cpu: 0,
             ep0_enqueue: 0,
@@ -337,6 +475,8 @@ pub struct XhciController {
     evt_dequeue: usize,
     evt_cycle: bool,
     slots: [SlotState; MAX_TRACKED_SLOTS],
+    intr_page_cpu: u64,
+    intr_pipes: [IntrPipeState; MAX_INTERRUPT_PIPES_PER_HC],
 }
 
 impl XhciController {
@@ -352,6 +492,24 @@ impl XhciController {
         mmio_len: u64,
         plat: &mut dyn HalPlatform,
     ) -> Result<Self, UsbError> {
+        let mut slot = core::mem::MaybeUninit::<Self>::uninit();
+        unsafe { Self::init_in_place(slot.as_mut_ptr(), mmio_base, mmio_len, plat) }?;
+        Ok(unsafe { slot.assume_init() })
+    }
+
+    /// Initialisiert den xHCI-Controller direkt in `dst` ohne großes Stack-Temporary
+    /// (verhindert Stack-Überläufe auf dem `16-KiB`-Kernel-Stack).
+    ///
+    /// # Safety
+    /// `dst` muss auf gültigen, korrekt ausgerichteten Speicher für `Self` zeigen;
+    /// `mmio_base` muss die uncached gemappte `BAR0`-Adresse eines echten xHCI-Controllers sein.
+    #[inline(never)]
+    pub unsafe fn init_in_place(
+        dst: *mut Self,
+        mmio_base: u64,
+        mmio_len: u64,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<(), UsbError> {
         if mmio_len < 0x20 {
             return Err(UsbError::ProtocolError);
         }
@@ -544,22 +702,52 @@ impl XhciController {
             return Err(UsbError::ControllerHalted);
         }
 
-        Ok(Self {
-            op_base,
-            db_base,
-            ir0_base,
-            port_count,
-            ctx_size,
-            scratchpad_count,
-            protocol_ranges,
-            protocol_range_count,
-            dcbaa_cpu,
-            cmd_ring,
-            evt_ring_cpu,
-            evt_dequeue: 0,
-            evt_cycle: true,
-            slots: [SlotState::empty(); MAX_TRACKED_SLOTS],
-        })
+        // Echte Intel-xHCI-Controller (8086:9CB1 / 8086:1E31) benötigen nach HCRST
+        // Port Power (PP=1) und Debounce-Zeit. Nur voll 100 ms warten, wenn Ports neu
+        // bestromt wurden; sonst mit Early-Exit in 10-ms-Schritten pollen (verhindert Progressbar-Ruckeln).
+        let mut powered_any = false;
+        for p in 1..=port_count {
+            let paddr = op_base + OP_PORTSC_BASE + ((p - 1) as u64) * PORTSC_STRIDE;
+            let ps = unsafe { mmio_read32(paddr) };
+            if (ps & PORTSC_PP) == 0 {
+                unsafe { mmio_write32(paddr, build_portsc_write_base(ps) | PORTSC_PP) };
+                powered_any = true;
+            }
+        }
+        let max_wait = if powered_any { 10 } else { 3 };
+        for _ in 0..max_wait {
+            plat.stall_us(10_000);
+            let mut any_ccs = false;
+            for p in 1..=port_count {
+                let paddr = op_base + OP_PORTSC_BASE + ((p - 1) as u64) * PORTSC_STRIDE;
+                if (unsafe { mmio_read32(paddr) } & PORTSC_CCS) != 0 {
+                    any_ccs = true;
+                    break;
+                }
+            }
+            if !powered_any && any_ccs {
+                break;
+            }
+        }
+
+        unsafe {
+            core::ptr::write_bytes(dst as *mut u8, 0, core::mem::size_of::<Self>());
+            core::ptr::addr_of_mut!((*dst).op_base).write(op_base);
+            core::ptr::addr_of_mut!((*dst).db_base).write(db_base);
+            core::ptr::addr_of_mut!((*dst).ir0_base).write(ir0_base);
+            core::ptr::addr_of_mut!((*dst).port_count).write(port_count);
+            core::ptr::addr_of_mut!((*dst).ctx_size).write(ctx_size);
+            core::ptr::addr_of_mut!((*dst).scratchpad_count).write(scratchpad_count);
+            core::ptr::addr_of_mut!((*dst).protocol_ranges).write(protocol_ranges);
+            core::ptr::addr_of_mut!((*dst).protocol_range_count).write(protocol_range_count);
+            core::ptr::addr_of_mut!((*dst).dcbaa_cpu).write(dcbaa_cpu);
+            core::ptr::addr_of_mut!((*dst).cmd_ring).write(cmd_ring);
+            core::ptr::addr_of_mut!((*dst).evt_ring_cpu).write(evt_ring_cpu);
+            core::ptr::addr_of_mut!((*dst).evt_dequeue).write(0);
+            core::ptr::addr_of_mut!((*dst).evt_cycle).write(true);
+            core::ptr::addr_of_mut!((*dst).intr_page_cpu).write(0);
+        }
+        Ok(())
     }
 
     /// Ermittelte Kontextgröße (`32` oder `64` Bytes).
@@ -594,6 +782,52 @@ impl XhciController {
         unsafe { mmio_write32(self.db_base + (slot as u64) * 4, target) };
     }
 
+    /// Ordnet ein `Transfer Event` für `dci >= 3` dem passenden `Interrupt-IN`-Stash zu.
+    fn record_intr_event(&mut self, ev: Trb) {
+        if ev.trb_type() != TRB_TYPE_TRANSFER_EVENT {
+            return;
+        }
+        let dci = ev.endpoint_id();
+        if dci < 3 {
+            return;
+        }
+        let slot_id = ev.slot_id();
+        for pipe in &mut self.intr_pipes {
+            if pipe.active && pipe.slot_id == slot_id && pipe.dci == dci {
+                pipe.event_ready = true;
+                pipe.completed_cc = ev.completion_code();
+                pipe.completed_residual = ev.status & 0x00FF_FFFF;
+                break;
+            }
+        }
+    }
+
+    /// Draint alle anstehenden Event-Ring-Einträge ohne `stall_us` (strikt nicht-blockierend).
+    fn drain_events_nonblocking(&mut self) -> bool {
+        let mut drained = false;
+        for _ in 0..EVT_RING_TRBS {
+            let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
+            unsafe { cache_flush_range(ptr as usize as u64, 16) };
+            let ev = unsafe { core::ptr::read_volatile(ptr) };
+            let ev_cycle = (ev.control & TRB_CYCLE) != 0;
+            if ev_cycle != self.evt_cycle {
+                break;
+            }
+            drained = true;
+            self.evt_dequeue += 1;
+            if self.evt_dequeue >= EVT_RING_TRBS {
+                self.evt_dequeue = 0;
+                self.evt_cycle = !self.evt_cycle;
+            }
+            self.record_intr_event(ev);
+        }
+        if drained {
+            let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
+            unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
+        }
+        drained
+    }
+
     fn poll_event(
         &mut self,
         expected_type: u32,
@@ -612,6 +846,10 @@ impl XhciController {
                 }
                 let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
                 unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
+                if ev.trb_type() == TRB_TYPE_TRANSFER_EVENT && ev.endpoint_id() >= 3 {
+                    self.record_intr_event(ev);
+                    continue;
+                }
                 if ev.trb_type() == expected_type {
                     return Ok(ev);
                 }
@@ -674,19 +912,31 @@ impl UsbHostController for XhciController {
         let already_u0 =
             self.is_usb3_port(port) && (ps & PORTSC_PED) != 0 && ((ps & PORTSC_PLS_MASK) >> 5) == 0;
         if !already_u0 {
+            // Alte Change-Bits (insb. CSC nach HCRST/PP=1!) vor dem Reset löschen,
+            // dabei PED (RW1CS) zwingend auf 0 lassen, damit der Port nicht abgeschaltet wird.
+            unsafe {
+                mmio_write32(
+                    addr,
+                    build_portsc_write_base(ps) | PORTSC_CSC | PORTSC_PEC | PORTSC_WRC | PORTSC_PRC,
+                );
+            }
+
             let reset_bit = if self.is_usb3_port(port) {
                 PORTSC_WPR
             } else {
                 PORTSC_PR
             };
-            let val = (ps & !PORTSC_RWC_MASK) | reset_bit;
+            let ps_clean = unsafe { mmio_read32(addr) };
+            let val = build_portsc_write_base(ps_clean) | reset_bit;
             unsafe { mmio_write32(addr, val) };
 
             let mut done = false;
-            for _ in 0..200 {
+            for _ in 0..250 {
                 plat.stall_us(1_000);
                 let cur = unsafe { mmio_read32(addr) };
-                if (cur & (PORTSC_PRC | PORTSC_CSC)) != 0 || (cur & PORTSC_PED) != 0 {
+                if (cur & reset_bit) == 0
+                    && ((cur & (PORTSC_PRC | PORTSC_WRC)) != 0 || (cur & PORTSC_PED) != 0)
+                {
                     done = true;
                     break;
                 }
@@ -695,7 +945,14 @@ impl UsbHostController for XhciController {
                 return Err(UsbError::Timeout);
             }
             let cur = unsafe { mmio_read32(addr) };
-            unsafe { mmio_write32(addr, (cur & !PORTSC_RWC_MASK) | PORTSC_PRC | PORTSC_PEC) };
+            // PRC/WRC/PEC quittieren — PED (Bit 1, RW1CS!) MUSS dabei 0 bleiben!
+            unsafe {
+                mmio_write32(
+                    addr,
+                    build_portsc_write_base(cur) | PORTSC_PRC | PORTSC_WRC | PORTSC_PEC,
+                );
+            }
+            plat.stall_us(10_000);
         }
 
         let after = unsafe { mmio_read32(addr) };
@@ -709,6 +966,23 @@ impl UsbHostController for XhciController {
     fn assign_hardware_address(
         &mut self,
         port: u8,
+        speed: UsbSpeed,
+        desired_addr: u8,
+        max_packet0: u16,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<Option<u8>, UsbError> {
+        self.assign_hardware_address_routed(
+            UsbRouteInfo::from_root_port(port),
+            speed,
+            desired_addr,
+            max_packet0,
+            plat,
+        )
+    }
+
+    fn assign_hardware_address_routed(
+        &mut self,
+        route: UsbRouteInfo,
         speed: UsbSpeed,
         _desired_addr: u8,
         max_packet0: u16,
@@ -760,8 +1034,17 @@ impl UsbHostController for XhciController {
             core::ptr::write_volatile(icc.add(1), 0b11); // A0 (Slot) | A1 (EP0)
 
             let slot_ctx = (input_ctx_cpu + cs as u64) as usize as *mut u32;
-            core::ptr::write_volatile(slot_ctx, (1 << 27) | (usb_speed_to_xhci_id(speed) << 20));
-            core::ptr::write_volatile(slot_ctx.add(1), (port as u32) << 16);
+            core::ptr::write_volatile(
+                slot_ctx,
+                (route.route_string & 0xF_FFFF) | (usb_speed_to_xhci_id(speed) << 20) | (1 << 27),
+            );
+            core::ptr::write_volatile(slot_ctx.add(1), (route.root_port as u32) << 16);
+            if route.tt_hub_slot != 0 && matches!(speed, UsbSpeed::Full | UsbSpeed::Low) {
+                core::ptr::write_volatile(
+                    slot_ctx.add(2),
+                    (route.tt_hub_slot as u32) | ((route.tt_port as u32) << 8),
+                );
+            }
 
             let ep0_ctx = (input_ctx_cpu + (cs * 2) as u64) as usize as *mut u32;
             core::ptr::write_volatile(
@@ -789,6 +1072,7 @@ impl UsbHostController for XhciController {
         self.slots[free_idx] = SlotState {
             active: true,
             slot_id,
+            dev_ctx_cpu,
             input_ctx_cpu,
             ep0_ring_cpu,
             ep0_enqueue: 0,
@@ -796,6 +1080,55 @@ impl UsbHostController for XhciController {
             data_cpu,
         };
         Ok(Some(slot_id))
+    }
+
+    fn configure_hub(
+        &mut self,
+        dev_addr: u8,
+        num_ports: u8,
+        tt_think_time: u8,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<(), UsbError> {
+        let Some(idx) = self.slot_index(dev_addr) else {
+            return Ok(());
+        };
+        let cs = self.ctx_size;
+        let dev_ctx_cpu = self.slots[idx].dev_ctx_cpu;
+        let input_ctx_cpu = self.slots[idx].input_ctx_cpu;
+        let slot_id = self.slots[idx].slot_id;
+        unsafe {
+            core::ptr::write_bytes(input_ctx_cpu as usize as *mut u8, 0, cs * 3);
+            let icc = input_ctx_cpu as usize as *mut u32;
+            core::ptr::write_volatile(icc.add(1), 1 << 0); // Add Context Flag: Slot (A0)
+
+            // Bestehenden Slot Context übernehmen, damit Route String, Speed, Root Port & TT erhalten bleiben!
+            cache_flush_range(dev_ctx_cpu, cs);
+            let dev_slot_ctx = dev_ctx_cpu as usize as *const u32;
+            let slot_ctx = (input_ctx_cpu + cs as u64) as usize as *mut u32;
+            let prev = [
+                core::ptr::read_volatile(dev_slot_ctx),
+                core::ptr::read_volatile(dev_slot_ctx.add(1)),
+                core::ptr::read_volatile(dev_slot_ctx.add(2)),
+                core::ptr::read_volatile(dev_slot_ctx.add(3)),
+            ];
+            let patched = patch_hub_slot_ctx(prev, num_ports, tt_think_time);
+            for (dw, &val) in patched.iter().enumerate() {
+                core::ptr::write_volatile(slot_ctx.add(dw), val);
+            }
+            cache_flush_range(input_ctx_cpu, cs * 3);
+        }
+
+        let _ = self.cmd_ring.push(Trb {
+            param: input_ctx_cpu,
+            status: 0,
+            control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
+        });
+        self.ring_doorbell(0, 0);
+        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        if ev.completion_code() != CC_SUCCESS {
+            return Err(UsbError::TransactionError);
+        }
+        Ok(())
     }
 
     fn update_ep0_max_packet(
@@ -926,24 +1259,172 @@ impl UsbHostController for XhciController {
         }
     }
 
-    fn ack_interrupts(&mut self) -> u32 {
-        // Anhängige Event-Ring-TRBs drainen und ERDP inkl. EHB (Bit 3, W1C) fortschreiben.
-        let mut drained = false;
-        for _ in 0..EVT_RING_TRBS {
-            let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
-            unsafe { cache_flush_range(ptr as usize as u64, 16) };
-            let ev = unsafe { core::ptr::read_volatile(ptr) };
-            let ev_cycle = (ev.control & TRB_CYCLE) != 0;
-            if ev_cycle != self.evt_cycle {
-                break;
-            }
-            drained = true;
-            self.evt_dequeue += 1;
-            if self.evt_dequeue >= EVT_RING_TRBS {
-                self.evt_dequeue = 0;
-                self.evt_cycle = !self.evt_cycle;
-            }
+    fn open_interrupt_in(
+        &mut self,
+        cfg: UsbInterruptPipeConfig,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<UsbPipeHandle, UsbError> {
+        if cfg.ep_num == 0 || cfg.ep_num > 15 || cfg.max_packet_size == 0 {
+            return Err(UsbError::ProtocolError);
         }
+        let slot_idx = self
+            .slot_index(cfg.dev_addr)
+            .ok_or(UsbError::ProtocolError)?;
+        let pipe_idx = self
+            .intr_pipes
+            .iter()
+            .position(|p| !p.active)
+            .ok_or(UsbError::NoSlots)?;
+
+        // Lazy-Allokation einer 4-KiB-ZoneDma32-Seite für bis zu 4 Interrupt-Pipes.
+        if self.intr_page_cpu == 0 {
+            let page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+            unsafe { core::ptr::write_bytes(page as usize as *mut u8, 0, 4096) };
+            self.intr_page_cpu = page;
+        }
+
+        let ring_cpu = self.intr_page_cpu + (pipe_idx * INTR_PIPE_STRIDE) as u64;
+        let buf_cpu = ring_cpu + INTR_BUF_OFFSET as u64;
+        let max_pkt = cfg.max_packet_size.min(MAX_INTR_PACKET_SIZE);
+        let dci = cfg.ep_num * 2 + 1;
+        let interval = compute_xhci_ep_interval(cfg.speed, cfg.interval_raw);
+
+        unsafe {
+            core::ptr::write_bytes(ring_cpu as usize as *mut u8, 0, INTR_PIPE_STRIDE);
+            let _ = TrbRing::new(ring_cpu, ring_cpu, INTR_RING_TRBS);
+        }
+
+        let cs = self.ctx_size;
+        let slot_id = self.slots[slot_idx].slot_id;
+        let dev_ctx_cpu = self.slots[slot_idx].dev_ctx_cpu;
+        let input_ctx_cpu = self.slots[slot_idx].input_ctx_cpu;
+        let ctx_bytes = ((dci as usize + 2) * cs).min(0x800);
+
+        unsafe {
+            core::ptr::write_bytes(input_ctx_cpu as usize as *mut u8, 0, ctx_bytes);
+            let icc = input_ctx_cpu as usize as *mut u32;
+            core::ptr::write_volatile(icc.add(1), (1u32 << 0) | (1u32 << dci));
+
+            // Vorhandenen Slot Context übernehmen und Context Entries >= dci setzen.
+            cache_flush_range(dev_ctx_cpu, cs);
+            let dev_slot_ctx = dev_ctx_cpu as usize as *const u32;
+            let in_slot_ctx = (input_ctx_cpu + cs as u64) as usize as *mut u32;
+            for dw in 0..4 {
+                core::ptr::write_volatile(
+                    in_slot_ctx.add(dw),
+                    core::ptr::read_volatile(dev_slot_ctx.add(dw)),
+                );
+            }
+            let dw0 = core::ptr::read_volatile(in_slot_ctx);
+            let cur_entries = (dw0 >> 27) & 0x1F;
+            let new_entries = cur_entries.max(dci as u32);
+            core::ptr::write_volatile(in_slot_ctx, (dw0 & !(0x1F << 27)) | (new_entries << 27));
+
+            // Endpoint Context[dci]: EP Type = 7 (Interrupt IN), CErr = 3.
+            // DWord 4 (xHCI §6.2.3.6): Average TRB Length (Bits 15:0) + Max ESIT Payload Lo (Bits 31:16).
+            // Auf echtem Intel xHCI (8086:9CB1 / 8086:1E31) führt Max ESIT Payload = 0 sonst zu Parameter Error!
+            let ep_ctx = (input_ctx_cpu + (cs * (1 + dci as usize)) as u64) as usize as *mut u32;
+            core::ptr::write_volatile(ep_ctx, (interval as u32) << 16);
+            core::ptr::write_volatile(
+                ep_ctx.add(1),
+                (3 << 1) | (7 << 3) | ((max_pkt as u32) << 16),
+            );
+            let tr_deq_ptr = ep_ctx.add(2) as *mut u64;
+            core::ptr::write_volatile(tr_deq_ptr, ring_cpu | 1);
+            core::ptr::write_volatile(ep_ctx.add(4), build_interrupt_ep_ctx_dw4(max_pkt));
+            cache_flush_range(input_ctx_cpu, ctx_bytes);
+        }
+
+        let _ = self.cmd_ring.push(Trb {
+            param: input_ctx_cpu,
+            status: 0,
+            control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
+        });
+        self.ring_doorbell(0, 0);
+        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        if ev.completion_code() != CC_SUCCESS {
+            return Err(UsbError::TransactionError);
+        }
+
+        let mut pipe = IntrPipeState {
+            active: true,
+            slot_id,
+            dci,
+            max_packet: max_pkt,
+            ring_cpu,
+            ring_enqueue: 0,
+            ring_cycle: true,
+            buf_cpu,
+            event_ready: false,
+            completed_cc: 0,
+            completed_residual: 0,
+        };
+        pipe.push_normal(buf_cpu, max_pkt);
+        self.intr_pipes[pipe_idx] = pipe;
+        self.ring_doorbell(slot_id, dci as u32);
+        Ok(UsbPipeHandle(pipe_idx as u8))
+    }
+
+    fn poll_interrupt_in(
+        &mut self,
+        pipe: UsbPipeHandle,
+        out: &mut [u8],
+        _plat: &mut dyn HalPlatform,
+    ) -> Result<Option<usize>, UsbError> {
+        let idx = pipe.0 as usize;
+        if idx >= MAX_INTERRUPT_PIPES_PER_HC || !self.intr_pipes[idx].active {
+            return Err(UsbError::ProtocolError);
+        }
+
+        let _ = self.drain_events_nonblocking();
+        if !self.intr_pipes[idx].event_ready {
+            return Ok(None);
+        }
+
+        let cc = self.intr_pipes[idx].completed_cc;
+        let residual = self.intr_pipes[idx].completed_residual;
+        let max_pkt = self.intr_pipes[idx].max_packet;
+        let buf_cpu = self.intr_pipes[idx].buf_cpu;
+        let slot_id = self.intr_pipes[idx].slot_id;
+        let dci = self.intr_pipes[idx].dci;
+        self.intr_pipes[idx].event_ready = false;
+
+        match cc {
+            CC_SUCCESS | CC_SHORT_PACKET => {
+                let actual = (max_pkt as usize)
+                    .saturating_sub(residual as usize)
+                    .min(out.len());
+                if actual > 0 {
+                    unsafe {
+                        cache_flush_range(buf_cpu, actual);
+                        core::ptr::copy_nonoverlapping(
+                            buf_cpu as usize as *const u8,
+                            out.as_mut_ptr(),
+                            actual,
+                        );
+                    }
+                }
+                self.intr_pipes[idx].push_normal(buf_cpu, max_pkt);
+                self.ring_doorbell(slot_id, dci as u32);
+                Ok(Some(actual))
+            }
+            CC_STALL => Err(UsbError::Stall),
+            CC_BABBLE => Err(UsbError::Babble),
+            CC_USB_TX_ERR => Err(UsbError::TransactionError),
+            _ => Err(UsbError::ProtocolError),
+        }
+    }
+
+    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
+        let idx = pipe.0 as usize;
+        if idx < MAX_INTERRUPT_PIPES_PER_HC {
+            self.intr_pipes[idx] = IntrPipeState::empty();
+        }
+    }
+
+    fn ack_interrupts(&mut self) -> u32 {
+        // Anhängige Event-Ring-TRBs drainen (Interrupt-Events im Stash sichern).
+        let drained = self.drain_events_nonblocking();
         let sts = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
         if drained || (sts & STS_EINT) != 0 {
             let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
@@ -991,6 +1472,80 @@ mod tests {
         };
         assert!(usb2.contains(1) && usb2.contains(4) && !usb2.contains(5));
         assert!(usb3.contains(5) && usb3.contains(8) && !usb3.contains(4));
+    }
+
+    #[test]
+    fn computes_correct_endpoint_interval_exponents() {
+        assert_eq!(compute_xhci_ep_interval(UsbSpeed::Full, 1), 3);
+        assert_eq!(compute_xhci_ep_interval(UsbSpeed::Full, 8), 6);
+        assert_eq!(compute_xhci_ep_interval(UsbSpeed::Low, 10), 6);
+        assert_eq!(compute_xhci_ep_interval(UsbSpeed::Full, 16), 7);
+        assert_eq!(compute_xhci_ep_interval(UsbSpeed::High, 4), 3);
+        assert_eq!(compute_xhci_ep_interval(UsbSpeed::Super, 1), 0);
+    }
+
+    #[test]
+    fn interrupt_ep_ctx_dw4_sets_max_esit_payload_for_intel_xhci() {
+        let dw4_8 = build_interrupt_ep_ctx_dw4(8);
+        assert_eq!(dw4_8 & 0xFFFF, 8, "Average TRB Length muss 8 sein");
+        assert_eq!(
+            (dw4_8 >> 16) & 0xFFFF,
+            8,
+            "Max ESIT Payload Lo muss >= max_packet (8) sein"
+        );
+
+        let dw4_16 = build_interrupt_ep_ctx_dw4(16);
+        assert_eq!(dw4_16 & 0xFFFF, 16);
+        assert_eq!((dw4_16 >> 16) & 0xFFFF, 16);
+    }
+
+    #[test]
+    fn configure_hub_preserves_route_speed_root_port_and_tt_fields() {
+        // Simuliert einen HS-Hub (Speed=3) hinter Route 0x0023 an Root-Port 5 mit TT Slot 2 / Port 4.
+        let orig_dw0 = 0x0023u32 | (3u32 << 20) | (3u32 << 27);
+        let orig_dw1 = 5u32 << 16;
+        let orig_dw2 = 2u32 | (4u32 << 8);
+        let orig_dw3 = 0x1234_5678u32;
+
+        let patched = patch_hub_slot_ctx([orig_dw0, orig_dw1, orig_dw2, orig_dw3], 7, 2);
+        // Bestehende Felder bleiben komplett erhalten:
+        assert_eq!(patched[0] & 0xF_FFFF, 0x0023, "Route String erhalten");
+        assert_eq!((patched[0] >> 20) & 0xF, 3, "Speed erhalten");
+        assert_eq!(
+            (patched[0] >> 27) & 0x1F,
+            3,
+            "Context Entries >= 1 erhalten"
+        );
+        assert_eq!((patched[1] >> 16) & 0xFF, 5, "Root Hub Port erhalten");
+        assert_eq!(patched[2] & 0xFF, 2, "TT Hub Slot erhalten");
+        assert_eq!((patched[2] >> 8) & 0xFF, 4, "TT Port erhalten");
+        assert_eq!(patched[3], orig_dw3, "DW3 erhalten");
+        // Neue Hub-Felder sind korrekt gesetzt:
+        assert_ne!(patched[0] & (1 << 26), 0, "Hub-Bit gesetzt");
+        assert_eq!((patched[1] >> 24) & 0xFF, 7, "Number of Ports = 7");
+        assert_eq!((patched[2] >> 16) & 0x3, 2, "TT Think Time = 2");
+    }
+
+    #[test]
+    fn portsc_write_base_clears_rw1cs_ped_and_change_bits() {
+        // Realistischer Intel-xHCI-PORTSC nach abgeschlossenem Reset:
+        // CCS=1, PED=1 (RW1CS!), PP=1, Speed=3 (HS), CSC=1, PEC=1, WRC=1, PRC=1.
+        let ps = PORTSC_CCS
+            | PORTSC_PED
+            | PORTSC_PP
+            | (3u32 << 10)
+            | PORTSC_CSC
+            | PORTSC_PEC
+            | PORTSC_WRC
+            | PORTSC_PRC;
+        let base = build_portsc_write_base(ps);
+        assert_eq!(
+            base & PORTSC_PED,
+            0,
+            "PED (RW1CS) muss beim Write 0 sein, sonst wird der Port deaktiviert!"
+        );
+        assert_eq!(base & PORTSC_RWC_MASK, 0, "Change-Bits müssen 0 sein");
+        assert_ne!(base & PORTSC_PP, 0, "PP muss erhalten bleiben");
     }
 
     #[test]
