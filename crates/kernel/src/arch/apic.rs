@@ -8,6 +8,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::arch::acpi::{AcpiInfo, MAX_IOAPICS};
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 use crate::arch::irq::{VEC_APIC_ERROR, VEC_APIC_SPURIOUS};
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+use crate::mm::sync::IrqSpinLock;
 
 /// MSR `IA32_APIC_BASE`.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -69,6 +71,11 @@ const IOAPIC_REG_REDTBL: u32 = 0x10;
 /// Physische xAPIC-Basisadresse (wird auch direkt vom `global_asm!`-ISR für das EOI gelesen).
 #[no_mangle]
 pub static LAPIC_MMIO_BASE: AtomicU64 = AtomicU64::new(0);
+
+/// Serialisiert indirekte I/O-APIC-Zugriffe (`IOREGSEL` + `IOWIN`) bei gesperrten Interrupts,
+/// damit kein `irq_stub_pci_*` zwischen Selektor-Write und Window-Read/Write funken kann.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static IOAPIC_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
 
 /// Initialisierungsergebnis für Diagnose-Log & Shell.
 #[derive(Clone, Copy, Debug, Default)]
@@ -142,7 +149,6 @@ unsafe fn ioapic_write(base: u64, reg: u32, val: u32) {
 }
 
 /// Liefert die aktuelle Local-APIC-ID des BSP (`0`, falls nicht aktiv).
-#[allow(dead_code)]
 pub fn lapic_id() -> u8 {
     let base = LAPIC_MMIO_BASE.load(Ordering::Relaxed);
     if base == 0 {
@@ -298,6 +304,7 @@ pub unsafe fn init_lapic_and_ioapic(acpi: &AcpiInfo) -> ApicInitInfo {
         if !crate::mm::map_mmio_uc(ioapic.mmio_phys, 4096) {
             continue;
         }
+        let _ioapic_guard = IOAPIC_LOCK.lock();
         unsafe {
             let ver = ioapic_read(ioapic.mmio_phys, IOAPIC_REG_VER);
             let max_redir = ((ver >> 16) & 0xFF) as u8;
@@ -308,6 +315,7 @@ pub unsafe fn init_lapic_and_ioapic(acpi: &AcpiInfo) -> ApicInitInfo {
                 ioapic_write(ioapic.mmio_phys, reg + 1, 0);
             }
         }
+        drop(_ioapic_guard);
         info.ioapic_count += 1;
     }
 
@@ -353,6 +361,7 @@ pub unsafe fn route_isa_irq(
         }
     }
 
+    let _ioapic_guard = IOAPIC_LOCK.lock();
     for ioapic in &acpi.ioapics[..acpi.ioapic_count] {
         if ioapic.mmio_phys == 0 {
             continue;
@@ -410,7 +419,6 @@ pub unsafe fn route_isa_irq(
 /// # Safety
 /// Der IDT-Eintrag für `vector` muss vorher registriert worden sein.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-#[allow(dead_code)]
 pub unsafe fn route_gsi_explicit(
     gsi: u32,
     vector: u8,
@@ -419,6 +427,7 @@ pub unsafe fn route_gsi_explicit(
     level_triggered: bool,
     acpi: &AcpiInfo,
 ) -> Option<(u64, u32)> {
+    let _ioapic_guard = IOAPIC_LOCK.lock();
     for ioapic in &acpi.ioapics[..acpi.ioapic_count] {
         if ioapic.mmio_phys == 0 {
             continue;
@@ -452,7 +461,6 @@ pub unsafe fn route_gsi_explicit(
 /// # Safety
 /// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
-#[allow(dead_code)]
 pub unsafe fn route_gsi_explicit(
     _gsi: u32,
     _vector: u8,
@@ -470,11 +478,11 @@ pub unsafe fn route_gsi_explicit(
 /// `ioapic_base` muss ein `UC`-gemappter I/O-APIC sein und `redtbl_lo_reg` ein
 /// gültiger Low-Redirection-Register-Offset (`0x10 + 2 * pin`).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-#[allow(dead_code)]
 pub unsafe fn set_ioapic_entry_masked(ioapic_base: u64, redtbl_lo_reg: u32, masked: bool) {
     if ioapic_base == 0 {
         return;
     }
+    let _ioapic_guard = IOAPIC_LOCK.lock();
     unsafe {
         let cur = ioapic_read(ioapic_base, redtbl_lo_reg);
         let next = if masked {
@@ -493,5 +501,4 @@ pub unsafe fn set_ioapic_entry_masked(ioapic_base: u64, redtbl_lo_reg: u32, mask
 /// # Safety
 /// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
-#[allow(dead_code)]
 pub unsafe fn set_ioapic_entry_masked(_ioapic_base: u64, _redtbl_lo_reg: u32, _masked: bool) {}

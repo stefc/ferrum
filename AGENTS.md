@@ -27,11 +27,12 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
   AVX/SSE4.1** auf Core 2 Duo (`A1181`).
 - **Modellspezifische ELF64-Kernel (LZ4-gepackt als `kernel.<modell>`):** `kernel.a1181` nutzt `targets/x86_64-unknown-none-core2.json` (SSE2/SSSE3,
   kein AVX/SSE4.1, `realtek`), `kernel.a1278` und `kernel.a1425` nutzen `targets/x86_64-unknown-none-ivy.json` (AVX 1.0, `intel-hda`), `kernel.a1502`
-  nutzt `targets/x86_64-unknown-none-broadwell.json` (AVX2/FMA3, `cirrus`). `scripts/pack-kernel.py` packt sie deterministisch als
-  **Ed25519-signierten `FRLZ4K\0\x02`-Container** (88-B-Header inkl. `KernelTargetId` + Raw-LZ4-Block + IEEE-CRC-32; Auto-Dev-Key unter
-  `target/dev-keys/` außerhalb von Git). `ferrum-boot` prüft die Signatur vor dem Entpacken (`ferrum_common::ed25519`, `#![forbid(unsafe_code)]`,
-  0 externe Crates, kein AVX/SSE4.1; `allow-unsigned-kernel` nur für lokale Roh-ELF-Tests). Link-Basis in `crates/kernel/kernel.ld` ist
-  **`0x04000000`** (64 MiB), nicht `0x1000000` (kollidiert in QEMU/OVMF mit `AllocateAddress`).
+  nutzt `targets/x86_64-unknown-none-broadwell.json` (AVX2/FMA3, `cirrus`). `scripts/pack-kernel.py` packt sie deterministisch ohne
+  `FERRUM_SIGNING_KEY` als unsignierten **`FRLZ4K\0\x01`-Container** (24-B-Header, Dev/CI) und mit `FERRUM_SIGNING_KEY`/`--sign` (Release) als
+  **Ed25519-signierten `FRLZ4K\0\x02`-Container** (88-B-Header inkl. `KernelTargetId` + Raw-LZ4-Block + IEEE-CRC-32; Public Key aus
+  `config/kernel-signing.pub`). `ferrum-boot` prüft `v2`-Signaturen immer vor dem Entpacken (`ferrum_common::ed25519`, `#![forbid(unsafe_code)]`,
+  0 externe Crates, kein AVX/SSE4.1) und erzwingt sie im Release per Cargo-Feature **`require-signed-kernel`** (`REQUIRE_SIGNED=1`). Link-Basis in
+  `crates/kernel/kernel.ld` ist **`0x04000000`** (64 MiB), nicht `0x1000000` (kollidiert in QEMU/OVMF mit `AllocateAddress`).
 - `rust-toolchain.toml` nicht von `nightly` / `rust-src` / `x86_64-unknown-uefi` wegändern, solange nicht ausdrücklich gewünscht.
 - `efi_main` in `crates/boot` als `pub unsafe extern "efiapi" fn efi_main(...)` mit `# Safety`-Dokumentation belassen (vermeidet
   `clippy::not_unsafe_ptr_arg_deref`).
@@ -158,7 +159,10 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
   ungemappten `4-KiB`-`__stack_guard_page`. Im Kernel **niemals** `slice::sort_by_key` (`driftsort_main` belegt `4.096 B` Stack!) nutzen, sondern
   `sort_unstable_by_key`. Große Heap-Container (z. B. `UsbBusInventory`, `KernelRuntimeState`) **niemals** per `Box::new(T::new())` /
   `raw.write(T::new())` initialisieren (erzeugt RValue-Stack-Temporary → `#DF`!), sondern via `alloc_zeroed` + In-Place-`reset()`.
-  Release-Kernel-Stacks mit `python3 scripts/check-stack-sizes.py` prüfen (`<= 2.048 B` pro Funktion).
+  Release-Kernel-Stacks mit `python3 scripts/check-stack-sizes.py` prüfen (`<= 2.048 B` pro Funktion, `kernel_main <= 1.536 B`; wird automatisch
+  über `make kernels-release` / `make esp-release` erzwungen). `EfiRuntimeServicesCode` (UEFI-Typ `5`) wird strikt als `R+X` (`PTE_PRESENT` ohne
+  `PTE_WRITABLE`/`PTE_NX`, `PagingStats::rwx_pages == 0`) gemappt; `IOAPIC_LOCK` serialisiert indirekte I/O-APIC-Zugriffe (`IOREGSEL`/`IOWIN`),
+  und `route_device_irq` priorisiert `1. Single-Vector MSI-X -> 2. MSI -> 3. Legacy INTx -> 4. PolledFallback`.
 - **PCI-BAR-Schutz, `ferrum-hal-usb` & Zero-SIMD-PCI-IRQs (`0x40..=0x4F`):** Beim PCI-Scan (`ferrum_hal::bus::pci_scan`) niemals
   `COMMAND.MSE` auf aktiven Display-Controllern (`class == 0x03`) oder dem laufenden HDA-Audio-Controller (`BootInfo.audio`) für `0xFFFF_FFFF`-Sizing
   abschalten (Read-Only!). `ferrum-hal-usb` bleibt aus `ferrum-boot` draußen (`0 B`) und wird im Kernel modellspezifisch ge-gatet (`target-a1181`

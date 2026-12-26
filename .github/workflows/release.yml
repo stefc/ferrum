@@ -72,9 +72,12 @@ jobs:
           echo "FERRUM_SIGNING_PUBKEY=config/kernel-signing.pub" >> "${GITHUB_ENV}"
           echo "Ed25519 Release-Signatur aktiv (pubkey=${REPO_PUB:0:8}...)"
 
-      - name: Build UEFI bootloader and kernels (release)
+      - name: Run host unit tests
+        run: make test
+
+      - name: Build UEFI bootloader and signed kernels (release, strict Ed25519 + stack-check)
         run: |
-          make release
+          REQUIRE_SIGNED=1 make release
           make kernels-release
 
       - name: Cleanup temporary signing key
@@ -87,7 +90,7 @@ jobs:
           EFI_OUT="dist/ferrum-boot-${{ matrix.target }}.efi"
           IMG_OUT="dist/ferrumos-${{ matrix.target }}.img"
           cp target/ferrumOs.efi64 "${EFI_OUT}"
-          BOOT_LABEL="${GITHUB_REF_NAME#release/}" ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" target/kernels
+          BOOT_LABEL="${GITHUB_REF_NAME#release/}" ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" target/kernels target/ferrumOs.efi32
           ls -lh dist/
 
       - name: Verify bootable GPT/FAT32 image
@@ -129,6 +132,27 @@ jobs:
 
           mcopy -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/BOOT/BOOTX64.EFI "${TMP_DIR}/BOOTX64.EFI"
           cmp -s "${EFI_OUT}" "${TMP_DIR}/BOOTX64.EFI"
+
+          mcopy -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/BOOT/BOOTIA32.EFI "${TMP_DIR}/BOOTIA32.EFI"
+          cmp -s target/ferrumOs.efi32 "${TMP_DIR}/BOOTIA32.EFI"
+
+          for k in a1181 a1278 a1425 a1502; do
+            mcopy -i "${IMG_OUT}@@${PART_OFFSET}" "::/EFI/BOOT/kernel.${k}" "${TMP_DIR}/kernel.${k}"
+          done
+          python3 - "${TMP_DIR}" config/kernel-signing.pub <<'PY'
+          import importlib.util, os, struct, sys
+          spec = importlib.util.spec_from_file_location("ed", "scripts/gen-dev-signing-key.py")
+          ed = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(ed)
+          pub = ed.load_key_bytes(sys.argv[2], 32)
+          for k in ("a1181", "a1278", "a1425", "a1502"):
+              data = open(os.path.join(sys.argv[1], f"kernel.{k}"), "rb").read()
+              assert data[:8] == b"FRLZ4K\x00\x02", f"kernel.{k}: erwartet FRLZ4K v2, gefunden {data[:8]!r}"
+              sig = data[24:88]
+              msg = b"FerrumOS-Kernel-v2\x00" + data[:24] + data[88:]
+              assert ed.ed25519_verify(pub, msg, sig), f"kernel.{k}: Ed25519-Signatur ungueltig!"
+              print(f"kernel.{k}: FRLZ4K v2 Ed25519 OK ({len(data)} B)")
+          PY
 
           dd if="${IMG_OUT}" of="${TMP_DIR}/esp.img" bs=512 skip=2048 count=126976 status=none
           fsck.fat -n "${TMP_DIR}/esp.img"

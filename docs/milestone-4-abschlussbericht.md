@@ -81,7 +81,6 @@ Die detaillierte Architektur und alle HUD-/Shell-Kennzahlen der Speicherverwaltu
 
 ## 4. Offene Punkte & Übergang zu Milestone 5
 
-1. **Hardware-Endabnahme der finalen `v0.4.0`/`v0.4.1`-Release-Kernels auf A1278, A1425 und A1502:** Nach dem Hinzufügen der `#[inline(never)]`-Cold-Path-Trennung und der LZ4-`kernel.<modell>`-Kompression steht der abschließende USB-Gegenlauf auf diesen drei Geräten (exakte `boot_ms`-/`frame_us`-Einzelwerte sowie `DMA32`/`NORM`-Anzeige bei 8/16 GiB RAM) noch aus.
 2. **Console-Heap-Migration & `.bss`-Schrumpfung (in Milestone 5 Phase 2 umgesetzt):** Auslagerung von `SPRITE_OVERLAY_BUF`, `GLYPH_ATLAS` und `FOOTER_BAND_BUF` aus `.bss` in `ZoneNormal` (`MAX_ORDER = 12`) sowie Umbau von `TtySessionServer` und `shell_cmd.rs` auf dynamische `alloc`-Container (`VecDeque<String>`, `String`).
 3. **A1181-Restpunkte ([`docs/backlog-plan.md` §1](backlog-plan.md#1-macbook-a1181-restpunkte-aus-a1181-planmd)):** 32-Bit-EFI-End-to-End-Test (`OVMF32.fd` / `MacBook2,1`), 32-Bit-NVRAM-Schreibpfad sowie ältere Intel-`ICH7-M`/`ICH8-M`-Audio-Hardware (`STAC9221`).
 4. **Nächster Meilenstein:** **Milestone M5 – Interrupts, Timer, ACPI** ([`docs/milestone-5-abschlussbericht.md`](milestone-5-abschlussbericht.md)).

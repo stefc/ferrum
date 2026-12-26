@@ -34,6 +34,7 @@ const PORTSC_STRIDE: u64 = 0x10;
 // USBCMD / USBSTS
 const CMD_RS: u32 = 1 << 0;
 const CMD_HCRST: u32 = 1 << 1;
+const CMD_INTE: u32 = 1 << 2;
 const STS_HCH: u32 = 1 << 0;
 const STS_EINT: u32 = 1 << 3;
 const STS_CNR: u32 = 1 << 11;
@@ -339,26 +340,52 @@ pub struct XhciController {
 }
 
 impl XhciController {
-    /// Initialisiert den xHCI-Controller an `mmio_base`, führt den `xECP`-BIOS-Handoff durch,
-    /// alloziert `DCBAA`, optionale `Scratchpad Buffers`, `Command Ring` und `Event Ring`.
+    /// Initialisiert den xHCI-Controller an `mmio_base` (gemappte Fenstergröße `mmio_len`),
+    /// führt den `xECP`-BIOS-Handoff durch und alloziert `DCBAA`, optionale
+    /// `Scratchpad Buffers`, `Command Ring` und `Event Ring`.
     ///
     /// # Safety
-    /// `mmio_base` muss die uncached gemappte `BAR0`-Adresse eines echten xHCI-Controllers sein.
-    pub unsafe fn init(mmio_base: u64, plat: &mut dyn HalPlatform) -> Result<Self, UsbError> {
+    /// `mmio_base` muss die uncached gemappte `BAR0`-Adresse eines echten xHCI-Controllers sein
+    /// mit mindestens `mmio_len` gültig gemappten Bytes.
+    pub unsafe fn init(
+        mmio_base: u64,
+        mmio_len: u64,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<Self, UsbError> {
+        if mmio_len < 0x20 {
+            return Err(UsbError::ProtocolError);
+        }
         let cap_len = (unsafe { mmio_read32(mmio_base + CAP_CAPLENGTH) } & 0xFF) as u64;
         if cap_len < 0x20 {
             return Err(UsbError::ProtocolError);
         }
-        let op_base = mmio_base + cap_len;
         let hcsparams1 = unsafe { mmio_read32(mmio_base + CAP_HCSPARAMS1) };
         let hcsparams2 = unsafe { mmio_read32(mmio_base + CAP_HCSPARAMS2) };
         let hccparams1 = unsafe { mmio_read32(mmio_base + CAP_HCCPARAMS1) };
-        let db_base = mmio_base + (unsafe { mmio_read32(mmio_base + CAP_DBOFF) } as u64 & !0x3);
-        let rts_base = mmio_base + (unsafe { mmio_read32(mmio_base + CAP_RTSOFF) } as u64 & !0x1F);
-        let ir0_base = rts_base + IR0_OFFSET;
+        let db_off = unsafe { mmio_read32(mmio_base + CAP_DBOFF) } as u64 & !0x3;
+        let rts_off = unsafe { mmio_read32(mmio_base + CAP_RTSOFF) } as u64 & !0x1F;
 
         let max_slots = (hcsparams1 & 0xFF) as usize;
         let port_count = ((hcsparams1 >> 24) & 0xFF) as u8;
+
+        // BAR0-Bounds vor dem ersten Zugriff auf Operational-, Doorbell- und Runtime-Register prüfen.
+        let op_end = cap_len
+            .checked_add(OP_PORTSC_BASE)
+            .and_then(|v| v.checked_add((port_count as u64) * PORTSC_STRIDE));
+        let db_end = db_off.checked_add(256 * 4);
+        let rts_end = rts_off.checked_add(0x40);
+        if op_end.is_none_or(|e| e > mmio_len)
+            || db_end.is_none_or(|e| e > mmio_len)
+            || rts_end.is_none_or(|e| e > mmio_len)
+        {
+            return Err(UsbError::ProtocolError);
+        }
+
+        let op_base = mmio_base + cap_len;
+        let db_base = mmio_base + db_off;
+        let rts_base = mmio_base + rts_off;
+        let ir0_base = rts_base + IR0_OFFSET;
+
         let ctx_size = context_size_from_hccparams1(hccparams1);
         let scratchpad_count = max_scratchpad_bufs(hcsparams2).min(MAX_SCRATCHPADS);
 
@@ -369,6 +396,9 @@ impl XhciController {
         let mut guard = 0usize;
         while xecp_off != 0 && guard < 32 {
             guard += 1;
+            if xecp_off.checked_add(16).is_none_or(|e| e > mmio_len) {
+                return Err(UsbError::ProtocolError);
+            }
             let base = mmio_base + xecp_off;
             let cap0 = unsafe { mmio_read32(base) };
             let cap_id = (cap0 & 0xFF) as u8;
@@ -436,16 +466,40 @@ impl XhciController {
         let erst_cpu = core_cpu + 0xC00;
 
         // 4. Scratchpad-Buffers (Pflicht für echte Intel-xHCI 8086:1E31 / 8086:9CB1!).
+        let mut sp_array_cpu = 0u64;
+        let mut sp_allocated = 0usize;
+        let cleanup_dma = |plat: &mut dyn HalPlatform, core: u64, sp_arr: u64, sp_cnt: usize| {
+            if sp_arr != 0 {
+                let arr_ptr = sp_arr as usize as *const u64;
+                for i in 0..sp_cnt {
+                    let page = unsafe { core::ptr::read_volatile(arr_ptr.add(i)) };
+                    if page != 0 {
+                        plat.free_pages(page, 1);
+                    }
+                }
+                plat.free_pages(sp_arr, 1);
+            }
+            plat.free_pages(core, 1);
+        };
+
         if scratchpad_count > 0 {
-            let sp_array_cpu = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+            let Some(arr) = plat.alloc_dma_pages(1) else {
+                cleanup_dma(plat, core_cpu, 0, 0);
+                return Err(UsbError::DmaAllocFailed);
+            };
+            sp_array_cpu = arr;
             unsafe { core::ptr::write_bytes(sp_array_cpu as usize as *mut u8, 0, 4096) };
             let sp_array = sp_array_cpu as usize as *mut u64;
             for i in 0..scratchpad_count {
-                let page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+                let Some(page) = plat.alloc_dma_pages(1) else {
+                    cleanup_dma(plat, core_cpu, sp_array_cpu, sp_allocated);
+                    return Err(UsbError::DmaAllocFailed);
+                };
                 unsafe {
                     core::ptr::write_bytes(page as usize as *mut u8, 0, 4096);
                     core::ptr::write_volatile(sp_array.add(i), page);
                 }
+                sp_allocated += 1;
             }
             unsafe {
                 core::ptr::write_volatile(dcbaa_cpu as usize as *mut u64, sp_array_cpu);
@@ -464,7 +518,7 @@ impl XhciController {
             cache_flush_range(core_cpu, 4096);
         }
 
-        // 5. Register programmieren und Controller starten.
+        // 5. Register programmieren und Controller inkl. Interrupter-Enable (`CMD_INTE`) starten.
         let active_slots = max_slots.min(MAX_TRACKED_SLOTS) as u32;
         unsafe {
             mmio_write32(op_base + OP_CONFIG, active_slots);
@@ -474,7 +528,7 @@ impl XhciController {
             mmio_write64(ir0_base + IR_ERDP, evt_ring_cpu);
             mmio_write64(ir0_base + IR_ERSTBA, erst_cpu);
             mmio_write32(ir0_base + IR_IMAN, 0x3);
-            mmio_write32(op_base + OP_USBCMD, CMD_RS);
+            mmio_write32(op_base + OP_USBCMD, CMD_RS | CMD_INTE);
         }
 
         let mut started = false;
@@ -486,6 +540,7 @@ impl XhciController {
             plat.stall_us(1_000);
         }
         if !started {
+            cleanup_dma(plat, core_cpu, sp_array_cpu, sp_allocated);
             return Err(UsbError::ControllerHalted);
         }
 
@@ -872,10 +927,31 @@ impl UsbHostController for XhciController {
     }
 
     fn ack_interrupts(&mut self) -> u32 {
+        // Anhängige Event-Ring-TRBs drainen und ERDP inkl. EHB (Bit 3, W1C) fortschreiben.
+        let mut drained = false;
+        for _ in 0..EVT_RING_TRBS {
+            let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
+            unsafe { cache_flush_range(ptr as usize as u64, 16) };
+            let ev = unsafe { core::ptr::read_volatile(ptr) };
+            let ev_cycle = (ev.control & TRB_CYCLE) != 0;
+            if ev_cycle != self.evt_cycle {
+                break;
+            }
+            drained = true;
+            self.evt_dequeue += 1;
+            if self.evt_dequeue >= EVT_RING_TRBS {
+                self.evt_dequeue = 0;
+                self.evt_cycle = !self.evt_cycle;
+            }
+        }
         let sts = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
-        if (sts & STS_EINT) != 0 {
+        if drained || (sts & STS_EINT) != 0 {
+            let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
             unsafe {
-                mmio_write32(self.op_base + OP_USBSTS, STS_EINT);
+                mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3));
+                if (sts & STS_EINT) != 0 {
+                    mmio_write32(self.op_base + OP_USBSTS, STS_EINT);
+                }
                 let iman = mmio_read32(self.ir0_base + IR_IMAN);
                 mmio_write32(self.ir0_base + IR_IMAN, iman | 1);
             }

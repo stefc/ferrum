@@ -6,32 +6,44 @@
 
 use ferrum_common::PciConfigBus;
 use ferrum_hal::bus::pci::{pci_read_u16, pci_read_u8, pci_write_u16};
-use ferrum_hal::bus::pci_scan::{PciBdf, PciDeviceInfo};
+use ferrum_hal::bus::pci_scan::{PciBar, PciBdf, PciDeviceInfo};
 
 use crate::arch::acpi::AcpiInfo;
 use crate::arch::apic;
 use crate::arch::irq::{self, NUM_PCI_VECTORS, VEC_PCI_BASE};
 use crate::mm::sync::IrqSpinLock;
 
+const PCI_CMD_MSE: u16 = 1 << 1;
 const PCI_CMD_INTX_DISABLE: u16 = 1 << 10;
 const MSI_CTRL_ENABLE: u16 = 1 << 0;
 const MSI_CTRL_MME_MASK: u16 = 0x07 << 4;
 const MSI_ADDR_FIXED_BASE: u32 = 0xFEE0_0000;
+const MSIX_CTRL_ENABLE: u16 = 1 << 15;
+const MSIX_CTRL_FN_MASK: u16 = 1 << 14;
+const MSIX_ENTRY_SIZE: u64 = 16;
+const MSIX_VEC_CTRL_MASK: u32 = 1 << 0;
 
 /// Gewählter Interrupt-Modus für eine PCI-Funktion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum PciIrqMode {
+    #[allow(dead_code)]
     None,
-    Msi { vector: u8 },
-    MsiX { vector: u8 },
-    IoApicGsi { gsi: u32, vector: u8, shared: bool },
+    Msi {
+        vector: u8,
+    },
+    MsiX {
+        vector: u8,
+    },
+    IoApicGsi {
+        gsi: u32,
+        vector: u8,
+        shared: bool,
+    },
     PolledFallback,
 }
 
 /// Ergebnis der Interrupt-Verdrahtung einer PCI-Funktion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct PciIrqBinding {
     pub bdf: PciBdf,
     pub mode: PciIrqMode,
@@ -102,6 +114,13 @@ impl PciIrqAllocator {
         None
     }
 
+    fn release(&mut self, vector: u8) {
+        let idx = vector.wrapping_sub(VEC_PCI_BASE) as usize;
+        if idx < NUM_PCI_VECTORS {
+            self.slots[idx] = VecSlot::empty();
+        }
+    }
+
     fn record_ioapic(&mut self, vector: u8, ioapic_base: u64, redtbl_lo_reg: u32) {
         let idx = vector.wrapping_sub(VEC_PCI_BASE) as usize;
         if idx < NUM_PCI_VECTORS {
@@ -123,9 +142,119 @@ pub fn reset_allocator() {
     }
 }
 
+/// Programmiert `MSI-X` Tabellen-Eintrag `0` (PCI 3.0 §6.8.2 Single-Vector) im
+/// zugehörigen Memory-BAR auf `vector` und deaktiviert Legacy-`INTx` sowie `MSI`.
+///
+/// `map_mmio` ist als Callback abstrahiert (`mm::map_mmio_uc` auf Bare-Metal,
+/// lokaler Pufferspeicher in Host-Unit-Tests).
+pub fn enable_msix_with_mapper<F: FnMut(u64, u64) -> Option<usize>>(
+    pci: &mut impl PciConfigBus,
+    dev: &PciDeviceInfo,
+    vector: u8,
+    dest_apic_id: u8,
+    mut map_mmio: F,
+) -> bool {
+    let Some(msix) = dev.caps.msix else {
+        return false;
+    };
+    let bir = msix.table_bir as usize;
+    if bir >= dev.bars.len() {
+        return false;
+    }
+    let bar_base = match dev.bars[bir] {
+        PciBar::Mem32 { base, .. } if base != 0 => base as u64,
+        PciBar::Mem64 { base, .. } if base != 0 => base,
+        _ => return false,
+    };
+    let Some(table_phys) = bar_base.checked_add(msix.table_offset as u64) else {
+        return false;
+    };
+    let entries = (msix.table_size.min(64) as usize).max(1);
+    let map_bytes = (entries as u64) * MSIX_ENTRY_SIZE;
+
+    let (bus, d, f) = (dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
+
+    // Klassisches MSI deaktivieren, da MSI und MSI-X nicht gleichzeitig aktiv sein dürfen.
+    if let Some(msi) = dev.caps.msi {
+        let msi_ctrl_off = msi.offset.wrapping_add(2);
+        let msi_ctrl = pci_read_u16(pci, bus, d, f, msi_ctrl_off);
+        if (msi_ctrl & MSI_CTRL_ENABLE) != 0 {
+            pci_write_u16(pci, bus, d, f, msi_ctrl_off, msi_ctrl & !MSI_CTRL_ENABLE);
+        }
+    }
+
+    // Memory-Space-Enable sicherstellen, bevor auf die MSI-X-Tabelle zugegriffen wird.
+    let cmd = pci_read_u16(pci, bus, d, f, 0x04);
+    if (cmd & PCI_CMD_MSE) == 0 {
+        pci_write_u16(pci, bus, d, f, 0x04, cmd | PCI_CMD_MSE);
+    }
+
+    // MSI-X global maskiert aktivieren.
+    let ctrl_off = msix.offset.wrapping_add(2);
+    let ctrl = pci_read_u16(pci, bus, d, f, ctrl_off);
+    pci_write_u16(
+        pci,
+        bus,
+        d,
+        f,
+        ctrl_off,
+        ctrl | MSIX_CTRL_ENABLE | MSIX_CTRL_FN_MASK,
+    );
+
+    let Some(table_va) = map_mmio(table_phys, map_bytes) else {
+        pci_write_u16(pci, bus, d, f, ctrl_off, ctrl & !MSIX_CTRL_ENABLE);
+        return false;
+    };
+
+    // Einträge 1..entries vorsorglich maskieren.
+    for idx in 1..entries {
+        let ctrl_ptr = (table_va + idx * (MSIX_ENTRY_SIZE as usize) + 0x0C) as *mut u32;
+        unsafe {
+            let cur = core::ptr::read_volatile(ctrl_ptr);
+            core::ptr::write_volatile(ctrl_ptr, cur | MSIX_VEC_CTRL_MASK);
+        }
+    }
+
+    // Eintrag 0 auf (dest_apic_id, vector) programmieren und demaskieren.
+    let msg_addr_lo = MSI_ADDR_FIXED_BASE | ((dest_apic_id as u32) << 12);
+    let e0 = table_va as *mut u32;
+    unsafe {
+        core::ptr::write_volatile(e0, msg_addr_lo);
+        core::ptr::write_volatile(e0.add(1), 0);
+        core::ptr::write_volatile(e0.add(2), vector as u32);
+        core::ptr::write_volatile(e0.add(3), 0);
+    }
+
+    // Legacy-INTx abschalten und MSI-X Function Mask lösen.
+    let cur_cmd = pci_read_u16(pci, bus, d, f, 0x04);
+    if (cur_cmd & PCI_CMD_INTX_DISABLE) == 0 {
+        pci_write_u16(pci, bus, d, f, 0x04, cur_cmd | PCI_CMD_INTX_DISABLE);
+    }
+    pci_write_u16(
+        pci,
+        bus,
+        d,
+        f,
+        ctrl_off,
+        (ctrl & !MSIX_CTRL_FN_MASK) | MSIX_CTRL_ENABLE,
+    );
+    true
+}
+
+/// Aktiviert `MSI-X` (Eintrag 0) über das Kernel-`UC`-MMIO-Mapping.
+pub fn enable_msix(
+    pci: &mut impl PciConfigBus,
+    dev: &PciDeviceInfo,
+    vector: u8,
+    dest_apic_id: u8,
+) -> bool {
+    enable_msix_with_mapper(pci, dev, vector, dest_apic_id, |phys, len| {
+        crate::mm::map_mmio_uc(phys, len).then_some(phys as usize)
+    })
+}
+
 /// Aktiviert `MSI` (32-Bit oder 64-Bit, inkl. optionalem Per-Vector-Masking) für `dev`
 /// und deaktiviert gleichzeitig Legacy-`INTx` über `PCI_COMMAND.INTX_DISABLE`.
-#[allow(dead_code)]
 pub fn enable_msi(
     pci: &mut impl PciConfigBus,
     dev: &PciDeviceInfo,
@@ -171,7 +300,6 @@ pub fn enable_msi(
 }
 
 /// Löst eine Legacy-PCI-`INTx`-Leitung auf die zugehörige `I/O-APIC`-GSI auf.
-#[allow(dead_code)]
 pub fn resolve_legacy_gsi(
     pci: &impl PciConfigBus,
     dev: &PciDeviceInfo,
@@ -215,20 +343,36 @@ fn apply_madt_iso(irq_num: u32, acpi: &AcpiInfo) -> u32 {
     irq_num
 }
 
-/// Verdrahtet den Interrupt einer PCI-Funktion bevorzugt über `MSI` und fällt für
-/// Legacy-Controller ohne MSI (z. B. `EHCI`/`OHCI`) auf Level-getriggerte `I/O-APIC`-GSIs zurück.
+/// Verdrahtet den Interrupt einer PCI-Funktion in der Priorität
+/// `1. MSI-X` -> `2. MSI` -> `3. Legacy INTx (I/O-APIC GSI)` -> `4. PolledFallback`.
 ///
 /// # Safety
 /// Die Zero-SIMD-IRQ-Stubs (`0x40..=0x4F`) müssen vorher über
 /// [`irq::register_irq_handlers`] in der IDT installiert worden sein.
-#[allow(dead_code)]
 pub unsafe fn route_device_irq(
     pci: &mut impl PciConfigBus,
     dev: &PciDeviceInfo,
     acpi: &AcpiInfo,
     dest_apic_id: u8,
 ) -> PciIrqBinding {
-    // 1. MSI primär (flankengetriggert, kein I/O-APIC-Masking nötig).
+    // 1. MSI-X primär (flankengetriggert, exklusiver Vektor, kein I/O-APIC-Masking).
+    if dev.caps.msix.is_some() {
+        let maybe_vec = ALLOCATOR.lock().alloc_exclusive();
+        if let Some(vector) = maybe_vec {
+            irq::set_pci_vec_ioapic(vector, 0, 0);
+            if enable_msix(pci, dev, vector, dest_apic_id) {
+                return PciIrqBinding {
+                    bdf: dev.bdf,
+                    mode: PciIrqMode::MsiX { vector },
+                    ioapic_base: 0,
+                    redtbl_lo_reg: 0,
+                };
+            }
+            ALLOCATOR.lock().release(vector);
+        }
+    }
+
+    // 2. MSI (flankengetriggert, kein I/O-APIC-Masking nötig).
     if dev.caps.msi.is_some() {
         let maybe_vec = ALLOCATOR.lock().alloc_exclusive();
         if let Some(vector) = maybe_vec {
@@ -241,10 +385,11 @@ pub unsafe fn route_device_irq(
                     redtbl_lo_reg: 0,
                 };
             }
+            ALLOCATOR.lock().release(vector);
         }
     }
 
-    // 2. Fallback: Legacy INTx -> Level-Triggered Active-Low I/O-APIC GSI.
+    // 3. Fallback: Legacy INTx -> Level-Triggered Active-Low I/O-APIC GSI.
     if let Some(gsi) = resolve_legacy_gsi(pci, dev, acpi) {
         if let Some((vector, ioapic_base, redtbl_lo_reg)) = ALLOCATOR.lock().find_shared_gsi(gsi) {
             return PciIrqBinding {
@@ -298,7 +443,6 @@ pub unsafe fn route_device_irq(
 
 /// Demaskiert einen Level-getriggerten PCI-`INTx`-I/O-APIC-Eintrag nach dem
 /// Löschen des Controller-Statusregisters (`ack_interrupts()`).
-#[allow(dead_code)]
 pub fn unmask_after_ack(vector: u8) {
     let (ioapic_base, redtbl_lo_reg) = irq::get_pci_vec_ioapic(vector);
     if ioapic_base != 0 {
@@ -311,7 +455,7 @@ pub fn unmask_after_ack(vector: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrum_hal::bus::pci_scan::{MsiCap, PciBar, PciCapabilities};
+    use ferrum_hal::bus::pci_scan::{MsiCap, MsixCap, PciBar, PciCapabilities};
 
     struct StubPci {
         regs: [u32; 64],
@@ -406,5 +550,65 @@ mod tests {
         // Mit Intel-LPC und deaktiviertem PIRQ-Routing: native APIC-Swizzle 16 + ((0x1D + 0) & 3) = 17
         pci.lpc_vid_did = 0x2918_8086;
         assert_eq!(resolve_legacy_gsi(&pci, &dev, &acpi), Some(17));
+    }
+
+    #[test]
+    fn enables_single_vector_msix_and_masks_other_entries() {
+        let mut pci = StubPci::new();
+        pci.regs[1] = 0x0004; // BME ohne MSE
+        pci.regs[0x50 / 4] = (MSI_CTRL_ENABLE as u32) << 16; // klassisches MSI aktiv
+        pci.regs[0x90 / 4] = 0x0003_0011; // MSI-X Cap @ 0x90, 4 Einträge (N-1 = 3)
+
+        let mut dev = sample_dev(
+            0x04,
+            1,
+            10,
+            Some(MsiCap {
+                offset: 0x50,
+                msg_ctrl: MSI_CTRL_ENABLE,
+                is_64bit: true,
+                per_vector_masking: false,
+                multi_msg_capable: 0,
+            }),
+        );
+        dev.bars[0] = PciBar::Mem64 {
+            base: 0xFE80_0000,
+            size: 0x4000,
+            prefetchable: false,
+        };
+        dev.caps.msix = Some(MsixCap {
+            offset: 0x90,
+            msg_ctrl: 0x0003,
+            table_size: 4,
+            table_bir: 0,
+            table_offset: 0x3000,
+            pba_bir: 0,
+            pba_offset: 0x3800,
+        });
+
+        let mut table = [0u32; 16]; // 4 Einträge à 16 Bytes
+        let mut mapped = (0u64, 0u64);
+        let ok = enable_msix_with_mapper(&mut pci, &dev, 0x40, 3, |phys, len| {
+            mapped = (phys, len);
+            Some(table.as_mut_ptr() as usize)
+        });
+        assert!(ok);
+        assert_eq!(mapped, (0xFE80_3000, 64));
+        // Eintrag 0: dest_apic_id=3, vector=0x40, unmasked
+        assert_eq!(table[0], 0xFEE0_3000);
+        assert_eq!(table[1], 0);
+        assert_eq!(table[2], 0x40);
+        assert_eq!(table[3], 0);
+        // Einträge 1..3 maskiert
+        assert_ne!(table[7] & MSIX_VEC_CTRL_MASK, 0);
+        assert_ne!(table[11] & MSIX_VEC_CTRL_MASK, 0);
+        assert_ne!(table[15] & MSIX_VEC_CTRL_MASK, 0);
+        // MSI deaktiviert, MSE + INTX_DISABLE gesetzt, MSI-X Enable gesetzt & FN_MASK gelöscht
+        assert_eq!(((pci.regs[0x50 / 4] >> 16) as u16) & MSI_CTRL_ENABLE, 0);
+        assert_ne!((pci.regs[1] as u16) & PCI_CMD_MSE, 0);
+        assert_ne!((pci.regs[1] as u16) & PCI_CMD_INTX_DISABLE, 0);
+        let msix_ctrl = (pci.regs[0x90 / 4] >> 16) as u16;
+        assert_ne!(msix_ctrl & MSIX_CTRL_ENABLE, 0);
+        assert_eq!(msix_ctrl & MSIX_CTRL_FN_MASK, 0);
     }
 }

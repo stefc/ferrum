@@ -784,4 +784,25 @@ mod tests {
         }
         let _b = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
     }
+
+    #[cfg(feature = "heap-zero-on-free")]
+    #[test]
+    fn zero_on_free_scrubs_payload_bytes() {
+        let (_arena, virt_base, mut buddy, mut slub) = setup_test_allocator();
+        let layout = Layout::from_size_align(64, 64).unwrap();
+        let p = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
+        assert!(!p.is_null());
+        unsafe {
+            ptr::write_bytes(p, 0xA5, 64);
+            slub.dealloc_with_buddy(&mut buddy, virt_base, p, layout);
+            // Bytes 0..size_of::<usize>() tragen den XOR-obfuskierten Freelist-Zeiger;
+            // alle übrigen Payload-Bytes des 64-Byte-Slots müssen genullt sein.
+            let hdr_bytes = core::mem::size_of::<usize>();
+            let tail = core::slice::from_raw_parts(p.add(hdr_bytes), 64 - hdr_bytes);
+            assert!(
+                tail.iter().all(|&b| b == 0),
+                "heap-zero-on-free must zero payload bytes after freelist pointer"
+            );
+        }
+    }
 }

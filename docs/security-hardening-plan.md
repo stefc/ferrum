@@ -227,17 +227,13 @@ Dieser Plan beschreibt die Umsetzung und Verifikation dieser **4 Punkte** in kle
      in `ferrum-boot` einkompiliert.
    - **Privater Schlüssel:** liegt **niemals** im Git-Repository (`.gitignore` für `*.key`, `*.pem`, `config/local-signing.key`).
    - Übergabe beim Bauen über Umgebungsvariable `FERRUM_SIGNING_KEY` (Dateipfad) an `scripts/pack-kernel.py`:
-     - **Release-Builds (`make release` / CI):** erfordern gültigen Signaturschlüssel (CI-Secret) und erzeugen ausschließlich signierte `v2`-Images.
-     - **Lokale Entwicklung:** Ein Hilfsskript `scripts/gen-dev-signing-key.py` erzeugt auf Wunsch ein lokales Dev-Schlüsselpaar außerhalb von Git
-       (z. B. unter `target/dev-keys/`), das im Dev-Build eingebettet wird.
+     - **Release-Builds (`REQUIRE_SIGNED=1 make release` / `release.yml`):** erfordern gültigen Signaturschlüssel (CI-Secret passend zu `config/kernel-signing.pub`), aktivieren `--features require-signed-kernel` in `ferrum-boot` und erzeugen ausschließlich signierte `v2`-Images.
+     - **Dev-/CI-Builds (`make esp-release` / `ci.yml`):** arbeiten ohne Secret deterministisch mit unsignierten `FRLZ4K\x00\x01`-Containern (keine Key-Drift nach frischem Clone).
 
-4. **Strict-Mode vs. Dev-Fallback (`RawElf64` / `v1`):**
+4. **Strict-Mode (`require-signed-kernel`) vs. Dev-/CI-Default (`v1`):**
    - In `crates/boot/Cargo.toml`:
-     - Standard (Release): **nur** gültig signierte `FRLZ4K\x00\x02`-Container akzeptieren; ungültige Signatur, `v1` oder rohes `\x7FELF` führen zum
-       sofortigen Boot-Abbruch mit klarer Fehlermeldung (`"kernel signature invalid"`) im `boot.log` und auf der Konsole.
-     - Optionales Cargo-Feature `allow-unsigned-kernel`: erlaubt für isolierte lokale Tests weiterhin `v1`/`RawElf64`, schreibt aber eine
-       unübersehbare
-       Warnung (`WARN: unsigned kernel allowed (dev feature)`) ins `boot.log`.
+     - Default (Dev/CI): akzeptiert `FRLZ4K\x00\x01` (loggt klar `FRLZ4K v1 (unsigned dev/ci build, ...)`) sowie optional signierte `v2`-Images.
+     - Release (`--features require-signed-kernel`): akzeptiert **nur** gültig signierte `FRLZ4K\x00\x02`-Container; ungültige Signatur, `v1` oder rohes `\x7FELF` führen zum sofortigen Boot-Abbruch vor dem Entpacken.
 
 5. **Hinweis zur Vertrauenskette (ehrlicher Scope):**
    - Die Ed25519-Prüfung im Bootloader schützt zuverlässig `kernel.<modell>` vor Manipulation auf der FAT32-ESP.

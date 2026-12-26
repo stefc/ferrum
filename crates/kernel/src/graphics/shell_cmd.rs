@@ -95,36 +95,86 @@ fn parse_hh_mm(s: &str) -> Option<(u8, u8)> {
     }
 }
 
+/// Gebündelter Ausführungskontext für die Diagnose-Shell (vermeidet 23 Einzelparameter).
+pub struct ShellContext<'a> {
+    pub boot_info: &'a BootInfo,
+    pub gpu_info: &'a GpuProbeInfo,
+    pub memmap: &'a MemoryMapSummary,
+    pub pipe_state: &'a ferrum_hal::gpu::DisplayPipeState,
+    pub rtc_now: UtcDateTime,
+    pub local_now: LocalDateTime,
+    pub geo_info: &'a GeoReadResult,
+    pub solar_state: Option<SolarDayState>,
+    pub boot_duration_raw_ms: u64,
+    pub boot_duration_5ms: u64,
+    pub reclaimed_acpi_pages: u64,
+    pub boot_tsc: u64,
+    pub tsc_hz: u64,
+    pub nvram_commit_msg: &'a str,
+    pub light_override: Option<(u8, u8)>,
+    pub fps_mode: FpsPacingMode,
+    pub current_fps: u32,
+    pub current_frame_us: u64,
+    pub pci_devs: &'a [ferrum_hal::bus::pci_scan::PciDeviceInfo],
+    pub pci_used_ecam: bool,
+    pub usb_sub: &'a crate::drivers::usb::UsbSubsystem,
+    pub tty_srv: &'a mut TtySessionServer,
+}
+
 /// Führt eine Befehlszeile aus und gibt die Ausgabe über `serial_write_str` (ASCII `FerrumOS`) aus.
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub fn execute_command<F: FnMut(&str)>(
     raw_line: &str,
-    boot_info: &BootInfo,
-    gpu_info: &GpuProbeInfo,
-    memmap: &MemoryMapSummary,
-    pipe_state: &ferrum_hal::gpu::DisplayPipeState,
-    rtc_now: UtcDateTime,
-    local_now: LocalDateTime,
-    geo_info: &GeoReadResult,
-    solar_state: Option<SolarDayState>,
-    boot_duration_raw_ms: u64,
-    boot_duration_5ms: u64,
-    reclaimed_acpi_pages: u64,
-    boot_tsc: u64,
-    tsc_hz: u64,
-    nvram_commit_msg: &str,
-    light_override: Option<(u8, u8)>,
-    fps_mode: FpsPacingMode,
-    current_fps: u32,
-    current_frame_us: u64,
-    pci_devs: &[ferrum_hal::bus::pci_scan::PciDeviceInfo],
-    pci_used_ecam: bool,
-    usb_sub: &crate::drivers::usb::UsbSubsystem,
-    tty_srv: &mut TtySessionServer,
+    ctx: &mut ShellContext<'_>,
     mut serial_write_str: F,
 ) -> ShellAction {
+    let ShellContext {
+        boot_info,
+        gpu_info,
+        memmap,
+        pipe_state,
+        rtc_now,
+        local_now,
+        geo_info,
+        solar_state,
+        boot_duration_raw_ms,
+        boot_duration_5ms,
+        reclaimed_acpi_pages,
+        boot_tsc,
+        tsc_hz,
+        nvram_commit_msg,
+        light_override,
+        fps_mode,
+        current_fps,
+        current_frame_us,
+        pci_devs,
+        pci_used_ecam,
+        usb_sub,
+        tty_srv,
+    } = ctx;
+    let boot_info = *boot_info;
+    let gpu_info = *gpu_info;
+    let memmap = *memmap;
+    let pipe_state = *pipe_state;
+    let rtc_now = *rtc_now;
+    let local_now = *local_now;
+    let geo_info = *geo_info;
+    let solar_state = *solar_state;
+    let boot_duration_raw_ms = *boot_duration_raw_ms;
+    let boot_duration_5ms = *boot_duration_5ms;
+    let reclaimed_acpi_pages = *reclaimed_acpi_pages;
+    let boot_tsc = *boot_tsc;
+    let tsc_hz = *tsc_hz;
+    let nvram_commit_msg = *nvram_commit_msg;
+    let light_override = *light_override;
+    let fps_mode = *fps_mode;
+    let current_fps = *current_fps;
+    let current_frame_us = *current_frame_us;
+    let pci_devs = *pci_devs;
+    let pci_used_ecam = *pci_used_ecam;
+    let usb_sub = *usb_sub;
+    let tty_srv: &mut TtySessionServer = tty_srv;
     let cmd = raw_line.trim();
     if cmd.is_empty() {
         return ShellAction::None;
@@ -581,7 +631,7 @@ pub fn execute_command<F: FnMut(&str)>(
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "[PAGING] active={} CR3=0x{:X} 2M={} 4K={} pt_frames={} FB_PAT_WC={} W^X={} null_guard={} stack_guard={} | reclaimed_acpi={} pg ({} KiB)",
+                "[PAGING] active={} CR3=0x{:X} 2M={} 4K={} pt_frames={} FB_PAT_WC={} W^X={} RWX:{} null_guard={} stack_guard={} | reclaimed_acpi={} pg ({} KiB)",
                 kpi.paging.active,
                 kpi.paging.cr3,
                 kpi.paging.mapped_2m_pages,
@@ -589,6 +639,7 @@ pub fn execute_command<F: FnMut(&str)>(
                 kpi.paging.pt_frames_used,
                 kpi.paging.fb_pat_wc_active,
                 kpi.paging.wx_active,
+                kpi.paging.rwx_pages,
                 kpi.paging.null_guard_unmapped,
                 kpi.paging.stack_guard_unmapped,
                 reclaimed_acpi_pages,

@@ -13,7 +13,7 @@ bench = false
 
 [features]
 default = []
-allow-unsigned-kernel = []
+require-signed-kernel = []
 
 [dependencies]
 ferrum-common = { path = "../common", features = ["splash"] }

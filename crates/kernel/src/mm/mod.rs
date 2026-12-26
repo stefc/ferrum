@@ -51,6 +51,7 @@ static PAGING_STATS: IrqSpinLock<PagingStats> = IrqSpinLock::new(PagingStats {
     pt_frames_used: 0,
     fb_pat_wc_active: false,
     wx_active: false,
+    rwx_pages: 0,
     null_guard_unmapped: false,
     stack_guard_unmapped: false,
 });
@@ -679,9 +680,9 @@ unsafe fn build_and_activate_paging(
         }
         let reg = PhysRegion::new(phys_start, phys_end);
         match mem_type {
-            // EfiRuntimeServicesCode: ausführbar lassen (für SetVariable NVRAM)!
+            // EfiRuntimeServicesCode: strikt R+X (kein WRITABLE, kein NX -> 0 RWX-Seiten).
             5 => {
-                builder.map_range(reg, PTE_PRESENT | PTE_WRITABLE, CacheMode::Wb)?;
+                builder.map_range(reg, PTE_PRESENT, CacheMode::Wb)?;
             }
             // MMIO & MMIO-PortSpace: Strong Uncacheable (UC) + NX.
             11 | 12 => {
@@ -789,6 +790,7 @@ unsafe fn build_and_activate_paging(
     let mapped_2m_pages = builder.mapped_2m_pages;
     let mapped_4k_pages = builder.mapped_4k_pages;
     let pt_frames_used = builder.pt_frames_used;
+    let rwx_pages = builder.count_rwx_leaf_pages();
     drop(buddy);
 
     // EFER.NXE + IA32_PAT + CR3 + CR0.WP scharfschalten!
@@ -802,7 +804,8 @@ unsafe fn build_and_activate_paging(
         mapped_4k_pages,
         pt_frames_used,
         fb_pat_wc_active,
-        wx_active: true,
+        wx_active: rwx_pages == 0,
+        rwx_pages,
         null_guard_unmapped: true,
         stack_guard_unmapped,
     })

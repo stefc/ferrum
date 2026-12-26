@@ -2639,6 +2639,7 @@ impl<'a> BootScreenRenderer<'a> {
 
     /// Zeichnet den Bereich `logo_union_rect` oberhalb von `hero_rect` atomar über `hero_scratch`.
     /// Der untere Überlappungsstreifen (`y >= hero_rect.y`) wird sauber im Hero-Compositing gezeichnet.
+    #[inline(never)]
     fn blit_logo_upper(
         &mut self,
         sink: &mut impl FrameSink,
@@ -3851,6 +3852,7 @@ impl<'a> BootScreenRenderer<'a> {
     }
 
     /// Restauriert und zeichnet alle deterministischen Funken und Swirl-Pulse.
+    #[inline(never)]
     fn step_ambient_particles(
         &mut self,
         sink: &mut impl FrameSink,
@@ -3897,6 +3899,7 @@ impl<'a> BootScreenRenderer<'a> {
 
     /// Rendert `hero_rect` (Logo-Überlapp + `ϜerrumΩΣ` + Subtitel/Version) in den
     /// `hero_scratch` und blendet ihn per `fg_alpha` gegen den sauberen RAM-Backbuffer.
+    #[inline(never)]
     fn draw_hero_foreground_fade(
         &mut self,
         sink: &mut impl FrameSink,
@@ -3928,6 +3931,7 @@ impl<'a> BootScreenRenderer<'a> {
     }
 
     /// Überblendet `text_rect` (Statuszeilen) per `fg_alpha` gegen den RAM-Backbuffer.
+    #[inline(never)]
     fn draw_status_text_fade(
         &mut self,
         sink: &mut impl FrameSink,
@@ -3962,6 +3966,7 @@ impl<'a> BootScreenRenderer<'a> {
     }
 
     /// Dimmt ein rechteckiges Band nach dem Zeichnen per `fg_alpha` weich in den Backbuffer.
+    #[inline(never)]
     fn fade_rect_over_backbuffer(&mut self, sink: &mut impl FrameSink, r: Rect, fg_alpha: u32) {
         if r.w == 0 || r.h == 0 || self.hero_scratch.len() < r.w {
             return;
@@ -3986,7 +3991,7 @@ impl<'a> BootScreenRenderer<'a> {
     /// mit reinem Integer-Glow (`add_glow_pixel_swar`) und streamt ihn zeilenweise
     /// per `blit_span_nt` ins VRAM (0 Einzelpixel-VRAM-Writes).
     #[allow(clippy::too_many_arguments)]
-    #[inline]
+    #[inline(never)]
     fn draw_glow_patch_nt(
         &mut self,
         sink: &mut impl FrameSink,
@@ -4066,6 +4071,7 @@ impl<'a> BootScreenRenderer<'a> {
 
     /// Rendert im Live-Loop ausschließlich **Zone 3** (`title_rect`: Logo-Überlapp + `ϜerrumΩΣ`)
     /// und lässt die statische Zone 4 (Subtitel + Versionsnummer) komplett unberührt.
+    #[inline(never)]
     fn draw_animated_title_zone(
         &mut self,
         sink: &mut impl FrameSink,
@@ -4569,7 +4575,7 @@ impl<'a> BootScreenRenderer<'a> {
         }
     }
 
-    #[inline]
+    #[inline(never)]
     fn restore_rect(&self, sink: &mut impl FrameSink, r: Rect) {
         if r.w == 0 || r.h == 0 {
             return;
@@ -4621,6 +4627,7 @@ impl<'a> BootScreenRenderer<'a> {
         self.draw_progress_bar_impl(sink, progress, t, Some((alpha, prev_bg)));
     }
 
+    #[inline(never)]
     fn draw_progress_bar_impl(
         &mut self,
         sink: &mut impl FrameSink,
@@ -4802,6 +4809,7 @@ impl<'a> BootScreenRenderer<'a> {
         self.compose_and_blit_status(sink, line1, line2);
     }
 
+    #[inline(never)]
     fn compose_and_blit_status(&mut self, sink: &mut impl FrameSink, line1: &str, line2: &str) {
         let tr = self.text_rect;
         let band_px = tr.w.saturating_mul(tr.h);

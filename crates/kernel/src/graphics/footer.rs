@@ -100,6 +100,7 @@ fn led_color(state: TtySessionState) -> [f32; 3] {
 }
 
 /// Zeichnet eine leuchtende SDF-Status-LED `●` direkt in `footer_rgb`.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_status_led(
     buf: &mut [u32],
@@ -159,6 +160,7 @@ fn draw_status_led(
 /// Zeichnet ein gestochen scharfes, leuchtendes SDF-Sonnen- oder Mondsichel-Symbol
 /// direkt in den Footer-Streifen (ersatzweise für `SUN`/`NIGHT`, da `JetBrainsMono-Regular.ttf`
 /// keine Sonnen-/Mond-Glyphen enthält).
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_day_night_icon(
     buf: &mut [u32],
@@ -253,6 +255,7 @@ fn draw_day_night_icon(
 
 /// Zeichnet ein scharfes, anti-aliased `µ`-Zeichen (Mikro-Präfix) direkt in die
 /// Footer-Zelle, da `GlyphAtlas` aktuell nur ASCII `0x20..=0x7E` enthält.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_micro_symbol(
     buf: &mut [u32],
@@ -319,11 +322,75 @@ fn draw_micro_symbol(
     }
 }
 
+/// Formatiert die kompakte Telemetrie-Zeile in `out` und liefert die Zeichen-Offsets
+/// `(mu_char_idx, icon_char_idx)` für das `µ`- und Sonne/Mond-Symbol.
+#[inline(never)]
+fn format_footer_line(tel: &FooterTelemetry, out: &mut FooterBuf<128>) -> (usize, usize) {
+    let total_s = tel.uptime_ms / 1000;
+    let hh = (total_s / 3600) % 100;
+    let mm = (total_s / 60) % 60;
+    let ss = total_s % 60;
+    let boot_ds = (tel.boot_duration_5ms + 50) / 100;
+    let tsc_ghz_t = (tel.tsc_mhz + 50) / 100;
+    let mut geo_buf = FooterBuf::<24>::new();
+    fmt_compact_geo(&mut geo_buf, tel.geo_coord);
+
+    let _ = write!(
+        out,
+        "{:02}:{:02}:{:02} {}.{}s {}.{}GHz | {}M H:{}K | {}fps {}",
+        hh,
+        mm,
+        ss,
+        boot_ds / 10,
+        boot_ds % 10,
+        tsc_ghz_t / 10,
+        tsc_ghz_t % 10,
+        tel.free_ram_mib,
+        tel.heap_used_kib,
+        tel.fps.min(9999),
+        tel.frame_us.min(9999),
+    );
+    let mu_idx = out.len;
+
+    if geo_buf.as_str().is_empty() {
+        let _ = write!(
+            out,
+            " s {} | {} {:02}:{:02} {} ",
+            if tel.is_wc { "WC" } else { "UC" },
+            tel.local_weekday,
+            tel.local_hour,
+            tel.local_min,
+            tel.tz_abbr,
+        );
+    } else {
+        let _ = write!(
+            out,
+            " s {} | {} {:02}:{:02} {} {} ",
+            if tel.is_wc { "WC" } else { "UC" },
+            tel.local_weekday,
+            tel.local_hour,
+            tel.local_min,
+            tel.tz_abbr,
+            geo_buf.as_str(),
+        );
+    }
+    let icon_idx = out.len;
+
+    let _ = write!(
+        out,
+        "   | HDA:{} {}",
+        if tel.hda_playing { "ON" } else { "0" },
+        if tel.com1_ready { "COM1" } else { "TTY0" }
+    );
+    (mu_idx, icon_idx)
+}
+
 /// Rendert den Live-Telemetrie-Footer in einen kompakten RAM-Streifen und streamt
 /// ihn **einmalig** per `blit_span_nt` in den GOP-Framebuffer (**0 VRAM-Reads, 0 Flackern**).
 ///
 /// # Safety
 /// `fb.base` muss gültig sein.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn render_telemetry_footer(
     atlas: &GlyphAtlas,
@@ -386,63 +453,8 @@ pub unsafe fn render_telemetry_footer(
     );
 
     // 3. Kompakte Telemetrie-Zeile (~15 pt, genau passend in die Footer-Leiste).
-    let total_s = tel.uptime_ms / 1000;
-    let hh = (total_s / 3600) % 100;
-    let mm = (total_s / 60) % 60;
-    let ss = total_s % 60;
-    let boot_ds = (tel.boot_duration_5ms + 50) / 100;
-    let tsc_ghz_t = (tel.tsc_mhz + 50) / 100;
-    let mut geo_buf = FooterBuf::<24>::new();
-    fmt_compact_geo(&mut geo_buf, tel.geo_coord);
-    let mut before_mu = FooterBuf::<64>::new();
-    let _ = write!(
-        before_mu,
-        "{:02}:{:02}:{:02} {}.{}s {}.{}GHz | {}M H:{}K | {}fps {}",
-        hh,
-        mm,
-        ss,
-        boot_ds / 10,
-        boot_ds % 10,
-        tsc_ghz_t / 10,
-        tsc_ghz_t % 10,
-        tel.free_ram_mib,
-        tel.heap_used_kib,
-        tel.fps.min(9999),
-        tel.frame_us.min(9999),
-    );
-    let mut prefix = FooterBuf::<96>::new();
-    if geo_buf.as_str().is_empty() {
-        let _ = write!(
-            prefix,
-            "{} s {} | {} {:02}:{:02} {} ",
-            before_mu.as_str(),
-            if tel.is_wc { "WC" } else { "UC" },
-            tel.local_weekday,
-            tel.local_hour,
-            tel.local_min,
-            tel.tz_abbr,
-        );
-    } else {
-        let _ = write!(
-            prefix,
-            "{} s {} | {} {:02}:{:02} {} {} ",
-            before_mu.as_str(),
-            if tel.is_wc { "WC" } else { "UC" },
-            tel.local_weekday,
-            tel.local_hour,
-            tel.local_min,
-            tel.tz_abbr,
-            geo_buf.as_str(),
-        );
-    }
     let mut line = FooterBuf::<128>::new();
-    let _ = write!(
-        line,
-        "{}   | HDA:{} {}",
-        prefix.as_str(),
-        if tel.hda_playing { "ON" } else { "0" },
-        if tel.com1_ready { "COM1" } else { "TTY0" }
-    );
+    let (mu_idx, icon_idx) = format_footer_line(tel, &mut line);
     let text_x = (32.0 * scale) as usize;
     let text_y = band_h.saturating_sub(CELL_H) / 2;
     let max_chars = band_w.saturating_sub(text_x) / CELL_W;
@@ -465,19 +477,19 @@ pub unsafe fn render_telemetry_footer(
         scale,
     );
     // `µ`-Symbol exakt in die 1-Zeichen-Lücke vor `s` setzen.
-    if before_mu.as_str().len() < max_chars {
+    if mu_idx < max_chars {
         draw_micro_symbol(
             band_buf,
             band_w,
             band_h,
-            text_x + before_mu.as_str().len() * CELL_W,
+            text_x + mu_idx * CELL_W,
             text_y,
             (0xB8, 0xC4, 0xD4),
             scale,
         );
     }
     // Sonnen- oder Mondsichel-Symbol direkt in die 3-Zeichen-Lücke nach `Mon HH:MM `.
-    let icon_cx = (text_x + prefix.as_str().len() * CELL_W) as f32 + (CELL_W as f32 * 1.15);
+    let icon_cx = (text_x + icon_idx * CELL_W) as f32 + (CELL_W as f32 * 1.15);
     draw_day_night_icon(
         band_buf,
         band_w,

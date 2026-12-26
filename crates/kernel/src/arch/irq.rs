@@ -76,7 +76,6 @@ pub fn pic_spurious_count() -> u64 {
 
 /// Liefert die bisherige Interrupt-Anzahl für einen PCI-Vektor (`0x40..=0x4F`).
 #[inline]
-#[allow(dead_code)]
 pub fn pci_irq_count(vector: u8) -> u64 {
     let slot = (vector.wrapping_sub(VEC_PCI_BASE)) as usize;
     if slot < NUM_PCI_VECTORS {
@@ -89,7 +88,6 @@ pub fn pci_irq_count(vector: u8) -> u64 {
 /// Übernimmt und löscht atomar die Bitmaske aller seit dem letzten Aufruf
 /// ausgelösten PCI-Interrupts (`Bit i` = Vektor `0x40 + i`).
 #[inline]
-#[allow(dead_code)]
 pub fn take_pci_irq_pending() -> u32 {
     PCI_IRQ_PENDING.swap(0, Ordering::AcqRel)
 }
@@ -97,7 +95,6 @@ pub fn take_pci_irq_pending() -> u32 {
 /// Konfiguriert das automatische I/O-APIC-Masking für einen Level-Triggered
 /// PCI-Vektor (`0x40..=0x4F`); `ioapic_base == 0` deaktiviert es (z. B. MSI).
 #[inline]
-#[allow(dead_code)]
 pub fn set_pci_vec_ioapic(vector: u8, ioapic_base: u64, redtbl_lo_reg: u32) {
     let slot = (vector.wrapping_sub(VEC_PCI_BASE)) as usize;
     if slot < NUM_PCI_VECTORS {
@@ -108,7 +105,6 @@ pub fn set_pci_vec_ioapic(vector: u8, ioapic_base: u64, redtbl_lo_reg: u32) {
 
 /// Liest die hinterlegte I/O-APIC-Zuordnung eines PCI-Vektors (`0x40..=0x4F`).
 #[inline]
-#[allow(dead_code)]
 pub fn get_pci_vec_ioapic(vector: u8) -> (u64, u32) {
     let slot = (vector.wrapping_sub(VEC_PCI_BASE)) as usize;
     if slot < NUM_PCI_VECTORS {

@@ -33,34 +33,5 @@ jobs:
       - name: Clippy (host, kernel & UEFI targets)
         run: make clippy
 
-      - name: Configure Ed25519 signing key
-        env:
-          SIGNING_KEY_SECRET: ${{ secrets.FERRUM_SIGNING_KEY }}
-        run: |
-          if [[ -n "${SIGNING_KEY_SECRET}" ]]; then
-            KEY_FILE="${RUNNER_TEMP}/kernel-signing.key"
-            umask 077
-            printf '%s\n' "${SIGNING_KEY_SECRET}" > "${KEY_FILE}"
-            DERIVED_PUB="$(python3 scripts/gen-dev-signing-key.py --derive-pub "${KEY_FILE}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
-            REPO_PUB="$(tr -d '[:space:]' < config/kernel-signing.pub | tr '[:upper:]' '[:lower:]')"
-            if [[ "${DERIVED_PUB}" != "${REPO_PUB}" ]]; then
-              echo "::error::FERRUM_SIGNING_KEY passt nicht zu config/kernel-signing.pub!"
-              exit 1
-            fi
-            echo "FERRUM_SIGNING_KEY=${KEY_FILE}" >> "${GITHUB_ENV}"
-            echo "FERRUM_SIGNING_PUBKEY=config/kernel-signing.pub" >> "${GITHUB_ENV}"
-            echo "Ed25519 CI-Signatur aktiv (pubkey=${REPO_PUB:0:8}...)"
-          else
-            echo "::warning::Secret FERRUM_SIGNING_KEY nicht gesetzt (z. B. Fork-PR) – nutze temporären Dev-Key."
-            DEV_PREFIX="${RUNNER_TEMP}/kernel-signing-dev"
-            python3 scripts/gen-dev-signing-key.py --ensure "${DEV_PREFIX}"
-            echo "FERRUM_SIGNING_KEY=${DEV_PREFIX}.key" >> "${GITHUB_ENV}"
-            echo "FERRUM_SIGNING_PUBKEY=${DEV_PREFIX}.pub" >> "${GITHUB_ENV}"
-          fi
-
-      - name: Build UEFI bootloader and kernels (release)
+      - name: Build UEFI bootloader and kernels (release, unsigned FRLZ4K v1 + stack-check)
         run: make esp-release
-
-      - name: Cleanup temporary signing key
-        if: always()
-        run: rm -f "${RUNNER_TEMP}/kernel-signing.key" "${RUNNER_TEMP}/kernel-signing-dev.key" "${RUNNER_TEMP}/kernel-signing-dev.pub"

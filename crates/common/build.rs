@@ -129,27 +129,8 @@ fn resolve_kernel_signing_pubkey(repo_root: &Path) -> [u8; 32] {
     }
 
     let repo_pub = repo_root.join("config/kernel-signing.pub");
-    let dev_prefix = repo_root.join("target/dev-keys/kernel-signing");
-    let dev_pub = repo_root.join("target/dev-keys/kernel-signing.pub");
-    if repo_pub.exists() && !dev_pub.exists() {
-        println!("cargo:rerun-if-changed={}", repo_pub.display());
-        return read_pubkey_file(&repo_pub);
-    }
-    if !dev_pub.exists() {
-        let out = Command::new("python3")
-            .arg(&script)
-            .arg("--ensure")
-            .arg(&dev_prefix)
-            .output()
-            .expect("python3 --ensure konnte nicht gestartet werden");
-        assert!(
-            out.status.success(),
-            "Erzeugen des lokalen Dev-Signing-Keys fehlgeschlagen: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    println!("cargo:rerun-if-changed={}", dev_pub.display());
-    read_pubkey_file(&dev_pub)
+    println!("cargo:rerun-if-changed={}", repo_pub.display());
+    read_pubkey_file(&repo_pub)
 }
 
 fn write_embedded_pubkey(repo_root: &Path) {

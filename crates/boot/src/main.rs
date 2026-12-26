@@ -537,7 +537,7 @@ unsafe fn try_load_and_jump_kernel(
     let file_slice =
         unsafe { core::slice::from_raw_parts(file_addr as usize as *const u8, file_len) };
     let expected_target = ferrum_common::kimg::KernelTargetId::from_hardware_target(target);
-    let allow_unsigned = cfg!(feature = "allow-unsigned-kernel");
+    let allow_unsigned = !cfg!(feature = "require-signed-kernel");
     let pubkey = &ferrum_common::EMBEDDED_KERNEL_SIGNING_PUBKEY;
     let img_kind = match ferrum_common::kimg::verify_and_inspect_kernel(
         file_slice,
@@ -789,7 +789,7 @@ unsafe fn try_load_and_jump_kernel(
         } else {
             let _ = writeln!(
                 boot_log,
-                "kernel: {} (lz4 {} -> {} B, crc32=0x{:08X}, {} us, {} PT_LOAD) [0x{:X}..0x{:X}] entry=0x{:X}",
+                "kernel: {} FRLZ4K v1 (unsigned dev/ci build, lz4 {} -> {} B, crc32=0x{:08X}, {} us, {} PT_LOAD) [0x{:X}..0x{:X}] entry=0x{:X}",
                 kname,
                 file_len,
                 elf_len,

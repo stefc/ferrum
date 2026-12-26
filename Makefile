@@ -12,7 +12,9 @@ KERNEL_BDW_TARGET := targets/x86_64-unknown-none-broadwell.json
 KERNEL_BDW_NAME   := x86_64-unknown-none-broadwell
 BUILD_STD         := -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem
 PROFILE           ?= debug
+REQUIRE_SIGNED    ?= 0
 CARGO_FLAGS       := $(if $(filter release,$(PROFILE)),--release,)
+BOOT_FEATURES     := $(if $(filter 1,$(REQUIRE_SIGNED)),--features require-signed-kernel,)
 ESP_DIR           := target/esp
 KERNELS_DIR       := target/kernels
 EFI_BIN           := target/$(UEFI_TARGET_NAME)/$(PROFILE)/ferrum-boot.efi
@@ -23,7 +25,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release kernels kernels-release esp esp-release image image-release run run-debug test check fmt clippy clean
+.PHONY: help build release kernels kernels-release stack-check esp esp-release image image-release run run-debug test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -44,13 +46,13 @@ help:
 	@echo "  make clean           - Entfernt Build-Artefakte"
 
 build:
-	cargo build -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) $(BOOT_FEATURES) $(CARGO_FLAGS)
 	cp $(EFI_BIN) $(EFI_NAMED)
-	cargo build -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) $(BOOT_FEATURES) $(CARGO_FLAGS)
 	cp $(EFI32_BIN) $(EFI32_NAMED)
 
 release:
-	$(MAKE) PROFILE=release build
+	$(MAKE) PROFILE=release REQUIRE_SIGNED=$(REQUIRE_SIGNED) build
 
 kernels:
 	mkdir -p $(KERNELS_DIR)
@@ -64,9 +66,12 @@ kernels:
 	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1502
 
+stack-check:
+	python3 scripts/check-stack-sizes.py
+
 kernels-release:
 	$(MAKE) PROFILE=release kernels
-	python3 scripts/check-stack-sizes.py
+	$(MAKE) stack-check
 
 esp: build kernels
 	mkdir -p $(ESP_DIR)/EFI/BOOT
@@ -75,14 +80,18 @@ esp: build kernels
 	cp $(EFI32_NAMED) $(EFI32_DEST)
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 
-esp-release:
-	$(MAKE) PROFILE=release esp
+esp-release: release kernels-release
+	mkdir -p $(ESP_DIR)/EFI/BOOT
+	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
+	cp $(EFI_NAMED) $(EFI_DEST)
+	cp $(EFI32_NAMED) $(EFI32_DEST)
+	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 
 image: build kernels
 	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED)
 
-image-release:
-	$(MAKE) PROFILE=release image
+image-release: release kernels-release
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED)
 
 run: esp-release
 	./scripts/run-qemu.sh $(ESP_DIR)
@@ -96,6 +105,7 @@ test:
 	cargo test -p ferrum-hal-nvram --no-default-features
 	cargo test -p ferrum-hal-nvram --no-default-features --features "write,geo"
 	cargo test -p ferrum-kernel --lib
+	cargo test -p ferrum-kernel --lib --features heap-zero-on-free
 	cargo test -p ferrum-hal-audio --no-default-features --features intel-hda
 	cargo test -p ferrum-hal-audio --no-default-features --features cirrus
 	cargo test -p ferrum-hal-audio --no-default-features --features realtek
@@ -146,6 +156,7 @@ clippy:
 	cargo clippy -p ferrum-hal-nvram --no-default-features -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features --features "write,geo" -- -D warnings
 	cargo clippy -p ferrum-kernel --lib -- -D warnings
+	cargo clippy -p ferrum-kernel --lib --features heap-zero-on-free -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features intel-hda -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features cirrus -- -D warnings
 	cargo clippy -p ferrum-hal-audio --no-default-features --features realtek -- -D warnings
@@ -163,6 +174,8 @@ clippy:
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
+	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
 
 clean:
 	cargo clean

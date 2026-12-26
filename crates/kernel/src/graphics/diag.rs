@@ -8,9 +8,9 @@ use alloc::format;
 
 use ferrum_common::{BootInfo, HardwareTarget};
 use ferrum_hal::gpu::shaders::render_rounded_card_frame;
-use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
+use ferrum_hal::gpu::GpuProbeInfo;
 
-use crate::graphics::atlas::{GlyphAtlas, CELL_H, CELL_W};
+use crate::graphics::atlas::{CELL_H, CELL_W};
 use crate::mm::buddy::BuddyStats;
 use crate::mm::MmKpiSnapshot;
 
@@ -155,56 +155,55 @@ const fn target_label(target: HardwareTarget) -> &'static str {
 }
 
 /// Zeichnet eine `KEY: value`-Zeile (Key in Bold-Acryl, Value in flachem Regular).
-#[allow(clippy::too_many_arguments)]
 fn draw_kv_row(
-    atlas: &GlyphAtlas,
-    spr: &mut [u32],
-    spr_stride: usize,
-    panel_w: usize,
-    panel_h: usize,
+    canvas: &mut crate::graphics::HudCanvas<'_>,
     x: usize,
     y: usize,
     key: &str,
     val: &str,
     key_rgb: (u8, u8, u8),
     val_rgb: (u8, u8, u8),
-    light: &LightingRig,
-    scale: f32,
 ) {
-    atlas.draw_text(
-        spr, spr_stride, panel_w, panel_h, key, x, y, key_rgb, true, light, scale,
+    canvas.atlas.draw_text(
+        canvas.spr,
+        canvas.stride,
+        canvas.width,
+        canvas.height,
+        key,
+        x,
+        y,
+        key_rgb,
+        true,
+        canvas.light,
+        canvas.scale,
     );
-    atlas.draw_text(
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+    canvas.atlas.draw_text(
+        canvas.spr,
+        canvas.stride,
+        canvas.width,
+        canvas.height,
         val,
         x + key.len() * CELL_W,
         y,
         val_rgb,
         false,
-        light,
-        scale,
+        canvas.light,
+        canvas.scale,
     );
 }
 
-/// Rendert beide nebeneinanderliegenden Rex-Split-Cards (`[E5]`) in `spr`.
+/// Rendert beide nebeneinanderliegenden Rex-Split-Cards (`[E5]`) in `canvas.spr`.
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub fn render_split_cards(
-    atlas: &GlyphAtlas,
-    spr: &mut [u32],
-    spr_stride: usize,
-    panel_w: usize,
-    panel_h: usize,
+    canvas: &mut crate::graphics::HudCanvas<'_>,
     boot_info: &BootInfo,
     gpu_info: &GpuProbeInfo,
     _memmap: &MemoryMapSummary,
     mm_kpi: &MmKpiSnapshot,
-    light: &LightingRig,
-    scale: f32,
 ) {
+    let scale = canvas.scale;
+    let panel_w = canvas.width;
+    let panel_h = canvas.height;
     let bezel_px = (11.5 * scale) as usize;
     let pad_x = (22.0 * scale) as usize;
     let gap_x = (18.0 * scale) as usize;
@@ -227,8 +226,8 @@ pub fn render_split_cards(
     let lt_x = left_x + (18.0 * scale) as usize;
     let lt_w = left_title.len() * CELL_W;
     render_rounded_card_frame(
-        spr,
-        spr_stride,
+        canvas.spr,
+        canvas.stride,
         panel_w,
         panel_h,
         left_x,
@@ -239,12 +238,12 @@ pub fn render_split_cards(
         lt_x.saturating_sub((8.0 * scale) as usize),
         lt_x + lt_w + (8.0 * scale) as usize,
         copper,
-        light,
+        canvas.light,
         scale,
     );
-    atlas.draw_text(
-        spr,
-        spr_stride,
+    canvas.atlas.draw_text(
+        canvas.spr,
+        canvas.stride,
         panel_w,
         panel_h,
         left_title,
@@ -252,7 +251,7 @@ pub fn render_split_cards(
         card_y.saturating_sub(CELL_H / 2),
         title_rgb,
         true,
-        light,
+        canvas.light,
         scale,
     );
 
@@ -262,19 +261,13 @@ pub fn render_split_cards(
     let ty0 = card_y + (18.0 * scale) as usize;
 
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0,
         "TARGET  ",
         target_label(boot_info.target),
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
     let line = format!(
         "{:04X}:{:04X} ({}x{})",
@@ -284,48 +277,33 @@ pub fn render_split_cards(
         boot_info.framebuffer.height
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h,
         "DISPLAY ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
     let line = format!("0x{:X} / 0x{:X}", cr0, cr4);
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 2,
         "CR0/CR4 ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
     let line = format!(
-        "0x{:X} ({}b) W^X:{} STK:16K",
+        "0x{:X} ({}b) W^X:{} RWX:{} STK:16K",
         mm_kpi.paging.cr3,
         mm_kpi.paging.max_phys_bits,
-        if mm_kpi.paging.wx_active { "ON" } else { "OFF" }
+        if mm_kpi.paging.wx_active { "ON" } else { "OFF" },
+        mm_kpi.paging.rwx_pages
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 3,
         "CR3/MMU ",
@@ -336,43 +314,29 @@ pub fn render_split_cards(
         } else {
             warn_rgb
         },
-        light,
-        scale,
     );
     let line = format!("0x{:X}  RSDP 0x{:X}", xcr0, boot_info.rsdp_addr);
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 4,
         "XCR0    ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
     let line = format!(
         "0x{:X} - 0x{:X}",
         boot_info.kernel_load_start, boot_info.kernel_load_end
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 5,
         "KERNEL  ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
 
     let acpi = crate::arch::acpi::info();
@@ -394,11 +358,7 @@ pub fn render_split_cards(
         format!("n/a ({} {}Hz)", timer.source.label(), timer.target_hz)
     };
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_l,
         ty0 + row_h * 6,
         "ACPI/IRQ",
@@ -409,8 +369,6 @@ pub fn render_split_cards(
         } else {
             warn_rgb
         },
-        light,
-        scale,
     );
 
     // 2. Rechte Card: MEMORY & LINUX-SLUB HEAP KPIs
@@ -418,8 +376,8 @@ pub fn render_split_cards(
     let rt_x = right_x + (18.0 * scale) as usize;
     let rt_w = right_title.len() * CELL_W;
     render_rounded_card_frame(
-        spr,
-        spr_stride,
+        canvas.spr,
+        canvas.stride,
         panel_w,
         panel_h,
         right_x,
@@ -430,12 +388,12 @@ pub fn render_split_cards(
         rt_x.saturating_sub((8.0 * scale) as usize),
         rt_x + rt_w + (8.0 * scale) as usize,
         copper,
-        light,
+        canvas.light,
         scale,
     );
-    atlas.draw_text(
-        spr,
-        spr_stride,
+    canvas.atlas.draw_text(
+        canvas.spr,
+        canvas.stride,
         panel_w,
         panel_h,
         right_title,
@@ -443,7 +401,7 @@ pub fn render_split_cards(
         card_y.saturating_sub(CELL_H / 2),
         title_rgb,
         true,
-        light,
+        canvas.light,
         scale,
     );
 
@@ -461,10 +419,7 @@ pub fn render_split_cards(
         ),
         fmt_u64_commas(mm_kpi.buddy.free_pages(), &mut n3)
     );
-    draw_kv_row(
-        atlas, spr, spr_stride, panel_w, panel_h, tx_r, ty0, "BUDDY   ", &line, key_rgb, ok_rgb,
-        light, scale,
-    );
+    draw_kv_row(canvas, tx_r, ty0, "BUDDY   ", &line, key_rgb, ok_rgb);
 
     let line = format!(
         "DMA32 {} MiB | NORM {} MiB",
@@ -478,19 +433,13 @@ pub fn render_split_cards(
         )
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h,
         "ZONES   ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
 
     let line = format!(
@@ -504,11 +453,7 @@ pub fn render_split_cards(
         }
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h * 2,
         "PAGING  ",
@@ -519,8 +464,6 @@ pub fn render_split_cards(
         } else {
             warn_rgb
         },
-        light,
-        scale,
     );
 
     let used_kib = (mm_kpi.slub.allocated_bytes as u64).div_ceil(1024);
@@ -537,19 +480,13 @@ pub fn render_split_cards(
         fmt_u64_commas(res_kib, &mut n2)
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h * 3,
         "SLUB    ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
 
     let line = format!(
@@ -559,19 +496,13 @@ pub fn render_split_cards(
         mm_kpi.slub.fast_hit_pct()
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h * 4,
         "OPS/HIT ",
         &line,
         key_rgb,
         val_rgb,
-        light,
-        scale,
     );
 
     let line = format!(
@@ -581,19 +512,13 @@ pub fn render_split_cards(
         mm_kpi.slub.frag_pct()
     );
     draw_kv_row(
-        atlas,
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
+        canvas,
         tx_r,
         ty0 + row_h * 5,
         "LATENCY ",
         &line,
         key_rgb,
         if mm_kpi.selftest_ok { ok_rgb } else { warn_rgb },
-        light,
-        scale,
     );
 }
 
@@ -615,21 +540,22 @@ fn pci_display_priority(d: &ferrum_hal::bus::pci_scan::PciDeviceInfo) -> u8 {
 /// Rendert die M6-Cards `PCIe / PCI FABRIC` (links) und `USB CONTROLLERS & DEVICES` (rechts)
 /// direkt unterhalb der oberen Split-Cards in den RAM-Sprite-Puffer (`0` Hz Zusatzlast im Hauptloop).
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 pub fn render_pci_usb_cards(
-    atlas: &GlyphAtlas,
-    spr: &mut [u32],
-    spr_stride: usize,
-    panel_w: usize,
-    panel_h: usize,
+    canvas: &mut crate::graphics::HudCanvas<'_>,
     pci_devs: &[ferrum_hal::bus::pci_scan::PciDeviceInfo],
     used_ecam: bool,
     usb: &crate::drivers::usb::UsbSubsystem,
-    light: &LightingRig,
-    scale: f32,
 ) {
     use alloc::vec::Vec;
     use ferrum_hal::bus::pci_ids::class_short_name;
+
+    let atlas = canvas.atlas;
+    let spr = &mut *canvas.spr;
+    let spr_stride = canvas.stride;
+    let panel_w = canvas.width;
+    let panel_h = canvas.height;
+    let light = canvas.light;
+    let scale = canvas.scale;
 
     let bezel_px = (11.5 * scale) as usize;
     let pad_x = (22.0 * scale) as usize;

@@ -147,17 +147,9 @@ fn enable_pci_mmio_and_bme(pci: &mut X86PortPciBus, bdf: PciBdf) {
     }
 }
 
-/// Initialisiert den PCIe-/PCI-USB-Controller-Stack in der Reihenfolge `xHCI -> EHCI -> OHCI`.
-#[inline(never)]
-pub fn init_all<P: HalPlatform, F: FnMut()>(
-    devices: &[PciDeviceInfo],
-    acpi: &AcpiInfo,
-    plat: &mut P,
-    mut pump_audio: F,
-) -> UsbSubsystem {
-    let mut sub = UsbSubsystem::empty();
-    let mut pci = X86PortPciBus;
-
+/// Filtert alle PCI-USB-Host-Controller (`Class 0x0C / Subclass 0x03`) und sortiert
+/// sie strikt in der hardwarekritischen Reihenfolge `xHCI -> EHCI -> OHCI`.
+pub(crate) fn sort_usb_controllers(devices: &[PciDeviceInfo]) -> Vec<&PciDeviceInfo> {
     let mut usb_devs: Vec<&PciDeviceInfo> = devices
         .iter()
         .filter(|d| d.class == PCI_CLASS_SERIAL_BUS && d.subclass == PCI_SUBCLASS_USB)
@@ -170,6 +162,21 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
         PROGIF_OHCI => 2u8,
         _ => 3u8,
     });
+    usb_devs
+}
+
+/// Initialisiert den PCIe-/PCI-USB-Controller-Stack in der Reihenfolge `xHCI -> EHCI -> OHCI`.
+#[inline(never)]
+pub fn init_all<P: HalPlatform, F: FnMut()>(
+    devices: &[PciDeviceInfo],
+    acpi: &AcpiInfo,
+    plat: &mut P,
+    mut pump_audio: F,
+) -> UsbSubsystem {
+    let mut sub = UsbSubsystem::empty();
+    let mut pci = X86PortPciBus;
+
+    let usb_devs = sort_usb_controllers(devices);
 
     for dev in usb_devs {
         let supported = match dev.prog_if {
@@ -198,7 +205,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
         if bar0 == 0 {
             continue;
         }
-        let bar0_len = dev.bars[0].size_u64().clamp(0x1000, 0x1_0000);
+        let bar0_len = dev.bars[0].size_u64().clamp(0x4000, 0x10_0000);
 
         pump_audio();
         let _ = ensure_pci_power_d0(plat, &mut pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
@@ -223,7 +230,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
                         pci.write_u32(dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0xD8, cur | mask);
                     }
                 }
-                unsafe { XhciController::init(bar0, plat) }
+                unsafe { XhciController::init(bar0, bar0_len, plat) }
                     .ok()
                     .map(|c| ActiveUsbController::Xhci(Box::new(c)))
             }
@@ -312,4 +319,75 @@ pub fn rescan_ports(sub: &mut UsbSubsystem, plat: &mut dyn HalPlatform) -> usize
     }
     sub.next_usb_addr = next_addr;
     sub.total_devices()
+}
+
+/// Übernimmt ausstehende PCI-Interrupt-Flags (`PCI_IRQ_PENDING`), quittiert alle
+/// betroffenen USB-Host-Controller via `ack_interrupts()` und demaskiert Level-getriggerte
+/// I/O-APIC-GSIs erst anschließend per [`pci_irq::unmask_after_ack`].
+pub fn poll_pending_irqs(sub: &mut UsbSubsystem) -> u32 {
+    let mut pending = crate::arch::irq::take_pci_irq_pending();
+    if pending == 0 {
+        return 0;
+    }
+    let mut handled = 0u32;
+    while pending != 0 {
+        let slot = pending.trailing_zeros() as u8;
+        pending &= pending - 1;
+        let vector = crate::arch::irq::VEC_PCI_BASE.wrapping_add(slot);
+        let mut is_level_gsi = false;
+        for entry in &mut sub.controllers {
+            let matches = match entry.irq.mode {
+                pci_irq::PciIrqMode::Msi { vector: v }
+                | pci_irq::PciIrqMode::MsiX { vector: v } => v == vector,
+                pci_irq::PciIrqMode::IoApicGsi { vector: v, .. } => {
+                    if v == vector {
+                        is_level_gsi = true;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                pci_irq::PciIrqMode::None | pci_irq::PciIrqMode::PolledFallback => false,
+            };
+            if matches {
+                let _ = entry.controller.as_controller_mut().ack_interrupts();
+            }
+        }
+        if is_level_gsi {
+            pci_irq::unmask_after_ack(vector);
+        }
+        handled += 1;
+    }
+    handled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_dev(dev: u8, class: u8, subclass: u8, prog_if: u8) -> PciDeviceInfo {
+        let mut d = PciDeviceInfo::default();
+        d.bdf = PciBdf::new(0, 0, dev, 0);
+        d.class = class;
+        d.subclass = subclass;
+        d.prog_if = prog_if;
+        d
+    }
+
+    #[test]
+    fn usb_controller_sort_order_is_xhci_ehci_ohci() {
+        let devices = [
+            mk_dev(0x04, PCI_CLASS_SERIAL_BUS, PCI_SUBCLASS_USB, PROGIF_OHCI),
+            mk_dev(0x02, 0x03, 0x00, 0x00), // GPU (kein USB)
+            mk_dev(0x1D, PCI_CLASS_SERIAL_BUS, PCI_SUBCLASS_USB, PROGIF_EHCI),
+            mk_dev(0x14, PCI_CLASS_SERIAL_BUS, PCI_SUBCLASS_USB, PROGIF_XHCI),
+            mk_dev(0x06, PCI_CLASS_SERIAL_BUS, PCI_SUBCLASS_USB, PROGIF_OHCI),
+        ];
+        let sorted = sort_usb_controllers(&devices);
+        assert_eq!(sorted.len(), 4);
+        assert_eq!(sorted[0].prog_if, PROGIF_XHCI);
+        assert_eq!(sorted[1].prog_if, PROGIF_EHCI);
+        assert_eq!(sorted[2].prog_if, PROGIF_OHCI);
+        assert_eq!(sorted[3].prog_if, PROGIF_OHCI);
+    }
 }

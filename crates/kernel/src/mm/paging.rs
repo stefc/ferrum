@@ -123,6 +123,7 @@ pub struct PagingStats {
     pub pt_frames_used: u64,
     pub fb_pat_wc_active: bool,
     pub wx_active: bool,
+    pub rwx_pages: u64,
     pub null_guard_unmapped: bool,
     pub stack_guard_unmapped: bool,
 }
@@ -170,7 +171,6 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
     }
 
     /// Öffnet eine bereits aktive 4-Level-Seitentabelle (`cr3_phys`) für Live-Nachmappings.
-    #[allow(dead_code)]
     pub fn from_existing(
         pml4_phys: u64,
         virt_base: usize,
@@ -191,7 +191,6 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
 
     /// Prüft, ob eine 4-KiB-Seite bereits mit `PTE_PRESENT` (4K oder 2M) gemappt ist.
     #[inline]
-    #[allow(dead_code)]
     pub fn is_page_mapped(&self, phys: u64) -> bool {
         self.lookup(phys & !0xFFF).is_some()
     }
@@ -363,7 +362,6 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
     }
 
     /// Liest den effektiven Leaf-Eintrag einer Adresse (`(entry, is_2m)`), nützlich für Verifikation & Tests.
-    #[allow(dead_code)]
     pub fn lookup(&self, addr: u64) -> Option<(u64, bool)> {
         let i4 = ((addr >> 39) & 0x1FF) as usize;
         let i3 = ((addr >> 30) & 0x1FF) as usize;
@@ -391,6 +389,51 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
         } else {
             Some((e1, false))
         }
+    }
+
+    /// Zählt alle effektiv `RWX`-gemappten Leaf-Pages (in 4-KiB-Seitenäquivalenten:
+    /// `1` je 4-KiB-PTE, `512` je 2-MiB-PDE).
+    ///
+    /// Eine Seite ist auf `x86_64` genau dann effektiv `RWX`, wenn entlang des gesamten
+    /// Pfads `PML4 -> PDPT -> PD [-> PT]` `PTE_PRESENT` und `PTE_WRITABLE` gesetzt sind
+    /// und keine Ebene `PTE_NX` gesetzt hat.
+    pub fn count_rwx_leaf_pages(&self) -> u64 {
+        let mut rwx_4k_pages = 0u64;
+        let pml4 = self.table_ref(self.pml4_phys);
+        for &e4 in &pml4.entries {
+            if (e4 & PTE_PRESENT) == 0 || (e4 & PTE_WRITABLE) == 0 || (e4 & PTE_NX) != 0 {
+                continue;
+            }
+            let pdpt = self.table_ref(e4 & self.addr_mask);
+            for &e3 in &pdpt.entries {
+                if (e3 & PTE_PRESENT) == 0 || (e3 & PTE_WRITABLE) == 0 || (e3 & PTE_NX) != 0 {
+                    continue;
+                }
+                if (e3 & PDE_PS_2M) != 0 {
+                    // 1-GiB-Page (wird von diesem Builder nicht erzeugt, der Vollständigkeit halber gezählt).
+                    rwx_4k_pages = rwx_4k_pages.saturating_add(512 * 512);
+                    continue;
+                }
+                let pd = self.table_ref(e3 & self.addr_mask);
+                for &e2 in &pd.entries {
+                    if (e2 & PTE_PRESENT) == 0 || (e2 & PTE_WRITABLE) == 0 || (e2 & PTE_NX) != 0 {
+                        continue;
+                    }
+                    if (e2 & PDE_PS_2M) != 0 {
+                        rwx_4k_pages = rwx_4k_pages.saturating_add(512);
+                        continue;
+                    }
+                    let pt = self.table_ref(e2 & self.addr_mask);
+                    for &e1 in &pt.entries {
+                        if (e1 & PTE_PRESENT) != 0 && (e1 & PTE_WRITABLE) != 0 && (e1 & PTE_NX) == 0
+                        {
+                            rwx_4k_pages = rwx_4k_pages.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+        rwx_4k_pages
     }
 }
 
@@ -696,5 +739,61 @@ mod tests {
             assert!(!is_2m);
             assert_eq!(entry & (PTE_PCD | PTE_PWT | PTE_PAT_4K), 0);
         }
+    }
+
+    #[test]
+    fn rwx_audit_counts_4k_and_2m_rwx_leaves() {
+        let mut frames: alloc::vec::Vec<TableFrame> =
+            (0..32).map(|_| TableFrame([0u8; PAGE_SIZE])).collect();
+        let base = frames.as_mut_ptr() as usize;
+        let mut next = 0usize;
+
+        let mut builder = PageTableBuilder::new(base, 36, || {
+            if next >= frames.len() {
+                return None;
+            }
+            let off = (next * PAGE_SIZE) as u64;
+            next += 1;
+            Some(off)
+        })
+        .unwrap();
+
+        // Saubere W^X-Mappings: R+X (Code) und RW+NX (Daten).
+        builder
+            .map_4k(0x0400_0000, PTE_PRESENT, CacheMode::Wb)
+            .unwrap();
+        builder
+            .map_2m(
+                0x0420_0000,
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        assert_eq!(builder.count_rwx_leaf_pages(), 0);
+
+        // Eine 4-KiB-RWX-Seite verletzt W^X -> Count == 1.
+        builder
+            .map_4k(0x0400_1000, PTE_PRESENT | PTE_WRITABLE, CacheMode::Wb)
+            .unwrap();
+        assert_eq!(builder.count_rwx_leaf_pages(), 1);
+
+        // Eine 2-MiB-RWX-Seite addiert 512 4-KiB-Äquivalente -> Count == 513.
+        builder
+            .map_2m(0x0440_0000, PTE_PRESENT | PTE_WRITABLE, CacheMode::Wb)
+            .unwrap();
+        assert_eq!(builder.count_rwx_leaf_pages(), 513);
+
+        // Korrektur zurück auf R+X bzw. RW+NX bringt den Audit wieder auf 0.
+        builder
+            .map_4k(0x0400_1000, PTE_PRESENT, CacheMode::Wb)
+            .unwrap();
+        builder
+            .map_2m(
+                0x0440_0000,
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        assert_eq!(builder.count_rwx_leaf_pages(), 0);
     }
 }

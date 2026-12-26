@@ -150,10 +150,10 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 - [x] Zweistufiges Interrupt-Routing (MSI/MSI-X bevorzugt, Legacy `INTx` → I/O-APIC GSI mit Level-Trigger-Auto-Masking auf Zero-SIMD-IRQs `0x40..=0x4F`)
 - [x] Neues zyklusfreies `ferrum-hal-usb` (`xHCI` + `EHCI` mit Companion-`PortOwner`-Handoff + `OHCI`, modellspezifisch ge-gatet für `A1181`..`A1502`)
 - [x] Geräte am Root-Port enumeriert bis zur USB-Adresse (`QEMU USB Keyboard` & `QEMU USB Tablet` live in QEMU/OVMF bestätigt)
-- [x] Backlog & Security-Hardening (`v0.6.0`): `16-KiB`-Kernel-Stack (`kernel.ld` + `scripts/check-stack-sizes.py`), `overflow-checks = true` im Release, SLUB-Freelist-XOR & 512-Bit-Double-Free-Bitmap, Buddy-Release-Guards, kryptografische Ed25519-Kernel-Signatur (`FRLZ4K v2` Verify-before-Decompress, RFC 8032 `verify_strict`)
-- [ ] Echte MacBook-Hardware-Verifikation (`A1181` `MacBook5,2`, `A1278`, `A1425`, `A1502`)
+- [x] Backlog & Security-Hardening (`v0.6.x`): `16-KiB`-Kernel-Stack (`kernel.ld` + `scripts/check-stack-sizes.py` grün `<= 2.048 B`, `kernel_main = 312 B`), `EfiRuntimeServicesCode` strikt `R+X` (`RWX = 0`), `IOAPIC_LOCK` + Single-Vector `MSI-X` + aktiver `PCI_IRQ_PENDING`-Drain, `overflow-checks = true` im Release, SLUB-Freelist-XOR & 512-Bit-Double-Free-Bitmap + `heap-zero-on-free`-CI-Tests, Buddy-Release-Guards, Release-only Ed25519-Kernel-Signatur (`require-signed-kernel`, `FRLZ4K v1` Dev/CI vs. `v2` Release)
+- [x] Echte MacBook-Hardware-Verifikation (`A1181` `MacBook5,2`, `A1278`, `A1425`, `A1502` — alle 4 Modelle mit `RWX = 0` / `EfiRuntimeServicesCode` = `R+X`, `MSI-X`/`IOAPIC_LOCK`, `16-KiB`-Stack-Budget und `FRLZ4K v1` erfolgreich gebootet)
 
-**Milestone M6:** ✅ **Erreicht** (`v0.6.0`, QEMU/OVMF verifiziert) – PCI-Liste (`MCFG-ECAM`) und über `xHCI` enumerierte USB-Geräte werden live auf dem Bildschirm angezeigt; Ed25519-Signaturprüfung (inkl. 1-Bit-Tamper-Negativtest) bestätigt. *Hinweis: Echte MacBook-Hardware-Tests sowie die finale Stack-Reduktion einzelner Funktionen (`kernel_main` `6,3 KiB`) stehen als Follow-up offen.*
+**Milestone M6:** ✅ **Erreicht** (`v0.6.x`, QEMU/OVMF **und alle 4 echten MacBooks `A1181` / `A1278` / `A1425` / `A1502`** verifiziert) – PCI-Liste (`MCFG-ECAM`) und über `xHCI`/`EHCI`/`OHCI` enumerierte USB-Geräte werden live auf dem Bildschirm angezeigt; alle Top-5-Tech-Debt-Punkte (`MSI-X`/`IOAPIC_LOCK`, Release-only Signing + Dual-EFI `release.yml`, `16-KiB`-Stack-Budget grün, `RWX = 0`, Kernel-Modularisierung `runtime.rs`/`hud_loop.rs`) abgeschlossen.
 
 ## Sprint 7 – USB-Tastatur (Woche 19–21)
 
