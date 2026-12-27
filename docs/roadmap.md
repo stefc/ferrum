@@ -24,7 +24,7 @@ FAT32/exFAT.
 | **M6** | PCI-Geräteliste und enumerierte USB-Geräte werden auf dem Bildschirm angezeigt *(QEMU/OVMF verifiziert; echte Hardware offen)* | 6 ✅ |
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen *(Multi-Tier-USB-Hubs, HID-Boot-Keyboards auf `xHCI`/`EHCI`/`OHCI`, `DeIso`/`MacDeIso`, Live-HUD-Konsole auf QEMU & `A1181`–`A1502`)* | 7 ✅ |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt *(modellspezifische Feature-Flags: `USB-BOT`, `SATA-AHCI`, `PCIe-NVMe`, `MCFG`-ECAM Bus `> 3`, `Apple-APFS`-Write-Guard; QEMU & `A1181`–`A1502` verifiziert)* | 8 ✅ |
-| **M9** | FAT32 & exFAT unterstützt, ESP des USB-Sticks nach dem Booten unter `/boot/efi` gemountet, rudimentäre Befehle `cd`, `pwd`, `ls`, `cat` | 9 |
+| **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write), ESP des USB-Sticks nach dem Booten unter `/boot/efi` gemountet, rudimentäre Befehle `cd`, `pwd`, `ls`, `cat` | 9 |
 | **M10** | Sinuston über Intel HDA hörbar | 10 |
 | **M11** | Boot-Sound (WAV) beim Start | 11 |
 | **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
@@ -183,19 +183,20 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 **Milestone M8:** ✅ **Erreicht** (`v0.8.0`) – Partitionen der SSD/HDD/USB-Sticks werden erkannt und angezeigt (Abschlussbericht: [`docs/milestone-8-abschlussbericht.md`](milestone-8-abschlussbericht.md); Top-5-Tech-Debts `[TD-06]`–`[TD-10]` im [`docs/backlog-plan.md`](backlog-plan.md)).
 **Wichtig:** Zum Testen nur eine eigene Testpartition oder einen USB-Stick beschreiben, nie das produktive macOS-Volume.
 
-## Sprint 9 – FAT32- & exFAT-Dateisystem (Woche 25–27)
+## Sprint 9 – FAT32 (Read-Only) & exFAT (Read/Write) Dateisystem (Woche 25–27)
 
-**Ziel:** Dateien auf FAT32- und exFAT-Volumes lesen/schreiben, Boot-ESP automatisch mounten und per Shell navigieren.
+**Ziel:** Boot-ESP (`FAT32`) automatisch Read-Only unter `/boot/efi` mounten, Dateien auf `exFAT`-Volumes lesen & schreiben (`0 B` alter `8.3`-/LFN-Schreibcode) und per Shell navigieren.
 
-- [ ] FAT32 **und exFAT** anbinden (`#![no_std]`-Treiber bzw. passende Crate/Eigenbau)
-- [ ] Nach dem Booten den USB-Stick mit der EFI-System-Partition (ESP) automatisch unter `/boot/efi` mounten
-- [ ] Verzeichnisse lesen, Dateien lesen
-- [ ] Dateien anlegen, schreiben, löschen, Verzeichnisse anlegen
+- [ ] **FAT32 Read-Only** anbinden (`#![no_std]`-Reader inkl. `VFAT LFN`/`NTRes` für `/boot/efi`, ohne `8.3`-/LFN-Schreibballast)
+- [ ] **exFAT Read/Write** als primäres Arbeits- & Austausch-Dateisystem anbinden (`#![no_std]`-Treiber: Bitmap, `NoFatChain` + FAT-Chain, natives UTF-16)
+- [ ] Nach dem Booten den USB-Stick mit der EFI-System-Partition (ESP) automatisch Read-Only unter `/boot/efi` mounten
+- [ ] Verzeichnisse lesen, Dateien lesen (auf FAT32 & exFAT)
+- [ ] Dateien anlegen, schreiben, löschen, Verzeichnisse anlegen (auf exFAT-Test-/Datenpartitionen)
 - [ ] Pfad-Auflösung (absolut und relativ), aktuelles Arbeitsverzeichnis
 - [ ] Rudimentäre Shell-Befehle `cd`, `pwd`, `ls` und `cat` funktionsfähig machen
 - [ ] Nerd-Font-Datei und WAV-Datei auf die Partition legen
 
-**Milestone M9:** Neben FAT32 wird auch exFAT unterstützt; nach dem Booten ist die ESP des USB-Sticks unter `/boot/efi` gemountet und die Befehle `cd`, `pwd`, `ls` und `cat` funktionieren rudimentär.
+**Milestone M9:** FAT32 (Read-Only für `/boot/efi`) und exFAT (vollständig Read/Write) werden unterstützt; nach dem Booten ist die ESP des USB-Sticks unter `/boot/efi` gemountet und die Befehle `cd`, `pwd`, `ls` und `cat` funktionieren rudimentär.
 
 ## Sprint 10 – Audio I: Intel HDA (Woche 28–30)
 

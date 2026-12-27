@@ -11,6 +11,9 @@ ICON_SCRIPT="${SCRIPT_DIR}/make-volume-icon.sh"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
 BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.9.0)}"
 BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.9.0)}"
+EXFAT_SIZE_MIB="${EXFAT_SIZE_MIB:-0}"
+EXFAT_PARTLABEL="${EXFAT_PARTLABEL:-FERRUM-TEST}"
+EXFAT_LABEL="${EXFAT_LABEL:-FERRUM-DATA}"
 
 EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
@@ -34,15 +37,28 @@ for cmd in parted mkfs.fat mmd mcopy dd truncate; do
   fi
 done
 
-# 64 MiB GPT-Image:
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]] && ! command -v mkfs.exfat >/dev/null 2>&1; then
+  echo "Fehler: 'mkfs.exfat' (exfatprogs) wird für EXFAT_SIZE_MIB=${EXFAT_SIZE_MIB} benötigt." >&2
+  exit 1
+fi
+
+# Standard (EXFAT_SIZE_MIB=0): 64 MiB GPT-Image (kompatibel mit CI release.yml):
 #   Sektor 0..2047       (1 MiB):  Protective MBR + primärer GPT-Header
-#   Sektor 2048..129023  (62 MiB): EFI System Partition (FAT32)
+#   Sektor 2048..129023  (62 MiB): Partition 1 – EFI System Partition (FAT32, FERRUMOS)
 #   Sektor 129024..131071 (1 MiB): Backup-GPT-Header
-DISK_SIZE_MIB=64
+# Mit EXFAT_SIZE_MIB > 0 (z. B. 512): zusätzlich Partition 2 (exFAT, FERRUM-DATA / PARTLABEL=FERRUM-TEST).
 PART_START_MIB=1
 PART_END_MIB=63
 PART_SIZE_MIB=$((PART_END_MIB - PART_START_MIB))
 PART_START_SECTOR=2048
+EXFAT_START_MIB=64
+EXFAT_END_MIB=$((EXFAT_START_MIB + EXFAT_SIZE_MIB))
+EXFAT_START_SECTOR=$((EXFAT_START_MIB * 2048))
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]]; then
+  DISK_SIZE_MIB=$((EXFAT_END_MIB + 1))
+else
+  DISK_SIZE_MIB=64
+fi
 
 mkdir -p "$(dirname "${OUT_IMG}")"
 PART_IMG="$(mktemp --tmpdir ferrum-esp-XXXXXX.img)"
@@ -127,14 +143,28 @@ if [[ -x "${LABEL_SCRIPT}" ]] && \
   fi
 fi
 
-# 2. GPT-Gesamtimage erzeugen und ESP-Partition an Sektor 2048 einfügen
+# 2. GPT-Gesamtimage erzeugen und ESP-Partition (sowie optional Partition 2 exFAT) einfügen
 rm -f "${OUT_IMG}"
 truncate -s "${DISK_SIZE_MIB}M" "${OUT_IMG}"
-parted -s "${OUT_IMG}" \
-  mklabel gpt \
-  mkpart ESP fat32 "${PART_START_MIB}MiB" "${PART_END_MIB}MiB" \
-  set 1 esp on
-
-dd if="${PART_IMG}" of="${OUT_IMG}" bs=512 seek="${PART_START_SECTOR}" conv=notrunc status=none
-
-echo "Bootfähiges GPT/FAT32-Image erstellt: ${OUT_IMG} (Kernel-Images: ${KERNEL_COUNT})"
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]]; then
+  EXFAT_IMG="$(mktemp --tmpdir ferrum-exfat-XXXXXX.img)"
+  trap 'rm -f "${PART_IMG}" "${INFO_FILE}" ${GEN_ICON:+"${GEN_ICON}"} ${LABEL_1X:+"${LABEL_1X}"} ${LABEL_2X:+"${LABEL_2X}"} ${LABEL_TXT:+"${LABEL_TXT}"} "${EXFAT_IMG}"' EXIT
+  truncate -s "${EXFAT_SIZE_MIB}M" "${EXFAT_IMG}"
+  mkfs.exfat -L "${EXFAT_LABEL}" "${EXFAT_IMG}" >/dev/null
+  # 'ntfs' setzt in parted den GPT-Typ Microsoft Basic Data (EBD0A0A2-B9E5-4433-87C0-68B6B72699C7) für exFAT
+  parted -s "${OUT_IMG}" \
+    mklabel gpt \
+    mkpart ESP fat32 "${PART_START_MIB}MiB" "${PART_END_MIB}MiB" \
+    set 1 esp on \
+    mkpart "${EXFAT_PARTLABEL}" ntfs "${EXFAT_START_MIB}MiB" "${EXFAT_END_MIB}MiB"
+  dd if="${PART_IMG}" of="${OUT_IMG}" bs=512 seek="${PART_START_SECTOR}" conv=notrunc status=none
+  dd if="${EXFAT_IMG}" of="${OUT_IMG}" bs=512 seek="${EXFAT_START_SECTOR}" conv=notrunc status=none
+  echo "Bootfähiges Dual-Partition-Image (GPT: FAT32-ESP + ${EXFAT_SIZE_MIB} MiB exFAT '${EXFAT_LABEL}') erstellt: ${OUT_IMG} (Kernel-Images: ${KERNEL_COUNT})"
+else
+  parted -s "${OUT_IMG}" \
+    mklabel gpt \
+    mkpart ESP fat32 "${PART_START_MIB}MiB" "${PART_END_MIB}MiB" \
+    set 1 esp on
+  dd if="${PART_IMG}" of="${OUT_IMG}" bs=512 seek="${PART_START_SECTOR}" conv=notrunc status=none
+  echo "Bootfähiges GPT/FAT32-Image erstellt: ${OUT_IMG} (Kernel-Images: ${KERNEL_COUNT})"
+fi
