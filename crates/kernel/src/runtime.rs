@@ -305,6 +305,8 @@ pub(crate) struct KernelRuntimeState {
     pub(crate) nvram_commit_msg: alloc::string::String,
     pub(crate) pci_devs: alloc::vec::Vec<ferrum_hal::bus::pci_scan::PciDeviceInfo>,
     pub(crate) pci_used_ecam: bool,
+    pub(crate) pci_bus: crate::mm::sync::IrqSpinLock<ferrum_hal::bus::pci::HybridPciBus>,
+    pub(crate) dmar_live_tes_mask: u8,
     #[cfg(any(
         feature = "target-a1181",
         feature = "target-a1278",
@@ -312,6 +314,13 @@ pub(crate) struct KernelRuntimeState {
         feature = "target-a1502"
     ))]
     pub(crate) usb: drivers::usb::UsbSubsystem,
+    #[cfg(any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    pub(crate) storage: drivers::storage::BlockSubsystem,
     pub(crate) sched: crate::sched::CoopScheduler,
     pub(crate) usb_hid_task: Option<crate::sched::TaskHandle>,
     pub(crate) kbd_repeat_task: Option<crate::sched::TaskHandle>,
@@ -525,6 +534,10 @@ pub(crate) fn alloc_kernel_runtime_state(
         core::ptr::addr_of_mut!((*raw).nvram_commit_msg).write(nvram_commit_msg);
         core::ptr::addr_of_mut!((*raw).pci_devs).write(alloc::vec::Vec::new());
         core::ptr::addr_of_mut!((*raw).pci_used_ecam).write(false);
+        core::ptr::addr_of_mut!((*raw).pci_bus).write(crate::mm::sync::IrqSpinLock::new(
+            ferrum_hal::bus::pci::HybridPciBus::new(),
+        ));
+        core::ptr::addr_of_mut!((*raw).dmar_live_tes_mask).write(0);
         #[cfg(any(
             feature = "target-a1181",
             feature = "target-a1278",
@@ -532,6 +545,13 @@ pub(crate) fn alloc_kernel_runtime_state(
             feature = "target-a1502"
         ))]
         core::ptr::addr_of_mut!((*raw).usb).write(drivers::usb::UsbSubsystem::empty());
+        #[cfg(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        core::ptr::addr_of_mut!((*raw).storage).write(drivers::storage::BlockSubsystem::empty());
         {
             let sched_ptr = core::ptr::addr_of_mut!((*raw).sched);
             sched_ptr.write_bytes(0, 1);
@@ -779,19 +799,33 @@ pub(crate) fn init_pci_and_usb(
 
     let mut ecam_bus = HybridPciBus::new();
     let mut used_ecam = false;
+    let mut ecam_hi_bus = 0u8;
     for seg in rt.acpi_info.mcfg.iter().take(rt.acpi_info.mcfg_count) {
         if seg.ecam_phys != 0 && seg.end_bus >= seg.start_bus {
-            let map_buses = ((seg.end_bus - seg.start_bus) as u64).min(3) + 1;
-            let map_len = map_buses.saturating_mul(1024 * 1024);
-            if mm::map_mmio_uc(seg.ecam_phys, map_len) {
+            let total_buses = (seg.end_bus - seg.start_bus) as u64 + 1;
+            let full_len = total_buses.saturating_mul(1024 * 1024);
+            let mapped_buses = if mm::map_mmio_uc(seg.ecam_phys, full_len) {
+                total_buses
+            } else {
+                // Fallback für knappen frühen Page-Pool: mindestens Bus 0..=15 abdecken.
+                let fallback_buses = total_buses.min(16);
+                if mm::map_mmio_uc(seg.ecam_phys, fallback_buses.saturating_mul(1024 * 1024)) {
+                    fallback_buses
+                } else {
+                    0
+                }
+            };
+            if mapped_buses > 0 {
+                let end_bus = seg.start_bus.saturating_add((mapped_buses - 1) as u8);
                 let win = EcamWindow {
                     base_addr: seg.ecam_phys,
                     segment: seg.segment,
                     start_bus: seg.start_bus,
-                    end_bus: seg.start_bus.saturating_add(map_buses as u8 - 1),
+                    end_bus,
                 };
                 if ecam_bus.add_window(win) {
                     used_ecam = true;
+                    ecam_hi_bus = ecam_hi_bus.max(end_bus);
                 }
             }
         }
@@ -805,13 +839,22 @@ pub(crate) fn init_pci_and_usb(
     tmp.truncate(n_funcs);
     rt.pci_devs = tmp;
     rt.pci_used_ecam = used_ecam;
+    *rt.pci_bus.lock() = ecam_bus;
+    rt.dmar_live_tes_mask = arch::acpi::probe_dmar_live_tes(&rt.acpi_info.dmar);
 
-    let mut pci_msg = StackBuf::<160>::new();
+    let mut pci_msg = StackBuf::<192>::new();
     let _ = writeln!(
         pci_msg,
-        "[PCI] {} functions scanned (mode={}, GOP & HDA BARs RO-protected)\n",
+        "[PCI] {} functions scanned (mode={}, end_bus=0x{:02X}, dmar={}, tes=0x{:X})\n",
         rt.pci_devs.len(),
-        if used_ecam { "MCFG-ECAM" } else { "Port-0xCF8" }
+        if used_ecam { "MCFG-ECAM" } else { "Port-0xCF8" },
+        ecam_hi_bus,
+        if rt.acpi_info.dmar.present {
+            "yes"
+        } else {
+            "no"
+        },
+        rt.dmar_live_tes_mask
     );
     serial_write_str(pci_msg.as_str());
     tty_srv.push_log_str(pci_msg.as_str());
@@ -833,7 +876,24 @@ pub(crate) fn init_pci_and_usb(
     };
     pump_audio();
 
-    rt.usb = drivers::usb::init_all(&rt.pci_devs, &rt.acpi_info, plat, &mut pump_audio);
+    rt.usb = drivers::usb::init_all(
+        &rt.pci_devs,
+        &rt.acpi_info,
+        &rt.pci_bus,
+        plat,
+        &mut pump_audio,
+    );
+    rt.storage = drivers::storage::init_all(
+        &rt.pci_devs,
+        &rt.pci_bus,
+        &mut rt.usb,
+        plat,
+        &mut pump_audio,
+    );
+    drivers::storage::emit_boot_summary(&rt.storage, |line| {
+        serial_write_str(line);
+        tty_srv.push_log_str(line);
+    });
 
     let mut usb_msg = StackBuf::<192>::new();
     let _ = writeln!(

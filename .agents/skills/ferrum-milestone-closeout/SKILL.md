@@ -1,0 +1,112 @@
+---
+name: ferrum-milestone-closeout
+description: >-
+  Use this skill when finishing and closing out a FerrumOS milestone (M8+): running all
+  quality, stack-size, ISA, and QEMU verification gates, running a Top-5 tech debt audit
+  into `docs/backlog-plan.md`, writing `docs/milestone-<N>-abschlussbericht.md`, updating
+  `docs/roadmap.md` and project docs, recording honest hardware test status, committing
+  cleanly on `dev`, and handing off to `ferrum-release-workflow`.
+---
+
+# FerrumOS Milestone-Abschluss (Closeout-Workflow)
+
+Verbindliche Checkliste, um einen FerrumOS-Milestone auf `dev` vollständig, ehrlich verifiziert
+und dokumentiert abzuschließen, bevor das GitHub-Release über `ferrum-release-workflow` erfolgt.
+
+## 1. Qualitäts-, Build- & Verifikations-Gates auf `dev`
+
+Alle Gates müssen vor dem Abschlussbericht **grün** sein (in Sandbox mit direktem Rust-Nightly-`PATH`,
+vgl. Skill `rust-uefi-qemu-testing`):
+
+1. **Formatierung, Host-Tests & Clippy-Matrix:**
+   - `make check`
+   - `make test`
+   - `make clippy` (inkl. featurelosem Host-Clippy `cargo clippy -p ferrum-kernel --lib -- -D warnings`, 0 Warnungen)
+2. **Release-Build & Stack-Budget-Gate:**
+   - `make image-release` (baut Dual-EFI `BOOTX64.EFI`/`BOOTIA32.EFI`, alle vier `kernel.a1181`..`a1502`
+     und führt `python3 scripts/check-stack-sizes.py` aus: `<= 2.048 B` pro Funktion, `kernel_main <= 1.536 B`).
+3. **Core-2-Duo-ISA-Gate (`A1181`):**
+   - Prüfen, dass `target/i686-unknown-uefi-sse2/release/ferrum-boot.efi` (`BOOTIA32.EFI`) und
+     `target/x86_64-unknown-none-core2/release/ferrum-kernel` (`kernel.a1181`) **0** AVX/VEX/SSE4.1-Instruktionen
+     enthalten (`/usr/bin/llvm-objdump -d`).
+   - **Feature-Isolations-Gate (bei modellspezifischen Cargo-Features):** Per `llvm-nm` prüfen,
+     dass ausgeschlossene Targets **0** Fremd-/Altcode-Symbole enthalten (z. B. `0` `nvme` in
+     `core2`/`ivy`, `0` `ahci` in `broadwell`) und `BOOTX64.EFI`/`BOOTIA32.EFI` **0**
+     Kernel-only-HAL-Symbole (z. B. `ferrum_hal_storage`) einlinken.
+4. **QEMU/OVMF-End-to-End-Lauf:**
+   - Auf einer Kopie von `target/ferrumos.img` in QEMU/OVMF-KVM booten (mit aktiven Geräten an jedem im
+     Milestone relevanten Controller).
+   - Prüfen: sauberer Boot bis ins HUD, `RWX = 0`, keine Debug-Overlays im Normalboot, neue Funktionen
+     und Shell-Befehle arbeiten fehlerfrei.
+5. **Ehrliche Hardware-Status-Aufnahme:**
+   - Für jedes Zielgerät (**A1181**, **A1278**, **A1425**, **A1502**) exakt festhalten, was auf echter
+     Hardware verifiziert wurde und welche Tests noch offen sind (niemals vermuten oder stillschweigend abhaken).
+   - Falls der `FERRUMOS`-Stick steckt: per `udisksctl mount -b /dev/sdX1` (`BypassSandbox: true`,
+     sofern noch nicht gemountet) die neuesten `<MODELL>-*-boot.log` und `<MODELL>-hardware.txt`
+     auslesen und Messwerte in `docs/audio-benchmarks.md` sowie exakte PCI-IDs im Abschlussbericht
+     festhalten.
+   - **Stick am Ende des Closeouts immer sauber aushängen:** Ist ein `FERRUMOS`-USB-Stick beim Closeout
+     gemountet (unabhängig davon, ob man ihn selbst gemountet hat), vor dem Abschlussbericht bzw.
+     Closeout-Commit `sync && udisksctl unmount -b /dev/sdX1` ausführen.
+
+## 2. Abschlussbericht anlegen (`docs/milestone-<N>-abschlussbericht.md`)
+
+Erstelle `docs/milestone-<N>-abschlussbericht.md` auf Deutsch im etablierten Projektformat
+(Referenz: `docs/milestone-7-abschlussbericht.md`):
+
+- **Kopfblock:** Datum, Build-Ziele (Dual-EFI + 4× LZ4-Kernel), `BootInfo`-ABI-Version, Gesamtstatus
+  (inkl. ehrlicher Angabe zu QEMU vs. echter Hardware).
+- **§1 Testzusammenfassung:** Tabelle mit Testprofil/Gerät, Hardware-/QEMU-Topologie, geprüften
+  Schwerpunkten und Ergebnis (`OK` / `Offen`).
+- **§2 Erreichte Ergebnisse:** Geordnet nach den Phasen des Milestone-Plans (`docs/planning/M<N>.md`),
+  inklusive konkreter Dateipfade/Crates, wichtiger Hardware-Fixes und integrierter Backlog-Pakete.
+- **§3 Durchgeführte Verifikationen:** Konkrete Liste aller tatsächlich gelaufenen Befehle und Gates
+  (`make check`, `make test`, `make clippy`, `make image-release`, `check-stack-sizes.py`, ISA-Check,
+  QEMU, echte Hardware).
+- **§4 Offene Punkte, Top-5-Tech-Debts & Ausblick:** Ehrliche Follow-ups/Risiken, Verweis auf die neu
+  eingetragenen Top-5-Tech-Debts in `docs/backlog-plan.md` und kurzer Ausblick auf Milestone `M<N+1>`.
+
+## 3. Top-5-Tech-Debt-Audit & Backlog-Pflege (`docs/backlog-plan.md`)
+
+Nach Abschluss der Implementierung gezielt den Codebestand des Milestones (`git diff` seit dem letzten
+Release, neu entstandene Workarounds, `TODO`/`FIXME`, Stack-Spitzenwerte, Code-Duplikate, fehlende
+Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulden prüfen:
+
+1. **Top 5 Tech Debts identifizieren & priorisieren:**
+   - Genau die **5 wirkungsvollsten / riskantesten** offenen Tech Debts auswählen (mit kurzer
+     Begründung, betroffenen Dateien/Crates und grobem Nutzen/Risiko).
+2. **In `docs/backlog-plan.md` eintragen:**
+   - Erledigte Backlog-Pakete des aktuellen Milestones als abgeschlossen markieren.
+   - Die neu identifizierten **Top 5 Tech Debts** sauber strukturiert und priorisiert in
+     `docs/backlog-plan.md` aufnehmen (ohne Duplikate zu bereits offenen Einträgen), sodass sie beim
+     nächsten `ferrum-milestone-kickoff` direkt als Kandidaten vorliegen.
+
+## 4. Projekt-Dokumentation & Wissen abgleichen
+
+1. **`docs/roadmap.md` aktualisieren:**
+   - In der Übersichtstabelle den Milestone-Eintrag aktualisieren (`✅` nur bei erfülltem Milestone-Ziel)
+     und eine knappe Stichwort-Zusammenfassung ergänzen.
+   - Im zugehörigen Sprint-Abschnitt erledigte Punkte abhaken (`[x]`), offene Hardware- oder
+     Follow-up-Punkte ehrlich offen lassen (`[ ]`) und `docs/milestone-<N>-abschlussbericht.md` verlinken.
+2. **Optionale Begleit-Doku prüfen (nur bei Bedarf):**
+   - `docs/audio-benchmarks.md`: neue Hardware-Messwerte ohne lokale Benutzerpfade fortschreiben.
+   - `AGENTS.md` / `.agents/skills/ferrum-hardware-bringup/SKILL.md`: neu entdeckte, dauerhaft
+     relevante Hardware-Quirks oder Architektur-Invarianten kompakt ergänzen.
+   - `README.md`: prüfen, ob Status-/Feature-Übersicht aktualisiert werden sollte.
+
+## 5. Arbeitsbaum-Hygiene & Abschluss-Commit auf `dev`
+
+1. `git status` und `git diff --stat` prüfen:
+   - Keine Build-Artefakte (`target/`, `dist/`, `*.efi`, `*.img`, `*.icns`) im Commit.
+   - Keine lokalen Benutzerpfade (`/home/...`) in Repo-Dateien.
+   - Keine vergessenen Debug-Logs oder temporären Test-Änderungen.
+2. Gezielt stagen (`git add <pfade>`, kein blindes `git add -A`) und mit klarer deutscher/englischer
+   Commit-Nachricht auf `dev` committen (z. B. `docs(m<N>): Milestone-<N>-Abschlussbericht und Roadmap-Update`).
+
+## 6. Übergang zum Release
+
+- Mit dem Abschluss-Commit auf `dev` ist der Milestone fachlich abgeschlossen.
+- **Nicht eigenmächtig zum nächsten Milestone springen.**
+- Wenn der Nutzer anschließend das GitHub-Release (`v0.<N>.0`) durchführen möchte, nahtlos an den
+  Skill `ferrum-release-workflow` übergeben (`dev` → `main` → `release/vX.Y.Z` → QEMU-Screenshot →
+  Versions- & Icon-Bump auf `dev`).

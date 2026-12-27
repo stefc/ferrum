@@ -16,6 +16,9 @@ pub mod enum_core;
 pub mod hid;
 pub mod hub;
 
+#[cfg(feature = "storage")]
+pub mod bot;
+
 #[cfg(feature = "ehci")]
 pub mod ehci;
 #[cfg(feature = "ohci")]
@@ -132,6 +135,36 @@ pub enum UsbError {
 
 /// Maximale Anzahl gleichzeitiger `Interrupt-IN`-Pipes pro Host-Controller.
 pub const MAX_INTERRUPT_PIPES_PER_HC: usize = 4;
+
+/// Maximale Anzahl gleichzeitiger Mass-Storage-Bulk-Paare (`IN`+`OUT`) pro Host-Controller.
+pub const MAX_BULK_PAIRS_PER_HC: usize = 4;
+
+/// Opaque Handle für eine geöffnete `Bulk-IN`/`Bulk-OUT`-Pipe-Kombination (USB-BOT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbBulkPairHandle(pub u8);
+
+/// Konfigurationsparameter zum Öffnen einer `Bulk-IN`/`Bulk-OUT`-Pipe-Kombination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsbBulkPairConfig {
+    /// USB-Geräteadresse (bzw. Hardware-Slot-ID bei `xHCI`).
+    pub dev_addr: u8,
+    /// Physischer Pfad inkl. Split-Transaction-TT-Informationen.
+    pub route: UsbRouteInfo,
+    /// Ausgehandelte Verbindungsgeschwindigkeit.
+    pub speed: UsbSpeed,
+    /// `Bulk-IN`-Endpoint-Nummer (`1..=15`, ohne Richtungsbit `0x80`).
+    pub in_ep_num: u8,
+    /// Maximale Paketgröße des `Bulk-IN`-Endpoints (`64`, `512` oder `1024`).
+    pub in_max_packet: u16,
+    /// SuperSpeed `bMaxBurst` für `Bulk-IN` (`0..=15`).
+    pub in_max_burst: u8,
+    /// `Bulk-OUT`-Endpoint-Nummer (`1..=15`).
+    pub out_ep_num: u8,
+    /// Maximale Paketgröße des `Bulk-OUT`-Endpoints (`64`, `512` oder `1024`).
+    pub out_max_packet: u16,
+    /// SuperSpeed `bMaxBurst` für `Bulk-OUT` (`0..=15`).
+    pub out_max_burst: u8,
+}
 
 /// Opaque Handle für eine geöffnete `Interrupt-IN`-Pipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,6 +409,52 @@ pub trait UsbHostController {
     /// Schließt eine zuvor geöffnete `Interrupt-IN`-Pipe und gibt den Schedule-Slot frei.
     fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
         let _ = pipe;
+    }
+
+    /// Öffnet ein `Bulk-IN`/`Bulk-OUT`-Pipe-Paar für USB-Mass-Storage (`BOT`).
+    #[cfg(feature = "storage")]
+    fn open_bulk_pair(
+        &mut self,
+        cfg: UsbBulkPairConfig,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<UsbBulkPairHandle, UsbError> {
+        let _ = (cfg, plat);
+        Err(UsbError::Unsupported)
+    }
+
+    /// Führt einen synchronen Bulk-Transfer direkt auf physischen DMA-Seiten (`ZoneDma32`) aus.
+    #[cfg(feature = "storage")]
+    #[allow(clippy::too_many_arguments)]
+    fn bulk_transfer(
+        &mut self,
+        pair: UsbBulkPairHandle,
+        direction_in: bool,
+        buf_phys: u64,
+        len: usize,
+        timeout_ms: u32,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<usize, UsbError> {
+        let _ = (pair, direction_in, buf_phys, len, timeout_ms, plat);
+        Err(UsbError::Unsupported)
+    }
+
+    /// Setzt einen gestallten Bulk-Endpoint zurück (`Reset Endpoint` + `CLEAR_FEATURE(HALT)`).
+    #[cfg(feature = "storage")]
+    fn clear_bulk_halt(
+        &mut self,
+        pair: UsbBulkPairHandle,
+        direction_in: bool,
+        max_packet0: u16,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<(), UsbError> {
+        let _ = (pair, direction_in, max_packet0, plat);
+        Err(UsbError::Unsupported)
+    }
+
+    /// Schließt ein zuvor geöffnetes Bulk-Pipe-Paar und gibt dessen DMA-Seiten frei.
+    #[cfg(feature = "storage")]
+    fn close_bulk_pair(&mut self, pair: UsbBulkPairHandle, plat: &mut dyn HalPlatform) {
+        let _ = (pair, plat);
     }
 
     /// Quittiert Controller-Interrupt-Flags und gibt die gelesene Statusmaske zurück.

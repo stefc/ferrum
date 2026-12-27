@@ -16,7 +16,7 @@ use ferrum_common::HalPlatform;
     feature = "target-a1502"
 ))]
 use ferrum_common::PciConfigBus;
-use ferrum_hal::bus::pci::{ensure_pci_power_d0, pci_read_u16, pci_write_u16, X86PortPciBus};
+use ferrum_hal::bus::pci::{ensure_pci_power_d0, pci_read_u16, pci_write_u16, HybridPciBus};
 use ferrum_hal::bus::pci_scan::{PciBdf, PciDeviceInfo};
 use ferrum_hal::usb::ch9::{InterfaceClass, UsbConfigSummary};
 #[cfg(any(
@@ -65,7 +65,7 @@ pub enum ActiveUsbController {
         feature = "target-a1278",
         feature = "target-a1425"
     ))]
-    Ehci(EhciController),
+    Ehci(Box<EhciController>),
     #[cfg(feature = "target-a1181")]
     Ohci(OhciController),
 }
@@ -85,7 +85,7 @@ impl ActiveUsbController {
                 feature = "target-a1278",
                 feature = "target-a1425"
             ))]
-            Self::Ehci(c) => c,
+            Self::Ehci(c) => c.as_mut(),
             #[cfg(feature = "target-a1181")]
             Self::Ohci(c) => c,
         }
@@ -105,7 +105,7 @@ impl ActiveUsbController {
                 feature = "target-a1278",
                 feature = "target-a1425"
             ))]
-            Self::Ehci(c) => c,
+            Self::Ehci(c) => c.as_ref(),
             #[cfg(feature = "target-a1181")]
             Self::Ohci(c) => c,
         }
@@ -209,7 +209,7 @@ pub fn format_route_path(route: UsbRouteInfo, buf: &mut [u8; 24]) -> &str {
 }
 
 /// Aktiviert `PCI_COMMAND.MSE | BME` (`Bits 1..=2`) für MMIO- & Bus-Master-DMA.
-fn enable_pci_mmio_and_bme(pci: &mut X86PortPciBus, bdf: PciBdf) {
+fn enable_pci_mmio_and_bme(pci: &mut HybridPciBus, bdf: PciBdf) {
     let cmd = pci_read_u16(pci, bdf.bus, bdf.dev, bdf.func, 0x04);
     let want = cmd | 0x0006;
     if want != cmd {
@@ -278,11 +278,11 @@ fn enumerate_controller_ports(
 pub fn init_all<P: HalPlatform, F: FnMut()>(
     devices: &[PciDeviceInfo],
     acpi: &AcpiInfo,
+    pci_bus: &crate::mm::sync::IrqSpinLock<HybridPciBus>,
     plat: &mut P,
     mut pump_audio: F,
 ) -> UsbSubsystem {
     let mut sub = UsbSubsystem::empty();
-    let mut pci = X86PortPciBus;
 
     let usb_devs = sort_usb_controllers(devices);
 
@@ -316,8 +316,11 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
         let bar0_len = dev.bars[0].size_u64().clamp(0x4000, 0x10_0000);
 
         pump_audio();
-        let _ = ensure_pci_power_d0(plat, &mut pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
-        enable_pci_mmio_and_bme(&mut pci, dev.bdf);
+        {
+            let mut pci = pci_bus.lock();
+            let _ = ensure_pci_power_d0(plat, &mut *pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
+            enable_pci_mmio_and_bme(&mut pci, dev.bdf);
+        }
 
         if !crate::mm::map_mmio_uc(bar0, bar0_len) {
             continue;
@@ -332,6 +335,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
             PROGIF_XHCI => {
                 // Intel Panther Point (8086:1E31): USB3-SuperSpeed (0xD0/0xD4) & USB2-Routing (0xD8/0xDC) aktivieren.
                 if dev.vendor_id == 0x8086 && dev.device_id == 0x1E31 {
+                    let mut pci = pci_bus.lock();
                     let mask3 = pci.read_u32(dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0xD4);
                     let cur3 = pci.read_u32(dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0xD0);
                     if mask3 != 0 && (cur3 & mask3) != mask3 {
@@ -354,21 +358,24 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
                 // EECP/USBLEGSUP BIOS-to-OS-Handoff VOR dem Reset (zwingend auf Intel Panther Point & MCP79!).
                 let hccparams = unsafe { core::ptr::read_volatile((bar0 + 0x08) as *const u32) };
                 let eecp = ((hccparams >> 8) & 0xFF) as u8;
-                let legsup_after = ferrum_hal::usb::ehci::handoff_bios_legacy(
-                    &mut pci,
-                    dev.bdf.bus,
-                    dev.bdf.dev,
-                    dev.bdf.func,
-                    eecp,
-                    plat,
-                );
-                let pci_cmd_after =
-                    pci_read_u16(&pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0x04);
+                let (legsup_after, pci_cmd_after) = {
+                    let mut pci = pci_bus.lock();
+                    let ls = ferrum_hal::usb::ehci::handoff_bios_legacy(
+                        &mut *pci,
+                        dev.bdf.bus,
+                        dev.bdf.dev,
+                        dev.bdf.func,
+                        eecp,
+                        plat,
+                    );
+                    let cmd = pci_read_u16(&*pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0x04);
+                    (ls, cmd)
+                };
                 unsafe { EhciController::init(bar0, plat) }
                     .ok()
                     .map(|mut ehci| {
                         ehci.set_boot_diag(legsup_after, pci_cmd_after);
-                        ActiveUsbController::Ehci(ehci)
+                        ActiveUsbController::Ehci(Box::new(ehci))
                     })
             }
             #[cfg(feature = "target-a1181")]
@@ -383,8 +390,11 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
         };
 
         // Interrupt-Routing (MSI für xHCI bevorzugt, Legacy INTx -> I/O-APIC für EHCI/OHCI).
-        let irq = unsafe {
-            pci_irq::route_device_irq(&mut pci, dev, acpi, crate::arch::apic::lapic_id())
+        let irq = {
+            let mut pci = pci_bus.lock();
+            unsafe {
+                pci_irq::route_device_irq(&mut *pci, dev, acpi, crate::arch::apic::lapic_id())
+            }
         };
 
         pump_audio();

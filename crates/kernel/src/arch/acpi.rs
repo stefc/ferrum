@@ -17,6 +17,7 @@ pub const MAX_MADT_CPUS: usize = 16;
 pub const MAX_IOAPICS: usize = 4;
 pub const MAX_ISOS: usize = 16;
 pub const MAX_MCFG_SEGMENTS: usize = 4;
+pub const MAX_DMAR_DRHDS: usize = 4;
 
 const SDT_HEADER_LEN: usize = 36;
 const RSDP_V1_LEN: usize = 20;
@@ -113,6 +114,23 @@ pub struct McfgSegment {
     pub end_bus: u8,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DmarDrhdUnit {
+    pub segment: u16,
+    pub include_pci_all: bool,
+    pub reg_base_phys: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DmarInfo {
+    pub present: bool,
+    pub host_addr_width_bits: u8,
+    pub intr_remap_supported: bool,
+    pub drhds: [DmarDrhdUnit; MAX_DMAR_DRHDS],
+    pub drhd_count: usize,
+    pub rmrr_count: usize,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AcpiInfo {
     pub valid: bool,
@@ -134,6 +152,7 @@ pub struct AcpiInfo {
     pub hpet: HpetTableInfo,
     pub mcfg: [McfgSegment; MAX_MCFG_SEGMENTS],
     pub mcfg_count: usize,
+    pub dmar: DmarInfo,
 }
 
 impl AcpiInfo {
@@ -197,6 +216,18 @@ impl AcpiInfo {
                 end_bus: 0,
             }; MAX_MCFG_SEGMENTS],
             mcfg_count: 0,
+            dmar: DmarInfo {
+                present: false,
+                host_addr_width_bits: 0,
+                intr_remap_supported: false,
+                drhds: [DmarDrhdUnit {
+                    segment: 0,
+                    include_pci_all: false,
+                    reg_base_phys: 0,
+                }; MAX_DMAR_DRHDS],
+                drhd_count: 0,
+                rmrr_count: 0,
+            },
         }
     }
 }
@@ -383,6 +414,7 @@ pub fn parse_tables_with_mapper(
             b"FACP" => parse_fadt(tbl, &mut info, &mut map_fn),
             b"HPET" => parse_hpet(tbl, &mut info),
             b"MCFG" => parse_mcfg(tbl, &mut info),
+            b"DMAR" => parse_dmar(tbl, &mut info),
             _ => {}
         }
     }
@@ -580,6 +612,102 @@ fn parse_mcfg(tbl: &[u8], info: &mut AcpiInfo) {
         info.mcfg_count += 1;
         off += 16;
     }
+}
+
+fn parse_dmar(tbl: &[u8], info: &mut AcpiInfo) {
+    if tbl.len() < 48 {
+        return;
+    }
+    let mut dmar = DmarInfo {
+        present: true,
+        host_addr_width_bits: tbl[36].wrapping_add(1),
+        intr_remap_supported: (tbl[37] & 0x01) != 0,
+        drhds: [DmarDrhdUnit {
+            segment: 0,
+            include_pci_all: false,
+            reg_base_phys: 0,
+        }; MAX_DMAR_DRHDS],
+        drhd_count: 0,
+        rmrr_count: 0,
+    };
+
+    let mut off = 48usize;
+    while off + 4 <= tbl.len() {
+        let Some(stype) = read_u16_le(tbl, off) else {
+            break;
+        };
+        let Some(slen_u16) = read_u16_le(tbl, off + 2) else {
+            break;
+        };
+        let slen = slen_u16 as usize;
+        if slen < 4 || off + slen > tbl.len() {
+            break;
+        }
+        match stype {
+            // DRHD (DMA Remapping Hardware Unit Definition)
+            0 if slen >= 16 && dmar.drhd_count < MAX_DMAR_DRHDS => {
+                let dflags = tbl[off + 4];
+                let segment = read_u16_le(tbl, off + 6).unwrap_or(0);
+                let reg_base_phys = read_u64_le(tbl, off + 8).unwrap_or(0);
+                if reg_base_phys != 0 {
+                    dmar.drhds[dmar.drhd_count] = DmarDrhdUnit {
+                        segment,
+                        include_pci_all: (dflags & 0x01) != 0,
+                        reg_base_phys,
+                    };
+                    dmar.drhd_count += 1;
+                }
+            }
+            // RMRR (Reserved Memory Region Reporting)
+            1 if slen >= 24 => {
+                dmar.rmrr_count = dmar.rmrr_count.saturating_add(1);
+            }
+            _ => {}
+        }
+        off += slen;
+    }
+
+    info.dmar = dmar;
+}
+
+/// Liest rein lesend `DRHD.GSTS.TES` (`Bit 31` an Offset `+0x1C`) für alle erkannten
+/// Intel-VT-d-Einheiten und liefert eine Bitmaske der nach `ExitBootServices()` noch
+/// aktiven DMA-Translations-Einheiten zurück.
+#[cfg_attr(
+    not(any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )),
+    allow(dead_code)
+)]
+pub fn probe_dmar_live_tes(dmar: &DmarInfo) -> u8 {
+    if !dmar.present {
+        return 0;
+    }
+    #[cfg_attr(
+        not(all(target_arch = "x86_64", target_os = "none")),
+        allow(unused_mut)
+    )]
+    let mut mask = 0u8;
+    for (i, unit) in dmar.drhds[..dmar.drhd_count].iter().enumerate() {
+        if i >= 8 || unit.reg_base_phys < 0x1000 {
+            continue;
+        }
+        if crate::mm::map_mmio_uc(unit.reg_base_phys, 0x1000) {
+            #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+            {
+                let gsts = unsafe {
+                    core::ptr::read_volatile((unit.reg_base_phys + 0x1C) as usize as *const u32)
+                };
+                if (gsts & (1u32 << 31)) != 0 {
+                    mask |= 1u8 << i;
+                }
+            }
+        }
+    }
+    mask
 }
 
 /// Liest einen AML-Integer-Eintrag (`ZeroOp`, `OneOp`, `Byte/Word/DWord/QWordPrefix`).
@@ -858,5 +986,37 @@ mod tests {
         let (bad_rsdp_addr, _bad_rsdp) = leak_box_addr(rsdp_v1);
         let bad_info = parse_tables_with_mapper(bad_rsdp_addr, |_, _| true);
         assert!(!bad_info.valid);
+    }
+
+    #[test]
+    fn parses_dmar_drhd_and_rmrr_entries() {
+        let mut dmar_body = vec![0u8; 48 - SDT_HEADER_LEN];
+        dmar_body[0] = 38; // HAW = 39 bits (width - 1)
+        dmar_body[1] = 0x01; // INTR_REMAP
+
+        // DRHD (16 Bytes): type=0, len=16, flags=1 (INCLUDE_PCI_ALL), rsvd=0, seg=0, base=0xFED9_0000
+        dmar_body.extend_from_slice(&0u16.to_le_bytes());
+        dmar_body.extend_from_slice(&16u16.to_le_bytes());
+        dmar_body.push(0x01);
+        dmar_body.push(0x00);
+        dmar_body.extend_from_slice(&0u16.to_le_bytes());
+        dmar_body.extend_from_slice(&0xFED9_0000u64.to_le_bytes());
+
+        // RMRR (24 Bytes): type=1, len=24
+        dmar_body.extend_from_slice(&1u16.to_le_bytes());
+        dmar_body.extend_from_slice(&24u16.to_le_bytes());
+        dmar_body.extend_from_slice(&[0u8; 20]);
+
+        let dmar_tbl = make_sdt_header(b"DMAR", &dmar_body, 1);
+        let mut info = AcpiInfo::empty();
+        parse_dmar(&dmar_tbl, &mut info);
+
+        assert!(info.dmar.present);
+        assert_eq!(info.dmar.host_addr_width_bits, 39);
+        assert!(info.dmar.intr_remap_supported);
+        assert_eq!(info.dmar.drhd_count, 1);
+        assert_eq!(info.dmar.drhds[0].reg_base_phys, 0xFED9_0000);
+        assert!(info.dmar.drhds[0].include_pci_all);
+        assert_eq!(info.dmar.rmrr_count, 1);
     }
 }

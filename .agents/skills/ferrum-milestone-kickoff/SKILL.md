@@ -1,0 +1,91 @@
+---
+name: ferrum-milestone-kickoff
+description: >-
+  Use this skill when preparing and planning the next FerrumOS milestone (M8+): auditing
+  `dev` readiness, reviewing `docs/roadmap.md`, `docs/backlog-plan.md`, and the previous
+  closeout report, running the hardware/datasheet pre-audit (`<MODELL>-hardware.txt`),
+  drafting `docs/planning/M<N>.md` with phased tasks, QEMU topologies, and acceptance gates,
+  and getting user sign-off before writing implementation code.
+---
+
+# FerrumOS Milestone-Kickoff & Planung (`M<N>`)
+
+Strukturierter Start-Workflow für den nächsten FerrumOS-Milestone auf `dev`. Schließt nahtlos an
+`ferrum-release-workflow` an und bereitet die Implementierung (inkl. `ferrum-hardware-bringup`) vor.
+
+## 1. Ausgangsstand & Scope-Audit
+
+1. **Branch & Versionsstand prüfen:**
+   - Sicherstellen, dass auf `dev` gearbeitet wird (`git status`, `git branch --show-current`) und der
+     Post-Release-Bump aus `ferrum-release-workflow` bereits erfolgt ist (`Cargo.toml` = `0.<N>.0`,
+     neue Icon-Farbe in `assets/ferrum.png`, aktualisierte `BOOT_LABEL`-Strings).
+2. **Quellen für den Milestone-Umfang lesen:**
+   - `docs/roadmap.md`: exakte Zielsetzung, Risiken und Checkliste für **Sprint `<N>` / Milestone `M<N>`**.
+   - `docs/milestone-<N-1>-abschlussbericht.md`: offene Follow-ups oder bekannte Einschränkungen aus dem
+     Vorgänger-Milestone prüfen.
+   - `docs/backlog-plan.md`: prüfen, ob 1–3 kleine, architektonisch passende Backlog-Pakete sinnvoll
+     mitgebündelt werden können (nur nach Rücksprache mit dem Nutzer; keinen Scope-Creep erzeugen).
+3. **Scope strikt abgrenzen:**
+   - Immer nur den explizit angefragten Milestone `M<N>` planen – niemals eigenmächtig Arbeit aus
+     `M<N+1>` vorziehen.
+
+## 2. Hardware-, Sicherheits- & Architektur-Vorprüfung
+
+Vor dem Schreiben des Plans alle harten technischen Leitplanken prüfen (bei Treiber-/PCI-/DMA-Milestones
+ergänzend den Skill `ferrum-hardware-bringup` heranziehen):
+
+1. **Echte Ziel-Hardware (`<MODELL>-hardware.txt`) auswerten:**
+   - Register-, PCI-ID-, BAR-, `MSI-X`/`MSI`- und `DMAR`/`VT-d`-Werte für `A1181`, `A1278`, `A1425`,
+     `A1502` prüfen (`VT-d_DMA_TRANSLATION_ACTIVE=1` auf `A1502`!).
+   - Datenblatt-Fallen vorab identifizieren: `64-Bit`-Deskriptoren (`AC64`), `64-B`-Cacheline-Alignment,
+     `RW1C`/`RW1CS`-Statusregister, Linux-Quirks für die Ziel-PCI-IDs.
+2. **Sicherheits- & Invarianten-Check:**
+   - **Speicher-Sicherheitsregel (ab M8 Storage/FS):** Niemals ungetesteten Storage-/FS-Code gegen
+     interne macOS-Volumes laufen lassen; in QEMU ausschließlich temporäre Test-Images (`/tmp/*.raw`),
+     auf echter Hardware nur `FERRUMOS`-USB-Stick oder dedizierte Testpartition (initial Read-Only!).
+   - **Modellspezifische Cargo-Feature-Flags (`0 B` Fremd-/Altcode):** Für jedes Zielmodell
+     (`A1181`–`A1708`) physische Schnittstellen und Technikwechsel vorab abgleichen (z. B. `A1425`
+     7+17-Pin SATA vs. `A1502` 12+16-Pin PCIe/NVMe). Treiber strikt per Feature-Flag pro
+     `kernel.<modell>` zuschneiden, sodass ältere Modelle keinen nicht unterstützten und jüngere
+     keinen unerwünschten Legacy-Code enthalten (Nachweis über Symbol-Check im DoD).
+   - **ABI, Stack & ISA:** Bleibt `BootInfo`-ABI v7 unverändert oder ist ein ABI-Bump nötig? Bleibt der
+     neue Code aus `ferrum-boot` draußen? `16-KiB`-Kernel-Stack (`<= 2.048 B`/Fn, `kernel_main <= 1.536 B`),
+     `alloc_zeroed`-Niche-Falle bei `Option<Enum>`, `A1181` Core-2-Duo-ISA (`0` AVX/SSE4.1).
+
+## 3. Implementierungsplan erstellen (`docs/planning/M<N>.md` + Einzelphasen)
+
+Lege auf Deutsch den Master-Plan `docs/planning/M<N>.md` **und** für jede Phase eine eigenständige
+Detaildatei `docs/planning/M<N>-phase-<P>-<slug>.md` an (Referenz: `docs/planning/M7.md`, `M8.md`):
+
+1. **Titel & Zielsetzung:**
+   - Kurzer Rückblick auf den erreichten Stand (`v0.<N-1>.0`) und klare Aufzählung der `M<N>`-Kernziele
+     plus ggf. abgestimmter Backlog-Pakete.
+   - Bei Treiber-Milestones eine kompakte Hardware- & Feature-Flag-Matrix (`kernel.<modell>` →
+     aktive Features und explizit ausgeschlossene `0-B`-Module).
+2. **Wichtige Leitplanken & Invarianten:**
+   - Reale Hardware-Topologie der Ziel-MacBooks (`A1181`–`A1502`), Sicherheitsregeln (z. B. Read-Only-Gate),
+     ABI-/Speicher-/Stack-/ISA-Grenzen und `RW1C`/DMA-Vorgaben.
+3. **Phasenplan & Einzeldateien (empfohlen: 4–6 inkrementelle Phasen):**
+   - `M<N>.md` verlinkt alle `M<N>-phase-<P>-<slug>.md` in einer Übersichtstabelle inkl.
+     Parallelisierungs-Matrix (konfliktfreie Dateischnitte für Worktrees/Subagenten).
+   - Jede Einzeldatei `M<N>-phase-<P>-<slug>.md` enthält:
+     - **Ziel & betroffene Crates/Dateien** (z. B. neuer `ferrum-hal-*`-Crate vs. Kernel-Integration).
+     - **Konkrete Datenstrukturen / Traits / Shell-Befehle** (ohne Implementierungsdetails vorwegzunehmen,
+       die erst beim Coden entstehen).
+     - **Pflicht-Unit-Tests** (Host-Tests für Parser, `RW1C`-Masken, Layout-Asserts, Fehlerfälle).
+4. **QEMU-Testtopologie & On-Screen-Diagnose:**
+   - Exakte QEMU-Geräteparameter, damit jeder neue Treiberpfad lokal echte DMA-/I/O-Transfers ausführt
+     (kein leer laufender Controller).
+   - Diagnose-Plan ohne serielle Konsole auf MacBooks: First-Error-Freeze + ungekürzte `120`-Zeichen-Zeile
+     im HUD-Konsolenband bei Bring-up-Fehlern.
+5. **Abnahmekriterien (Definition of Done):**
+   - `make check`, `make test`, `make clippy`, `make image-release` (`check-stack-sizes.py`),
+     `A1181`-ISA-Gate, Feature-Isolation-Symbol-Check, QEMU-End-to-End-Szenario und geplante
+     Hardware-Verifikation.
+
+## 4. Abstimmung & Startfreigabe
+
+1. Den fertigen Plan (`docs/planning/M<N>.md`) dem Nutzer kompakt vorstellen und offene Design- oder
+   Scope-Entscheidungen (z. B. optionale Backlog-Pakete, Read-Only vs. Read-Write) explizit klären.
+2. Erst nach Freigabe des Plans `docs/planning/M<N>.md` samt aller `M<N>-phase-*.md` gezielt auf `dev` committen
+   (`docs(m<N>): Implementierungsplan fuer Milestone <N>`) und mit **Phase 1** beginnen.

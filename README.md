@@ -312,6 +312,19 @@ sudo nvram -d a4197816-64ad-4d16-b3aa-c177894e8021:BootConfig
 
 ---
 
+## Agenten-Skills & Entwicklungs-Workflow
+
+Die vier Workspace-Skills unter `.agents/skills/` bilden den gesamten FerrumOS-Milestone-Lebenszyklus ab: von der Planung und Hardware-Vorprüfung (`ferrum-milestone-kickoff`) über die 1-Loop-Treiberentwicklung (`ferrum-hardware-bringup`) bis zum verifizierten Abschluss mit Abschlussbericht und Top-5-Tech-Debt-Audit (`ferrum-milestone-closeout`). Den Abschluss bildet `ferrum-release-workflow` für Merge nach `main`, signierten CI-Release-Build, QEMU-Screenshot, USB-Stick-Sync sowie den Versions- und Icon-Bump für den nächsten Milestone auf `dev`.
+
+| Skill | Pfad | Zweck |
+|---|---|---|
+| **`ferrum-milestone-kickoff`** | [`.agents/skills/ferrum-milestone-kickoff/SKILL.md`](.agents/skills/ferrum-milestone-kickoff/SKILL.md) | Prüft `dev`-Stand, `docs/roadmap.md`, `docs/backlog-plan.md` und `<MODELL>-hardware.txt`, erstellt den Phasenplan `docs/planning/M<N>.md` inkl. QEMU-Topologie und holt vor dem ersten Code die Freigabe ein. |
+| **`ferrum-hardware-bringup`** | [`.agents/skills/ferrum-hardware-bringup/SKILL.md`](.agents/skills/ferrum-hardware-bringup/SKILL.md) | 1-Loop-Methodik für PCI/MMIO/DMA-Treiber: `AC64`/Cacheline- & `RW1C`-Checkliste, aktive QEMU-Geräte an jedem Controller, On-Screen-Flight-Recorder (First-Error-Freeze + 120-Zeichen-Zeile) und verifizierter `FERRUMOS`-USB-Deploy. |
+| **`ferrum-milestone-closeout`** | [`.agents/skills/ferrum-milestone-closeout/SKILL.md`](.agents/skills/ferrum-milestone-closeout/SKILL.md) | Führt alle Qualitäts-, Stack-, ISA- und QEMU-Gates aus, erstellt `docs/milestone-<N>-abschlussbericht.md`, trägt die **Top 5 Tech Debts** in `docs/backlog-plan.md` ein, aktualisiert `docs/roadmap.md` und committet sauber auf `dev`. |
+| **`ferrum-release-workflow`** | [`.agents/skills/ferrum-release-workflow/SKILL.md`](.agents/skills/ferrum-release-workflow/SKILL.md) | Erstellt und mergt den PR `dev` → `main`, triggert `release/vX.Y.Z`, verifiziert signierte `FRLZ4K v2`-Assets, pflegt Release-Notes + QEMU-Screenshot, synct den `FERRUMOS`-Stick und erhöht Version sowie Icon-Farbe auf `dev`. |
+
+---
+
 ## Mitwirken
 
 ϜerrumΩΣ ist ein öffentliches Open-Source-Projekt – Beiträge, Hardware-Tests (insbesondere auf A1278 und den geplanten Zielgeräten), Bug-Reports und Ideen sind herzlich willkommen!

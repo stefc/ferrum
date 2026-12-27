@@ -56,7 +56,7 @@ pub fn pci_write_u16(bus: &mut impl PciConfigBus, b: u8, d: u8, f: u8, offset: u
 /// Weckt ein PCI-Gerät über die Power-Management-Capability (`0x01`)
 /// aus `D1/D2/D3hot` nach `D0` und liefert den aktuellen `PMCSR`-Wert zurück.
 pub fn ensure_pci_power_d0(
-    platform: &mut impl HalPlatform,
+    platform: &mut (impl HalPlatform + ?Sized),
     pci: &mut impl PciConfigBus,
     bus: u8,
     dev: u8,
@@ -362,5 +362,31 @@ mod tests {
         let pmcsr = ensure_pci_power_d0(&mut plat, &mut bus, 0, 0x1B, 0);
         assert_eq!(pmcsr & 0x03, 0);
         assert_eq!(plat.stalled_us, 10_000);
+    }
+
+    #[test]
+    fn ecam_window_covers_high_buses_up_to_255() {
+        let win = EcamWindow {
+            base_addr: 0xE000_0000,
+            segment: 0,
+            start_bus: 0,
+            end_bus: 255,
+        };
+        assert_eq!(win.offset(0x00, 0, 0, 0x000), Some(0));
+        assert_eq!(win.offset(0x04, 0, 0, 0x100), Some((4 << 20) | 0x100));
+        assert_eq!(
+            win.offset(0x60, 1, 2, 0xFFC),
+            Some((0x60 << 20) | (1 << 15) | (2 << 12) | 0xFFC)
+        );
+        assert_eq!(
+            win.offset(0xFF, 31, 7, 0x100),
+            Some((0xFF << 20) | (31 << 15) | (7 << 12) | 0x100)
+        );
+        assert_eq!(win.offset(0, 0, 0, 4096), None);
+
+        let bus = HybridPciBus::with_windows(&[win]);
+        assert_eq!(bus.window_count(), 1);
+        assert!(bus.has_ecam_for_bus(0x04));
+        assert!(bus.has_ecam_for_bus(0xFF));
     }
 }

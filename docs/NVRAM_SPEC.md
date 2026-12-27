@@ -1,6 +1,6 @@
 # OS NVRAM Configuration Specification
 
-**Specification version:** 1.0  
+**Specification version:** 1.1  
 **Status:** Proposed implementation specification  
 **Target:** Rust-based operating system and EFI bootloader for Intel Apple MacBook hardware, including A1181, A1278, A1425 and A1502.
 
@@ -11,14 +11,15 @@ This specification defines a compact, persistent configuration format for:
 - Estimated boot duration.
 - Startup chime selection, volume and mute state.
 - Approximate geographic location for solar-event calculations and automatic time-zone selection.
+- Internal display backlight brightness level.
 
-The format uses **five bytes of application payload** across three independent EFI variables. It intentionally minimizes NVRAM writes and does not store audio files, time-zone databases, boot history, or calculated sunrise/sunset timestamps in NVRAM.
+The format uses **six bytes of application payload** across four independent EFI variables. It intentionally minimizes NVRAM writes and does not store audio files, time-zone databases, boot history, or calculated sunrise/sunset timestamps in NVRAM.
 
 This is an OS-specific format, not a replacement for Apple's firmware variables or an official H3 storage format. The terms MUST, MUST NOT, SHOULD and MAY describe implementation requirements and recommendations.
 
 ## 2. EFI Variable Namespace and Persistence
 
-All three variables MUST be stored under the following private vendor GUID:
+All four variables MUST be stored under the following private vendor GUID:
 
 ```text
 a4197816-64ad-4d16-b3aa-c177894e8021
@@ -29,7 +30,8 @@ a4197816-64ad-4d16-b3aa-c177894e8021
 | `BootConfig` | Chime selection and boot-duration code | 1 byte | `0x40` |
 | `ChimeVolume` | Mute and volume | 1 byte | `0x40` |
 | `GeoPosition` | Compressed H3 resolution-6 cell | 3 bytes | `00 00 00` |
-| **Total** | | **5 bytes** | |
+| `DisplayBrightness` | Internal display backlight level | 1 byte | `0x80` |
+| **Total** | | **6 bytes** | |
 
 The variable names are case-sensitive and passed to EFI as null-terminated UTF-16 strings. The variables MUST use the following EFI variable attributes:
 
@@ -40,9 +42,9 @@ The variable names are case-sensitive and passed to EFI as null-terminated UTF-1
 | `EFI_VARIABLE_RUNTIME_ACCESS` | `0x00000004` |
 | **Combined** | **`0x00000007`** |
 
-The three variables are intentionally independent so that updating the location does not require rewriting boot or audio settings and vice versa.
+The four variables are intentionally independent so that updating the location or display brightness does not require rewriting boot or audio settings and vice versa.
 
-The five-byte total counts payload only. Physical firmware storage also includes variable names, GUIDs, attributes, headers, alignment, obsolete entries and possibly redundant stores. NVRAM capacity MUST NOT be inferred from this payload size or from the total SPI flash chip capacity.
+The six-byte total counts payload only. Physical firmware storage also includes variable names, GUIDs, attributes, headers, alignment, obsolete entries and possibly redundant stores. NVRAM capacity MUST NOT be inferred from this payload size or from the total SPI flash chip capacity.
 
 ### 2.1 Read and write contract
 
@@ -450,9 +452,66 @@ const MUNICH:  [u8; 3] = [0xE8, 0x87, 0x1C];
 
 The location remains approximate personal information despite the coarse grid; avoid unnecessarily exposing its value in logs or network requests.
 
-## 6. Solar Events and Time Zones
+## 6. DisplayBrightness — One Byte
 
-### 6.1 Sunrise and sunset
+```text
+Bit:        7  6  5  4  3  2  1  0
+Field:      B  B  B  B  B  B  B  B
+Mask:             0xFF
+```
+
+| Bits | Field | Meaning |
+|---|---|---|
+| 7–0 | `Brightness` | Unsigned normalized backlight level, 0–255 inclusive |
+
+The brightness byte is a normalized, OS-defined backlight level, not a raw PWM register value or a nit measurement. Code `0x00` requests the lowest level (or backlight off during runtime). Code `0xFF` requests the maximum supported safe hardware level. Backlight drivers SHOULD map the normalized byte to a perceptual curve and preserve firmware-configured PWM frequency limits.
+
+The default `0x80` (128/255, approximately 50.2%) provides a readable startup brightness when the variable is missing or malformed.
+
+| Byte | Meaning |
+|---|---|
+| `0x00` | Minimum / runtime backlight off (restored as `0x10` on boot) |
+| `0x10` | Safe boot-restore floor (`BRIGHTNESS_MIN_BOOT`, ~6.3%) |
+| `0x40` | Low-medium brightness (64/255, ~25.1%) |
+| `0x80` | Default brightness (128/255, ~50.2%) |
+| `0xC0` | High brightness (192/255, ~75.3%) |
+| `0xFF` | Maximum brightness (255/255, 100%) |
+
+### 6.1 Safe boot-restore policy
+
+During runtime, user adjustments (for example via `Fn + F1` / `Fn + F2` on MacBook keyboards) MAY lower the panel all the way to `0x00`. On startup, when restoring a persisted `DisplayBrightness` value from NVRAM, implementations MUST clamp values below `0x10` up to `BRIGHTNESS_MIN_BOOT` (`0x10`) so a previously dimmed panel cannot become unreadable across a reboot.
+
+### 6.2 Display brightness update policy
+
+- User-initiated changes (`Fn + F1` darker, `Fn + F2` brighter) SHOULD take effect in RAM and on the backlight hardware immediately.
+- Persist to NVRAM only when the final byte differs from the persisted byte.
+- Debounce continuous adjustments or key repeats; the recommended quiet period is **1 second** after the last adjustment, with any pending value flushed on a clean shutdown where possible.
+- Never write on every intermediate key-repeat step.
+- On targets without a controllable internal backlight (for example headless or QEMU environments), keep the in-memory setting without failing boot and avoid unsolicited writes.
+
+### 6.3 Rust reference implementation
+
+```rust
+pub const BRIGHTNESS_MASK: u8 = 0xFF;
+pub const BRIGHTNESS_DEFAULT: u8 = 0x80;
+pub const BRIGHTNESS_MIN_BOOT: u8 = 0x10;
+
+pub const fn restore_display_brightness(byte: u8) -> u8 {
+    if byte < BRIGHTNESS_MIN_BOOT {
+        BRIGHTNESS_MIN_BOOT
+    } else {
+        byte
+    }
+}
+
+pub const fn brightness_changed(persisted: u8, current: u8) -> bool {
+    persisted != current
+}
+```
+
+## 7. Solar Events and Time Zones
+
+### 7.1 Sunrise and sunset
 
 The decoded H3 cell center is the geographic input for solar calculations. The OS SHOULD compute sunrise and sunset for the appropriate local civil date using a documented astronomical algorithm. A commonly used sunrise/sunset convention is the apparent horizon at a solar altitude of −0.833 degrees, accounting approximately for refraction and the solar disk.
 
@@ -460,38 +519,40 @@ At high latitudes some dates have no sunrise or no sunset. The solar calculator 
 
 Calculate or cache solar events in RAM or system storage. Do not write sunrise/sunset timestamps to NVRAM each day.
 
-### 6.2 Time-zone resolution
+### 7.2 Time-zone resolution
 
 H3 stores position, not time-zone rules. Use the cell center and an offline geographic time-zone boundary dataset to obtain an IANA zone identifier (e.g. `Europe/Berlin`). Use the IANA time-zone database (tzdb) to resolve UTC offsets, daylight-saving transitions, and changes in civil time.
 
-A longitude-derived fixed offset is not a correct substitute for a civil time zone. A single H3 cell can cross a time-zone boundary. The OS SHOULD allow manual zone selection or an explicit override in these cases. No separate time-zone ID is included in the five-byte format; any manual override belongs in normal persistent OS settings or a separately specified EFI variable if it must be available before disk access.
+A longitude-derived fixed offset is not a correct substitute for a civil time zone. A single H3 cell can cross a time-zone boundary. The OS SHOULD allow manual zone selection or an explicit override in these cases. No separate time-zone ID is included in the six-byte format; any manual override belongs in normal persistent OS settings or a separately specified EFI variable if it must be available before disk access.
 
 Maintain UTC as the internal time basis. Convert to local civil time for presentation and local-date solar-event calculation. If the location is unknown or a lookup fails, do not invent a location; use a configured time zone or an explicitly identified UTC fallback.
 
-## 7. Integration and Write-Endurance Strategy
+## 8. Integration and Write-Endurance Strategy
 
-### 7.1 Typical startup flow
+### 8.1 Typical startup flow
 
 1. Start the monotonic boot-duration measurement at the defined OS-owned boot entry point.
-2. Read and validate `BootConfig`, `ChimeVolume`, and `GeoPosition` once.
+2. Read and validate `BootConfig`, `ChimeVolume`, `GeoPosition`, and `DisplayBrightness` once.
 3. Decode the previous boot estimate for startup presentation or progress estimation, if available.
-4. Play the selected OS chime only when the playback policy permits it.
-5. Decode the geographic cell and resolve civil time and solar events when location and clock data are available.
-6. Reach the defined ready milestone, encode the measured elapsed duration, and evaluate the two-step persistence threshold.
-7. If required, persist the changed `BootConfig` once, preserving the chime bits.
+4. Apply the restored display brightness (clamped to at least `BRIGHTNESS_MIN_BOOT`) when an internal backlight driver is available.
+5. Play the selected OS chime only when the playback policy permits it.
+6. Decode the geographic cell and resolve civil time and solar events when location and clock data are available.
+7. Reach the defined ready milestone, encode the measured elapsed duration, and evaluate the two-step persistence threshold.
+8. If required, persist the changed `BootConfig` once, preserving the chime bits.
 
 In an implementation, capture the boot start timestamp as early as possible, before configuration reads if those reads are intended to count toward the measured boot duration.
 
-### 7.2 Writes and hardware compatibility
+### 8.2 Writes and hardware compatibility
 
 Intel Mac EFI NVRAM is normally held in flash-backed firmware storage. Flash sectors have finite program/erase endurance. For example, Macronix specifies a typical 100,000 erase/program cycles for its MX25L6406E chip. A logical EFI variable write is not necessarily a physical sector erase, so this figure must not be interpreted as a guaranteed number of OS variable updates.
 
-The OS MUST use EFI variable services rather than directly modifying flash regions or Apple's variable-store internals. Do not fill the variable store to test its capacity. Do not repeatedly reset all NVRAM to clear these three variables.
+The OS MUST use EFI variable services rather than directly modifying flash regions or Apple's variable-store internals. Do not fill the variable store to test its capacity. Do not repeatedly reset all NVRAM to clear these four variables.
 
 - Boot duration: write only on the two-step threshold.
 - Chime selection: write only when the selection changes.
 - Chime volume: debounce and write only the changed value.
 - Geographic position: write only when the confirmed cell changes.
+- Display brightness: debounce (`>= 1 s` quiet period) and write only when the final value changes; flush on clean shutdown where possible.
 - Derived data and time-zone information: calculate or cache outside NVRAM.
 - If writes fail, preserve system boot functionality; do not repeatedly retry.
 
@@ -499,11 +560,11 @@ Older Intel Mac firmware may implement EFI 1.10 or have incomplete runtime-varia
 
 Platform support for A1181, A1278, A1425 and A1502 MUST be verified separately, including bootloader architecture compatibility, persistence across power cycles, EFI variable service behavior and audio initialization.
 
-## 8. Conformance Tests
+## 9. Conformance Tests
 
 An implementation SHOULD pass at least these deterministic tests before hardware integration:
 
-### 8.1 Boot duration and selector
+### 9.1 Boot duration and selector
 
 | Test | Expected result |
 |---|---|
@@ -525,7 +586,7 @@ An implementation SHOULD pass at least these deterministic tests before hardware
 
 Encoding MUST be monotonic, produce values within 1–63 for valid positive measurements, and obey saturation at both ends.
 
-### 8.2 Audio
+### 9.2 Audio
 
 | Test | Expected result |
 |---|---|
@@ -537,7 +598,7 @@ Encoding MUST be monotonic, produce values within 1–63 for valid positive meas
 | `should_play(0x00, 0x40)` | False |
 | `should_play(0x40, 0x00)` | False |
 
-### 8.3 Geographic position
+### 9.3 Geographic position
 
 - Encode and decode all three city vectors in §5.4 and verify bit-identical standard H3 indexes.
 - Decode `00 00 00` as unknown.
@@ -546,23 +607,36 @@ Encoding MUST be monotonic, produce values within 1–63 for valid positive meas
 - Reject cells at any resolution other than 6 when encoding.
 - Verify that repeated coordinates within the same valid cell produce identical persisted bytes, and never write a new location for an unchanged byte array.
 
-### 8.4 Persistence and hardware
+### 9.4 Display brightness
 
-- Boot with all three variables missing; verify defaults, no unsolicited initialization writes and successful startup.
+| Test | Expected result |
+|---|---|
+| Missing `DisplayBrightness` | Default `0x80` in memory, no unsolicited write |
+| `restore_display_brightness(0x00)` | `0x10` (safe boot floor) |
+| `restore_display_brightness(0x0F)` | `0x10` (safe boot floor) |
+| `restore_display_brightness(0x10)` | `0x10` |
+| `restore_display_brightness(0x80)` | `0x80` |
+| `restore_display_brightness(0xFF)` | `0xFF` |
+| `brightness_changed(0x80, 0x80)` | False (no write) |
+| `brightness_changed(0x80, 0x90)` | True (write after debounce) |
+
+### 9.5 Persistence and hardware
+
+- Boot with all four variables missing; verify defaults, no unsolicited initialization writes and successful startup.
 - Boot with malformed variable lengths; verify error handling and no startup failure.
 - Mock EFI to verify no timing write when codes differ by zero or one, and exactly one write for the first valid measurement or a difference of two or more.
 - Change an audio setting and verify timing bits are unchanged; change timing and verify chime selector bits are unchanged.
-- Verify each variable persists across power cycles and that modifying one does not modify the other two.
+- Verify each variable persists across power cycles and that modifying one does not modify the other three.
 - Simulate EFI write failure and confirm no infinite retry or boot failure.
 - Independently verify native Apple firmware chime behavior and OS-owned playback on each supported hardware/firmware revision.
 
-## 9. Design Decisions and Validation Status
+## 10. Design Decisions and Validation Status
 
-The GUID above, default chime selection (Chime 1), default volume (64, unmuted), one-second audio debounce, and recommended measurement milestone are explicit design choices for this initial specification. They can be adjusted before the format is frozen. The six-bit logarithmic timing scheme, two-code persistence threshold, two-bit chime selection and three-byte H3 encoding follow the agreed configuration layout.
+The GUID above, default chime selection (Chime 1), default volume (64, unmuted), default display brightness (`0x80`, boot floor `0x10`), one-second audio/brightness debounce, and recommended measurement milestone are explicit design choices for this specification. They can be adjusted before the format is frozen. The six-bit logarithmic timing scheme, two-code persistence threshold, two-bit chime selection, three-byte H3 encoding and one-byte normalized display brightness follow the agreed configuration layout.
 
-The reference formulas and city radix-7 round trips have been checked numerically. The Rust snippets are reference implementations; they are not a claim of compilation or on-device validation. The complete EFI/audio/location stack has not been tested on the target MacBook firmware revisions. Hardware acceptance tests in §8.4 remain required.
+The reference formulas and city radix-7 round trips have been checked numerically. The Rust snippets are reference implementations; they are not a claim of compilation or on-device validation. The complete EFI/audio/location/backlight stack has not been tested on the target MacBook firmware revisions. Hardware acceptance tests in §9.5 remain required.
 
-## 10. Technical References
+## 11. Technical References
 
 - [UEFI Specification 2.11 — Runtime Services and variable services](https://uefi.org/specs/UEFI/2.11/08_Services_Runtime_Services.html)
 - [Rust uefi crate — runtime::get_variable](https://docs.rs/uefi/latest/uefi/runtime/fn.get_variable.html)
@@ -577,3 +651,10 @@ The reference formulas and city radix-7 round trips have been checked numericall
 - [Macronix MX25L6406E datasheet](https://www.macronix.com/Lists/Datasheet/Attachments/8630/MX25L6406E%2C%25203V%2C%252064Mb%2C%2520v1.9.pdf)
 - [City coordinate references](https://www.laengengrad-breitengrad.de/laender/deutschland)
 - H3 city lookups: [Hamburg](https://latlng.tools/53.55073,9.99302/h3/6), [Berlin](https://latlng.tools/52.52437,13.41053/h3/6), [Munich](https://latlng.tools/48.13743,11.57549/h3/6).
+
+## 12. Revision History
+
+| Version | Summary |
+|---|---|
+| `1.0` | Initial specification: `BootConfig` (1 B), `ChimeVolume` (1 B), `GeoPosition` (3 B) — 5 bytes total. |
+| `1.1` | Added `DisplayBrightness` (1 B, default `0x80`, boot floor `0x10`, `>= 1 s` debounce) — 6 bytes total across four independent EFI variables. |

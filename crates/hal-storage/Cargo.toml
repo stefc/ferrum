@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-hal-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Block storage HAL for FerrumOS (BlockDevice trait, GPT, SCSI, SATA AHCI & PCIe NVMe)"
+
+[features]
+default = []
+usb-scsi = []
+ahci = []
+nvme = []
+
+[dependencies]
+ferrum-common = { path = "../common" }
+
+[lints]
+workspace = true

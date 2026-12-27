@@ -48,6 +48,9 @@ Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf ec
   temporären Test-Images (`/tmp/*.raw`) in QEMU einbinden (niemals echte Host-/Mac-Volumes!).
 - **Core-2-Duo-ISA-Gate (`A1181`):** `BOOTIA32.EFI` und `x86_64-unknown-none-core2/release/ferrum-kernel`
   per `/usr/bin/llvm-objdump -d` auf `0` AVX/VEX/SSE4.1-Instruktionen prüfen.
+- **QEMU-`-smbios`- & Image-Pfad-Stolpersteine:** In `-smbios`-Argumenten müssen Kommas in
+  Apple-Modellstrings verdoppelt werden (`MacBookPro9,,2`, `MacBookPro12,,1`, `MacBook5,,2`).
+  Beim Prüfen von `target/ferrumos.img` per `mcopy` liegen `.disk_label*` unter `::/EFI/BOOT/`.
 
 ## 3. On-Screen „Flight-Recorder“ (MacBooks haben kein `COM1`!)
 

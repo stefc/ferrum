@@ -10,6 +10,7 @@ default = []
 ehci = []
 xhci = []
 ohci = []
+storage = []
 
 [dependencies]
 ferrum-common = { path = "../common" }

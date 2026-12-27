@@ -11,4 +11,12 @@
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
+pub mod storage;
+
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
 pub mod usb;
