@@ -121,9 +121,10 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   - **Hardware-Grund:** Apple-Topcases (`05AC:*`) melden im USB-HID-Deskriptor für fast alle europäischen ISO-Tastaturen pauschal
     `bCountryCode = 13` (`0x0D = International ISO`) und für US-ANSI `0` (`Not Localized`) bzw. `33`, weshalb das physisch aufgedruckte Layout
     (z. B. Deutsch QWERTZ vs. UK QWERTY vs. Französisch AZERTY) nicht allein aus USB-HID erkennbar ist.
-  - **NVRAM-Erweiterung (`v1.0` → `v1.1`, `5 B` → `6 B`):** Da `BootConfig` (`1 B`), `ChimeVolume` (`1 B`) und `GeoPosition` (`3 B`) bitgenau belegt und
-    gemäß [`docs/NVRAM_SPEC.md` §2.1](NVRAM_SPEC.md) stabil eingefroren sind, wird unter derselben Vendor-GUID
-    `a4197816-64ad-4d16-b3aa-c177894e8021` eine **vierte unabhängige `1-Byte`-EFI-Variable** (z. B. `KeyboardLayout`, Attr `0x7`, Default
+  - **NVRAM-Erweiterung (`v1.1` → `v1.2`, `6 B` → `7 B`):** Da `BootConfig` (`1 B`), `ChimeVolume` (`1 B`), `GeoPosition` (`3 B`) und das in
+    [`docs/NVRAM_SPEC.md` `v1.1`](NVRAM_SPEC.md) neu aufgenommene `DisplayBrightness` (`1 B`) bitgenau belegt und gemäß
+    [`docs/NVRAM_SPEC.md` §2.1](NVRAM_SPEC.md) stabil eingefroren sind, wird unter derselben Vendor-GUID
+    `a4197816-64ad-4d16-b3aa-c177894e8021` eine **fünfte unabhängige `1-Byte`-EFI-Variable** (z. B. `KeyboardLayout`, Attr `0x7`, Default
     `0x00 = Auto`) ergänzt (`2 Bits` physische Matrix `Auto/ANSI/ISO/JIS` + `6 Bits` Layout-ID `0..=63`). Beinhaltet `>= 1 s` Write-Debounce bei
     `Cmd + Space`-Wechseln, Clean-Shutdown-Flush, Erweiterung von [`crates/hal-nvram`](../crates/hal-nvram) sowie Handoff in `ferrum-common`
     (`FERRUM_BOOT_ABI_VERSION`-Bump inkl. Read-Only-Preload in `BOOTIA32.EFI`). Optional prüfen: Read-Only-Erststart-Fallback auf Apples NVRAM-Variable
@@ -175,8 +176,25 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
     - *USB-HID Power-Usages (`A1425`/`A1502`-Topcase, externe Tastaturen, QEMU):* Zusätzliche Auswertung von HID Keyboard Page `0x07` Usage `0x66`
       (`Keyboard Power`) sowie Generic Desktop `0x01:0x81` (`System Power Down`) / Consumer `0x0C:0x0030` (`Power`) bei aktivem `Fn`.
   - **Kontrollierter Shutdown-Pfad:** Laufendes HDA-Audio stoppen (`AudioOutput::stop`), offene gedebouncte NVRAM-Writes (`ChimeVolume`,
-    `KeyboardLayout`) flushen, `[PWR] Fn+Power -> ACPI S5 shutdown` loggen und [`arch::power::poweroff(&rt.acpi)`](../crates/kernel/src/arch/power.rs)
-    (`SLP_TYPa | SLP_EN` auf `PM1a_CNT`/`PM1b_CNT` inkl. QEMU-Fallback) ausführen.
+    `DisplayBrightness`, `KeyboardLayout`) flushen, `[PWR] Fn+Power -> ACPI S5 shutdown` loggen und
+    [`arch::power::poweroff(&rt.acpi)`](../crates/kernel/src/arch/power.rs) (`SLP_TYPa | SLP_EN` auf `PM1a_CNT`/`PM1b_CNT` inkl. QEMU-Fallback)
+    ausführen.
+- [ ] **`Fn + F1` / `Fn + F2` regeln die Helligkeit des internen Bildschirms mit NVRAM-Persistenz (`DisplayBrightness`, `NVRAM_SPEC.md` `v1.1`):**
+  - **Tastenverarbeitung (vor `LineDiscipline`):** Apple-`Fn` (`apple_fn`-Bit `raw[8] & 0x01` aus [`crates/hal-usb/src/hid.rs`](../crates/hal-usb/src/hid.rs))
+    + `F1` (Usage `0x3A`, dunkler) bzw. `F2` (Usage `0x3B`, heller) in [`crates/kernel/src/input/mod.rs`](../crates/kernel/src/input/mod.rs) /
+    [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) abfangen; optional `Shift`/`Option` für feinere Stufen.
+  - **Hardware-Backlight-Pfad (modellspezifisch feature-gegatet je `kernel.<modell>`):**
+    - *Intel iGPU PWM (`A1278` HD 3000/4000, `A1425` HD 4000, `A1502` Iris 5100/6100):* Steuerung über `BLC_PWM_CTL` / `BLC_PWM_PCH_CTL2` unter
+      Erhalt der firmwareseitigen PWM-Frequenz (bei Bedarf Apple-GMUX-/SMC-Fallback prüfen).
+    - *Nvidia MCP79 / GeForce 9400M (`A1181` `MacBook5,2`):* Eigener Apple-SMC-/NV-PWM-Pfad (kein Intel-PWM-Code in `kernel.a1181`).
+    - *QEMU / externes Display ohne internes Panel:* Sauberer Software-/No-Op-Fallback mit Log-/HUD-Rückmeldung (optional Shell-Befehl
+      `backlight [0..255]`).
+  - **NVRAM-Persistenz gemäß [`docs/NVRAM_SPEC.md` §6](NVRAM_SPEC.md) (`v1.1`, `6 B` gesamt):** Neue `1-Byte`-Variable **`DisplayBrightness`**
+    (Vendor-GUID `a4197816-64ad-4d16-b3aa-c177894e8021`, Attr `0x00000007`, Default `0x80`, normalisiert `0..=255`). Änderungen sofort im RAM und
+    auf der Backlight-Hardware anwenden; NVRAM-Write gedebounced (`>= 1 s` Ruhezeit nach der letzten Änderung, niemals pro `KeyAction::Repeat`-Schritt)
+    sowie Flush bei sauberem Shutdown. Beim Boot sicheren Mindestwert (`BRIGHTNESS_MIN_BOOT = 0x10`) erzwingen, damit ein auf `0x00` abgedunkeltes
+    Panel nach Neustart lesbar bleibt. Beinhaltet Erweiterung von [`crates/hal-nvram`](../crates/hal-nvram) sowie (bei Preload im Bootloader)
+    `FERRUM_BOOT_ABI_VERSION`-Bump inkl. Read-Only-Preload in `BOOTIA32.EFI`.
 
 ---
 
@@ -188,12 +206,10 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   jedem `usb --rescan` bzw. `250-ms`-Hotplug neue Hardware-Slots samt je `2 × 4-KiB`-`ZoneDma32`-Seiten bis zu `UsbError::NoSlots` (auch bei
   `ADDRESS_DEVICE`-Fehlern). *Ziel:* Vollständiger Hardware-Teardown (`STOP_ENDPOINT`, `DISABLE_SLOT`, `DCBAA`-Reset, `plat.free_pages`) inkl.
   Fehler-Rollback.
-- [ ] **`[TD-02]` PCIe-`MCFG`-ECAM über Bus `3` hinaus öffnen & synchronisierten `HybridPciBus` zentralisieren (M8-Voraussetzung):**
-  `init_pci_and_usb` ([`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs)) kappt `MCFG`-Mappings pauschal auf `Bus 0..=3`
-  (`.min(3) + 1`) und verwirft `HybridPciBus` danach, sodass Geräte auf höheren PCIe-Bussen (u. a. Apple PCIe-AHCI/NVMe-SSDs auf `A1278`–`A1502`)
-  trotz `"MCFG-ECAM"`-Anzeige auf ungesperrtes Legacy-Port-I/O (`0xCF8`/`0xCFC` ohne Extended Config Space `0x100..0xFFF`) zurückfallen. *Ziel:*
-  Vollständiges bzw. On-Demand-ECAM-Mapping aller `MCFG`-Busse und ein zentraler, per `IrqSpinLock` geschützter `HybridPciBus` im
-  `KernelRuntimeState` für sämtliche Treiberpfade.
+- [x] **`[TD-02]` PCIe-`MCFG`-ECAM über Bus `3` hinaus öffnen & synchronisierten `HybridPciBus` zentralisieren (M8-Voraussetzung):**
+  *In Milestone M8 (`v0.8.0`, `3050fa0`) umgesetzt:* `MCFG`-ECAM wird über Bus `3` hinaus geöffnet (`Bus 04` für `Samsung 144D:A80D` NVMe auf echtem
+  `A1502` bestätigt) und über einen zentralen, per `IrqSpinLock` geschützten `HybridPciBus` im `KernelRuntimeState` für alle Treiberpfade
+  bereitgestellt.
 - [ ] **`[TD-03]` Gespaltene Kernel-Crate-Wurzel (`lib.rs` vs. `main.rs`), Modul-Attrappen & `256-KiB`-`.bss`-Altlast bereinigen:**
   [`crates/kernel/src/lib.rs`](../crates/kernel/src/lib.rs) und [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs) kompilieren zwei
   divergierende Modulbäume: `lib.rs` bindet leere/veraltete Sprint-1/3-Stubs (`fs/`, `shell/`, `terminal/`, `audio::KernelHalPlatform`) ein, lässt
@@ -217,3 +233,28 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   sowie deutlicher Doku-Drift in [`README.md`](../README.md), [`docs/architecture.md`](architecture.md) und
   [`docs/roadmap.md`](roadmap.md). *Ziel:* Tote Features/Targets abbauen, Lints & Call-Graph-Stack-Gate schärfen, Release-Artefakte neutral
   benennen und Kerndokumentation auf `v0.7.0`-Stand synchronisieren.
+
+---
+
+## 9. Technische Schulden aus Milestone 8 (Top-5-Tickets, Stand `v0.8.0`)
+
+- [ ] **`[TD-06]` `USB-BOT`-Unterstützung auf `OHCI` (`A1181` `MacBook5,2`) & Bulk-Hotplug-Cleanup:**
+  [`crates/hal-usb/src/bot.rs`](../crates/hal-usb/src/bot.rs) unterstützt bisher `xHCI` und `EHCI`, aber noch keine `OHCI`-Bulk-ED/TD-Pipes für
+  Full-Speed-Massenspeicher am `A1181`; zudem fehlt beim Abziehen/Wiedereinstecken eines USB-Sticks ein sauberer Deregister-/Pipe-Close-Pfad im
+  `BlockSubsystem` (ergänzt `[TD-01]`). *Ziel:* `OHCI`-Bulk-Transport und sicherer Hotplug-Teardown inkl. Deregistrierung aus der Block-Registry.
+- [ ] **`[TD-07]` VT-d-/IOMMU-Pfade & Apple-NVMe-`FLUSH`/`FLR`-Hardening auf `A1502` (`MacBookPro12,1`):**
+  Auf `A1502` sind `DMAR` (`39b`, `INTR_REMAP=1`, `X2APIC_OPT_OUT=1`) und der Samsung-NVMe-Controller (`144D:A80D`, `VS 2.0`, Bus `04`) aktiv.
+  *Ziel:* Vor produktiven M9-Schreiboperationen auf SSDs explizite `NVMe FLUSH`-Integration beim `ACPI S5`-Shutdown, gehärtete `D3`/`FLR`-Reset-Timeouts
+  und eine dokumentierte IOMMU-/DMA-Grenzprüfung nachziehen.
+- [ ] **`[TD-08]` AHCI-/NVMe-Completion per IRQ/MSI-X & Multi-Sector-PRDT-/PRP-Chaining:**
+  [`crates/hal-storage/src/ahci/port.rs`](../crates/hal-storage/src/ahci/port.rs) und
+  [`crates/hal-storage/src/nvme/mod.rs`](../crates/hal-storage/src/nvme/mod.rs) nutzen aktuell synchrone Einzel-Queue-Completions per Polling.
+  *Ziel:* Interrupt-gestützte Completion (MSI/MSI-X) und effizienteres Multi-Sektor-Streaming als Grundlage für schnelles FAT32-/WAV-/Font-Laden in
+  M9–M12 ohne Vergrößerung des `16-KiB`-Stacks.
+- [ ] **`[TD-09]` Modularisierung von [`crates/kernel/src/drivers/storage.rs`](../crates/kernel/src/drivers/storage.rs) (`1.175 LOC`):**
+  Controller-Discovery, `AHCI`/`NVMe`/`USB-BOT`-Adapter, GPT-Scanning, Write-Guard und Shell-Formatierung liegen aktuell in einer einzelnen Datei.
+  *Ziel:* Aufteilung in `drivers/storage/{mod,ahci,nvme,usb_bot,registry}.rs` für bessere Wartbarkeit und isolierte Host-Unit-Tests in M9.
+- [ ] **`[TD-10]` Automatisierter Storage-QEMU-Smoke-Test (`make-qemu-test-disks.py`):**
+  Die M8-End-to-End-Matrix (`sata0`, `sata1`, `usb0`, `usb1`, `nvme0n1` `512 B` + `4Kn`, `WPROT` auf `Apple-APFS`, `TEST-WRITE PASS`) läuft bisher
+  manuell über [`scripts/run-qemu.sh`](../scripts/run-qemu.sh). *Ziel:* Ein reproduzierbares `Makefile`-Target bzw. ein leichtgewichtiger
+  Smoke-Test-Lauf als Regressionsschutz vor M9 (`FAT32`).

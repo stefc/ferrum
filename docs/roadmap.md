@@ -23,7 +23,7 @@ FAT.
 | **M5** | Timer-Interrupts laufen, ACPI-Tabellen gelesen *(no_std ACPI, PIC/LAPIC/IOAPIC, HPET 1000 Hz, Zero-SIMD-IRQs, ACPI-Reclaim, lokale TZ)* | 5 ✅ |
 | **M6** | PCI-Geräteliste und enumerierte USB-Geräte werden auf dem Bildschirm angezeigt *(QEMU/OVMF verifiziert; echte Hardware offen)* | 6 ✅ |
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen *(Multi-Tier-USB-Hubs, HID-Boot-Keyboards auf `xHCI`/`EHCI`/`OHCI`, `DeIso`/`MacDeIso`, Live-HUD-Konsole auf QEMU & `A1181`–`A1502`)* | 7 ✅ |
-| **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt | 8 |
+| **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt *(modellspezifische Feature-Flags: `USB-BOT`, `SATA-AHCI`, `PCIe-NVMe`, `MCFG`-ECAM Bus `> 3`, `Apple-APFS`-Write-Guard; QEMU & `A1181`–`A1502` verifiziert)* | 8 ✅ |
 | **M9** | Verzeichnisinhalt einer FAT-Partition wird angezeigt | 9 |
 | **M10** | Sinuston über Intel HDA hörbar | 10 |
 | **M11** | Boot-Sound (WAV) beim Start | 11 |
@@ -168,16 +168,19 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 
 **Milestone M7:** ✅ **Erreicht** (`v0.7.0`, QEMU/OVMF **und echte MacBook-Hardware `A1181` / `A1278` / `A1425` / `A1502`** verifiziert) – Tippen auf externen und internen USB-Tastaturen lässt Zeichen (inkl. deutscher Umlaute und mitwanderndem Kontrast-Ember-Cursor) live in der „Forge Glass“-Konsole erscheinen (Abschlussbericht: [`docs/milestone-7-abschlussbericht.md`](milestone-7-abschlussbericht.md); Folgepunkte zu US-Toggle & NVRAM-Layout im [`docs/backlog-plan.md`](backlog-plan.md)).
 
-## Sprint 8 – Massenspeicher (Woche 22–24)
+## Sprint 8 – Massenspeicher (Woche 22–24, `v0.8.0` auf `dev`) ✅
 
 **Ziel:** Sektoren lesen und schreiben.
 
-- [ ] AHCI-Controller (SATA) initialisieren
-- [ ] Sektoren lesen (DMA), danach schreiben
-- [ ] GPT-Partitionstabelle parsen, Partitionen auflisten
-- [ ] Block-Device-Schnittstelle (Trait) für das Dateisystem
+- [x] AHCI-Controller (SATA) initialisieren *(feature-gegatet: in `a1181`/`a1278`/`a1425`, `0 B` in `a1502`)*
+- [x] PCIe-NVMe-Controller initialisieren *(feature-gegatet: in `a1502` inkl. `MCFG`-ECAM Bus `04`, `0 B` in `a1181`–`a1425`; `512 B` & `4Kn` in QEMU)*
+- [x] USB-Massenspeicher (`USB-BOT` / `SCSI` über `xHCI` & `EHCI`) anbinden
+- [x] Sektoren lesen (DMA), danach schreiben *(mit `WPROT`-Schutz für `Apple-APFS`/`HFS+`)*
+- [x] GPT-Partitionstabelle parsen, Partitionen auflisten
+- [x] Block-Device-Schnittstelle (Trait) für das Dateisystem (`ferrum-hal-storage`)
+- [x] In QEMU/OVMF-KVM/TCG sowie auf echter Hardware (**A1181**, **A1278**, **A1425**, **A1502**) verifiziert
 
-**Milestone M8:** Partitionen der Platte werden erkannt und angezeigt.
+**Milestone M8:** ✅ **Erreicht** (`v0.8.0`) – Partitionen der SSD/HDD/USB-Sticks werden erkannt und angezeigt (Abschlussbericht: [`docs/milestone-8-abschlussbericht.md`](milestone-8-abschlussbericht.md); Top-5-Tech-Debts `[TD-06]`–`[TD-10]` im [`docs/backlog-plan.md`](backlog-plan.md)).
 **Wichtig:** Zum Testen nur eine eigene Testpartition oder einen USB-Stick beschreiben, nie das produktive macOS-Volume.
 
 ## Sprint 9 – FAT-Dateisystem (Woche 25–27)
