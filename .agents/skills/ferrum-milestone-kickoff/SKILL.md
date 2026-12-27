@@ -43,22 +43,32 @@ ergänzend den Skill `ferrum-hardware-bringup` heranziehen):
    - **Speicher-Sicherheitsregel (ab M8 Storage/FS):** Niemals ungetesteten Storage-/FS-Code gegen
      interne macOS-Volumes laufen lassen; in QEMU ausschließlich temporäre Test-Images (`/tmp/*.raw`),
      auf echter Hardware nur `FERRUMOS`-USB-Stick oder dedizierte Testpartition (initial Read-Only!).
+   - **Modellspezifische Cargo-Feature-Flags (`0 B` Fremd-/Altcode):** Für jedes Zielmodell
+     (`A1181`–`A1708`) physische Schnittstellen und Technikwechsel vorab abgleichen (z. B. `A1425`
+     7+17-Pin SATA vs. `A1502` 12+16-Pin PCIe/NVMe). Treiber strikt per Feature-Flag pro
+     `kernel.<modell>` zuschneiden, sodass ältere Modelle keinen nicht unterstützten und jüngere
+     keinen unerwünschten Legacy-Code enthalten (Nachweis über Symbol-Check im DoD).
    - **ABI, Stack & ISA:** Bleibt `BootInfo`-ABI v7 unverändert oder ist ein ABI-Bump nötig? Bleibt der
      neue Code aus `ferrum-boot` draußen? `16-KiB`-Kernel-Stack (`<= 2.048 B`/Fn, `kernel_main <= 1.536 B`),
      `alloc_zeroed`-Niche-Falle bei `Option<Enum>`, `A1181` Core-2-Duo-ISA (`0` AVX/SSE4.1).
 
-## 3. Implementierungsplan erstellen (`docs/planning/M<N>.md`)
+## 3. Implementierungsplan erstellen (`docs/planning/M<N>.md` + Einzelphasen)
 
-Lege `docs/planning/M<N>.md` auf Deutsch im etablierten Projektformat an (Referenz: `docs/planning/M7.md`):
+Lege auf Deutsch den Master-Plan `docs/planning/M<N>.md` **und** für jede Phase eine eigenständige
+Detaildatei `docs/planning/M<N>-phase-<P>-<slug>.md` an (Referenz: `docs/planning/M7.md`, `M8.md`):
 
 1. **Titel & Zielsetzung:**
    - Kurzer Rückblick auf den erreichten Stand (`v0.<N-1>.0`) und klare Aufzählung der `M<N>`-Kernziele
      plus ggf. abgestimmter Backlog-Pakete.
+   - Bei Treiber-Milestones eine kompakte Hardware- & Feature-Flag-Matrix (`kernel.<modell>` →
+     aktive Features und explizit ausgeschlossene `0-B`-Module).
 2. **Wichtige Leitplanken & Invarianten:**
    - Reale Hardware-Topologie der Ziel-MacBooks (`A1181`–`A1502`), Sicherheitsregeln (z. B. Read-Only-Gate),
      ABI-/Speicher-/Stack-/ISA-Grenzen und `RW1C`/DMA-Vorgaben.
-3. **Phasenplan (empfohlen: 4–6 inkrementelle Phasen):**
-   - Jede Phase enthält:
+3. **Phasenplan & Einzeldateien (empfohlen: 4–6 inkrementelle Phasen):**
+   - `M<N>.md` verlinkt alle `M<N>-phase-<P>-<slug>.md` in einer Übersichtstabelle inkl.
+     Parallelisierungs-Matrix (konfliktfreie Dateischnitte für Worktrees/Subagenten).
+   - Jede Einzeldatei `M<N>-phase-<P>-<slug>.md` enthält:
      - **Ziel & betroffene Crates/Dateien** (z. B. neuer `ferrum-hal-*`-Crate vs. Kernel-Integration).
      - **Konkrete Datenstrukturen / Traits / Shell-Befehle** (ohne Implementierungsdetails vorwegzunehmen,
        die erst beim Coden entstehen).
@@ -70,11 +80,12 @@ Lege `docs/planning/M<N>.md` auf Deutsch im etablierten Projektformat an (Refere
      im HUD-Konsolenband bei Bring-up-Fehlern.
 5. **Abnahmekriterien (Definition of Done):**
    - `make check`, `make test`, `make clippy`, `make image-release` (`check-stack-sizes.py`),
-     `A1181`-ISA-Gate, QEMU-End-to-End-Szenario und geplante Hardware-Verifikation.
+     `A1181`-ISA-Gate, Feature-Isolation-Symbol-Check, QEMU-End-to-End-Szenario und geplante
+     Hardware-Verifikation.
 
 ## 4. Abstimmung & Startfreigabe
 
 1. Den fertigen Plan (`docs/planning/M<N>.md`) dem Nutzer kompakt vorstellen und offene Design- oder
    Scope-Entscheidungen (z. B. optionale Backlog-Pakete, Read-Only vs. Read-Write) explizit klären.
-2. Erst nach Freigabe des Plans `docs/planning/M<N>.md` gezielt auf `dev` committen
+2. Erst nach Freigabe des Plans `docs/planning/M<N>.md` samt aller `M<N>-phase-*.md` gezielt auf `dev` committen
    (`docs(m<N>): Implementierungsplan fuer Milestone <N>`) und mit **Phase 1** beginnen.
