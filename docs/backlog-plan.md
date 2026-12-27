@@ -210,13 +210,12 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   *In Milestone M8 (`v0.8.0`, `3050fa0`) umgesetzt:* `MCFG`-ECAM wird über Bus `3` hinaus geöffnet (`Bus 04` für `Samsung 144D:A80D` NVMe auf echtem
   `A1502` bestätigt) und über einen zentralen, per `IrqSpinLock` geschützten `HybridPciBus` im `KernelRuntimeState` für alle Treiberpfade
   bereitgestellt.
-- [ ] **`[TD-03]` Gespaltene Kernel-Crate-Wurzel (`lib.rs` vs. `main.rs`), Modul-Attrappen & `256-KiB`-`.bss`-Altlast bereinigen:**
-  [`crates/kernel/src/lib.rs`](../crates/kernel/src/lib.rs) und [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs) kompilieren zwei
-  divergierende Modulbäume: `lib.rs` bindet leere/veraltete Sprint-1/3-Stubs (`fs/`, `shell/`, `terminal/`, `audio::KernelHalPlatform`) ein, lässt
-  aber `runtime.rs`, `hud_loop.rs`, `panic.rs` und `platform.rs` (`~3.640 LOC`) ohne Host-Test-/`--lib`-Clippy-Abdeckung, während die echte Shell
-  (`1.225 Z.`) unter [`crates/kernel/src/graphics/shell_cmd.rs`](../crates/kernel/src/graphics/shell_cmd.rs) im Grafik-Modul liegt und
-  `CURSOR_PLANE_BUF` (`256 KiB` `static mut`, ~80 % von `.bss`) im Crash-Pfad (`panic.rs`) gar nicht verwendet wird. *Ziel:* Einheitlicher Modulbaum
-  (`shell_cmd` → `shell/`), Entfernung toter Stubs/`static mut`-Globals und Verkleinerung bzw. Heap-Migration von `CURSOR_PLANE_BUF`.
+- [ ] **`[TD-03]` Gespaltene Kernel-Crate-Wurzel (`lib.rs` vs. `main.rs`) & `256-KiB`-`.bss`-Altlast bereinigen:**
+  *Teilweise in M9 (`v0.9.0`) gelöst:* Die toten Sprint-1-Stubs in `fs/` und `shell/` sind vereinheitlicht und `graphics/shell_cmd.rs` nach
+  [`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs) verschoben. *Offen:* `runtime.rs`, `hud_loop.rs`
+  (`3.592 LOC`), `panic.rs` und `platform.rs` liegen weiterhin außerhalb von `lib.rs` ohne Host-Test-/`--lib`-Clippy-Abdeckung, und
+  `CURSOR_PLANE_BUF` (`256 KiB` `static mut`, ~80 % von `.bss`) wird im Crash-Pfad (`panic.rs`) nicht verwendet. *Ziel:* Einheitlicher Modulbaum,
+  Entfernung toter `static mut`-Globals und Verkleinerung bzw. Heap-Migration von `CURSOR_PLANE_BUF`.
 - [ ] **`[TD-04]` Echte `CoopScheduler`-Anbindung mit sofortigem IRQ-Wakeup & konsistente HUD-Dirty-Restauration:**
   In [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) sind `HudFooter10Hz` und `RtcSolar1Hz` im `CoopScheduler` leere No-Ops
   (`0 µs` Schein-Telemetrie neben separaten Frame-Zählern), `pace_frame` schläft nach PCI-/USB-IRQs bis zur Grafik-Frame-Deadline (`8,3..16,7 ms`)
@@ -238,22 +237,24 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ## 9. Technische Schulden aus Milestone 8 (Top-5-Tickets, Stand `v0.8.0`)
 
-- [ ] **`[TD-06]` `USB-BOT`-Unterstützung auf `OHCI` (`A1181` `MacBook5,2`) & Bulk-Hotplug-Cleanup:**
-  [`crates/hal-usb/src/bot.rs`](../crates/hal-usb/src/bot.rs) unterstützt bisher `xHCI` und `EHCI`, aber noch keine `OHCI`-Bulk-ED/TD-Pipes für
-  Full-Speed-Massenspeicher am `A1181`; zudem fehlt beim Abziehen/Wiedereinstecken eines USB-Sticks ein sauberer Deregister-/Pipe-Close-Pfad im
-  `BlockSubsystem` (ergänzt `[TD-01]`). *Ziel:* `OHCI`-Bulk-Transport und sicherer Hotplug-Teardown inkl. Deregistrierung aus der Block-Registry.
+- [x] **`[TD-06]` `USB-BOT`-Unterstützung auf `OHCI` (`A1181` `MacBook5,2`) & Bulk-Hotplug-Cleanup:**
+  *In Milestone M9 (`v0.9.0`) umgesetzt:* [`crates/hal-usb/src/ohci.rs`](../crates/hal-usb/src/ohci.rs) ergänzt `OHCI`-Bulk-ED/TD-Pipes (`+364 LOC`),
+  und `detach_usb_bot_disks` in [`crates/kernel/src/drivers/storage/mod.rs`](../crates/kernel/src/drivers/storage/mod.rs) samt
+  `vfs.unmount_disk_ids` in [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) räumen `BlockSubsystem` und `VfsState` beim
+  Abziehen auf. *(Echte `A1181`-`OHCI`-USB-Hardware-Verifikation noch offen.)*
 - [ ] **`[TD-07]` VT-d-/IOMMU-Pfade & Apple-NVMe-`FLUSH`/`FLR`-Hardening auf `A1502` (`MacBookPro12,1`):**
-  Auf `A1502` sind `DMAR` (`39b`, `INTR_REMAP=1`, `X2APIC_OPT_OUT=1`) und der Samsung-NVMe-Controller (`144D:A80D`, `VS 2.0`, Bus `04`) aktiv.
-  *Ziel:* Vor produktiven M9-Schreiboperationen auf SSDs explizite `NVMe FLUSH`-Integration beim `ACPI S5`-Shutdown, gehärtete `D3`/`FLR`-Reset-Timeouts
-  und eine dokumentierte IOMMU-/DMA-Grenzprüfung nachziehen.
+  *Teilweise in M9 (`v0.9.0`) umgesetzt:* Durchgängige `VFS`→Storage-`FLUSH`-Kette (`NVM FLUSH`, `AHCI FLUSH CACHE EXT`, `SCSI SYNCHRONIZE CACHE(10)`)
+  bei `umount`, `reboot` und `poweroff` (`ACPI S5`). *Offen:* Gehärtete `D3`/`FLR`-Reset-Timeouts und dokumentierte IOMMU-/DMA-Grenzprüfung für
+  `DMAR` (`39b`, `INTR_REMAP=1`, `X2APIC_OPT_OUT=1`) und `144D:A80D` (`VS 2.0`, Bus `04`) auf echtem `A1502`.
 - [ ] **`[TD-08]` AHCI-/NVMe-Completion per IRQ/MSI-X & Multi-Sector-PRDT-/PRP-Chaining:**
   [`crates/hal-storage/src/ahci/port.rs`](../crates/hal-storage/src/ahci/port.rs) und
   [`crates/hal-storage/src/nvme/mod.rs`](../crates/hal-storage/src/nvme/mod.rs) nutzen aktuell synchrone Einzel-Queue-Completions per Polling.
-  *Ziel:* Interrupt-gestützte Completion (MSI/MSI-X) und effizienteres Multi-Sektor-Streaming als Grundlage für schnelles FAT32-/WAV-/Font-Laden in
-  M9–M12 ohne Vergrößerung des `16-KiB`-Stacks.
-- [ ] **`[TD-09]` Modularisierung von [`crates/kernel/src/drivers/storage.rs`](../crates/kernel/src/drivers/storage.rs) (`1.175 LOC`):**
-  Controller-Discovery, `AHCI`/`NVMe`/`USB-BOT`-Adapter, GPT-Scanning, Write-Guard und Shell-Formatierung liegen aktuell in einer einzelnen Datei.
-  *Ziel:* Aufteilung in `drivers/storage/{mod,ahci,nvme,usb_bot,registry}.rs` für bessere Wartbarkeit und isolierte Host-Unit-Tests in M9.
+  *Ziel:* Interrupt-gestützte Completion (MSI/MSI-X) und effizienteres Multi-Sektor-Streaming als Grundlage für schnelles WAV-/Font-Laden in
+  M11–M12 ohne Vergrößerung des `16-KiB`-Stacks.
+- [x] **`[TD-09]` Modularisierung von `crates/kernel/src/drivers/storage.rs` (`1.175 LOC`):**
+  *In Milestone M9 (`v0.9.0`) umgesetzt:* Aufgeteilt in
+  [`crates/kernel/src/drivers/storage/`](../crates/kernel/src/drivers/storage) (`mod.rs`, `ahci_bind.rs`, `nvme_bind.rs`, `usb_bot_bind.rs`,
+  `registry.rs`).
 - [ ] **`[TD-10]` Automatisierter Storage-QEMU-Smoke-Test (`make-qemu-test-disks.py`):**
   Die M8-End-to-End-Matrix (`sata0`, `sata1`, `usb0`, `usb1`, `nvme0n1` `512 B` + `4Kn`, `WPROT` auf `Apple-APFS`, `TEST-WRITE PASS`) läuft bisher
   manuell über [`scripts/run-qemu.sh`](../scripts/run-qemu.sh). *Ziel:* Ein reproduzierbares `Makefile`-Target bzw. ein leichtgewichtiger
@@ -279,12 +280,10 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
     - Beibehaltung der kontrastinvertierenden Darstellung (`best_contrast_ink_rgb`) auf der aktiven Zelle sowie **erweiterte
       Dirty-Rect-Restauration** für den gesamten Aura-Radius (ausschließlich aus RAM-Backbuffer / Glas-Restaurationsfunktion, keine VRAM-Reads,
       ohne Flackern oder Rückstände); Unterbrechung/Sofort-Retargeting, falls während der Bewegung weitere Tasten gedrückt werden.
-- [ ] **Wortweises Springen im Prompt per `Option + Left` / `Option + Right`:**
-  - In [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs) und
-    [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) soll `Option + ←` (bzw. `Alt + ←` auf PC-Tastaturen) den Cursor an den
-    Anfang des vorherigen Wortes und `Option + →` (`Alt + →`) an das Ende bzw. den Anfang des nächsten Wortes bewegen.
-  - **Wortgrenzen-Regeln:** Konsistentes Verhalten bei mehrfachen Leerzeichen, Pfadtrennern (`/`, `-`, `.`) sowie UTF-8-Sonderzeichen/Umlauten
-    (`ä ö ü Ä Ö Ü ß €`); optional kompatibel mit der physischen Cursor-Animation (oder direkter kurzer Snap bei Einzelsprüngen).
+- [x] **Wortweises Springen im Prompt per `Option + Left` / `Option + Right`:**
+  *In Milestone M9 (`v0.9.0`) umgesetzt:* `DecodedKey::WordLeft`/`WordRight` in
+  [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) (`word_left_boundary`, `word_right_boundary`, inkl. UTF-8-Umlaute und
+  Pfadtrenner `/`, `-`, `.`, abgesichert durch Host-Unit-Test `option_arrow_jumps_utf8_words_and_path_segments`).
 - [ ] **Ed25519-Signatur direkt in der Executable als `ELF64`-Note ablegen (`.note.ferrum.sig`):**
   - Aktuell kapselt [`scripts/pack-kernel.py`](../scripts/pack-kernel.py) die Ed25519-Signatur ausschließlich im äußeren `FRLZ4K\0\x02`-Container
     (`88 B`-Header); die entpackte bzw. unkomprimierte `ELF64`-Datei selbst trägt ihre Signatur nicht mit sich.
@@ -298,3 +297,86 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
     - Verifikations-Workflow in `crates/boot` (`ferrum_common::ed25519`, `#![forbid(unsafe_code)]`): `PT_NOTE`-Parsing mit strengen Bounds-Checks
       gegen den Public Key (`config/kernel-signing.pub`); Abwärtskompatibilität/Migrationspfad zu `FRLZ4K v2` sowie `Host-Unit-Tests` für manipulierte
       Segmente, fehlende Note und falsche Key-ID einplanen.
+
+---
+
+## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-04]`)
+
+- [ ] **`[PERF-01]` Überlappte USB- & Storage-Bring-up-State-Machine (`-300..800 ms` Bootzeit, Aufwand `M`):**
+  Aktuell warten `xHCI`, `EHCI`, `OHCI` und interne Apple-Hub-Kaskaden in [`crates/hal-usb`](../crates/hal-usb) und
+  [`crates/kernel/src/drivers/usb.rs`](../crates/kernel/src/drivers/usb.rs) alle elektrischen Fristen (`100 ms` Hub-Power-Good, `10–50 ms`
+  Port-Reset + `10 ms` Recovery) streng seriell nacheinander ab, bevor [`crates/kernel/src/drivers/storage.rs`](../crates/kernel/src/drivers/storage.rs)
+  startet. *Ziel:* Nicht-blockierende Bring-up-State-Machine, die Port-Power und Port-Resets über unabhängige Controller/Ports gleichzeitig anstößt
+  (unter Wahrung der `xHCI -> EHCI -> OHCI`-Companion-Übergabe auf `A1181` und strikter Serialisierung ausschließlich während `ADDRESS_DEVICE` auf
+  USB-Adresse `0`) und zeitlich mit dem `AHCI`-/NVMe-Controller-Enable & `IDENTIFY` überlappt.
+- [ ] **`[PERF-02]` Bedarfsgesteuertes `<MODELL>-hardware.txt` & frühes GOP-Write-Combining vor `ExitBootServices()` (`-400..1.000 ms`, Aufwand `S–M`):**
+  Vor `ExitBootServices()` bremsen das bei jedem Start neu auf den FAT32-USB-Stick geschriebene Hardware-Inventar
+  ([`crates/boot/src/hw_dump.rs`](../crates/boot/src/hw_dump.rs)) sowie das unter Apple-EFI als `MTRR = UC` gemappte GOP-VRAM (auf Retina `A1425`:
+  `1.525 ms` `splash_init_ms`, `A1502`: `1.061 ms`, vgl. [`docs/audio-benchmarks.md`](audio-benchmarks.md)). *Ziel:* `<MODELL>-hardware.txt` nur noch
+  schreiben, wenn die Datei fehlt, ein Versionswechsel vorliegt oder beim Booten eine Diagnose-Taste gedrückt wird; zusätzlich prüfen, ob `Write-Combining`
+  für den GOP-Framebuffer bereits sicher im UEFI-Bootloader ([`crates/boot/src/main.rs`](../crates/boot/src/main.rs)) aktiviert bzw. der
+  Vor-`PAT-WC`-Zeichenaufwand auf Retina reduziert werden kann.
+- [ ] **`[PERF-03]` Asymmetrischer Media-Core auf Kern 1 (`AMP light`: Video, Audio & HUD-Vorbacken, `-50..150 ms` + feste `120 fps`, Aufwand `M–L`):**
+  Start eines zweiten CPU-Kerns (`AP1` laut ACPI-MADT) über ein `16→64-Bit`-Trampolin in `ZoneDma32` (`< 1 MiB`) und `INIT-SIPI-SIPI` in
+  [`crates/kernel/src/arch/apic.rs`](../crates/kernel/src/arch/apic.rs) (das `10-ms`-INIT-Fenster kostenneutral mit der `10-ms`-HPET-Kalibrierung
+  überlappen). *Ziel:* Eigener `16-KiB`-Stack + Guard-Page + GDT/TSS sowie zwingend identisches Per-Core-Setup für `IA32_PAT` (`PAT-WC`) und
+  `CR4.OSFXSR`/`OSXSAVE` + `XCR0` (`SSE2` auf `A1181`, `AVX` auf `A1278`..`A1502`); Kern 1 übernimmt exklusiv `LinearFramebuffer`,
+  `BootScreenRenderer` (`120 Hz`) und `AudioOutput::pump` (ersetzt kooperative `pump_audio`-Callbacks) und bäckt während der Treiber-Wartezeiten auf
+  Kern 0 parallel `GLYPH_ATLAS` sowie das statische Smoked-Glass-Panel im RAM vor (setzt Kapselung der `static mut`-Puffer aus `[TD-03]` voraus).
+- [ ] **`[PERF-04]` Sofortiger Input-IRQ-Wakeup in `pace_frame` (`< 1 ms` Tipp-Latenz, Aufwand `S`):**
+  In [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) schläft die `hlt`-Schleife von `pace_frame` nach einem USB-/Tastatur-IRQ
+  aktuell weiter bis zur nächsten Frame-Deadline (`8,3 ms` bei `120 Hz` bzw. `16,7 ms` bei `60 Hz`). *Ziel:* Bei gesetztem `PCI_IRQ_PENDING` /
+  anstehenden `CriticalInput`-Events sofort aus `pace_frame` ausbrechen, `UsbHidPoll` ausführen und Prompt-/Cursor-Dirty-Row unverzüglich rendern
+  (ergänzt `[TD-04]`).
+
+---
+
+## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-04]`)
+
+- [x] **`[UX-01]` Tab-Completion & Live-Syntax-Färbung im Shell-Prompt (Aufwand `S–M`):**
+  *In Milestone M9 (`v0.9.0`) umgesetzt:* [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs) (`KNOWN_COMMANDS`,
+  `is_known_command`, kontextsensitive Vervollständigung für Befehle, Partitionen und `/boot/efi`-/`/mnt/*`-Pfade) sowie Live-Syntax-Färbung im
+  Prompt in [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs).
+- [x] **`[UX-02]` Scrollback-Navigation & Standard-Editier-Shortcuts in der HUD-Konsole (Aufwand `S`):**
+  *In Milestone M9 (`v0.9.0`) umgesetzt:* `PageUp`/`PageDown` (inkl. Apple `Fn+↑`/`Fn+↓` über `HidKeyTransition::apple_fn`), `Shift+↑/↓` im
+  Scrollback-Ringpuffer sowie `Ctrl+L` (Clear), `Ctrl+C`, `Ctrl+U` und `Ctrl+W` in
+  [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) und [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs).
+  *(Physischer `Fn+↑`/`Fn+↓`-Byte-8-Test auf echter MacBook-Tastatur noch offen.)*
+- [ ] **`[UX-03]` `bootchart`-Shell-Befehl & persistentes `dmesg --save` auf `FERRUMOS` ab M9 (Aufwand `S`):**
+  Auf echter MacBook-Hardware ohne `COM1` endet das Dateilogging bislang bei `ExitBootServices()`. *Ziel:* Feingranulare `RDTSC`-Zeitstempel für alle
+  Boot-Phasen (`UEFI-Splash`, `LZ4`, `MM/PAT-WC`, `ACPI/IRQ`, `PCI`, `USB`, `Storage`, `Fade-Out/HUD`) erfassen und per Shell-Befehl `bootchart` in
+  [`crates/kernel/src/graphics/shell_cmd.rs`](../crates/kernel/src/graphics/shell_cmd.rs) als kompakte Balkenübersicht darstellen; ab M9 (FAT32-Write,
+  strikt geschützt durch den `WPROT`-Guard ausschließlich auf `FERRUMOS`/Testpartition) Export des kompletten Kernel-Logs per `dmesg --save`.
+- [ ] **`[UX-04]` MacBook-SMC-Telemetrie & Live-Hotplug-Feedback im HUD-Header (Aufwand `M`):**
+  Read-Only-Anbindung ausgewählter Apple-SMC-Sensoren (`Ports 0x300..0x31F`, mit sauberem No-Op-Fallback in QEMU/OVMF) für CPU-Temperatur,
+  Lüfterdrehzahl (`RPM`) und Akku-/MagSafe-Status. *Ziel:* Kompakte Telemetrie-Anzeige im HUD-Header bzw. über einen `smc`-Shell-Befehl sowie ein
+  kurzes bernsteinfarbenes Pulse-Highlight auf der `USB`-/Storage-Header-Pill in [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs),
+  sobald im laufenden Betrieb ein USB-Gerät oder Massenspeicher an- oder abgesteckt wird.
+
+---
+
+## 13. Technische Schulden aus Milestone 9 (Top-5-Tickets, Stand `v0.9.0`)
+
+- [ ] **`[TD-11]` Monolithische `hud_loop.rs` (`3.592 LOC`) aufteilen & Host-testbar machen:**
+  [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) bündelt Konsolengeometrie, Kompass-Transitions, Fullscreen-Crossfades,
+  Vim-Befehls-Dispatch, Cursor-Clipping/-Pulsing, Shell-Ausführung und Frame-Pacing außerhalb von `lib.rs` (ergänzt `[TD-03]`). *Ziel:*
+  Aufspaltung in fokussierte Module (`hud/{geometry,transition,cursor,dispatch,loop_tick}.rs`) inkl. Host-Unit-Tests für Geometrie,
+  Cursor-Clipping und Fokus-Historie.
+- [ ] **`[TD-12]` Monolithische `exfat/mod.rs` (`1.286 LOC`), `diag_cmds.rs` (`1.304 LOC`), `ldisc.rs` (`998 LOC`) & `atlas.rs` (`998 LOC`):**
+  [`crates/hal-fs/src/exfat/mod.rs`](../crates/hal-fs/src/exfat/mod.rs) vereint Mount, Stream-I/O, Cluster-/Bitmap-Allokation, Verzeichnis-Scan,
+  Schreib-/Löschoperationen und Tests in einer Datei; auch `shell/diag_cmds.rs`, `tty/ldisc.rs` und `graphics/atlas.rs` nähern sich bzw. liegen
+  über `1.000 LOC`. *Ziel:* Strukturierter Split in kleine Teilmodule ohne Stack-Budget-Regression (`<= 2.048 B`).
+- [ ] **`[TD-13]` Permanenter Zweit-Sprite-Puffer `sprite_prev_buf` (`~3,9 MiB` / `~15,6 MiB` Retina) & Plan-Drift:**
+  [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs) alloziert beim ersten Session-Wechsel dauerhaft einen zweiten Vollbild-Sprite-Puffer
+  für lückenlose gekoppelte Slides und Fullscreen-Crossfades (`~15,6 MiB` auf `2560×1600`-Retina), während
+  [`docs/tty-sessions-plan.md`](tty-sessions-plan.md) noch ein Ein-Puffer-Konzept beschreibt. *Ziel:* Retina-Speicher-/Frame-Zeit-Messung auf
+  `A1425`/`A1502`, optionale Freigabe nach Animationsende bzw. Band-Buffer-Reduktion sowie Doku-Abgleich.
+- [ ] **`[TD-14]` Breite `#[allow(dead_code)]`- & `clippy::too_many_arguments`-Attribute in `tty/`, `fs/` & `hud_loop.rs`:**
+  In [`crates/kernel/src/tty/`](../crates/kernel/src/tty) (`#![allow(dead_code)]` in `ldisc.rs`/`vt.rs`, `17×` in `mod.rs`, `3×` in `manager.rs`)
+  sowie [`crates/kernel/src/fs/mod.rs`](../crates/kernel/src/fs/mod.rs) und `hud_loop.rs` werden Lints pauschal unterdrückt. *Ziel:* Tote Helfer
+  entfernen, Test-only-Code präzise mit `#[cfg_attr(not(test), allow(dead_code))]` gaten und Parameter-Structs (`MountRequest`, `SwitchSpec`) nutzen.
+- [ ] **`[TD-15]` VFS-/Shell-Komfortlücken nach M9 (`cat`-Limit, fehlendes `cp`/`mv`, Zweit-Stick-Auto-Mount & `fsck`-Matrix):**
+  [`crates/kernel/src/fs/automount.rs`](../crates/kernel/src/fs/automount.rs) hängt `/mnt/data` nur von der Boot-Disk ein (weitere `exFAT`-USB-Sticks
+  erfordern manuelles `mount`); `cat` kappt bei `16 KiB` / `256` Zeilen ohne Pager, `cp`/`mv`/`rename` fehlen noch, und `unmount_disk_ids` meldet
+  bei plötzlich abgezogenem Medium noch keinen Hinweis auf verworfene Cache-Blöcke. *Ziel:* Streaming-Pager für `cat`, optionales `cp`/`mv`,
+  `Dirty`-Warnung bei Detach und Integration des `FAT32`+`exFAT`-`512 B`/`4Kn`-Laufs in den automatisierten QEMU-Smoke-Test (`[TD-10]`).

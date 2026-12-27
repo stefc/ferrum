@@ -24,8 +24,8 @@ FAT32/exFAT.
 | **M6** | PCI-Geräteliste und enumerierte USB-Geräte werden auf dem Bildschirm angezeigt *(QEMU/OVMF verifiziert; echte Hardware offen)* | 6 ✅ |
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen *(Multi-Tier-USB-Hubs, HID-Boot-Keyboards auf `xHCI`/`EHCI`/`OHCI`, `DeIso`/`MacDeIso`, Live-HUD-Konsole auf QEMU & `A1181`–`A1502`)* | 7 ✅ |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt *(modellspezifische Feature-Flags: `USB-BOT`, `SATA-AHCI`, `PCIe-NVMe`, `MCFG`-ECAM Bus `> 3`, `Apple-APFS`-Write-Guard; QEMU & `A1181`–`A1502` verifiziert)* | 8 ✅ |
-| **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write), ESP des USB-Sticks nach dem Booten unter `/boot/efi` gemountet, rudimentäre Befehle `cd`, `pwd`, `ls`, `cat` | 9 |
-| **M10** | Sinuston über Intel HDA hörbar | 10 |
+| **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write, per Default `rw`), Auto-Mount `/boot/efi` & `/mnt/data`, Shell (`cd`/`pwd`/`ls`/`cat`), Scrollback, `Tab`-Completion, 8 Kompass-ANSI-TTY-Sessions *(QEMU/OVMF verifiziert; echte MacBook-Hardware für finalen `v0.9.0`-Stand offen)* | 9 ✅ |
+| **M10** | Prozessmodell, signiertes `ELF64` (`PT_NOTE`), `SYSCALL`/`SYSRET`, Capability-IPC & `ClockPage` ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *ersetzt „Audio I: Intel HDA“, da HDA-Chime seit M1–M3 läuft*) | 10 |
 | **M11** | Boot-Sound (WAV) beim Start | 11 |
 | **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
 | **M13** | Nerd-Font-Terminal mit Farben und Shell-Prompt | 13 |
@@ -183,37 +183,42 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 **Milestone M8:** ✅ **Erreicht** (`v0.8.0`) – Partitionen der SSD/HDD/USB-Sticks werden erkannt und angezeigt (Abschlussbericht: [`docs/milestone-8-abschlussbericht.md`](milestone-8-abschlussbericht.md); Top-5-Tech-Debts `[TD-06]`–`[TD-10]` im [`docs/backlog-plan.md`](backlog-plan.md)).
 **Wichtig:** Zum Testen nur eine eigene Testpartition oder einen USB-Stick beschreiben, nie das produktive macOS-Volume.
 
-## Sprint 9 – FAT32 (Read-Only) & exFAT (Read/Write) Dateisystem (Woche 25–27)
+## Sprint 9 – FAT32 (Read-Only) & exFAT (Read/Write) Dateisystem (Woche 25–27, `v0.9.0` auf `dev`) ✅
 
 **Ziel:** Boot-ESP (`FAT32`) automatisch Read-Only unter `/boot/efi` mounten, Dateien auf `exFAT`-Volumes lesen & schreiben (`0 B` alter `8.3`-/LFN-Schreibcode) und per Shell navigieren.
 
-- [ ] **FAT32 Read-Only** anbinden (`#![no_std]`-Reader inkl. `VFAT LFN`/`NTRes` für `/boot/efi`, ohne `8.3`-/LFN-Schreibballast)
-- [ ] **exFAT Read/Write** als primäres Arbeits- & Austausch-Dateisystem anbinden (`#![no_std]`-Treiber: Bitmap, `NoFatChain` + FAT-Chain, natives UTF-16)
-- [ ] Nach dem Booten den USB-Stick mit der EFI-System-Partition (ESP) automatisch Read-Only unter `/boot/efi` mounten
-- [ ] Verzeichnisse lesen, Dateien lesen (auf FAT32 & exFAT)
-- [ ] Dateien anlegen, schreiben, löschen, Verzeichnisse anlegen (auf exFAT-Test-/Datenpartitionen)
-- [ ] Pfad-Auflösung (absolut und relativ), aktuelles Arbeitsverzeichnis
-- [ ] Rudimentäre Shell-Befehle `cd`, `pwd`, `ls` und `cat` funktionsfähig machen
-- [ ] Nerd-Font-Datei und WAV-Datei auf die Partition legen
+- [x] **FAT32 Read-Only** anbinden (`#![no_std]`-Reader inkl. `VFAT LFN`/`NTRes` für `/boot/efi`, ohne `8.3`-/LFN-Schreibballast)
+- [x] **exFAT Read/Write** als primäres Arbeits- & Austausch-Dateisystem anbinden (`#![no_std]`-Treiber: Bitmap, `NoFatChain` + FAT-Chain, natives UTF-16; per Default `rw` sofern durch `WriteProtectPolicy` erlaubt)
+- [x] Nach dem Booten den USB-Stick mit der EFI-System-Partition (ESP) automatisch Read-Only unter `/boot/efi` mounten *(plus optionales `exFAT`-`/mnt/data` per Default `rw` auf demselben Stick)*
+- [x] Verzeichnisse lesen, Dateien lesen (auf FAT32 & exFAT)
+- [x] Dateien anlegen, schreiben, löschen, Verzeichnisse anlegen (auf exFAT-Test-/Datenpartitionen)
+- [x] Pfad-Auflösung (absolut und relativ), aktuelles Arbeitsverzeichnis
+- [x] Rudimentäre Shell-Befehle `cd`, `pwd`, `ls` und `cat` funktionsfähig machen *(plus `mount`, `umount`, `df`, `stat`, `mkdir`, `write`, `touch`, `rm`, `rmdir`, `reboot`, `Tab`-Completion & Scrollback)*
+- [x] Zusätzlich integriert: reines ANSI-TTY, 8 Kompass-Sessions (`Cmd+E/S/D/X/W/R/Z/C`), nautische Windrose, Fullscreen ohne Rahmen mit Zero-Gap-Crossfade, gekoppelte Magnet-Transitions, Kupfer-Header & -Footer, `[TAG]`-Farbcodes (nur Nord-TTY) & Apple-`Fn+↑/↓`→`PgUp`/`PgDn`
+- [ ] Nerd-Font-Datei und WAV-Datei physisch auf die Partition legen *(Vorbereitung für Sprint 11/12)*
+- [ ] Abschließende echte MacBook-Hardware-Verifikation des finalen `v0.9.0`-Stands (`A1181` inkl. `OHCI`, `A1278`, `A1425`/`A1502` Retina, `Fn+↑/↓`, Live-`exFAT`-`rw`-Auto-Mount auf `sda2`)
 
-**Milestone M9:** FAT32 (Read-Only für `/boot/efi`) und exFAT (vollständig Read/Write) werden unterstützt; nach dem Booten ist die ESP des USB-Sticks unter `/boot/efi` gemountet und die Befehle `cd`, `pwd`, `ls` und `cat` funktionieren rudimentär.
+**Milestone M9:** ✅ **Erreicht** (`v0.9.0`, in QEMU/OVMF verifiziert; abschließende Hardware-Prüfung auf `A1181`–`A1502` offen) – FAT32 (Read-Only für `/boot/efi`) und exFAT (Read/Write, Default `rw`) werden unterstützt; Abschlussbericht: [`docs/milestone-9-abschlussbericht.md`](milestone-9-abschlussbericht.md), Top-5-Tech-Debts `[TD-11]`–`[TD-15]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
-## Sprint 10 – Audio I: Intel HDA (Woche 28–30)
+## Sprint 10 – Prozessmodell, ELF64 & IPC (RFC-001 v1.1, Woche 28–30)
 
-**Ziel:** Es kommt Ton aus dem Gerät.
+**Ziel:** Isolierte Ring-3-Prozesse aus Ed25519-signierten `ELF64`-Images mit Capability-IPC und Zero-Syscall-`ClockPage` gemäß [`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md).
 
-- [ ] HDA-Controller per PCI finden, BARs mappen, Reset
-- [ ] CORB/RIRB (Befehls- und Antwortringe) einrichten
-- [ ] Codec erkennen, Widgets und Ausgabepfad auslesen
-- [ ] Ausgabe-Stream mit Buffer Descriptor List und DMA-Puffer starten
-- [ ] Sinuston erzeugen (PCM, 16 Bit, 48 kHz)
+*(Hinweis: Das frühere Ziel „Audio I: Intel HDA“ entfällt als eigener Sprint, da PCI-/CORB-/RIRB-/BDL-DMA-Ansteuerung und DDSP-Boot-Chime bereits seit M1–M3 in `ferrum-hal-audio` auf `A1181`–`A1502` laufen; das Laden von WAV-Dateien von `exFAT`/`FAT32` bleibt in Sprint 11.)*
 
-**Milestone M10:** Ein Sinuston ist über Lautsprecher oder Kopfhörer hörbar.
-**Risiko:** Codec-spezifische Verstärker- und Pin-Einstellungen. Gegenmaßnahme: Linux-Treiber `snd-hda-intel` als Referenz lesen.
+- [ ] Higher-Half-Kernel & Direct Physical Map (`kernel.ld`, `ferrum-boot`, `trampoline32.rs`, `mm/paging.rs` mit `PTE_USER`)
+- [ ] GDT-Umbau (`User-Data 0x18`, `User-Code 0x20`, `TSS 0x28`), `SYSCALL`/`SYSRET` (`SWAPGS`, kanonischer `RCX`-Check), CPUID-geprüftes `PCID`/`INVPCID`/`SMEP`/`SMAP`
+- [ ] `#![forbid(unsafe_code)]`-`ELF64`-Verifier (`W^X`, `PT_NOTE` `SIG1`/`APP1` mit `ferrum_common::ed25519`, `32-B`-`AppletEntry`), `VerifiedElf`-Cache & RO-Code-Sharing
+- [ ] `Process` (Slab/Buddy + `alloc_zeroed`-Init), `HandleTable`, `sys_spawn`/`sys_exit`, `FXSAVE`/`XSAVE`-Preemption & Priority Inheritance
+- [ ] 3-stufiges IPC (`CALL`/`RECV`/`REPLY` 40 B, `LeaseDesc` über Direct Physical Map, 64-Bit-Pulses, `SharedMem`) & `ClockPage` (`lfence; rdtsc`)
+- [ ] Referenz-`coreutils.elf` (`mem`, `date`) & `RDTSC`-Benchmarks auf QEMU (`core2duo`, `ivy`, `broadwell`)
+
+**Milestone M10:** `coreutils.elf` (`mem` & `date`) läuft isoliert in Ring 3 mit signiertem `ELF64`, Capability-IPC, Leases und Zero-Syscall-`ClockPage`.
+**Risiko:** Higher-Half-Migration (`BOOTIA32.EFI`/DMA/`PAT-WC`) und `A1181` ohne `PCID`/`RDTSCP`. Gegenmaßnahme: schrittweise Migration mit `rwx_pages == 0`- & QEMU-`core2duo`/`ivy`/`broadwell`-Matrix.
 
 ## Sprint 11 – Audio II: WAV-Boot-Sound (Woche 31–33)
 
-**Ziel:** Boot-Sound beim Start.
+**Ziel:** Boot-Sound beim Start *(baut auf dem seit M1–M3 laufenden HDA-/CORB-/RIRB-/BDL-Unterbau in `ferrum-hal-audio` auf)*.
 
 - [ ] WAV-Parser (PCM 16 Bit)
 - [ ] Datei von FAT laden oder im Binary einbetten
