@@ -3,14 +3,15 @@
 | Feld | Wert |
 | :--- | :--- |
 | **Projekt** | ϜerrumΩΣ (`#![no_std]` Rust) |
-| **Roadmap-Einordnung** | **Milestone M10 / Sprint 10** (ersetzt das frühere „Audio I: Intel HDA“, da HDA-Chime/CORB/RIRB/BDL bereits seit M1–M3 in `ferrum-hal-audio` auf `A1181`–`A1502` läuft; vgl. [`roadmap.md`](roadmap.md)) |
+| **Roadmap-Einordnung** | **Milestone M11 / Sprint 11** (verschoben von M10 auf M11 zugunsten des vorgeschalteten Architektur-, Boot-Speed- & Nerd-TTY-Zwischensprints **M10**, vgl. [`planning/M10.md`](planning/M10.md); ersetzt die beiden früheren Audio-Sprints, da HDA-Chime/CORB/RIRB/BDL bereits seit M1–M3 in `ferrum-hal-audio` auf `A1181`–`A1502` läuft; vgl. [`roadmap.md`](roadmap.md)) |
+| **Microkernel-Stufenplan** | **Zweiphasig (`Phase A` & `Phase B`, vgl. §10):** **Milestone M11 betrachtet ausschließlich `Phase A`** (hardwarefreie Ring-3-Prozesse & Software-Server ohne MMIO-/IRQ-/DMA-Rechte; Hardwaretreiber bleiben in M11 in Ring 0). **`Phase B`** (Ring-3-Bus-/DMA-/IRQ-Treiber + VT-d) folgt erst nach `v1.0`. |
 | **Zielhardware** | Intel-`x86_64`-MacBooks: **A1181** (`MacBook5,2`), **A1278** (`MacBookPro9,2`), **A1425** (`MacBookPro10,2`), **A1502** (`MacBookPro12,1`), später **A1708** |
-| **Zielarchitektur** | `x86_64` (**aktuell Identity-Map `@ 0x0400_0000`** → geplanter Umstieg auf Higher-Half + Direct Physical Map als M10-Vorstufe), Ring 0 / Ring 3 |
+| **Zielarchitektur** | `x86_64` (**aktuell Identity-Map `@ 0x0400_0000`** → DMA-/Virt-Phys-Entkopplung in **M10**, Aktivierung Higher-Half + Direct Physical Map in **M11 Phase 1**), Ring 0 / Ring 3 |
 | **Binärformat** | `ELF64` (statisch gelinkt, `W^X`, Ed25519-signiert per `PT_NOTE`, Multi-Entry-fähig) |
 | **Speicher-Backend** | [`mm/buddy.rs`](../crates/kernel/src/mm/buddy.rs) (`ZoneDma32`/`ZoneNormal`, `MAX_ORDER = 12`) + [`mm/slub.rs`](../crates/kernel/src/mm/slub.rs) (`8..=2048 B`) |
 | **Architektur-Basis** | Synchrones IPC & Leases (Hubris) + Pulses & Priority Inheritance (QNX) |
 | **Performance-Erweiterungen** | `VerifiedElf`-Caching, RO-Code-Sharing, `PCID` (CPUID-geprüft), Capability-vDSO (`ClockPage` auf Basis `ferrum-hal-clock`/`RDTSC`) |
-| **Status** | Entwurf v1.1 (an ϜerrumΩΣ angepasst) — *vor Implementierungsstart in `docs/planning/M10.md` in Phasen schneiden* |
+| **Status** | Entwurf v1.2 (an ϜerrumΩΣ angepasst, inkl. `Phase A`/`Phase B`-Microkernel-Schnitt) — *Vorarbeiten in [`planning/M10.md`](planning/M10.md), vor M11-Start in `docs/planning/M11.md` schneiden* |
 
 ---
 
@@ -20,7 +21,7 @@ Diese Tabelle dokumentiert alle konkreten Anpassungen an den realen Code- und Ha
 
 | Thema | Ursprungsentwurf (`RFC-001 v1.1`) | Anpassung an ϜerrumΩΣ |
 | :--- | :--- | :--- |
-| **Kernel-Adressraum** | Higher-Half (`0xFFFF_FFFF_8000_0000`) + Direct Physical Map (`0xFFFF_8000_0000_0000`) vorausgesetzt | **Ist-Stand:** [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld) linkt **identity-mapped physisch ab `0x0400_0000` (`64 MiB`)**, und `/DISCARD/` verwirft aktuell `*(.note .note.*)`. **Pflicht-Vorstufe M10-0:** Migration auf Higher-Half + Direct Physical Map (inkl. `ferrum-boot`, `trampoline32.rs`, `PAT-WC`, `EfiRuntimeServicesCode` `R+X`) oder bewusste Übergangs-Partitionierung. |
+| **Kernel-Adressraum** | Higher-Half (`0xFFFF_FFFF_8000_0000`) + Direct Physical Map (`0xFFFF_8000_0000_0000`) vorausgesetzt | **Ist-Stand:** [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld) linkt **identity-mapped physisch ab `0x0400_0000` (`64 MiB`)**, und `/DISCARD/` verwirft aktuell `*(.note .note.*)`. **Zweistufiger Umbau:** In **M10** Entkopplung aller `virt == phys`-DMA-/MMIO-Annahmen, `KERNEL_EFI_PML4`-Guard für UEFI-NVRAM und `p_paddr`-Loader; in **M11 Phase 1** scharfe Umschaltung auf Higher-Half + Direct Physical Map. |
 | **GDT & `SYSRET`-Selektoren** | Implizit angenommen | [`crates/kernel/src/arch/gdt.rs`](../crates/kernel/src/arch/gdt.rs) belegt aktuell **`0x18` mit dem TSS** (`5` Einträge). **`SYSRET` erfordert zwingend `User-Data` (`0x18\|3`) vor `User-Code` (`0x20\|3`)** bei `IA32_STAR[63:48] = 0x10` → TSS muss auf **`0x28`** (GDT auf `7` Einträge = `56 B`) verschoben werden. |
 | **`PCID`, `INVPCID`, `SMEP`, `SMAP`, `RDTSCP`** | `PCID` allgemein vorausgesetzt | **Echte Hardware-Matrix ([`hardware-targets.md`](hardware-targets.md)):** **`A1181`** (Core 2 Duo): **kein `PCID`**, kein `INVPCID`, kein `SMEP`/`SMAP`, **kein `RDTSCP`**! **`A1278`/`A1425`** (Ivy Bridge): `PCID` + `SMEP`, **kein `INVPCID`**, kein `SMAP`. **`A1502`** (Broadwell): `PCID` + `INVPCID` + `SMEP` + `SMAP`. Alle Features strikt per `CPUID` gaten; `ClockPage` nutzt `lfence; rdtsc` (statt `rdtscp`-Zwang). |
 | **`PT_NOTE`-Konflikt & Ed25519-Reuse** | `NOTE_TYPE_SIG1 = "SIG1"` (`0x5349_4731`), `NOTE_TYPE_APPLETS1 = "APP1"` (`0x4150_5031`); `50–100 µs` | Wiederverwendung von [`ferrum_common::ed25519`](../crates/common/src/ed25519.rs) (`#![forbid(unsafe_code)]`, `Sha512`, `verify_strict_chunks`). **Abgleich mit [`backlog-plan.md`](backlog-plan.md) §10:** Für Kernel-Note-Signierung wurde dort vorab `n_type = 0x4652_5349` (`"FRSI"`) notiert — Owner bleibt `"FERRUM"`, Typen werden eindeutig getrennt (`"SIG1"`/`"APP1"` für User-ELF64, Kernel-`FRLZ4K v2` bis zur Ablösung unverändert). Laufzeit auf `A1181` (Core 2 Duo ohne AVX/SSE4.1) real per `RDTSC` messen! |
@@ -28,7 +29,8 @@ Diese Tabelle dokumentiert alle konkreten Anpassungen an den realen Code- und Ha
 | **FPU/SSE/AVX & Zero-SIMD-IRQs** | `FXSAVE`/`XSAVE` im IPC vermieden | Bleibt für den `sys_call`-GPR-Fastpath gültig; bei **Timer-Preemption zwischen zwei Ring-3-Prozessen** muss jedoch per-Prozess `FXSAVE`/`FXRSTOR` (`A1181`, SSE2) bzw. `XSAVE`/`XRSTOR` (`A1278`–`A1502`, AVX `XCR0=0x7`) samt Register-Nullung gesichert werden. Hardware-IRQ-Stubs (`0x30`, `0x40..=0x4F`) in [`arch/irq.rs`](../crates/kernel/src/arch/irq.rs) bleiben Zero-SIMD. |
 | **RAM-Overhead pro Prozess** | `24–40 KiB` geschätzt | Bei eigenem **`16-KiB`-Kernel-Stack** (+ `4-KiB`-Guard-Page) + `16-KiB`-User-Stack + `16–20 KiB` Seitentabellen + `.data`/`.bss` sind realistisch **`~56–80 KiB`** (bzw. `~28–44 KiB`, falls ein kompakter `8-KiB`-Syscall-Kernel-Stack ohne tiefe Rekursion verwendet wird). |
 | **Sicherheit & Compiler-Invarianten** | Nicht erwähnt | `SYSRET`-Check auf kanonisches `RCX < 0x0000_8000_0000_0000`, `swapgs` + `IA32_KERNEL_GS_BASE`, `alloc_zeroed`-Niche-Falle bei `Process`/`HandleTable`, `overflow-checks = true` im Release (`checked_*`/`wrapping_*`), `sort_unstable_by_key` statt `sort_by_key`, `16-KiB`-Kernel-Stack-Budget (`<= 2.048 B`/Funktion). |
-| **Querverweis Netzwerk** | — | Liefert direkt die Zielarchitektur für Stufe **`N6`** (Ring-3-Actor-Isolation & `SharedMem`-Ringbuffer + `sys_pulse`-Doorbell) aus [`NETWORK_SPEC.md`](NETWORK_SPEC.md). |
+| **Microkernel-Scope (`Phase A` vs. `Phase B`)** | Keine explizite Trennung zwischen User-Tools und DMA-Treibern | **Zweiphasiger Schnitt (§10):** **`Phase A` (Scope für M11)** deckt alle hardwarefreien Ring-3-Prozesse & Software-Server ab (PCI-/USB-/Storage-/Audio-Treiber bleiben in M11 in Ring 0). **`Phase B` (Post-`v1.0`)** ergänzt MMIO-BAR-, IRQ-Pulse- & `DmaMem`/VT-d-Capabilities für Ring-3-Hardwaretreiber. |
+| **Querverweis Netzwerk** | — | Liefert direkt die Zielarchitektur für Stufe **`N6`** (Ring-3-Actor-Isolation: Protokoll-Engine in `Phase A`, NIC-/Radio-Treiber in `Phase B`) aus [`NETWORK_SPEC.md`](NETWORK_SPEC.md). |
 
 ---
 
@@ -46,6 +48,10 @@ Diese Tabelle dokumentiert alle konkreten Anpassungen an den realen Code- und Ha
 | **QNX / Linux** | POSIX-Altlasten (`fork`, globale Pfade, `/proc`-Textparsing, Dynamic Linker) | Striktes **Capability-Modell**, statische ELF64-Images, typisierte Register-Structs statt Textparsing. |
 | **macOS / Signing** | Hoher Spawn-Overhead durch wiederholte Signatur- & Loader-Prüfung | **Einmalige Ed25519-Prüfung** in unveränderliches `VerifiedElf`-Handle + Multi-Entry-ELF + RO-Code-Sharing. |
 | **Microkernel-IPC** | Syscall-Overhead bei hochfrequenten Lese-Metadaten (z. B. Systemzeit für `date`) | Capability-basierte **Read-Only Kernel-Pages** mit `Seqlock` + `lfence; rdtsc` (Zero-Syscall vDSO-Pendant). |
+
+> [!IMPORTANT]
+> **Zweiphasige Microkernel-Migration (`Phase A` vs. `Phase B`) — M11-Scope:**
+> Der Weg zum vollständigen Microkernel ist bewusst in **`Phase A`** (hardwarefreie Ring-3-Prozesse, Coreutils/Shell & reine Software-Server, **0** MMIO-/IRQ-/DMA-Privilegien in Ring 3) und **`Phase B`** (Ring-3-Hardware-, Bus- & DMA-Treiber samt MMIO-/IRQ-/VT-d-Capabilities) unterteilt. **Im Milestone M11 wird ausschließlich `Phase A` betrachtet und umgesetzt** — alle bestehenden PCI-, USB-, Storage- und Audio-Treiber verbleiben in M11 unverändert in Ring 0 (Details & endgültige Ring-0-Grenze siehe **§10**).
 
 ---
 
@@ -100,7 +106,7 @@ pub struct Process {
 }
 ```
 
-*Integration mit [`sched/mod.rs`](../crates/kernel/src/sched/mod.rs):* Der bestehende kooperative `1000-Hz`-`CoopScheduler` (Ring-0-`KernelJob`s wie `UsbHidPoll`, `KbdTypematic`, `UsbHotplugCheck`, `HudFooter10Hz`, `RtcSolar1Hz`) bleibt für Hardware-/UI-Wartung erhalten; Ring-3-Prozesse laufen in einer vorgelagerten Prioritäts-Runqueue mit Priority Inheritance und sauberer Zeitscheiben-Abrechnung über den bestehenden `1000-Hz`-APIC-Timer (`0x30`).
+*Integration mit [`sched/mod.rs`](../crates/kernel/src/sched/mod.rs):* Der bestehende kooperative `1000-Hz`-`CoopScheduler` (Ring-0-`KernelJob`s wie `UsbHidPoll`, `KbdTypematic`, `UsbHotplugCheck`, `HudFooter10Hz`, `RtcSolar1Hz`) bleibt in **Microkernel-`Phase A` (M11)** für Hardware-/UI-Wartung unverändert in Ring 0 erhalten (erst `Phase B` verlagert diese Treiber-Loops in Ring-3-Prozesse, vgl. §10); Ring-3-Prozesse laufen in einer vorgelagerten Prioritäts-Runqueue mit Priority Inheritance und sauberer Zeitscheiben-Abrechnung über den bestehenden `1000-Hz`-APIC-Timer (`0x30`).
 
 ---
 
@@ -194,7 +200,7 @@ pub struct AppletEntry {
 
 > [!IMPORTANT]
 > **Aktueller FerrumOS-Zustand ([`kernel.ld`](../crates/kernel/kernel.ld) & [`mm/paging.rs`](../crates/kernel/src/mm/paging.rs)):**
-> Der Kernel ist heute **identity-mapped physisch ab `0x0400_0000`**. Solange diese Identity-Map aktiv ist, liegen `0x0040_0000..0x0400_0000` im physischen `ZoneDma32`-Raum (UEFI-/Handoff-/DMA-Strukturen). Das folgende Layout erfordert daher als **M10-Phase 0** den Umstieg auf einen Higher-Half-Kernel samt Direct Physical Map (unter Beibehaltung von `MAXPHYADDR` `36/39 Bit`, `IA32_PAT` `PA4 = WC`, `EfiRuntimeServicesCode` `R+X` und `rwx_pages == 0`, sowie Anpassung von `ferrum-boot` und `trampoline32.rs`).
+> Der Kernel ist heute **identity-mapped physisch ab `0x0400_0000`**. Solange diese Identity-Map aktiv ist, liegen `0x0040_0000..0x0400_0000` im physischen `ZoneDma32`-Raum (UEFI-/Handoff-/DMA-Strukturen). Nachdem **M10** alle `virt == phys`-Annahmen in HAL-Treibern, `ferrum-boot`/`trampoline32.rs` und `EfiRuntimeNvramBackend` entkoppelt, schaltet **M11 Phase 1** scharf auf Higher-Half samt Direct Physical Map um (unter Beibehaltung von `MAXPHYADDR` `36/39 Bit`, `IA32_PAT` `PA4 = WC`, `EfiRuntimeServicesCode` `R+X` und `rwx_pages == 0`).
 
 | Virtueller Adressbereich | Nutzung | Page-Flags | Sichtbarkeit |
 | :--- | :--- | :--- | :--- |
@@ -225,8 +231,8 @@ Prozesse besitzen keine impliziten Zugriffsrechte (*No Ambient Authority*). Jede
 | :--- | :--- |
 | **`Endpoint(ProcessId, Rights)`** | Erlaubt `sys_call` und/oder `sys_pulse` an den Zielprozess (inkl. Generationsprüfung). |
 | **`ReplyCap(ProcessId, Token)`** | **Einmal-Capability**, die der Kernel beim `sys_recv` automatisch einsetzt und beim `sys_reply` sofort konsumiert. |
-| **`KernelService(ServiceKind, Rights)`** | Direkter Ring-0-Pseudo-Actor (z. B. `HeapStatsReadOnly`, `TtyWriteOnly`, `IrqControl`, später `FsReadOnly`/`NetControl`). |
-| **`SharedMem(MemObjectId, Rights)`** | Referenz auf physische 4-KiB-Frames zum Einblenden per `sys_mem_map`. |
+| **`KernelService(ServiceKind, Rights)`** | Direkter Ring-0-Pseudo-Actor (**`Phase A` / M11:** z. B. `HeapStatsReadOnly`, `TtyWriteOnly`, später `FsReadOnly`/NVRAM-/Power-Gateways; **erst `Phase B`:** `IrqControl` & BDF-Config-Gateway, vgl. §10). |
+| **`SharedMem(MemObjectId, Rights)`** | Referenz auf physische 4-KiB-Frames zum Einblenden per `sys_mem_map` (**`Phase A`:** regulärer RAM / optional `PAT-WC`-GOP-Framebuffer; **erst `Phase B`:** `UC`-MMIO-BARs & `ZoneDma32`-`DmaMem`). |
 | **`ReadOnlyKernelPage(PageKind)`** | Read-Only-Mapping einer Kernel-Info-Seite (`ClockPage` für Zero-Syscall-Zeitmessung). |
 | **`VerifiedElf(ElfObjectId, Rights)`** | Unveränderliches, Ed25519-geprüftes ELF64-Image für `O(1)`-`sys_spawn` mit RO-Code-Sharing. |
 | **`ProcessControl(ProcessId)`** | Erlaubt dem Supervisor Fault-Inspektion, Beenden oder Neustart eines Kindprozesses. |
@@ -405,11 +411,68 @@ Zielwerte für die `RDTSC`-Micro-Benchmark-Suite (Referenz: `~3 GHz` `x86_64` mi
 
 ---
 
-## 10. Vorgeschlagener M10-Phasenschnitt (für spätere `docs/planning/M10.md`)
+## 10. Zweiphasige Microkernel-Migration (`Phase A` vs. `Phase B`) & Ring-0-Kern
 
-1. **Phase 1 – Higher-Half-Kernel & Direct Physical Map (`kernel.ld`, `ferrum-boot`, `trampoline32.rs`, `mm/paging.rs`):** Umstellung von Identity `@ 0x0400_0000` auf Higher-Half + `0xFFFF_8000_0000_0000`, `PTE_USER`, `rwx_pages == 0` & `PAT-WC` Regression.
-2. **Phase 2 – GDT (`0x18`/`0x20`/`0x28`), `SYSCALL`/`SYSRET`, `SWAPGS`, `SMEP`/`SMAP`/`PCID`:** CPUID-geprüfte Aktivierung über `A1181`..`A1502`, kanonischer `RCX`-Check, Ring-3-Exception-Isolation (`CS & 3 == 3`).
-3. **Phase 3 – `ELF64`-Verifier (`#![forbid(unsafe_code)]`), `PT_NOTE` (`SIG1`/`APP1`) & `VerifiedElf`-Cache:** Wiederverwendung von `ferrum_common::ed25519`, `32-B`-`AppletEntry`, RO-Code-Sharing, Signing-Skript.
-4. **Phase 4 – `Process`, `HandleTable`, `sys_spawn` & Preemption (`FXSAVE`/`XSAVE`):** Integration neben dem bestehenden `CoopScheduler` (`1000-Hz`-LAPIC-Timer), Priority Inheritance, `PeerDead`-Recovery.
-5. **Phase 5 – 3-stufiges IPC (`CALL`/`RECV`/`REPLY`, Leases, Pulses, `SharedMem`) & `ClockPage`:** Single-Copy über Direct Physical Map (`SMAP`-sicher!), `lfence; rdtsc`.
-6. **Phase 6 – Referenz-`coreutils.elf` (`mem`, `date`), `RDTSC`-Benchmarks & QEMU-Matrix:** Verifikation auf `core2duo` (`A1181`, ohne `PCID`), `ivy` (`A1278`/`A1425`, `PCID` ohne `INVPCID`) und `broadwell` (`A1502`, `PCID` + `INVPCID` + `SMAP`).
+Mit der vorliegenden IPC-Architektur und der in [`docs/planning/M10.md`](planning/M10.md) geschaffenen `cpu_virt`/`dma_phys`-Entkopplung kann der laufende Code nach `ExitBootServices()` langfristig von aktuell **~69.500 LOC in Ring 0** auf einen echten **Ring-0-Microkernel von ~5.000–7.000 LOC** reduziert werden.
+
+Da die bestehenden Subsysteme bereits in zyklusfreie `#![no_std]`-HAL-Crates geschnitten sind, erfolgt dieser Übergang kontrolliert in **zwei klar getrennten Ausbauphasen (`Phase A` und `Phase B`)**, um in **Milestone M11** keinen riskanten Big-Bang an funktionierenden MacBook-Treibern auszulösen.
+
+### 10.1 `Phase A` — Hardwarefreie Ring-3-Prozesse & Software-Server *(Scope ab Milestone M11)*
+
+`Phase A` umfasst alle Komponenten, die **keinerlei direkte MMIO-, Interrupt- oder Bus-Master-DMA-Privilegien** benötigen und vollständig mit dem in §4–§7 spezifizierten Syscall- und Capability-Kern (`Endpoint`, `ReplyCap`, `LeaseDesc`/`sys_lease_io`, `sys_pulse`, RAM-`SharedMem`, `ClockPage`, `VerifiedElf`, schmale `KernelService`-Gateways) auskommen:
+
+| Heutiger Ring-0-Bereich | Ring-3-Zielprozess (`Phase A`) | Anbindung über den `Phase-A`-IPC-Kern |
+| :--- | :--- | :--- |
+| **Coreutils, Diagnose-Tools & Shell** ([`shell/`](../crates/kernel/src/shell/mod.rs): `fs_cmds.rs`, `diag_cmds.rs`, `completion.rs`) | Multi-Entry-`coreutils.elf` (`mem`, `date`, `ps`, `ls`, `cat`, …) & `shell.elf` | `VerifiedElf` + RO-Code-Sharing (§3.3/3.4), Register-RPC (`40 B`), `LeaseDesc` an TTY/VFS, `ClockPage` (`lfence; rdtsc`), Read-Only-`KernelService`. |
+| **Dateisysteme, Block-Cache & VFS** ([`crates/hal-fs`](../crates/hal-fs) `FAT32 RO` & `exFAT R/W`, [`fs/`](../crates/kernel/src/fs/mod.rs), [`gpt.rs`](../crates/hal-storage/src/gpt.rs)) | `vfs-server.elf` | Nach oben `sys_call` + `sys_lease_io` (Single-Copy über Direct Physical Map); nach unten `SharedMem`-Sektorpuffer + RPC/Pulse. Ein FS-Parser-Bug führt nur noch zu `Faulted`/`PeerDead`, nie zum Kernel-Panic. |
+| **TTY, VT/ANSI, 8 Kompass-Sessions & Keymaps** ([`tty/`](../crates/kernel/src/tty/mod.rs), [`input/keymap.rs`](../crates/kernel/src/input/keymap.rs), [`repeat.rs`](../crates/kernel/src/input/repeat.rs)) | `tty-server.elf` | Empfängt HID-Keycodes per `sys_pulse`/RPC, hält `DeIso`/`MacDeIso`, Dead-Keys, Typematic, Scrollback und UTF-8-`LineDiscipline` komplett im User-Adressraum. |
+| **„Forge Glass“ Compositor, HUD & `GlyphAtlas`** ([`hud_loop.rs`](../crates/kernel/src/hud_loop.rs), [`graphics/`](../crates/kernel/src/graphics/mod.rs), [`crates/hal-gpu`](../crates/hal-gpu), [`crates/hal-framebuf`](../crates/hal-framebuf)) | `compositor.elf` | Verlagert `GlyphAtlas`, `SoftwareDisplayPipeA`, Shader, Slides und die `~15,6-MiB`-Retina-Offscreen-Puffer in Ring 3; der lineare GOP-Framebuffer wird als `PAT-WC`-`SharedMem` (`PTE_USER \| RW \| NX \| WC`) gemappt. |
+| **Solar-/TZ-/H3-Logik & DDSP/PCM-Synthese** ([`crates/hal-clock`](../crates/hal-clock) `solar.rs`/`tz.rs`, [`geo.rs`](../crates/hal-nvram/src/geo.rs), [`audio_dt.rs`](../crates/common/src/audio_dt.rs), [`synth.rs`](../crates/common/src/synth.rs)) | Userspace-Libs / `audio-synth.elf` | Reine Integer-/SIMD-Berechnung in Ring 3 (`SSE2`/`AVX` bei Timer-Preemption über `FXSAVE`/`XSAVE` geschützt). |
+| *(Später, Post-`v1.0`)* **Hardwarefreie Protokoll-Stacks** ([`NETWORK_SPEC.md`](NETWORK_SPEC.md): `net-stack-v6`, `sixlowpan`, `crypto-actor`) | `net-stack-v6.elf` | `#![forbid(unsafe_code)]`-Protokollmaschinen über `SharedMem`-Ringbuffer + `sys_pulse`-Doorbell. |
+
+> [!NOTE]
+> **Konkrete Abgrenzung für Milestone M11:**
+> **Milestone M11 betrachtet ausschließlich `Phase A`.** In M11 wird die komplette `Phase-A`-Kernel-Infrastruktur (Higher-Half + Direct Physical Map, `SYSCALL`/`SYSRET`, `ELF64`-/Ed25519-Verifier, `VerifiedElf`, `Process`/`HandleTable`, 3-Stufen-IPC und `ClockPage`) fertiggestellt und über `coreutils.elf` (`mem`, `date`) sowie die Microkernel-Inspektoren (`ps`, `capls`, `ipctrace`) gegen `IrqSpinLock`-gekapselte Kernel-Services (`TtyWriteOnly`, `HeapStatsReadOnly`) bewiesen. Die weiteren `Phase-A`-Subsysteme (Shell, TTY, VFS, Compositor) können danach ohne Änderung am Syscall-ABI schrittweise als Ring-3-Server herausgelöst werden, während **sämtliche PCI-, USB-, Storage- und Audio-Treiber in M11 bewusst in Ring 0 verbleiben**.
+
+### 10.2 `Phase B` — Hardware-, Bus- & DMA-Treiber in Ring 3 *(Post-M11 / Post-`v1.0`)*
+
+Erst in `Phase B` wechseln die hardwarenahen Bus- und Gerätetreiber (~16.000 LOC) in isolierte, über `ProcessControl`-Supervisoren einzeln neustartbare Ring-3-Treiberprozesse:
+
+- **USB-Stack** ([`crates/hal-usb`](../crates/hal-usb) + [`drivers/usb.rs`](../crates/kernel/src/drivers/usb.rs): `xHCI` → `EHCI` → `OHCI`, Multi-Tier-Hubs, `HID`, `USB-BOT`) → `usb-drv.elf`
+- **Block-Storage-Treiber** ([`crates/hal-storage`](../crates/hal-storage) + [`drivers/storage/`](../crates/kernel/src/drivers/storage/mod.rs): `SATA-AHCI`, `PCIe-NVMe`, `SCSI`) → `storage-drv.elf`
+- **HDA-Audio-Treiber (Laufzeitbetrieb nach One-Shot-Boot-Chime)** ([`crates/hal-audio`](../crates/hal-audio): `intel_hda`, `cirrus`, `realtek`) → `audio-drv.elf`
+- **Hardware-Display-Planes & Netzwerk-/Radio-Treiber** ([`gen7/`](../crates/hal-gpu/src/gen7/mod.rs), Ethernet/WLAN aus [`NETWORK_SPEC.md`](NETWORK_SPEC.md)) → `compositor.elf` / `net-drv.elf`
+
+**Notwendige Spec-Erweiterungen für `Phase B` (nicht Teil von M11):**
+1. **Device-MMIO-Capabilities (`UC`/`WC`):** Erweiterung von `SharedMem` / `sys_mem_map` um gerätegebundene PCI-BAR-Seiten mit `PTE_PCD` (`Uncacheable`).
+2. **IRQ-zu-Pulse-Forwarding (`KernelService::IrqControl`):** Die Zero-SIMD-ISR-Stubs (`0x40..=0x4F` in [`arch/irq.rs`](../crates/kernel/src/arch/irq.rs)) maskieren Level-`INTx` vor `LAPIC EOI` und setzen einen `O(1)`-Pulse auf den Treiber-Prozess; nach `ack_interrupts()` im Userspace-MMIO demaskiert der Treiber die Leitung kontrolliert über `IrqControl`.
+3. **DMA-Speicher-Capabilities (`DmaMem`) & MacBook-IOMMU-Grenze:** Vergabe physisch zusammenhängender `ZoneDma32`-Seiten inkl. `dma_phys`-Rückgabe für `xHCI`-, `EHCI`-(`AC64`), `AHCI`-, `NVMe`- und `HDA`-Ringe.
+   - *Hardware-Realität der Zielgeräte:* Auf **`A1181`** (`MacBook5,2`) existiert **keine IOMMU (`kein DMAR`)** — `Phase B` isoliert dort CPU-Faults im Treiber, kann fehlerhaftes Bus-Master-DMA aber physisch nicht abfangen. Auf **`A1278`–`A1502`** wird volle Hardware-DMA-Isolation erst erreicht, wenn Ring 0 in `Phase B` eigene **Intel-VT-d-Domänen (`DMAR`)** pro Treiber-Prozess programmiert.
+4. **Abbau des Ring-0-`CoopScheduler`:** Sobald USB-Polling, Typematic, Footer und RTC/Solar in Ring-3-Prozessen laufen, entfällt der kooperative Ring-0-Polling-Loop ([`sched/mod.rs`](../crates/kernel/src/sched/mod.rs)).
+
+### 10.3 Unverrückbarer Ring-0-Kern *(Endzustand nach `Phase A` + `Phase B`)*
+
+Auch im voll ausgebauten Microkernel verbleiben genau **sechs privilegierte Bereiche (~5.000–7.000 LOC)** dauerhaft auf Ring 0:
+
+1. **CPU-Bring-up, Schutzringe & Syscall/Exception-Gates (`arch/`):** `_kernel_start` ([`main.rs`](../crates/kernel/src/main.rs)), `AP1`-SMP-Start (`INIT-SIPI-SIPI`), `CR0`/`CR4`/`IA32_EFER`/`IA32_PAT`/`XCR0`, GDT/TSS (`0x28`, `rsp0`, `IST1` in [`arch/gdt.rs`](../crates/kernel/src/arch/gdt.rs)), IDT ([`arch/idt.rs`](../crates/kernel/src/arch/idt.rs)), `SYSCALL`/`SYSRET` (`swapgs`, kanonischer `RCX`-Check) und Exception-Dispatches (`CS & 3 == 3` → User-`Faulted` statt Kernel-Halt).
+2. **Physischer Speicher, MMU/Paging, Metadaten-SLUB & VT-d (`mm/`):** Zoned Binary Buddy ([`mm/buddy.rs`](../crates/kernel/src/mm/buddy.rs)), UEFI-Reclaim ([`mm/reclaim.rs`](../crates/kernel/src/mm/reclaim.rs)), 4-Level-Paging (`Higher-Half`, `Direct Physical Map`, `W^X`, `PCID` in [`mm/paging.rs`](../crates/kernel/src/mm/paging.rs)), ein kleiner [`mm/slub.rs`](../crates/kernel/src/mm/slub.rs) nur für Kernel-Objekte (`Process`, `HandleTable`, `VerifiedElf`, `SharedMem`) sowie in `Phase B` die VT-d-Tabellen.
+3. **Interrupt-Controller, Timer & `ClockPage` (`arch/`):** 8259A-PIC-Maskierung ([`arch/pic.rs`](../crates/kernel/src/arch/pic.rs)), Local APIC & `IOAPIC_LOCK` ([`arch/apic.rs`](../crates/kernel/src/arch/apic.rs)), HPET/PM_TMR/RDTSC-Kalibrierung ([`arch/timer.rs`](../crates/kernel/src/arch/timer.rs)), `1000-Hz`-Timer-IRQ (`0x30`), `Seqlock`-Pflege der **`ClockPage`**, Zero-SIMD-IRQ-Stubs (`0x40..=0x4F`) und privilegierte MSI/MSI-X/GSI-Zuweisung ([`arch/pci_irq.rs`](../crates/kernel/src/arch/pci_irq.rs)).
+4. **Preemptiver Scheduler, Capability-Engine, IPC & `ELF64`/Ed25519-Verifier:** `FXSAVE`/`XSAVE`-Preemption, Priority Inheritance, Time-Slice-Donation, `HandleTable`-Enforcement, 3-Stufen-IPC (`sys_call`/`sys_recv`/`sys_reply`, `sys_lease_io`, `sys_pulse`, `sys_mem_map`) sowie `sys_elf_verify`/`sys_spawn` mit [`ferrum_common::ed25519`](../crates/common/src/ed25519.rs) als Kernel-Root-of-Trust.
+5. **Kuratierte Ring-0-`KernelService`-Gateways (statt `IOPL=3`):**
+   - **Apple-EFI-NVRAM** ([`crates/hal-nvram/src/backend.rs`](../crates/hal-nvram/src/backend.rs)): `GetVariable`/`SetVariable` laufen zwingend in `CPL=0` unter `KERNEL_EFI_PML4`-Guard.
+   - **Boot-ACPI & System-Power** ([`arch/acpi.rs`](../crates/kernel/src/arch/acpi.rs) für MADT/HPET/MCFG/DMAR/FADT + [`arch/power.rs`](../crates/kernel/src/arch/power.rs) für `reboot`/`poweroff`).
+   - **Gefiltertes Port-/Config-/MSR-Gateway:** BDF-beschränkter PCI-Config-Space ([`crates/hal/src/bus/pci.rs`](../crates/hal/src/bus/pci.rs)), CMOS-RTC (`0x70`/`0x71` in [`cmos.rs`](../crates/hal-clock/src/cmos.rs) für die `ClockPage`-Basis), Read-Only-SMC/MSR-Whitelist und früher `COM1`-Debug-Port (`0x3F8`).
+6. **Heapfreier Notfall-Crash-Screen ([`panic.rs`](../crates/kernel/src/panic.rs)):** Ausschließlich für echte **Ring-0-Panics / `#DF` auf `IST1`** bleibt der direkte 2-Plane-Fallback (lila/gelbe Krabbe + Spline-Banner + `COM1`-Dump) erhalten, damit fatale Microkernel-Fehler auf MacBooks ohne serielle Konsole sichtbar bleiben.
+
+---
+
+## 11. Vorgeschlagener M11-Umsetzungsschnitt (ausschließlich `Phase A`, für `docs/planning/M11.md`)
+
+*(Setzt gezielt **nur Microkernel-`Phase A`** gemäß §10.1 um und baut direkt auf der in [`docs/planning/M10.md`](planning/M10.md) geschaffenen `cpu_virt`/`dma_phys`-Trennung, dem `KERNEL_EFI_PML4`-NVRAM-Guard, den `IrqSpinLock`-gekapselten Kernel-Services und dem `elfinfo`-/`PT_NOTE`-Vorläufer auf.)*
+
+1. **Schritt A.1 – Scharfschaltung Higher-Half-Kernel & Direct Physical Map (`kernel.ld`, `ferrum-boot`, `trampoline32.rs`, `mm/paging.rs`):** Umstellung von Identity `@ 0x0400_0000` auf `0xFFFF_FFFF_8000_0000` + `0xFFFF_8000_0000_0000`, `PTE_USER`, `rwx_pages == 0` & `PAT-WC`-Regression.
+2. **Schritt A.2 – GDT (`0x18`/`0x20`/`0x28`), `SYSCALL`/`SYSRET`, `SWAPGS`, `SMEP`/`SMAP`/`PCID`:** CPUID-geprüfte Aktivierung über `A1181`..`A1502`, kanonischer `RCX`-Check, Ring-3-Exception-Isolation (`CS & 3 == 3`).
+3. **Schritt A.3 – `ELF64`-Verifier (`#![forbid(unsafe_code)]`), `PT_NOTE` (`SIG1`/`APP1`) & `VerifiedElf`-Cache:** Wiederverwendung von `ferrum_common::ed25519`, `32-B`-`AppletEntry`, RO-Code-Sharing, Signing-Skript.
+4. **Schritt A.4 – `Process`, `HandleTable`, `sys_spawn` & Preemption (`FXSAVE`/`XSAVE`):** Integration neben dem bestehenden Ring-0-`CoopScheduler` (`1000-Hz`-LAPIC-Timer, alle PCI-/USB-/Storage-/Audio-Treiber bleiben in Ring 0), Priority Inheritance, `PeerDead`-Recovery.
+5. **Schritt A.5 – 3-stufiges `Phase-A`-IPC (`CALL`/`RECV`/`REPLY`, Leases, Pulses, RAM-`SharedMem`) & `ClockPage`:** Single-Copy über Direct Physical Map (`SMAP`-sicher!), `lfence; rdtsc`.
+6. **Schritt A.6 – Referenz-`coreutils.elf` (`mem`, `date`), Microkernel-Nerd-Tools (`ps`, `capls`, `ipctrace`) & QEMU-Matrix:** `RDTSC`-Benchmarks und Verifikation auf `core2duo` (`A1181`, ohne `PCID`), `ivy` (`A1278`/`A1425`, `PCID` ohne `INVPCID`) und `broadwell` (`A1502`, `PCID` + `INVPCID` + `SMAP`).

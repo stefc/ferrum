@@ -25,8 +25,8 @@ FAT32/exFAT.
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen *(Multi-Tier-USB-Hubs, HID-Boot-Keyboards auf `xHCI`/`EHCI`/`OHCI`, `DeIso`/`MacDeIso`, Live-HUD-Konsole auf QEMU & `A1181`–`A1502`)* | 7 ✅ |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt *(modellspezifische Feature-Flags: `USB-BOT`, `SATA-AHCI`, `PCIe-NVMe`, `MCFG`-ECAM Bus `> 3`, `Apple-APFS`-Write-Guard; QEMU & `A1181`–`A1502` verifiziert)* | 8 ✅ |
 | **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write, per Default `rw`), Auto-Mount `/boot/efi` & `/mnt/data`, Shell (`cd`/`pwd`/`ls`/`cat`), Scrollback, `Tab`-Completion, 8 Kompass-ANSI-TTY-Sessions *(QEMU/OVMF verifiziert; echte MacBook-Hardware für finalen `v0.9.0`-Stand offen)* | 9 ✅ |
-| **M10** | Prozessmodell, signiertes `ELF64` (`PT_NOTE`), `SYSCALL`/`SYSRET`, Capability-IPC & `ClockPage` ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *ersetzt „Audio I: Intel HDA“, da HDA-Chime seit M1–M3 läuft*) | 10 |
-| **M11** | Boot-Sound (WAV) beim Start | 11 |
+| **M10** | Architektur- & TechDebt-Bereinigung (M11-DMA-/Higher-Half-/Ring-3-Brücke, `hud_loop`-Split, Stack-Sentinel), Bootzeit-Offensive (`< 2,0 s` & `AMP light` auf Kern 1) & Nerd-TTY-Cockpit (inkl. Backlog §14; [`planning/M10.md`](planning/M10.md); *ersetzt „Audio I: Intel HDA“*) | 10 |
+| **M11** | Prozessmodell, signiertes `ELF64` (`PT_NOTE`), Higher-Half-Kernel, `SYSCALL`/`SYSRET`, Capability-IPC & `ClockPage` ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *ersetzt „Boot-Sound (WAV)“, da DDSP-HDA-Chime seit M1–M3 läuft*) | 11 |
 | **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
 | **M13** | Nerd-Font-Terminal mit Farben und Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
@@ -200,32 +200,36 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 
 **Milestone M9:** ✅ **Erreicht** (`v0.9.0`, in QEMU/OVMF verifiziert; abschließende Hardware-Prüfung auf `A1181`–`A1502` offen) – FAT32 (Read-Only für `/boot/efi`) und exFAT (Read/Write, Default `rw`) werden unterstützt; Abschlussbericht: [`docs/milestone-9-abschlussbericht.md`](milestone-9-abschlussbericht.md), Top-5-Tech-Debts `[TD-11]`–`[TD-15]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
-## Sprint 10 – Prozessmodell, ELF64 & IPC (RFC-001 v1.1, Woche 28–30)
+## Sprint 10 – Architektur-Härtung, Sub-2s-Boot (`AMP light`) & Nerd-TTY-Cockpit (Woche 28–30)
 
-**Ziel:** Isolierte Ring-3-Prozesse aus Ed25519-signierten `ELF64`-Images mit Capability-IPC und Zero-Syscall-`ClockPage` gemäß [`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md).
+**Ziel:** Alle strukturellen TechDebts vor dem Ring-3-/Higher-Half-Umstieg abbauen, die Bootzeit durch I/O-Deduplizierung, Single-Pass-Splash, überlappte USB-Inits und Auslagerung von Grafik/Audio auf CPU-Kern 1 wieder deutlich unter `2,0 s` drücken und die Kernel-TTY-Konsole um tiefgehende Nerd- & Hardware-Introspektions-Features (inkl. offener Punkte aus [`backlog-plan.md`](backlog-plan.md) §14) erweitern (Detailplan: [`docs/planning/M10.md`](planning/M10.md)).
 
-*(Hinweis: Das frühere Ziel „Audio I: Intel HDA“ entfällt als eigener Sprint, da PCI-/CORB-/RIRB-/BDL-DMA-Ansteuerung und DDSP-Boot-Chime bereits seit M1–M3 in `ferrum-hal-audio` auf `A1181`–`A1502` laufen; das Laden von WAV-Dateien von `exFAT`/`FAT32` bleibt in Sprint 11.)*
+*(Hinweis: Das frühere Ziel „Audio I: Intel HDA“ entfällt, da HDA-DMA & DDSP-Boot-Chime seit M1–M3 laufen; das Prozess- & IPC-Modell wandert geschlossen in Sprint 11.)*
 
-- [ ] Higher-Half-Kernel & Direct Physical Map (`kernel.ld`, `ferrum-boot`, `trampoline32.rs`, `mm/paging.rs` mit `PTE_USER`)
+- [ ] **M11-Architektur-Brücke (`[TD-16]`–`[TD-19]`):** Strikt getrennte `cpu_virt`-/ `dma_phys`-Pfade in `HalPlatform` und allen USB-/Storage-/Audio-Treibern, `p_paddr`-Loader in `elf64.rs` & Dual-Half-Vorbereitung in `trampoline32.rs`, `KERNEL_EFI_PML4`-Guard für UEFI-NVRAM (`GetVariable`/`SetVariable`), Ring-3-fähige `SWAPGS`-/Exception-Return-Weichen, User-Page-Table-Teardown in `mm/paging.rs` & `ed25519::verify_strict_with`
+- [ ] **Kernel-Modularisierung, Scheduler & Stack-Disziplin (`[TD-03]`, `[TD-04]`, `[TD-05]`, `[TD-11]`):** Einheitlicher `lib.rs`/`main.rs`-Modulbaum, Aufteilung von `hud_loop.rs` (`3.592 LOC`) mit `IrqSpinLock`-gekapselten Kernel-Services, echte `CoopScheduler`-Taktung, sofortiger Input-IRQ-Breakout in `pace_frame` (`< 1 ms`, `[PERF-04]`), Stack-Sentinel (`mem`) & Call-Chain-Stack-Gate
+- [ ] **Bootzeit-Offensive `< 2,0 s` (`[PERF-01]`, `[PERF-02]`, `[PERF-05]`):** Wegfall der Doppel-Mounts in `automount.rs` + `exFAT`-Batch-Reads, bedarfsgesteuertes `<MODELL>-hardware.txt`, Single-Pass-RAM-Compose im UEFI-Splash (`MTRR = UC`), überlapptes Splash-Fade-Out/Panel-Slide-In (`kernel_ready_ms` vs. `ui_settled_ms`) sowie parallele USB-/Hub-Port-Resets mit Lazy-Strings
+- [ ] **Asymmetrischer Media-Core auf Kern 1 (`[PERF-03]`, Backlog §14):** `AP1`-Bring-up per `INIT-SIPI-SIPI` (eigener `16-KiB`-Stack + Guard + TSS + identisches `IA32_PAT`-WC & `SSE2`/`AVX`) für `120-Hz`-Splash/Compositing, `AudioOutput::pump` und paralleles `GlyphAtlas`-Vorbacken
+- [ ] **Nerd-TTY-Cockpit & Backlog-§14-Finish (`[UX-03]`–`[UX-08]`):** Echter Vim-Normal-Mode (`j`/`k`, `gg`/`G`, `/pattern`-Scrollback-Suche mit `n`/`N`, Cross-Session-Yank `yy`/`p`), rechtsbündiger `RPROMPT` (`RDTSC`-Zyklen & `µs`), `Ctrl+R` & Stream-Pipes (`| grep`, `| head`, `| xxd`, `> file`), `watch <ms> <cmd>` & Fullscreen-`:vsplit`, Bare-Metal-Inspektor (`ptwalk`, `cpuid`, `msr`, `pci --dump`, `xxd`, `elfinfo`, `bootchart`) sowie Non-Retina-Fullscreen-Font, Batterie-Footer + `battery`, `version` und Streichung von `/exit`
+
+**Milestone M10:** Sauber entkoppelter, Host-testbarer Kernel mit `< 2,0 s` Ziel-Bootzeit, aktivem Media-Core (`AP1`) und vollständigem Nerd-TTY-Cockpit auf QEMU (`core2duo`, `ivy`, `broadwell`) und `A1181`–`A1502`.
+**Risiko:** Per-Core-`PAT-WC`/`SIMD`-Synchronisation auf `AP1` und Lock-Ordnung zwischen Kern 0 und Kern 1. Gegenmaßnahme: Lockfreie SPSC-/Atomic-Übergabe an `AP1` und Fallback auf Single-Core bei `enabled_cpu_count <= 1`.
+
+## Sprint 11 – Prozessmodell, ELF64 & Capability-IPC (RFC-001 v1.1, Woche 31–33)
+
+**Ziel:** Isolierte Ring-3-Prozesse aus Ed25519-signierten `ELF64`-Images mit Higher-Half-Kernel, `SYSCALL`/`SYSRET`, Capability-IPC und Zero-Syscall-`ClockPage` gemäß [`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md).
+
+*(Hinweis: Ersetzt den ursprünglich geplanten Sprint „Audio II: WAV-Boot-Sound“, da der mehrstimmige DDSP-HDA-Boot-Chime bereits seit M1–M3 auf echter Hardware läuft; optionales WAV-Abspielen kann später als reguläres Userspace-/Shell-Werkzeug ergänzt werden.)*
+
+- [ ] Higher-Half-Aktivierung (`0xFFFF_FFFF_8000_0000` + Direct Physical Map `0xFFFF_8000_0000_0000` auf Basis der M10-DMA-Brücke, `PTE_USER`, `rwx_pages == 0`)
 - [ ] GDT-Umbau (`User-Data 0x18`, `User-Code 0x20`, `TSS 0x28`), `SYSCALL`/`SYSRET` (`SWAPGS`, kanonischer `RCX`-Check), CPUID-geprüftes `PCID`/`INVPCID`/`SMEP`/`SMAP`
 - [ ] `#![forbid(unsafe_code)]`-`ELF64`-Verifier (`W^X`, `PT_NOTE` `SIG1`/`APP1` mit `ferrum_common::ed25519`, `32-B`-`AppletEntry`), `VerifiedElf`-Cache & RO-Code-Sharing
 - [ ] `Process` (Slab/Buddy + `alloc_zeroed`-Init), `HandleTable`, `sys_spawn`/`sys_exit`, `FXSAVE`/`XSAVE`-Preemption & Priority Inheritance
 - [ ] 3-stufiges IPC (`CALL`/`RECV`/`REPLY` 40 B, `LeaseDesc` über Direct Physical Map, 64-Bit-Pulses, `SharedMem`) & `ClockPage` (`lfence; rdtsc`)
-- [ ] Referenz-`coreutils.elf` (`mem`, `date`) & `RDTSC`-Benchmarks auf QEMU (`core2duo`, `ivy`, `broadwell`)
+- [ ] Referenz-`coreutils.elf` (`mem`, `date`), Microkernel-Introspektion (`ps`, `capls`, `ipctrace`) & `RDTSC`-Benchmarks auf QEMU (`core2duo`, `ivy`, `broadwell`)
 
-**Milestone M10:** `coreutils.elf` (`mem` & `date`) läuft isoliert in Ring 3 mit signiertem `ELF64`, Capability-IPC, Leases und Zero-Syscall-`ClockPage`.
-**Risiko:** Higher-Half-Migration (`BOOTIA32.EFI`/DMA/`PAT-WC`) und `A1181` ohne `PCID`/`RDTSCP`. Gegenmaßnahme: schrittweise Migration mit `rwx_pages == 0`- & QEMU-`core2duo`/`ivy`/`broadwell`-Matrix.
-
-## Sprint 11 – Audio II: WAV-Boot-Sound (Woche 31–33)
-
-**Ziel:** Boot-Sound beim Start *(baut auf dem seit M1–M3 laufenden HDA-/CORB-/RIRB-/BDL-Unterbau in `ferrum-hal-audio` auf)*.
-
-- [ ] WAV-Parser (PCM 16 Bit)
-- [ ] Datei von FAT laden oder im Binary einbetten
-- [ ] Streaming in den DMA-Puffer, Lautstärke, sauberes Stoppen
-- [ ] Sound automatisch nach dem Splash im Bootablauf starten
-
-**Milestone M11:** Beim Start erscheint das Bild und danach ertönt der Boot-Sound.
+**Milestone M11:** `coreutils.elf` (`mem` & `date`) läuft isoliert in Ring 3 mit signiertem `ELF64`, Capability-IPC, Leases und Zero-Syscall-`ClockPage`.
+**Risiko:** Higher-Half-Umschaltung auf `BOOTIA32.EFI` (`A1181`) und `A1181` ohne `PCID`/`RDTSCP`. Gegenmaßnahme: M10-Vorstufen-Tests + schrittweise Aktivierung über die QEMU-`core2duo`/`ivy`/`broadwell`-Matrix.
 
 ## Sprint 12 – Font-Rendering und Terminal I (Woche 34–36)
 

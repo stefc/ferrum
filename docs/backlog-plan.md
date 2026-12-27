@@ -300,7 +300,7 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-04]`)
+## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-05]`)
 
 - [ ] **`[PERF-01]` Überlappte USB- & Storage-Bring-up-State-Machine (`-300..800 ms` Bootzeit, Aufwand `M`):**
   Aktuell warten `xHCI`, `EHCI`, `OHCI` und interne Apple-Hub-Kaskaden in [`crates/hal-usb`](../crates/hal-usb) und
@@ -328,10 +328,18 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   aktuell weiter bis zur nächsten Frame-Deadline (`8,3 ms` bei `120 Hz` bzw. `16,7 ms` bei `60 Hz`). *Ziel:* Bei gesetztem `PCI_IRQ_PENDING` /
   anstehenden `CriticalInput`-Events sofort aus `pace_frame` ausbrechen, `UsbHidPoll` ausführen und Prompt-/Cursor-Dirty-Row unverzüglich rendern
   (ergänzt `[TD-04]`).
+- [ ] **`[PERF-05]` Deduplizierter `VFS`-Auto-Mount, `exFAT`-Batch-Reads & überlapptes Splash-Fade/Slide-In (`-350..750 ms`, Aufwand `S–M`):**
+  In [`crates/kernel/src/fs/automount.rs`](../crates/kernel/src/fs/automount.rs) verwirft `auto_mount_boot_esp` aktuell die erfolgreich geprobten
+  `FAT32`- und `exFAT`-Instanzen samt warmem `SectorCache` und `Up-Case Table` und mountet beide Partitionen direkt danach über Einzel-Sektor-USB-BOT
+  ein zweites Mal. Zusätzlich addiert [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) durch serielles `FADE_OUT_DURATION_MS`
+  (`250 ms`), anschließendes synchrones `GlyphAtlas`-Backen und `~500 ms` Slide-In rund `800–950 ms` vor der Bootzeit-Messung. *Ziel:* Geprobtes
+  `MountedVolume` direkt in `VfsState` übernehmen, `12`-Sektor-`exFAT`-BootChecksum am Stück lesen, `GlyphAtlas`/Panel vorab backen und Splash-Fade-Out
+  mit dem Nord-Panel-Slide-In überlappen (`kernel_ready_ms` + `ui_settled_ms`, ergänzt `[PERF-02]`/`[PERF-03]`, Detailplan:
+  [`docs/planning/M10.md`](planning/M10.md)).
 
 ---
 
-## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-04]`)
+## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-08]`)
 
 - [x] **`[UX-01]` Tab-Completion & Live-Syntax-Färbung im Shell-Prompt (Aufwand `S–M`):**
   *In Milestone M9 (`v0.9.0`) umgesetzt:* [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs) (`KNOWN_COMMANDS`,
@@ -352,6 +360,28 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   Lüfterdrehzahl (`RPM`) und Akku-/MagSafe-Status. *Ziel:* Kompakte Telemetrie-Anzeige im HUD-Header bzw. über einen `smc`-Shell-Befehl sowie ein
   kurzes bernsteinfarbenes Pulse-Highlight auf der `USB`-/Storage-Header-Pill in [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs),
   sobald im laufenden Betrieb ein USB-Gerät oder Massenspeicher an- oder abgesteckt wird.
+- [ ] **`[UX-05]` Echter Vim-Normal-Mode (`/pattern`-Suche, `gg`/`G`, `j`/`k`) & Cross-Session-Yank (`yy`/`p`) (Aufwand `S–M`):**
+  In [`crates/kernel/src/tty/vim_cmd.rs`](../crates/kernel/src/tty/vim_cmd.rs) schluckt `WindowCmdMode::Normal` nach `Esc` bislang alle Tasten außer
+  `:`, `i`, `a`, `Enter` und `Esc`. *Ziel:* Scrollback-Navigation per `j`/`k`, `Ctrl+U`/`Ctrl+D` und `gg`/`G`, inkrementelle Suche `/<suchwort>`
+  (`n`/`N`) mit Amber-Treffer-Highlight sowie ein Kernel-Yank-Register (`yy` kopieren, `p`/`Ctrl+Y` in beliebiger Kompass-Session einfügen). Ergänzt
+  `[UX-02]`; Detailplan in [`docs/planning/M10.md`](planning/M10.md).
+- [ ] **`[UX-06]` Rechtsbündiger `RPROMPT` (`RDTSC`-Zyklen & `µs`), `Ctrl+R`-History-Suche & Zero-Fork-Stream-Pipes (Aufwand `S–M`):**
+  [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) bietet bisher `↑`/`↓`-Historie ohne `Ctrl+R`, und Shell-Ausgaben in
+  [`crates/kernel/src/shell/`](../crates/kernel/src/shell) laufen ungefiltert ohne Laufzeitanzeige in den TTY-Puffer. *Ziel:* Nach jedem Befehl
+  rechtsbündig Exit-Status, `µs`-Dauer und `RDTSC`-Takte einblenden, `Ctrl+R`-Substring-Suche ergänzen und einen allokationsarmen Stream-Filter für
+  `| grep <pat>`, `| head [N]`, `| xxd` sowie `> /mnt/data/<datei>` vorschalten. Bereitet die Syntax für M11-`SharedMem`-Pipelines vor (ergänzt
+  `[UX-01]`, Detailplan: [`docs/planning/M10.md`](planning/M10.md)).
+- [ ] **`[UX-07]` Bare-Metal-MMU- & Hardware-Inspektor (`ptwalk`, `cpuid`, `msr`, `pci --dump`, `xxd`, `elfinfo`) (Aufwand `S–M`):**
+  Für tiefgehende Bare-Metal-Diagnose und die M11-Higher-Half-Vorbereitung fehlen in
+  [`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs) direkte Inspektionsbefehle auf Page-Table-, MSR-, Config-Space-
+  und `ELF64`-Ebene. *Ziel:* Read-Only-Befehle `ptwalk <vaddr>` (4-Level-`CR3`-Walk inkl. `PAT`/`W^X`), `cpuid`, whitelisted `msr` (inkl.
+  `IA32_THERM_STATUS`-Die-Temperatur), `pci --dump <bdf>`, `xxd` (Dateien & `PTE_PRESENT`-geprüfter Speicher) sowie `elfinfo <pfad>` (`PT_LOAD`-`W^X`
+  & `PT_NOTE`-Signatur). Ergänzt `[UX-03]` und `[UX-04]`; Detailplan in [`docs/planning/M10.md`](planning/M10.md).
+- [ ] **`[UX-08]` Live-Dashboard-Modus `watch <ms> <cmd>` & Fullscreen-`:vsplit <dir>` (Aufwand `S–M`):**
+  [`crates/kernel/src/tty/vt.rs`](../crates/kernel/src/tty/vt.rs) unterstützt bereits `ESC[H` (`CursorHome`) und `OSC 7501`-Session-States, wird aber
+  noch nicht für periodische Live-Ansichten oder geteilte Fullscreen-Panes genutzt. *Ziel:* Flackerfreier `watch <ms> <cmd>`-Modus (abbruchbar per
+  `Ctrl+C`/`q`, mit `OSC 7501`-Windrose-Status auf Nachbar-Sessions) sowie ein `:vsplit <dir>`-Modus im `Cmd+A`-Fullscreen für zwei Kompass-Sessions
+  nebeneinander. Detailplan in [`docs/planning/M10.md`](planning/M10.md).
 
 ---
 
@@ -380,3 +410,69 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   erfordern manuelles `mount`); `cat` kappt bei `16 KiB` / `256` Zeilen ohne Pager, `cp`/`mv`/`rename` fehlen noch, und `unmount_disk_ids` meldet
   bei plötzlich abgezogenem Medium noch keinen Hinweis auf verworfene Cache-Blöcke. *Ziel:* Streaming-Pager für `cat`, optionales `cp`/`mv`,
   `Dirty`-Warnung bei Detach und Integration des `FAT32`+`exFAT`-`512 B`/`4Kn`-Laufs in den automatisierten QEMU-Smoke-Test (`[TD-10]`).
+
+---
+
+## 14. Offene UX-, Shell-, Non-Retina-, Batterie- & Bootzeit-Punkte
+
+- [ ] **MacBook-Tastenkombinationen für `PgUp` / `PgDn` & zeilenweises Scrollen:**
+  `Fn + Pfeil hoch` soll seitenweise nach oben (`PgUp`), `Fn + Pfeil runter` seitenweise nach unten (`PgDn`) und `Shift + Pfeil hoch/runter`
+  zeilenweise im Scrollback scrollen. Die Software-Zuordnung liegt bereits in
+  [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs) und
+  [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) (vgl. `[UX-02]`), muss aber auf echter MacBook-Hardware einschließlich
+  Apple-`Fn`-Reporting (`raw[8] & 0x01`) verifiziert und bei Abweichungen behoben werden.
+- [ ] **Non-Retina-Anpassungen für `A1278` und `A1181` (größerer Fullscreen-Font & ohne Bold-Lichteffekte):**
+  Auf Nicht-Retina-Panels (`height < 1200`, also `A1181` und `A1278`) soll der Font im Fullscreen-Modus wieder vergrößert werden, um die Lesbarkeit
+  zu verbessern. Außerdem entfallen auf diesen Geräten die 3D-Licht-/Impasto-Effekte bei Bold-Schriften in
+  [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) zugunsten klarer, flacher Fettschrift.
+- [ ] **`/exit` ersatzlos streichen:**
+  Der Shell-Befehl `/exit` wird ersatzlos entfernt, einschließlich Handler und Hilfe-Eintrag in
+  [`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs) sowie Eintrag und Tests in
+  [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs).
+- [ ] **Batterie-Symbol in jeder Footer-Zeile neben der Windrose:**
+  In [`crates/kernel/src/graphics/footer.rs`](../crates/kernel/src/graphics/footer.rs) wird in jeder Footer-Zeile direkt neben `draw_windrose` ein
+  prozedural gezeichnetes Batterie-Symbol angezeigt. Die Platzreservierung (`windrose_reserve`) wird dabei angepasst, damit der Footer-Text nicht
+  überlappt und Systeme ohne Akku (etwa in QEMU) sauber dargestellt werden.
+- [ ] **Shell-Befehl `battery` (Health, Ladekapazität und Akkustatus):**
+  Ein neuer Shell-Befehl `battery` in [`crates/kernel/src/shell/`](../crates/kernel/src/shell) (samt Eintrag in `completion.rs` und `help`) zeigt
+  Health, Ladestand, Design- und aktuelle Ladekapazität, Ladezyklen, Spannung sowie Lade- und Netzteilstatus an. Die Werte stammen bevorzugt aus
+  Apple-SMC-/ACPI-Auslesung mit sauberem Fallback ohne Akku (ergänzt `[UX-04]`).
+- [ ] **Kernel-Bootzeit (~5 s) senken & Display-/Audio-Hintergrundprozesse auf Kern 1 auslagern:**
+  Die auf einigen Geräten auf bis zu rund `5 s` gestiegene Kernel-Bootzeit soll analysiert und wieder deutlich gedrückt werden (ergänzt `[PERF-01]`
+  und `[PERF-02]`). Zudem sollen Bildschirm- und Audio-Hintergrundprozesse (`BootScreenRenderer`/Compositing und `AudioOutput::pump`) auf den zweiten
+  CPU-Kern ausgelagert werden, damit Kern 0 den Hardware-Bring-up ohne kooperative Render- und Audio-Unterbrechungen durchführt (vgl. `[PERF-03]`).
+- [ ] **Shell-Befehl `version` einführen:**
+  Ein neuer Shell-Befehl `version` in [`crates/kernel/src/shell/`](../crates/kernel/src/shell) (samt Eintrag in `completion.rs` und `help`) gibt die
+  Versionsnummer des laufenden Kernels aus.
+
+---
+
+## 15. M11-Vorstufen-TechDebt für Milestone 10 (`[TD-16]`..`[TD-19]`)
+
+- [ ] **`[TD-16]` Entkopplung von `virt == phys` (`cpu_virt` vs. `dma_phys`) in `HalPlatform`, Treibern & Boot-Handoff:**
+  `HalPlatform::alloc_dma_pages` in [`crates/common/src/lib.rs`](../crates/common/src/lib.rs) sowie sämtliche USB-/Storage-/Audio-Treiber,
+  `PageTableBuilder` (`virt_base = 0` in [`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs)),
+  [`crates/boot/src/elf64.rs`](../crates/boot/src/elf64.rs) (`p_vaddr`) und [`crates/boot/src/trampoline32.rs`](../crates/boot/src/trampoline32.rs)
+  setzen aktuell `virt == phys` voraus. Sobald M11 Ring-3-Prozesse in `PML4[0..255]` einblendet, würde jeder direkte `phys as *mut T`-Zugriff ohne
+  `PHYS_MAP_OFFSET` fehlschlagen. *Ziel:* Konsequente Trennung von `cpu_virt` und `dma_phys` über einen zentralen `phys_to_virt`-Offset (`0` in M10,
+  `0xFFFF_8000_0000_0000` ab M11) samt `p_paddr`-Unterstützung im Bootloader (Detailplan: [`docs/planning/M10.md`](planning/M10.md)).
+- [ ] **`[TD-17]` `KERNEL_EFI_PML4`-Schutz um UEFI-Runtime-`GetVariable`/`SetVariable` ohne `SetVirtualAddressMap`:**
+  [`crates/hal-nvram/src/backend.rs`](../crates/hal-nvram/src/backend.rs) springt nach `ExitBootServices()` direkt die physischen Firmware-Adressen
+  in `EfiRuntimeServicesCode` (Typ `5`, `R+X`) an, da auf Apple-EFI bewusst kein `SetVirtualAddressMap()` aufgerufen wird. Bei aktivem User-`CR3` in
+  M11 fehlt dieses Lower-Half-Identity-Mapping und würde beim NVRAM-Debounce oder Shutdown-Flush einen `#PF` auslösen. *Ziel:* Kapselung aller
+  `EfiRuntimeNvramBackend`-Aufrufe in einen `IrqSpinLock`-geschützten Guard, der `CR3` temporär auf die `KERNEL_EFI_PML4` schaltet (Detailplan:
+  [`docs/planning/M10.md`](planning/M10.md)).
+- [ ] **`[TD-18]` Ring-3-fähige `SWAPGS`-/Exception-Return-Weichen & `IrqSpinLock`-Entkopplung von `KernelRuntimeState`:**
+  [`crates/kernel/src/arch/irq.rs`](../crates/kernel/src/arch/irq.rs) und
+  [`crates/kernel/src/arch/exceptions.rs`](../crates/kernel/src/arch/exceptions.rs) prüfen beim Eintritt noch nicht `CS & 3 == 3` für `swapgs`,
+  `rust_exception_dispatch` (`-> !`) blockiert per `IN_EXCEPTION` jede Rückkehr nach User-Faults, und
+  [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) hält `KernelRuntimeState` als exklusiven `&mut`-Borrow. *Ziel:* Bedingte
+  `swapgs`-Weichen in IDT-Stubs, rückkehrfähiger User-Fault-Pfad sowie Herauslösen geteilter Kernel-Services (`SessionManager`, `VfsState`) hinter
+  feingranulare `IrqSpinLock`s für `AP1` (M10) und Syscalls (M11). Ergänzt `[TD-03]` und `[TD-11]`; Detailplan in
+  [`docs/planning/M10.md`](planning/M10.md).
+- [ ] **`[TD-19]` Rekursiver User-Page-Table-Teardown in `mm/paging.rs`, `PT_NOTE`-Erhalt & `ed25519::verify_strict_with`:**
+  [`crates/kernel/src/mm/paging.rs`](../crates/kernel/src/mm/paging.rs) besitzt noch keinen Teardown-Pfad für Prozess-`PML4..PT`-Bäume, und
+  [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld) verwirft `*(.note .note.*)` im `/DISCARD/`-Block. *Ziel:* Host-getesteter
+  Lower-Half-Page-Table-Reclaim (schützt Higher-Half `256..511` und refcounted RO-Frames), explizites `KEEP(*(.note.ferrum.*))` sowie ein
+  Streaming-Helper `verify_strict_with` in [`crates/common/src/ed25519.rs`](../crates/common/src/ed25519.rs) ohne feste Chunk-Obergrenze. Ergänzt
+  Backlog §10; Detailplan in [`docs/planning/M10.md`](planning/M10.md).
