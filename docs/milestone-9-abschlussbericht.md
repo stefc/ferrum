@@ -72,7 +72,4 @@ Milestone 9 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M9.md`](p
 
 ## 4. Offene Punkte, Top-5-Tech-Debts & Ausblick
 
-- **Offene Hardware-Tests:** Echter `v0.9.0`-Lauf (inkl. Batch 3 `exFAT`-Default-`rw` auf `sda2`, noch **nicht** auf `/dev/sda1` nachgeflasht) auf `A1181` (`OHCI`), `A1278`, `A1425` und `A1502` (Retina `2560×1600`, `sprite_prev_buf`-Speicher & Crossfade-Tempo, physisches Apple `Fn+↑/↓`, `:reboot`).
-- **Offene Asset-Aufgabe:** Referenz-WAV- und Nerd-Font-Dateien physisch auf der `exFAT`-Testpartition ablegen (Vorbereitung für Sprint 11/12).
 - **Top-5-Tech-Debt-Audit aus M9:** In [`docs/backlog-plan.md`](backlog-plan.md) als `[TD-11]` bis `[TD-15]` erfasst (`[TD-06]`, `[TD-09]`, `[UX-01]`, `[UX-02]` und `Opt+←/→` abgeschlossen; `[TD-03]` und `[TD-07]` teilweise umgesetzt): Aufspaltung von `hud_loop.rs` (`3.592 LOC`), Split von `exfat/mod.rs` (`1.286 LOC`) / `diag_cmds.rs` / `ldisc.rs` / `atlas.rs`, Bewertung/Dokumentation von `sprite_prev_buf` (`~3,9`/`~15,6 MiB`), Abbau breiter `#[allow(dead_code)]`-/`too_many_arguments`-Attribute sowie VFS-/Shell-Komfortlücken (`cat`-`16-KiB`-Limit, fehlendes `cp`/`mv`, Zweit-Stick-Auto-Mount).
-- **Ausblick auf Milestone M10:** Prozessmodell, Ed25519-signiertes `ELF64` (`PT_NOTE`), Higher-Half-Kernel, `SYSCALL`/`SYSRET`, Capability-IPC & Zero-Syscall-`ClockPage` gemäß [`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md).

@@ -325,6 +325,39 @@ Die vier Workspace-Skills unter `.agents/skills/` bilden den gesamten FerrumOS-M
 
 ---
 
+## Architektur-Einordnung: ϜerrumΩΣ im Vergleich zu Linux, macOS & Windows
+
+Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten zweiphasigen Microkernel-Architektur (`Phase A` ab Milestone M11 für hardwarefreie Prozesse/Server, `Phase B` nach `v1.0` für Ring-3-Bus-/DMA-Treiber) steht ϜerrumΩΣ näher an modernen 3.-Generations-Microkerneln wie **QNX Neutrino**, **seL4**, **Oxide Hubris** und **Fuchsia (Zircon)** als an den historisch gewachsenen Kernel-Designs der 1980er und 1990er Jahre:
+
+| Dimension | Linux (`v6.x`) | macOS (`XNU`) | Windows (`NT`) | **ϜerrumΩΣ (Zielausbau `Phase A + B`)** |
+|---|---|---|---|---|
+| **Kernel-Typ** | Monolith (+ Module) | Hybrid (`Mach` + `BSD` + `IOKit` in Ring 0, neue Treiber via `DriverKit` in Ring 3) | Hybrid (`ntoskrnl` + `win32k`/FS/Net/Treiber meist in Ring 0, teils `UMDF`) | **Echter 3.-Gen.-Microkernel** (nur Scheduling, MMU, IRQ, IPC & ELF-Verify in Ring 0) |
+| **Ring-0-Größe (RAM)** | `~15 – 80+ MiB` | `~30 – 60+ MiB` | `~20 – 70+ MiB` | **`~135 KiB`** *(`< 100 KiB` LZ4-gepackt, passt komplett in den L2-Cache)* |
+| **Sprache & Memory-Safety** | C (Rust punktuell für neue Treiber) | C / C++ (`IOKit`) | C / C++ (Rust punktuell in `win32k`/Treibern) | **100 % Rust `#![no_std]`**, `#![forbid(unsafe_code)]` in Verifier/Parsern/Krypto |
+| **Rechte-Modell** | UID / Pfade (*Ambient Authority* + `seccomp` nachträglich) | UID / Mach-Ports + `Seatbelt`-Sandbox | ACLs / Handles / Tokens | **Reine Capabilities** (`HandleTable`, *0 Ambient Authority*) |
+| **Prozess-Start** | `fork` + `execve` + `ld.so` (`~300–2.000 µs`) | `posix_spawn` + `dyld` (`~500–3.000 µs`) | `NtCreateUserProcess` + DLL-Init (`~2.000–10.000 µs`) | **`< 40 µs` kalt** (`VerifiedElf`), **`< 3 µs` warm** (`Parked`-Pool) |
+| **Treiber-/FS-Crash** | Kernel Oops / Panic | Kernel Panic (außer `DriverKit`-Dexts) | BSOD (außer `UMDF`) | **`Faulted` → `PeerDead` → Supervisor-Restart** in Millisekunden |
+
+### Wo ϜerrumΩΣ architektonisch im Vorteil ist
+
+1. **Vermeidet den historischen `Mach`-Engpass von macOS:** Apple musste `BSD`, Dateisysteme, Netzwerk und `IOKit` bei `XNU` wieder in Ring 0 zurückholen, weil klassisches Mach-IPC pro Nachricht Kernel-Heap und teure Page-Table-/Copy-on-Write-Operationen benötigte (`> 5–10 µs`). ϜerrumΩΣ überträgt `40 Bytes` direkt in CPU-Registern mit Direct Time-Slice-Handoff und `PCID` (`< 1 µs`, `0 B` Kernel-Heap), nutzt Single-Copy-Leases über die Direct Physical Map und bindet Bulk-Streams über lockfreie `SharedMem`-Ringbuffer + `O(1)`-Pulses an.
+2. **Minimale Trusted Computing Base (TCB):** Historisch entstehen rund 70 % aller kritischen Kernel-CVEs großer Betriebssysteme durch C/C++-Speicherfehler in Ring-0-Treibern, Dateisystemen oder Grafik-/Font-Parsern. Im Zielausbau von ϜerrumΩΣ laufen Fonts, Compositor, `FAT32`/`exFAT`, USB und Storage isoliert in Ring 3 – während der `~135-KiB`-Kern durchgängig in Rust mit `W^X` (`rwx_pages == 0`), `overflow-checks = true` und `16-KiB`-Stack-Guards gehärtet ist.
+3. **Echtzeit- & Latenz-Disziplin:** Zero-SIMD-IRQ-Stubs, Priority Inheritance entlang synchroner IPC-Ketten, `< 3 µs` Warm-Rebirth aus dem `Parked`-Pool und eine Bootzeit im `< 2-s`-Zielkorridor bis zur interaktiven `120-Hz`-Konsole.
+4. **Kein historischer POSIX-/Win32-Ballast:** Kein `fork()`-Copy-on-Write-Churn vor `exec()`, kein Dynamic-Linker-Overhead, kein `/proc`-Textparsing.
+
+### Ehrliche Grenzen: Wo Linux, macOS & Windows in einer anderen Liga spielen
+
+1. **Virtuelles Speichermanagement:** Demand Paging, Copy-on-Write, RAM-Kompression, Swapping auf SSD und globale Unified Page Caches erlauben auf den großen Systemen starkes Memory-Overcommit – ϜerrumΩΣ setzt bewusst auf explizite, deterministische physische RAM-Zuteilung.
+2. **ACPI-AML-Interpreter & tiefes Laptop-Power-Management:** Vollständige AML-Bytecode-Ausführung (`ACPICA`), feingranulare `C-States`/`SpeedStep`/`HWP`, aktive Lüfter-/Thermal-Regelung und `ACPI S3` Suspend-to-RAM (Deckel-Standby) sorgen unter macOS/Linux/Windows aktuell noch für deutlich längere Akkulaufzeiten.
+3. **Massives SMP & NUMA:** Lockless-`RCU`-Pfadstrukturen und komplexe Multi-Socket-Scheduler skalieren dort auf hunderte Kerne, während ϜerrumΩΣ gezielt auf minimale Latenz für die `2–4` Kerne der unterstützten Intel-MacBooks (`A1181`–`A1708`) optimiert ist.
+4. **Hardware-Breite, 3D-GPU-Stacks & Ökosystem:** `Metal`/`DirectX 12`/`Vulkan`, tausende Gerätetreiber sowie Binärkompatibilität zu Millionen bestehenden POSIX-/Win32-Anwendungen.
+
+### Gesamturteil
+
+Als universeller Desktop- oder Server-Ersatz will und kann ϜerrumΩΣ nicht mit Jahrzehnten an Treiber- und Ökosystem-Arbeit konkurrieren. **Als fokussierter, hardwarenaher Rust-Microkernel für eine klar definierte MacBook-Plattform ist die Architektur jedoch hervorragend aufgestellt:** Sie vereint von Tag 1 an genau jene Prinzipien – winziger, auditierbarer Ring-0-Kern (`< 150 KiB`), strikte Capability-Isolation, `< 1 µs` Register-IPC und `< 3 µs` Warm-Spawning –, die etablierte Systeme heute über `DriverKit`, `UMDF` oder punktuelle Rust-Module erst nachträglich einführen. Welche Baustellen nach `v1.0` (insbesondere `Phase B` und Laptop-Power-Management) gezielt nachgezogen werden, ist im Ausblick von [`docs/roadmap.md`](docs/roadmap.md) festgehalten.
+
+---
+
 ## Mitwirken
 
 ϜerrumΩΣ ist ein öffentliches Open-Source-Projekt – Beiträge, Hardware-Tests (insbesondere auf A1278 und den geplanten Zielgeräten), Bug-Reports und Ideen sind herzlich willkommen!

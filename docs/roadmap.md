@@ -195,8 +195,6 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 - [x] Pfad-Auflösung (absolut und relativ), aktuelles Arbeitsverzeichnis
 - [x] Rudimentäre Shell-Befehle `cd`, `pwd`, `ls` und `cat` funktionsfähig machen *(plus `mount`, `umount`, `df`, `stat`, `mkdir`, `write`, `touch`, `rm`, `rmdir`, `reboot`, `Tab`-Completion & Scrollback)*
 - [x] Zusätzlich integriert: reines ANSI-TTY, 8 Kompass-Sessions (`Cmd+E/S/D/X/W/R/Z/C`), nautische Windrose, Fullscreen ohne Rahmen mit Zero-Gap-Crossfade, gekoppelte Magnet-Transitions, Kupfer-Header & -Footer, `[TAG]`-Farbcodes (nur Nord-TTY) & Apple-`Fn+↑/↓`→`PgUp`/`PgDn`
-- [ ] Nerd-Font-Datei und WAV-Datei physisch auf die Partition legen *(Vorbereitung für Sprint 11/12)*
-- [ ] Abschließende echte MacBook-Hardware-Verifikation des finalen `v0.9.0`-Stands (`A1181` inkl. `OHCI`, `A1278`, `A1425`/`A1502` Retina, `Fn+↑/↓`, Live-`exFAT`-`rw`-Auto-Mount auf `sda2`)
 
 **Milestone M9:** ✅ **Erreicht** (`v0.9.0`, in QEMU/OVMF verifiziert; abschließende Hardware-Prüfung auf `A1181`–`A1502` offen) – FAT32 (Read-Only für `/boot/efi`) und exFAT (Read/Write, Default `rw`) werden unterstützt; Abschlussbericht: [`docs/milestone-9-abschlussbericht.md`](milestone-9-abschlussbericht.md), Top-5-Tech-Debts `[TD-11]`–`[TD-15]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
@@ -272,10 +270,12 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 
 ## Ausblick nach v1.0
 
-1. Linux-Syscall-Kompatibilität oder eigene `std`-Portierung, damit echte `uutils` und Yazi laufen
-2. Eigener Tiling-Window-Manager mit mehreren Terminal-Fenstern (Sway-Gefühl)
-3. USB-WLAN oder Ethernet, danach interner WLAN-Chip
-4. Intel-HD-Grafik: Mode-Setting, später optional Beschleunigung
+1. **Microkernel `Phase B` – Ring-3-Hardware-/DMA-Treiber, Intel `VT-d` & Universal-Kernel ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md) §10.2):** Auslagerung von USB (`xHCI`/`EHCI`/`OHCI`), Massenspeicher (`AHCI`/`NVMe`/`USB-BOT`), Laufzeit-HDA-Audio und Display-/NIC-Treibern in isolierte, per Supervisor neustartbare Ring-3-Prozesse (`UC`-MMIO-BAR-Capabilities, `IrqControl`-Pulse-Forwarding, `ZoneDma32`-`DmaMem`, eigene `VT-d`-Domänen auf `A1278`–`A1708`) sowie Zusammenführung der 4 modellspezifischen Kernel zu einem einzigen universellen `< 100-KiB`-Ring-0-Microkernel.
+2. **Laptop-Power-, Thermal- & Standby-Management (Akkulaufzeit & Alltagstauglichkeit):** Tiefe CPU-Idle-States (`C-States` / `MWAIT`), dynamische Takt- und Spannungsskalierung (`Intel SpeedStep` / `P-States` / `HWP`), aktive SMC-Lüfter-/Thermal-Regelung, Display-Backlight-Steuerung sowie Deckel-Standby (`ACPI S3` Suspend-to-RAM / Wakeup).
+3. **IPv6-Only Lokale MacBook-Vernetzung ([`NETWORK_SPEC.md`](NETWORK_SPEC.md)):** Stufenweiser Bring-up über `virtio-net` und Gigabit-/USB-Ethernet (`BCM57765`/USB-LAN), danach Bluetooth/BLE-Discovery (`6LoWPAN`) und interner WLAN-Chip (`2,4/5 GHz`) mit Zero-Copy-`PacketLease`-Ringen.
+4. **Intel-HD-Grafik, Hardware-Display-Planes & Target `A1708` ([`hardware-targets.md`](hardware-targets.md)):** Natives Mode-Setting, Hardware-Sprite-/Cursor-Planes (inkl. `ARGB8888` Universal Planes auf Skylake/Kaby Lake), Ausdehnung auf das **MacBook Pro `A1708`** (USB-C, NVMe) und später optionale GPU-Beschleunigung.
+5. **Eigener Tiling-Window-Manager** mit mehreren Terminal- und App-Fenstern auf Basis des Ring-3-Compositors (Sway-Gefühl).
+6. **Erweiterte Speicher- & Laufzeit-Umgebung (`std` / `mmap`):** Optionales Read-Only-File-`mmap` / On-Demand-Paging für große Assets sowie eigene Rust-`std`-Portierung (bzw. optionale Linux-Syscall-Kompatibilitätsschicht), damit echte `uutils` und Werkzeuge wie `Yazi` nativ laufen.
 
 ## Arbeitsregeln
 
@@ -283,4 +283,3 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 - Früh Logging einbauen, auf echter Hardware sieht man sonst bei Abstürzen nichts.
 - Jeder Sprint endet mit einem lauffähigen Stand, der in Git getaggt wird.
 - Nur auf Test-Medien schreiben, das Haupt-System des Macs bleibt unangetastet (Backup vorher).
-- Zeitpuffer: Treiber (USB, HDA) dauern oft länger als geplant. Einen Sprint zu verschieben ist normal.

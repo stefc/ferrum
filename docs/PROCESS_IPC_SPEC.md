@@ -10,7 +10,7 @@
 | **Binärformat** | `ELF64` (statisch gelinkt, `W^X`, Ed25519-signiert per `PT_NOTE`, Multi-Entry-fähig) |
 | **Speicher-Backend** | [`mm/buddy.rs`](../crates/kernel/src/mm/buddy.rs) (`ZoneDma32`/`ZoneNormal`, `MAX_ORDER = 12`) + [`mm/slub.rs`](../crates/kernel/src/mm/slub.rs) (`8..=2048 B`) |
 | **Architektur-Basis** | Synchrones IPC & Leases (Hubris) + Pulses & Priority Inheritance (QNX) |
-| **Performance-Erweiterungen** | `VerifiedElf`-Caching, RO-Code-Sharing, `PCID` (CPUID-geprüft), Capability-vDSO (`ClockPage` auf Basis `ferrum-hal-clock`/`RDTSC`) |
+| **Performance-Erweiterungen** | `VerifiedElf`-Caching, RO-Code-Sharing, **`Parked`-Hüllen-Recycling** (Idle-TTL + OOM-Shrinker), `PCID` (CPUID-geprüft), Capability-vDSO (`ClockPage` auf Basis `ferrum-hal-clock`/`RDTSC`) |
 | **Status** | Entwurf v1.2 (an ϜerrumΩΣ angepasst, inkl. `Phase A`/`Phase B`-Microkernel-Schnitt) — *Vorarbeiten in [`planning/M10.md`](planning/M10.md), vor M11-Start in `docs/planning/M11.md` schneiden* |
 
 ---
@@ -47,6 +47,7 @@ Diese Tabelle dokumentiert alle konkreten Anpassungen an den realen Code- und Ha
 | **QNX** | Priority Inversion bei gemeinsam genutzten Server-Prozessen | **Priority Inheritance** entlang aktiver `Call`-/`Reply`-Ketten im Scheduler. |
 | **QNX / Linux** | POSIX-Altlasten (`fork`, globale Pfade, `/proc`-Textparsing, Dynamic Linker) | Striktes **Capability-Modell**, statische ELF64-Images, typisierte Register-Structs statt Textparsing. |
 | **macOS / Signing** | Hoher Spawn-Overhead durch wiederholte Signatur- & Loader-Prüfung | **Einmalige Ed25519-Prüfung** in unveränderliches `VerifiedElf`-Handle + Multi-Entry-ELF + RO-Code-Sharing. |
+| **Spawn-per-Command** | Page-Table- & Buddy-Churn bei hochfrequenten Kurzläufern (`watch 100 date`, Pipelines) | **`Parked`-Warm-Hüllen-Pool** hält `PML4` + `PCID`/TLB + Stacks mit Idle-TTL warm (bei vollem `.data`/`.bss`/`HandleTable`-Reset). |
 | **Microkernel-IPC** | Syscall-Overhead bei hochfrequenten Lese-Metadaten (z. B. Systemzeit für `date`) | Capability-basierte **Read-Only Kernel-Pages** mit `Seqlock` + `lfence; rdtsc` (Zero-Syscall vDSO-Pendant). |
 
 > [!IMPORTANT]
@@ -99,6 +100,9 @@ pub struct Process {
     pub context: CpuContext,
     pub fpu_state_phys: u64,           // 64-B-aligned FXSAVE/XSAVE-Puffer für Timer-Preemption
     pub image_ref: ElfObjectId,        // Referenz auf VerifiedElf (RO-Code-Sharing-Refcount)
+    pub applet_idx: u16,               // Entry-Index im VerifiedElf (Match-Key für Parked-Pool)
+    pub stack_pages: u16,              // Allokierte User-Stack-Größe in 4-KiB-Seiten
+    pub parked_deadline_ms: u64,       // Ablaufzeitpunkt im Parked-Pool (Idle-TTL, 0 wenn aktiv)
     pub handles: HandleTable,          // Feste Capability-Tabelle (Default: 32 Slots)
     pub pending_pulses: u64,           // 64-Bit-Bitmaske für asynchrone Events
     pub active_leases: [LeaseDesc; 4], // Gültige Leases während ReplyBlocked
@@ -300,7 +304,7 @@ pub struct ClockPage {
 
 ---
 
-## 6. Lebenszyklus, Spawning & Supervisor-Fehlertoleranz
+## 6. Lebenszyklus, `Parked`-Recycling, `ProcessControl` & Supervisor-Fehlertoleranz
 
 ### 6.1 Zustandsautomat
 
@@ -308,20 +312,40 @@ pub struct ClockPage {
 | :--- | :--- | :--- |
 | **`Created`** | PML4 & Stack angelegt, Handles gesetzt, noch nicht eingeplant | `Ready`, `Dead` |
 | **`Ready`** | Lauffähig in der Prioritäts-Queue des Schedulers | `Running`, `Dead` |
-| **`Running`** | Aktiv auf der CPU | `Ready`, `SendBlocked`, `RecvBlocked`, `ReplyBlocked`, `Faulted`, `Dead` |
+| **`Running`** | Aktiv auf der CPU | `Ready`, `SendBlocked`, `RecvBlocked`, `ReplyBlocked`, `Parked`, `Faulted`, `Dead` |
 | **`SendBlocked`** | Wartet darauf, dass Server `sys_recv` aufruft | `ReplyBlocked`, `Ready` (bei Timeout / `PeerDead`) |
-| **`RecvBlocked`** | Wartet auf `sys_call` oder `pending_pulses` | `Running`, `Ready` |
-| **`ReplyBlocked`** | Nachricht abgeliefert, Leases aktiv, wartet auf `sys_reply` | `Running`, `Ready` (bei Reply / `PeerDead`) |
-| **`Faulted`** | CPU-Exception (`#PF`, `#GP`, `#UD`, `#DE`) oder Userspace-Panic; eingefroren | `Dead` (Supervisor entscheidet über Neustart) |
+| **`RecvBlocked`** | Wartet auf `sys_call` oder `pending_pulses` | `Running`, `Ready`, `Dead` |
+| **`ReplyBlocked`** | Nachricht abgeliefert, Leases aktiv, wartet auf `sys_reply` | `Running`, `Ready` (bei Reply / `PeerDead`), `Dead` |
+| **`Parked`** | Warme Prozess-Hülle im LRU-Pool (`PML4` + `PCID` + Stacks erhalten, `HandleTable` geleert, `generation` rotiert) | `Ready` (Fast-Rebirth bei `sys_spawn`), `Dead` (Idle-TTL, LRU oder OOM) |
+| **`Faulted`** | CPU-Exception (`#PF`, `#GP`, `#UD`, `#DE`) oder Userspace-Panic; eingefroren | `Dead` (Auto-Reap ohne Supervisor bzw. `OP_PROC_KILL` durch Supervisor) |
 | **`Dead`** | Buddy-Frames, Slab-PCB, FPU-Puffer & RO-Refcount freigegeben, Generation verbrannt | — |
 
-### 6.2 Prozess-Erzeugung (`sys_spawn`) & Crash-Isolation
+### 6.2 Prozess-Erzeugung (`sys_spawn`), Crash-Isolation, `ProcessControl` & Zombie-Freiheit
 
-- Kein `fork()`. `sys_spawn` nimmt `VerifiedElf` (`RIGHT_EXEC`), `applet_idx`, delegierbare Capabilities (`RIGHT_DELEGATE`), gedeckelte Priorität und optionale Stack-Seitenanzahl entgegen.
-- Bei einer unbehandelten **Ring-3-Exception** (in [`arch/exceptions.rs`](../crates/kernel/src/arch/exceptions.rs) sauber über `CS & 3 == 3` von Kernel-Panics getrennt — **kein 2-Plane-Crash-Screen für User-Faults!**):
+- **Kein `fork()`:** `sys_spawn` nimmt `VerifiedElf` (`RIGHT_EXEC`), `applet_idx`, delegierbare Capabilities (`RIGHT_DELEGATE`), gedeckelte Priorität und optionale Stack-Seitenanzahl entgegen.
+- **Ring-3-Crash-Isolation:** Bei einer unbehandelten **Ring-3-Exception** (in [`arch/exceptions.rs`](../crates/kernel/src/arch/exceptions.rs) sauber über `CS & 3 == 3` von Kernel-Panics getrennt — **kein 2-Plane-Crash-Screen für User-Faults!**):
   1. Prozess einfrieren (`Faulted`), Vektor, `CR2` und `RIP` im PCB sichern.
   2. Alle blockierten Clients / offenen `ReplyCap`-Inhaber sofort mit `Err(PeerDead)` wecken.
   3. Dem `supervisor` `PULSE_CHILD_FAULT` senden (*Let it crash* + Neustart mit neuer `generation`).
+- **`ProcessControl(ProcessId)` ohne Extrasyscall:** Steuerung und Abbruch von außen laufen direkt per `sys_call` auf das `ProcessControl`-Handle (keine POSIX-Signale `SIGINT`/`SIGKILL`):
+  - `OP_PROC_INSPECT`: Liest Zustand, Exit-Code bzw. Fault-Register (`vector`, `cr2`, `rip`) in den `40-B`-Register-Reply.
+  - `OP_PROC_KILL`: Erzwingt den sofortigen Übergang in **`Dead`** (Hard-Kill für `Ctrl+C`/Watchdog oder finales Reaping eines `Faulted`-Kindes, inkl. `Err(PeerDead)` an alle wartenden Peers). Kooperatives Beenden (z. B. für Cache-Flush vor Shutdown) erfolgt vorab über einen vereinbarten `sys_pulse` (`PULSE_TERM_REQ`).
+- **Striktes Anti-Zombie-Prinzip:** Hält kein Supervisor ein offenes `ProcessControl`-Handle auf einen Prozess (oder schließt/verliert der Supervisor sein Handle), räumt der Kernel den Prozess bei `sys_exit` bzw. `Faulted` **sofort automatisch** nach `Parked` (nur bei `sys_exit(0)`) bzw. `Dead` ab — verwaiste UNIX-Zombies können architektonisch nicht entstehen.
+
+### 6.3 Warm-Hüllen-Recycling (`Parked`-Pool mit Idle-TTL & OOM-Shrinker)
+
+Obwohl `VerifiedElf` (§3.4) Disk-I/O, ELF-Parsing und Ed25519-Prüfung bereits einspart, müsste ein kaltes `sys_spawn` → `sys_exit` jedes Mal die 4-Level-Seitentabellen (`PML4`..`PT`), Stacks und `PCID`/TLB neu allozieren, nullen und wieder abbauen (`~20–40 µs`, auf `A1181` ohne `PCID` `~60–100 µs`). Für hochfrequente Kurzläufer wie `watch 100 date` oder Shell-Pipelines hält der Kernel daher beendete Prozess-Hüllen befristet im Zustand **`Parked`** warm — **bei voller Kaltstart-Isolation**:
+
+1. **Sicherheits-Scrubbing beim Eintritt (`sys_exit(0)` → `Parked`):**
+   - Nur regulär mit **`code == 0`** beendete Prozesse ohne offenes Fault-Flag dürfen parken (`Faulted`, `sys_exit(code != 0)` und `OP_PROC_KILL` gehen immer direkt nach **`Dead`**).
+   - **Sofort beim Parken** schließt der Kernel sämtliche Slots der `HandleTable` (**0 Capability-Leaks**), entmappt alle dynamischen `sys_mem_map`-Bereiche (`0x0000_4000_0000_0000..0x0000_6FFF_FFFF_FFFF`, z. B. `ClockPage` oder `SharedMem`), weckt etwaige Peers mit `Err(PeerDead)`, sendet ggf. `PULSE_CHILD_EXIT` und rotiert **`id.generation = id.generation.wrapping_add(1)`** (kein alter Endpoint kann die geparkte Hülle adressieren).
+   - Warm gehalten werden ausschließlich der PCB, die **`PML4`-Hierarchie samt RO-`.text`/`.rodata`-PTEs und `PCID`** sowie die bereits allokierten `.data`/`.bss`-, User-Stack-, Kernel-Stack- und `FXSAVE`/`XSAVE`-Frames (`parked_deadline_ms = now_ms + IDLE_TTL_MS`, Default: **`5_000 ms`**, Pool-Limit: **`8` Slots**).
+2. **Fast-Rebirth bei `sys_spawn` (`Parked` → `Ready` in `< 3 µs`):**
+   - Findet `sys_spawn(verified_elf, applet_idx, ...)` eine `Parked`-Hülle mit passendem `(image_ref, applet_idx, stack_pages)`, entfallen Buddy-Allokationen und Page-Table-Aufbau komplett:
+   - `.data` wird frisch aus der `VerifiedElf`-Vorlage überkopiert, `.bss`, User-Stack und `FXSAVE`/`XSAVE`-Puffer werden genullt (garantiert **0 State-Leak** aus dem Vorlauf), die neue `HandleTable` wird befüllt und `RIP`/`RSP` auf den Applet-Entry gesetzt.
+3. **Zweistufiges Auswerfen (`Parked` → `Dead`):**
+   - **Idle-Timeout (TTL-Schwelle):** Überschreitet `now_ms >= parked_deadline_ms` (geprüft im `1-Hz`-Timer-Housekeeper außerhalb des IPC-Hotpaths), wird die Hülle regulär nach **`Dead`** freigegeben.
+   - **LRU-Limit & synchroner OOM-Shrinker:** Ist der `Parked`-Pool voll oder benötigt [`mm/buddy.rs`](../crates/kernel/src/mm/buddy.rs), die `PCID`-Vergabe oder die Prozesstabelle Ressourcen für aktive Prozesse, verwirft der Kernel die älteste `Parked`-Hülle **sofort synchron in `O(1)`**.
 
 ---
 
@@ -367,14 +391,14 @@ RDI (sys_call Input, 64 Bit):
 
 | Nr. | Name | Funktion |
 | :--- | :--- | :--- |
-| `0` | `sys_exit(code)` | Beendet den Prozess (`Dead`), gibt Ressourcen frei, sendet ggf. `PULSE_CHILD_EXIT`. |
+| `0` | `sys_exit(code)` | Beendet den Prozess (`code == 0` → `Parked`-Pool mit Idle-TTL, sonst `Dead`), schließt Handles, sendet ggf. `PULSE_CHILD_EXIT`. |
 | `1` | `sys_yield()` | Gibt den Rest der laufenden Zeitscheibe freiwillig ab. |
 | `2` | `sys_call(rdi_packed, w0..w3, w4_or_lease_ptr)` | Synchrones RPC (40 B Payload oder 32 B + `1..=4` Leases); blockiert bis `Reply`. |
 | `3` | `sys_recv(pulse_mask, flags)` | Wartet auf `sys_call` oder Pulse aus `pulse_mask` (optional non-blocking). |
 | `4` | `sys_reply(reply_cap, status, w0..w4)` | Sendet bis zu 40 B Antwort, konsumiert `reply_cap`, beendet Priority Inheritance. |
 | `5` | `sys_pulse(handle, bits)` | Sendet nicht-blockierende 64-Bit-Event-Bits (`O(1)`). |
 | `6` | `sys_lease_io(reply_cap, lease_idx, offset, buf, len, dir)` | Liest/schreibt aktiven Client-Lease via Direct Physical Map (Single-Copy). |
-| `7` | `sys_spawn(verified_elf_handle, applet_idx, caps_ptr, caps_len, cfg)` | Erzeugt Prozess in `O(1)` aus `VerifiedElf` (RO-Code-Sharing, PML4, optional `PCID`). |
+| `7` | `sys_spawn(verified_elf_handle, applet_idx, caps_ptr, caps_len, cfg)` | Erzeugt Prozess in `O(1)` aus `VerifiedElf` (nutzt warme `Parked`-Hülle falls vorhanden, sonst frische PML4/`PCID`). |
 | `8` | `sys_mem_map(mem_or_kpage_handle, hint_vaddr, flags)` | Mappt/unmappt `SharedMem` oder `ReadOnlyKernelPage` in die Lower Half. |
 | `9` | `sys_elf_verify(elf_ptr, elf_len)` | Prüft ELF64, `W^X` und Ed25519-Signatur einmalig; liefert `VerifiedElf`-Handle. |
 
@@ -389,7 +413,8 @@ Zielwerte für die `RDTSC`-Micro-Benchmark-Suite (Referenz: `~3 GHz` `x86_64` mi
 | Metrik | Zielwert (`~3 GHz`, mit `PCID`) | Architektonischer Haupthebel |
 | :--- | :--- | :--- |
 | **Register-IPC-Roundtrip (`call` + `reply`, 32–40 B)** | `< 1,0 µs` (`~1.000–3.000 Zyklen`) | GPR-Fast-Path + Direct Handoff + `PCID` (`NOFLUSH`) |
-| **Prozess-Lebenszyklus (`spawn` → `mem` → `exit`)** | `< 40 µs` | `VerifiedElf`-Caching + RO-Code-Sharing + kein Dynamic Linker |
+| **Warm-Lebenszyklus aus `Parked`-Pool (`spawn` → `date` → `park`)** | `< 3,0 µs` | Warme `PML4` + `PCID`/TLB + Stacks, nur `.data`/`.bss`/`HandleTable`-Reset |
+| **Kalt-Lebenszyklus (`spawn` → `mem` → `exit`, neue `PML4`)** | `< 40 µs` | `VerifiedElf`-Caching + RO-Code-Sharing + kein Dynamic Linker |
 | **RAM-Overhead pro laufender Prozess-Instanz** | `~56–80 KiB` *(bei `16-KiB`-Kernel-Stack)* bzw. `~28–44 KiB` *(bei `8-KiB`-Syscall-Stack)* | Slab-PCB + 4-Level-Paging + geteilte `.text`/`.rodata`-Frames |
 | **Zero-Syscall Zeitabfrage (`ClockPage`)** | `15–30 ns` | `ReadOnlyKernelPage` + `Seqlock` + `lfence; rdtsc` |
 | **Einmalige Image-Verifikation (`sys_elf_verify`)** | `50–100 µs` *(auf `A1181` real zu messen!)* | Kanonischer `SHA-512`-Hash + `ed25519::verify_strict_chunks` |
@@ -473,6 +498,6 @@ Auch im voll ausgebauten Microkernel verbleiben genau **sechs privilegierte Bere
 1. **Schritt A.1 – Scharfschaltung Higher-Half-Kernel & Direct Physical Map (`kernel.ld`, `ferrum-boot`, `trampoline32.rs`, `mm/paging.rs`):** Umstellung von Identity `@ 0x0400_0000` auf `0xFFFF_FFFF_8000_0000` + `0xFFFF_8000_0000_0000`, `PTE_USER`, `rwx_pages == 0` & `PAT-WC`-Regression.
 2. **Schritt A.2 – GDT (`0x18`/`0x20`/`0x28`), `SYSCALL`/`SYSRET`, `SWAPGS`, `SMEP`/`SMAP`/`PCID`:** CPUID-geprüfte Aktivierung über `A1181`..`A1502`, kanonischer `RCX`-Check, Ring-3-Exception-Isolation (`CS & 3 == 3`).
 3. **Schritt A.3 – `ELF64`-Verifier (`#![forbid(unsafe_code)]`), `PT_NOTE` (`SIG1`/`APP1`) & `VerifiedElf`-Cache:** Wiederverwendung von `ferrum_common::ed25519`, `32-B`-`AppletEntry`, RO-Code-Sharing, Signing-Skript.
-4. **Schritt A.4 – `Process`, `HandleTable`, `sys_spawn` & Preemption (`FXSAVE`/`XSAVE`):** Integration neben dem bestehenden Ring-0-`CoopScheduler` (`1000-Hz`-LAPIC-Timer, alle PCI-/USB-/Storage-/Audio-Treiber bleiben in Ring 0), Priority Inheritance, `PeerDead`-Recovery.
+4. **Schritt A.4 – `Process`, `HandleTable`, `sys_spawn`, `Parked`-Pool & Preemption (`FXSAVE`/`XSAVE`):** Integration neben dem bestehenden Ring-0-`CoopScheduler` (`1000-Hz`-LAPIC-Timer, alle PCI-/USB-/Storage-/Audio-Treiber bleiben in Ring 0), Warm-Hüllen-Recycling (Idle-TTL + OOM-Shrinker), `ProcessControl`-RPCs (`OP_PROC_INSPECT`/`OP_PROC_KILL`), Priority Inheritance & `PeerDead`-Recovery.
 5. **Schritt A.5 – 3-stufiges `Phase-A`-IPC (`CALL`/`RECV`/`REPLY`, Leases, Pulses, RAM-`SharedMem`) & `ClockPage`:** Single-Copy über Direct Physical Map (`SMAP`-sicher!), `lfence; rdtsc`.
 6. **Schritt A.6 – Referenz-`coreutils.elf` (`mem`, `date`), Microkernel-Nerd-Tools (`ps`, `capls`, `ipctrace`) & QEMU-Matrix:** `RDTSC`-Benchmarks und Verifikation auf `core2duo` (`A1181`, ohne `PCID`), `ivy` (`A1278`/`A1425`, `PCID` ohne `INVPCID`) und `broadwell` (`A1502`, `PCID` + `INVPCID` + `SMAP`).

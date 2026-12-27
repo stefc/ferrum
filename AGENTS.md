@@ -7,6 +7,7 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 ## Sprache & Kommunikation
 - Antworte auf Deutsch und halte Repo-Dokumentation (`README.md`, `docs/*`) sowie Code-Kommentare auf Deutsch.
 - Gib ehrlich an, welche Tests/Prüfungen tatsächlich gelaufen sind und welche noch offen sind (z. B. echte MacBook-Hardware).
+- **Backlog-Kürze (`docs/backlog-plan.md`):** Halte jeden neuen Backlog-Punkt in `docs/backlog-plan.md` auf **maximal 4 Sätze** begrenzt (mit Code-IST-Abgleich und Querverweisen auf bestehende `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Tickets; Detailpläne gehören nach `docs/planning/M<N>.md`, vgl. `.agents/skills/ferrum-tech-debt/SKILL.md`).
 
 ## Scope & Hardware-Sicherheit
 - Implementiere immer nur den explizit angefragten Milestone/Sprint (vgl. `docs/roadmap.md`). Nicht eigenmächtig zum nächsten Milestone springen.
