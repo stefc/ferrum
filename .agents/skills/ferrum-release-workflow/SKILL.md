@@ -81,7 +81,7 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
    - Die gepackten Kernel ohne `sudo`/Loop-Mount direkt per `mcopy` (Partition-Offset `1048576`)
      extrahieren und auf das `FRLZ4K\0\x02`-Header-Format (Ed25519-signiert) prüfen:
      ```bash
-     mcopy -i ferrumos-a1278.img@@1048576 ::/EFI/BOOT/kernel.a1181 ::/EFI/BOOT/kernel.a1278 ::/EFI/BOOT/kernel.a1425 ::/EFI/BOOT/kernel.a1502 .
+     mcopy -i ferrumos.img@@1048576 ::/EFI/BOOT/kernel.a1181 ::/EFI/BOOT/kernel.a1278 ::/EFI/BOOT/kernel.a1425 ::/EFI/BOOT/kernel.a1502 .
      ```
    - Temporäres Verzeichnis `/tmp/ferrum-rel-verify` anschließend wieder entfernen.
 

@@ -163,9 +163,9 @@ ferrum/
 
 ## Fertiges Image herunterladen
 
-Auf GitHub wird bei jedem Push auf `main` automatisch ein fertiges, geprüftes 64-MiB-GPT/FAT32-USB-Image (`ferrumos-a1278.img`) unter dem Release **`latest`** bereitgestellt:
+Auf GitHub wird für jedes Release automatisch ein fertiges, geprüftes 64-MiB-GPT/FAT32-Universal-USB-Image (`ferrumos.img` mit Dual-EFI und Kernels für `A1181`, `A1278`, `A1425`, `A1502`) unter dem Release **`latest`** bereitgestellt:
 
-- **Direkt-Download (A1278):** [`ferrumos-a1278.img`](https://github.com/stefc/ferrum/releases/latest/download/ferrumos-a1278.img)
+- **Direkt-Download (Universal):** [`ferrumos.img`](https://github.com/stefc/ferrum/releases/latest/download/ferrumos.img)
 - **Alle Releases & Prüfsummen (`SHA256SUMS.txt`):** [GitHub Releases](https://github.com/stefc/ferrum/releases)
 
 > **Achtung:** Alle Daten auf dem gewählten USB-Stick (`/dev/sdX`) werden überschrieben! Gerät vorher z. B. mit `lsblk` prüfen und niemals das interne macOS-Volume auswählen.
@@ -175,10 +175,10 @@ Auf GitHub wird bei jedem Push auf `main` automatisch ein fertiges, geprüftes 6
 sha256sum -c SHA256SUMS.txt
 
 # Fertiges Image auf USB-Stick schreiben (Linux)
-sudo dd if=ferrumos-a1278.img of=/dev/sdX bs=4M status=progress conv=fsync
+sudo dd if=ferrumos.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-Danach den Stick in das MacBook Pro **A1278** einstecken und beim Einschalten die **Option**-Taste (`Alt`) gedrückt halten.
+Danach den Stick in das Ziel-MacBook (`A1181`, `A1278`, `A1425` oder `A1502`) einstecken und beim Einschalten die **Option**-Taste (`Alt`) gedrückt halten.
 
 ---
 
