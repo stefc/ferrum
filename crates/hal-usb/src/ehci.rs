@@ -33,6 +33,8 @@ const CMD_RS: u32 = 1 << 0;
 const CMD_HCRESET: u32 = 1 << 1;
 const CMD_PSE: u32 = 1 << 4;
 const CMD_ASE: u32 = 1 << 5;
+#[cfg(feature = "storage")]
+const CMD_IAAD: u32 = 1 << 6;
 const CMD_INT_THRESHOLD_8MF: u32 = 0x08 << 16;
 
 // USBSTS-Bits
@@ -40,6 +42,8 @@ const STS_USBINT: u32 = 1 << 0;
 const STS_USBERRINT: u32 = 1 << 1;
 const STS_PCD: u32 = 1 << 2;
 const STS_HSE: u32 = 1 << 4;
+#[cfg(feature = "storage")]
+const STS_IAA: u32 = 1 << 5;
 const STS_HCHALTED: u32 = 1 << 12;
 const STS_ACK_MASK: u32 = 0x3F;
 
@@ -359,6 +363,55 @@ pub struct EhciDiag {
     pub pci_cmd: u16,
 }
 
+#[cfg(feature = "storage")]
+#[derive(Debug, Clone, Copy)]
+struct EhciBulkPairSlot {
+    active: bool,
+    dev_addr: u8,
+    route: UsbRouteInfo,
+    speed: UsbSpeed,
+    dma_page: u64,
+    in_ep_num: u8,
+    in_max_packet: u16,
+    in_toggle: bool,
+    out_ep_num: u8,
+    out_max_packet: u16,
+    out_toggle: bool,
+}
+
+#[cfg(feature = "storage")]
+impl EhciBulkPairSlot {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            dev_addr: 0,
+            route: UsbRouteInfo::from_root_port(0),
+            speed: UsbSpeed::High,
+            dma_page: 0,
+            in_ep_num: 0,
+            in_max_packet: 0,
+            in_toggle: false,
+            out_ep_num: 0,
+            out_max_packet: 0,
+            out_toggle: false,
+        }
+    }
+}
+
+/// Berechnet den neuen `DATA0`/`DATA1`-Toggle-Zustand nach einem Bulk-Transfer.
+#[cfg(feature = "storage")]
+pub const fn advance_bulk_toggle(cur_toggle: bool, transferred_bytes: usize, max_pkt: u16) -> bool {
+    if transferred_bytes == 0 || max_pkt == 0 {
+        return cur_toggle;
+    }
+    let packets = transferred_bytes.div_ceil(max_pkt as usize);
+    if packets & 1 == 1 {
+        !cur_toggle
+    } else {
+        cur_toggle
+    }
+}
+
 /// Aktiver EHCI-Host-Controller mit voralloziertem 4-KiB-DMA-Pool
 /// sowie einer zweiten 4-KiB-Seite für die `1024`-Einträge-Periodic-Frame-List.
 pub struct EhciController {
@@ -371,6 +424,8 @@ pub struct EhciController {
     dma_phys: u32,
     periodic_cpu: u64,
     intr_pipes: [IntrPipeSlot; MAX_INTERRUPT_PIPES_PER_HC],
+    #[cfg(feature = "storage")]
+    bulk_pairs: [EhciBulkPairSlot; crate::MAX_BULK_PAIRS_PER_HC],
     sts_after_rs: u32,
     sts_after_rst: u32,
     first_err_sts: u32,
@@ -546,6 +601,8 @@ impl EhciController {
             dma_phys,
             periodic_cpu,
             intr_pipes: [IntrPipeSlot::empty(); MAX_INTERRUPT_PIPES_PER_HC],
+            #[cfg(feature = "storage")]
+            bulk_pairs: [EhciBulkPairSlot::empty(); crate::MAX_BULK_PAIRS_PER_HC],
             sts_after_rs,
             sts_after_rst: 0,
             first_err_sts: 0,
@@ -1154,6 +1211,297 @@ impl UsbHostController for EhciController {
         }
     }
 
+    #[cfg(feature = "storage")]
+    fn open_bulk_pair(
+        &mut self,
+        cfg: crate::UsbBulkPairConfig,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<crate::UsbBulkPairHandle, UsbError> {
+        if cfg.in_ep_num == 0
+            || cfg.in_ep_num > 15
+            || cfg.out_ep_num == 0
+            || cfg.out_ep_num > 15
+            || cfg.in_max_packet == 0
+            || cfg.out_max_packet == 0
+        {
+            return Err(UsbError::ProtocolError);
+        }
+        let slot = self
+            .bulk_pairs
+            .iter()
+            .position(|b| !b.active)
+            .ok_or(UsbError::NoSlots)?;
+        let dma_page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+        if dma_page > u32::MAX as u64 {
+            plat.free_pages(dma_page, 1);
+            return Err(UsbError::DmaAllocFailed);
+        }
+        unsafe { core::ptr::write_bytes(dma_page as usize as *mut u8, 0, 4096) };
+        self.bulk_pairs[slot] = EhciBulkPairSlot {
+            active: true,
+            dev_addr: cfg.dev_addr,
+            route: cfg.route,
+            speed: cfg.speed,
+            dma_page,
+            in_ep_num: cfg.in_ep_num,
+            in_max_packet: cfg.in_max_packet,
+            in_toggle: false,
+            out_ep_num: cfg.out_ep_num,
+            out_max_packet: cfg.out_max_packet,
+            out_toggle: false,
+        };
+        Ok(crate::UsbBulkPairHandle(slot as u8))
+    }
+
+    #[cfg(feature = "storage")]
+    fn bulk_transfer(
+        &mut self,
+        pair: crate::UsbBulkPairHandle,
+        direction_in: bool,
+        buf_phys: u64,
+        len: usize,
+        timeout_ms: u32,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<usize, UsbError> {
+        let slot = pair.0 as usize;
+        if slot >= crate::MAX_BULK_PAIRS_PER_HC || !self.bulk_pairs[slot].active {
+            return Err(UsbError::ProtocolError);
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        if len > 64 * 1024 || buf_phys > u32::MAX as u64 {
+            return Err(UsbError::BufferTooSmall);
+        }
+
+        let bp = self.bulk_pairs[slot];
+        let (ep_num, max_pkt, cur_toggle) = if direction_in {
+            (bp.in_ep_num, bp.in_max_packet, bp.in_toggle)
+        } else {
+            (bp.out_ep_num, bp.out_max_packet, bp.out_toggle)
+        };
+        let eps_bits = match bp.speed {
+            UsbSpeed::Low => QH_EPS_LOW,
+            UsbSpeed::Full => QH_EPS_FULL,
+            UsbSpeed::High | UsbSpeed::Super => QH_EPS_HIGH,
+        };
+        let rl = if matches!(bp.speed, UsbSpeed::High | UsbSpeed::Super) {
+            8u32
+        } else {
+            0u32
+        };
+        let ep_chars = (bp.dev_addr as u32 & 0x7F)
+            | ((ep_num as u32 & 0x0F) << 8)
+            | eps_bits
+            | QH_DTC
+            | ((max_pkt as u32 & 0x7FF) << 16)
+            | (rl << 28);
+        let mut ep_caps = 1u32 << 30;
+        if !matches!(bp.speed, UsbSpeed::High | UsbSpeed::Super) && bp.route.tt_hub_addr != 0 {
+            ep_caps |= ((bp.route.tt_hub_addr as u32 & 0x7F) << 16)
+                | ((bp.route.tt_port as u32 & 0x7F) << 23);
+        }
+
+        let qh_cpu = bp.dma_page;
+        let qh_phys = qh_cpu as u32;
+        let qtd_base_cpu = bp.dma_page + 0x100;
+        let pid_bits = if direction_in {
+            QTD_PID_IN
+        } else {
+            QTD_PID_OUT
+        };
+
+        if !direction_in {
+            unsafe { cache_flush_range(buf_phys, len) };
+        }
+
+        let mut rem = len;
+        let mut cur_buf = buf_phys as u32;
+        let mut qtd_count = 0usize;
+        let mut toggle = cur_toggle;
+        let mut chunk_sizes = [0usize; 4];
+
+        while rem > 0 && qtd_count < 4 {
+            let chunk = rem.min(16 * 1024);
+            let is_last = chunk == rem;
+            let next_qtd = if is_last {
+                LINK_TERMINATE
+            } else {
+                (qtd_base_cpu as u32) + ((qtd_count + 1) as u32) * 64
+            };
+            let mut buffers = [0u32; 5];
+            buffers[0] = cur_buf;
+            let first_page_end = (cur_buf & !0xFFF).wrapping_add(4096);
+            let mut filled_end = first_page_end;
+            let mut bi = 1usize;
+            while filled_end < cur_buf.wrapping_add(chunk as u32) && bi < 5 {
+                buffers[bi] = filled_end;
+                filled_end = filled_end.wrapping_add(4096);
+                bi += 1;
+            }
+            let qtd = (qtd_base_cpu + (qtd_count as u64) * 64) as usize as *mut EhciQtd;
+            unsafe {
+                *qtd = EhciQtd {
+                    next_qtd,
+                    alt_next_qtd: LINK_TERMINATE,
+                    token: build_qtd_token(pid_bits, toggle, chunk as u16, is_last),
+                    buffer: buffers,
+                    buffer_hi: [0; 5],
+                    _pad: [0; 3],
+                };
+            }
+            chunk_sizes[qtd_count] = chunk;
+            toggle = advance_bulk_toggle(toggle, chunk, max_pkt);
+            cur_buf = cur_buf.wrapping_add(chunk as u32);
+            rem -= chunk;
+            qtd_count += 1;
+        }
+
+        let head_phys = self.dma_phys + OFF_RECLAIM_QH as u32;
+        let head_qh = (self.dma_cpu + OFF_RECLAIM_QH as u64) as usize as *mut EhciQh;
+        let qh = qh_cpu as usize as *mut EhciQh;
+        unsafe {
+            *qh = EhciQh {
+                horizontal_link: head_phys | LINK_TYPE_QH,
+                ep_chars,
+                ep_caps,
+                current_qtd: 0,
+                next_qtd: qtd_base_cpu as u32,
+                alt_next_qtd: LINK_TERMINATE,
+                token: 0,
+                buffer: [0; 5],
+                buffer_hi: [0; 5],
+                _pad: [0; 15],
+            };
+            cache_flush_range(bp.dma_page, 0x200);
+            let cmd = mmio_read32(self.op_base + OP_USBCMD);
+            if (cmd & CMD_ASE) == 0 {
+                mmio_write32(self.op_base + OP_ASYNCLISTADDR, head_phys);
+                mmio_write32(self.op_base + OP_USBCMD, cmd | CMD_ASE);
+            }
+            core::ptr::write_volatile(&mut (*head_qh).horizontal_link, qh_phys | LINK_TYPE_QH);
+            cache_flush_range(head_qh as usize as u64, 64);
+        }
+
+        let polls = timeout_ms.max(100) * 10;
+        let mut res = Err(UsbError::Timeout);
+        for _ in 0..polls {
+            let mut all_done = true;
+            let mut halted = false;
+            let mut err_tok = 0u32;
+            let mut total_got = 0usize;
+            for (qi, &csz) in chunk_sizes.iter().enumerate().take(qtd_count) {
+                let qtd = (qtd_base_cpu + (qi as u64) * 64) as usize as *const EhciQtd;
+                unsafe { cache_flush_range(qtd as usize as u64, 64) };
+                let tok = unsafe { core::ptr::read_volatile(&(*qtd).token) };
+                if (tok & QTD_STATUS_HALTED) != 0 {
+                    halted = true;
+                    err_tok = tok;
+                    break;
+                }
+                if (tok & QTD_STATUS_ACTIVE) != 0 {
+                    all_done = false;
+                    break;
+                }
+                let rem_b = ((tok >> 16) & 0x7FFF) as usize;
+                total_got += csz.saturating_sub(rem_b);
+                if rem_b > 0 {
+                    break;
+                }
+            }
+            if halted {
+                res = if (err_tok & QTD_STATUS_BABBLE) != 0 {
+                    Err(UsbError::Babble)
+                } else if (err_tok & QTD_STATUS_XACT_ERR) != 0 {
+                    Err(UsbError::TransactionError)
+                } else {
+                    Err(UsbError::Stall)
+                };
+                break;
+            }
+            if all_done {
+                if direction_in && total_got > 0 {
+                    unsafe { cache_flush_range(buf_phys, total_got) };
+                }
+                let next_tog = advance_bulk_toggle(cur_toggle, total_got, max_pkt);
+                if direction_in {
+                    self.bulk_pairs[slot].in_toggle = next_tog;
+                } else {
+                    self.bulk_pairs[slot].out_toggle = next_tog;
+                }
+                res = Ok(total_got);
+                break;
+            }
+            plat.stall_us(100);
+        }
+
+        // QH sauber aus Async-Liste aushängen (mit Doorbell-Wait).
+        unsafe {
+            core::ptr::write_volatile(&mut (*head_qh).horizontal_link, head_phys | LINK_TYPE_QH);
+            cache_flush_range(head_qh as usize as u64, 64);
+            let cmd = mmio_read32(self.op_base + OP_USBCMD);
+            mmio_write32(self.op_base + OP_USBCMD, cmd | CMD_IAAD);
+            for _ in 0..50 {
+                let sts = mmio_read32(self.op_base + OP_USBSTS);
+                if (sts & STS_IAA) != 0 {
+                    mmio_write32(self.op_base + OP_USBSTS, STS_IAA);
+                    break;
+                }
+                plat.stall_us(100);
+            }
+        }
+        res
+    }
+
+    #[cfg(feature = "storage")]
+    fn clear_bulk_halt(
+        &mut self,
+        pair: crate::UsbBulkPairHandle,
+        direction_in: bool,
+        max_packet0: u16,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<(), UsbError> {
+        let slot = pair.0 as usize;
+        if slot >= crate::MAX_BULK_PAIRS_PER_HC || !self.bulk_pairs[slot].active {
+            return Err(UsbError::ProtocolError);
+        }
+        let bp = self.bulk_pairs[slot];
+        let ep_addr = if direction_in {
+            bp.in_ep_num | 0x80
+        } else {
+            bp.out_ep_num
+        };
+        let mut empty = [];
+        let _ = self.control_transfer_routed(
+            bp.route,
+            bp.dev_addr,
+            bp.speed,
+            max_packet0,
+            SetupPacket::clear_endpoint_halt(ep_addr),
+            &mut empty,
+            false,
+            plat,
+        );
+        if direction_in {
+            self.bulk_pairs[slot].in_toggle = false;
+        } else {
+            self.bulk_pairs[slot].out_toggle = false;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "storage")]
+    fn close_bulk_pair(&mut self, pair: crate::UsbBulkPairHandle, plat: &mut dyn HalPlatform) {
+        let slot = pair.0 as usize;
+        if slot < crate::MAX_BULK_PAIRS_PER_HC && self.bulk_pairs[slot].active {
+            let page = self.bulk_pairs[slot].dma_page;
+            if page != 0 {
+                plat.free_pages(page, 1);
+            }
+            self.bulk_pairs[slot] = EhciBulkPairSlot::empty();
+        }
+    }
+
     fn ack_interrupts(&mut self) -> u32 {
         let sts = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
         let ack = sts & (STS_USBINT | STS_USBERRINT | STS_PCD | STS_HSE);
@@ -1332,5 +1680,16 @@ mod tests {
             0xE000_0000,
             "SMI-Enables gelöscht + R/WC quittiert"
         );
+    }
+
+    #[cfg(feature = "storage")]
+    #[test]
+    fn advances_bulk_data_toggle_correctly_across_odd_and_even_packet_transfers() {
+        let t1 = advance_bulk_toggle(false, 512, 512);
+        assert!(t1);
+        let t2 = advance_bulk_toggle(t1, 13, 512);
+        assert!(!t2);
+        assert!(!advance_bulk_toggle(false, 1024, 512));
+        assert!(advance_bulk_toggle(true, 0, 512));
     }
 }

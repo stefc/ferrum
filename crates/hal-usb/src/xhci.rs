@@ -91,6 +91,10 @@ const TRB_TYPE_ENABLE_SLOT: u32 = 9;
 const TRB_TYPE_ADDRESS_DEVICE: u32 = 11;
 const TRB_TYPE_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_TYPE_EVALUATE_CONTEXT: u32 = 13;
+#[cfg(feature = "storage")]
+const TRB_TYPE_RESET_ENDPOINT: u32 = 14;
+#[cfg(feature = "storage")]
+const TRB_TYPE_SET_TR_DEQUEUE: u32 = 16;
 const TRB_TYPE_TRANSFER_EVENT: u32 = 32;
 const TRB_TYPE_CMD_COMPLETION: u32 = 33;
 
@@ -459,6 +463,64 @@ impl SlotState {
     }
 }
 
+#[cfg(feature = "storage")]
+#[derive(Debug, Clone, Copy)]
+struct XhciBulkEpRing {
+    ep_num: u8,
+    dci: u8,
+    #[allow(dead_code)]
+    max_packet: u16,
+    ring_cpu: u64,
+    enqueue: usize,
+    cycle: bool,
+}
+
+#[cfg(feature = "storage")]
+#[derive(Debug, Clone, Copy)]
+struct XhciBulkPairState {
+    active: bool,
+    dev_addr: u8,
+    slot_id: u8,
+    route: UsbRouteInfo,
+    speed: UsbSpeed,
+    dma_page: u64,
+    ep_out: XhciBulkEpRing,
+    ep_in: XhciBulkEpRing,
+}
+
+#[cfg(feature = "storage")]
+impl XhciBulkPairState {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            dev_addr: 0,
+            slot_id: 0,
+            route: UsbRouteInfo::from_root_port(0),
+            speed: UsbSpeed::High,
+            dma_page: 0,
+            ep_out: XhciBulkEpRing {
+                ep_num: 0,
+                dci: 0,
+                max_packet: 0,
+                ring_cpu: 0,
+                enqueue: 0,
+                cycle: true,
+            },
+            ep_in: XhciBulkEpRing {
+                ep_num: 0,
+                dci: 0,
+                max_packet: 0,
+                ring_cpu: 0,
+                enqueue: 0,
+                cycle: true,
+            },
+        }
+    }
+}
+
+#[cfg(feature = "storage")]
+const BULK_RING_TRBS: usize = 64;
+
 /// Aktiver xHCI-Host-Controller.
 pub struct XhciController {
     op_base: u64,
@@ -477,6 +539,8 @@ pub struct XhciController {
     slots: [SlotState; MAX_TRACKED_SLOTS],
     intr_page_cpu: u64,
     intr_pipes: [IntrPipeState; MAX_INTERRUPT_PIPES_PER_HC],
+    #[cfg(feature = "storage")]
+    bulk_pairs: [XhciBulkPairState; crate::MAX_BULK_PAIRS_PER_HC],
 }
 
 impl XhciController {
@@ -746,6 +810,10 @@ impl XhciController {
             core::ptr::addr_of_mut!((*dst).evt_dequeue).write(0);
             core::ptr::addr_of_mut!((*dst).evt_cycle).write(true);
             core::ptr::addr_of_mut!((*dst).intr_page_cpu).write(0);
+            #[cfg(feature = "storage")]
+            for b in &mut *core::ptr::addr_of_mut!((*dst).bulk_pairs) {
+                *b = XhciBulkPairState::empty();
+            }
         }
         Ok(())
     }
@@ -1419,6 +1487,306 @@ impl UsbHostController for XhciController {
         let idx = pipe.0 as usize;
         if idx < MAX_INTERRUPT_PIPES_PER_HC {
             self.intr_pipes[idx] = IntrPipeState::empty();
+        }
+    }
+
+    #[cfg(feature = "storage")]
+    fn open_bulk_pair(
+        &mut self,
+        cfg: crate::UsbBulkPairConfig,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<crate::UsbBulkPairHandle, UsbError> {
+        if cfg.in_ep_num == 0
+            || cfg.in_ep_num > 15
+            || cfg.out_ep_num == 0
+            || cfg.out_ep_num > 15
+            || cfg.in_max_packet == 0
+            || cfg.out_max_packet == 0
+        {
+            return Err(UsbError::ProtocolError);
+        }
+        let slot_idx = self
+            .slot_index(cfg.dev_addr)
+            .ok_or(UsbError::ProtocolError)?;
+        let pair_idx = self
+            .bulk_pairs
+            .iter()
+            .position(|b| !b.active)
+            .ok_or(UsbError::NoSlots)?;
+
+        let dma_page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+        unsafe { core::ptr::write_bytes(dma_page as usize as *mut u8, 0, 4096) };
+        let out_ring_cpu = dma_page;
+        let in_ring_cpu = dma_page + 0x400;
+        let _ = unsafe { TrbRing::new(out_ring_cpu, out_ring_cpu, BULK_RING_TRBS) };
+        let _ = unsafe { TrbRing::new(in_ring_cpu, in_ring_cpu, BULK_RING_TRBS) };
+
+        let out_dci = cfg.out_ep_num * 2;
+        let in_dci = cfg.in_ep_num * 2 + 1;
+        let cs = self.ctx_size;
+        let slot_id = self.slots[slot_idx].slot_id;
+        let dev_ctx_cpu = self.slots[slot_idx].dev_ctx_cpu;
+        let input_ctx_cpu = self.slots[slot_idx].input_ctx_cpu;
+        let max_dci = out_dci.max(in_dci);
+        let ctx_bytes = ((max_dci as usize + 2) * cs).min(0x800);
+
+        unsafe {
+            core::ptr::write_bytes(input_ctx_cpu as usize as *mut u8, 0, ctx_bytes);
+            let icc = input_ctx_cpu as usize as *mut u32;
+            core::ptr::write_volatile(icc.add(1), 1u32 | (1u32 << out_dci) | (1u32 << in_dci));
+
+            cache_flush_range(dev_ctx_cpu, cs);
+            let dev_slot_ctx = dev_ctx_cpu as usize as *const u32;
+            let in_slot_ctx = (input_ctx_cpu + cs as u64) as usize as *mut u32;
+            for dw in 0..4 {
+                core::ptr::write_volatile(
+                    in_slot_ctx.add(dw),
+                    core::ptr::read_volatile(dev_slot_ctx.add(dw)),
+                );
+            }
+            let dw0 = core::ptr::read_volatile(in_slot_ctx);
+            let cur_entries = (dw0 >> 27) & 0x1F;
+            let new_entries = cur_entries.max(max_dci as u32);
+            core::ptr::write_volatile(in_slot_ctx, (dw0 & !(0x1F << 27)) | (new_entries << 27));
+
+            // Bulk OUT (EP Type = 2)
+            let out_ctx =
+                (input_ctx_cpu + (cs * (1 + out_dci as usize)) as u64) as usize as *mut u32;
+            core::ptr::write_volatile(
+                out_ctx.add(1),
+                (3 << 1)
+                    | (2 << 3)
+                    | ((cfg.out_max_burst as u32 & 0xFF) << 8)
+                    | ((cfg.out_max_packet as u32) << 16),
+            );
+            core::ptr::write_volatile(out_ctx.add(2) as *mut u64, out_ring_cpu | 1);
+            core::ptr::write_volatile(out_ctx.add(4), cfg.out_max_packet as u32);
+
+            // Bulk IN (EP Type = 6)
+            let in_ctx = (input_ctx_cpu + (cs * (1 + in_dci as usize)) as u64) as usize as *mut u32;
+            core::ptr::write_volatile(
+                in_ctx.add(1),
+                (3 << 1)
+                    | (6 << 3)
+                    | ((cfg.in_max_burst as u32 & 0xFF) << 8)
+                    | ((cfg.in_max_packet as u32) << 16),
+            );
+            core::ptr::write_volatile(in_ctx.add(2) as *mut u64, in_ring_cpu | 1);
+            core::ptr::write_volatile(in_ctx.add(4), cfg.in_max_packet as u32);
+
+            cache_flush_range(input_ctx_cpu, ctx_bytes);
+        }
+
+        let _ = self.cmd_ring.push(Trb {
+            param: input_ctx_cpu,
+            status: 0,
+            control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
+        });
+        self.ring_doorbell(0, 0);
+        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        if ev.completion_code() != CC_SUCCESS {
+            plat.free_pages(dma_page, 1);
+            return Err(UsbError::TransactionError);
+        }
+
+        self.bulk_pairs[pair_idx] = XhciBulkPairState {
+            active: true,
+            dev_addr: cfg.dev_addr,
+            slot_id,
+            route: cfg.route,
+            speed: cfg.speed,
+            dma_page,
+            ep_out: XhciBulkEpRing {
+                ep_num: cfg.out_ep_num,
+                dci: out_dci,
+                max_packet: cfg.out_max_packet,
+                ring_cpu: out_ring_cpu,
+                enqueue: 0,
+                cycle: true,
+            },
+            ep_in: XhciBulkEpRing {
+                ep_num: cfg.in_ep_num,
+                dci: in_dci,
+                max_packet: cfg.in_max_packet,
+                ring_cpu: in_ring_cpu,
+                enqueue: 0,
+                cycle: true,
+            },
+        };
+        Ok(crate::UsbBulkPairHandle(pair_idx as u8))
+    }
+
+    #[cfg(feature = "storage")]
+    fn bulk_transfer(
+        &mut self,
+        pair: crate::UsbBulkPairHandle,
+        direction_in: bool,
+        buf_phys: u64,
+        len: usize,
+        timeout_ms: u32,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<usize, UsbError> {
+        let idx = pair.0 as usize;
+        if idx >= crate::MAX_BULK_PAIRS_PER_HC || !self.bulk_pairs[idx].active {
+            return Err(UsbError::ProtocolError);
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        if !direction_in {
+            unsafe { cache_flush_range(buf_phys, len) };
+        }
+        let slot_id = self.bulk_pairs[idx].slot_id;
+        let dci = {
+            let ep = if direction_in {
+                &mut self.bulk_pairs[idx].ep_in
+            } else {
+                &mut self.bulk_pairs[idx].ep_out
+            };
+            let mut ring = TrbRing {
+                cpu_base: ep.ring_cpu,
+                dma_base: ep.ring_cpu,
+                capacity: BULK_RING_TRBS,
+                enqueue: ep.enqueue,
+                cycle: ep.cycle,
+            };
+            let mut rem = len;
+            let mut offset = 0u64;
+            while rem > 0 {
+                let chunk = rem.min(16 * 1024);
+                let is_last = chunk == rem;
+                let mut ctrl = TRB_TYPE_NORMAL << 10;
+                if is_last {
+                    ctrl |= TRB_IOC | TRB_ISP;
+                } else {
+                    ctrl |= 1 << 4; // TRB_CHAIN
+                }
+                let _ = ring.push(Trb {
+                    param: buf_phys + offset,
+                    status: chunk as u32,
+                    control: ctrl,
+                });
+                offset += chunk as u64;
+                rem -= chunk;
+            }
+            ep.enqueue = ring.enqueue;
+            ep.cycle = ring.cycle;
+            ep.dci
+        };
+
+        self.ring_doorbell(slot_id, dci as u32);
+
+        let polls = timeout_ms.max(100) * 10;
+        for _ in 0..polls {
+            let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
+            unsafe { cache_flush_range(ptr as usize as u64, 16) };
+            let ev = unsafe { core::ptr::read_volatile(ptr) };
+            let ev_cycle = (ev.control & TRB_CYCLE) != 0;
+            if ev_cycle == self.evt_cycle {
+                self.evt_dequeue += 1;
+                if self.evt_dequeue >= EVT_RING_TRBS {
+                    self.evt_dequeue = 0;
+                    self.evt_cycle = !self.evt_cycle;
+                }
+                let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
+                unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
+                if ev.trb_type() == TRB_TYPE_TRANSFER_EVENT {
+                    if ev.slot_id() == slot_id && ev.endpoint_id() == dci {
+                        let cc = ev.completion_code();
+                        let residual = (ev.status & 0x00FF_FFFF) as usize;
+                        return match cc {
+                            CC_SUCCESS | CC_SHORT_PACKET => {
+                                let got = len.saturating_sub(residual);
+                                if direction_in && got > 0 {
+                                    unsafe { cache_flush_range(buf_phys, got) };
+                                }
+                                Ok(got)
+                            }
+                            CC_STALL => Err(UsbError::Stall),
+                            CC_BABBLE => Err(UsbError::Babble),
+                            CC_USB_TX_ERR => Err(UsbError::TransactionError),
+                            _ => Err(UsbError::ProtocolError),
+                        };
+                    }
+                    self.record_intr_event(ev);
+                }
+                continue;
+            }
+            plat.stall_us(100);
+        }
+        Err(UsbError::Timeout)
+    }
+
+    #[cfg(feature = "storage")]
+    fn clear_bulk_halt(
+        &mut self,
+        pair: crate::UsbBulkPairHandle,
+        direction_in: bool,
+        max_packet0: u16,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<(), UsbError> {
+        let idx = pair.0 as usize;
+        if idx >= crate::MAX_BULK_PAIRS_PER_HC || !self.bulk_pairs[idx].active {
+            return Err(UsbError::ProtocolError);
+        }
+        let slot_id = self.bulk_pairs[idx].slot_id;
+        let dev_addr = self.bulk_pairs[idx].dev_addr;
+        let route = self.bulk_pairs[idx].route;
+        let speed = self.bulk_pairs[idx].speed;
+        let (ep_num, dci, ring_cpu, enqueue, cycle) = {
+            let ep = if direction_in {
+                &self.bulk_pairs[idx].ep_in
+            } else {
+                &self.bulk_pairs[idx].ep_out
+            };
+            (ep.ep_num, ep.dci, ep.ring_cpu, ep.enqueue, ep.cycle)
+        };
+
+        let _ = self.cmd_ring.push(Trb {
+            param: 0,
+            status: 0,
+            control: (TRB_TYPE_RESET_ENDPOINT << 10)
+                | ((dci as u32) << 16)
+                | ((slot_id as u32) << 24),
+        });
+        self.ring_doorbell(0, 0);
+        let _ = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat);
+
+        let ep_addr = ep_num | if direction_in { 0x80 } else { 0x00 };
+        let mut empty = [];
+        let _ = self.control_transfer_routed(
+            route,
+            dev_addr,
+            speed,
+            max_packet0,
+            SetupPacket::clear_endpoint_halt(ep_addr),
+            &mut empty,
+            false,
+            plat,
+        );
+
+        let deq_ptr = ring_cpu + (enqueue * 16) as u64;
+        let _ = self.cmd_ring.push(Trb {
+            param: deq_ptr | if cycle { 1 } else { 0 },
+            status: 0,
+            control: (TRB_TYPE_SET_TR_DEQUEUE << 10)
+                | ((dci as u32) << 16)
+                | ((slot_id as u32) << 24),
+        });
+        self.ring_doorbell(0, 0);
+        let _ = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat);
+        Ok(())
+    }
+
+    #[cfg(feature = "storage")]
+    fn close_bulk_pair(&mut self, pair: crate::UsbBulkPairHandle, plat: &mut dyn HalPlatform) {
+        let idx = pair.0 as usize;
+        if idx < crate::MAX_BULK_PAIRS_PER_HC && self.bulk_pairs[idx].active {
+            let page = self.bulk_pairs[idx].dma_page;
+            if page != 0 {
+                plat.free_pages(page, 1);
+            }
+            self.bulk_pairs[idx] = XhciBulkPairState::empty();
         }
     }
 

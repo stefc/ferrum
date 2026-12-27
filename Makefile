@@ -117,6 +117,12 @@ test:
 	cargo test -p ferrum-hal-usb --no-default-features --features xhci
 	cargo test -p ferrum-hal-usb --no-default-features --features ohci
 	cargo test -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci"
+	cargo test -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci,storage"
+	cargo test -p ferrum-hal-storage --no-default-features
+	cargo test -p ferrum-hal-storage --no-default-features --features usb-scsi
+	cargo test -p ferrum-hal-storage --no-default-features --features ahci
+	cargo test -p ferrum-hal-storage --no-default-features --features nvme
+	cargo test -p ferrum-hal-storage --no-default-features --features "usb-scsi,ahci,nvme"
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1181
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1278
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
@@ -140,6 +146,12 @@ check:
 	cargo check -p ferrum-hal-usb --no-default-features --features xhci
 	cargo check -p ferrum-hal-usb --no-default-features --features ohci
 	cargo check -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci"
+	cargo check -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci,storage"
+	cargo check -p ferrum-hal-storage --no-default-features
+	cargo check -p ferrum-hal-storage --no-default-features --features usb-scsi
+	cargo check -p ferrum-hal-storage --no-default-features --features ahci
+	cargo check -p ferrum-hal-storage --no-default-features --features nvme
+	cargo check -p ferrum-hal-storage --no-default-features --features "usb-scsi,ahci,nvme"
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425
@@ -168,6 +180,12 @@ clippy:
 	cargo clippy -p ferrum-hal-usb --no-default-features --features xhci -- -D warnings
 	cargo clippy -p ferrum-hal-usb --no-default-features --features ohci -- -D warnings
 	cargo clippy -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci" -- -D warnings
+	cargo clippy -p ferrum-hal-usb --no-default-features --features "ehci,xhci,ohci,storage" -- -D warnings
+	cargo clippy -p ferrum-hal-storage --no-default-features -- -D warnings
+	cargo clippy -p ferrum-hal-storage --no-default-features --features usb-scsi -- -D warnings
+	cargo clippy -p ferrum-hal-storage --no-default-features --features ahci -- -D warnings
+	cargo clippy -p ferrum-hal-storage --no-default-features --features nvme -- -D warnings
+	cargo clippy -p ferrum-hal-storage --no-default-features --features "usb-scsi,ahci,nvme" -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 -- -D warnings

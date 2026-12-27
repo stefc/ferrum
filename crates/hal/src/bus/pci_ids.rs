@@ -76,12 +76,17 @@ pub fn vendor_short_name(vid: u16) -> &'static str {
         0x11AB => "Marvell",
         0x11C1 => "Agere",
         0x1234 => "QEMU",
+        0x1344 => "Crucial",
         0x144D => "Samsung",
         0x14E4 => "Broadcom",
+        0x15B7 => "WD/SanDisk",
         0x168C => "Atheros",
+        0x1987 => "Phison",
         0x1AF4 => "VirtIO",
         0x1B21 => "ASMedia",
         0x1B36 => "RedHat/QEMU",
+        0x1CC1 => "ADATA",
+        0x1D97 => "Lexar",
         0x8086 => "Intel",
         _ => "Unknown",
     }
@@ -92,6 +97,7 @@ pub fn lookup_device_name(vid: u16, did: u16) -> Option<&'static str> {
     match (vid, did) {
         // QEMU / RedHat
         (0x1B36, 0x000D) => Some("QEMU xHCI"),
+        (0x1B36, 0x0010) => Some("QEMU NVMe Ctrl"),
         (0x1234, 0x1111) => Some("QEMU VGA"),
         (0x1013, 0x00B8) => Some("Cirrus GD 5446"),
 
@@ -143,10 +149,12 @@ pub fn lookup_device_name(vid: u16, did: u16) -> Option<&'static str> {
         (0x8086, 0x9C26) => Some("8 Series LP EHCI"),
         (0x8086, 0x9C31) => Some("8 Series LP xHCI"),
         (0x8086, 0x9C43) => Some("8 Series LP LPC"),
+        (0x8086, 0x9C10..=0x9C1A) => Some("8 Series PCIe RP"),
         (0x8086, 0x9CA0) => Some("9 Series LP HD Audio"),
         (0x8086, 0x9CA2) => Some("9 Series LP SMBus"),
         (0x8086, 0x9CB1) => Some("9 Series LP xHCI"),
         (0x8086, 0x9CC3) => Some("9 Series LP LPC"),
+        (0x8086, 0x9C90..=0x9C9A) => Some("9 Series PCIe RP"),
 
         // NVIDIA MCP79 & GeForce 9400M (A1181 / MacBook5,2)
         (0x10DE, 0x0863) => Some("GeForce 9400M"),
@@ -173,10 +181,22 @@ pub fn lookup_device_name(vid: u16, did: u16) -> Option<&'static str> {
         (0x14E4, 0x4331) => Some("BCM4331 Wi-Fi"),
         (0x14E4, 0x43A0) => Some("BCM4360 Wi-Fi"),
 
-        // Realtek / Cirrus / Apple
+        // Realtek / Cirrus / Apple / NVMe & PCIe-SSDs
         (0x10EC, 0x8168) => Some("RTL8111/8168 GbE"),
         (0x106B, 0x003F) => Some("Apple KeyLargo/USB"),
         (0x106B, 0x00A1) => Some("Apple SD/USB"),
+        (0x106B, 0x2001) => Some("Apple S1X NVMe"),
+        (0x106B, 0x2002) => Some("Apple S2X NVMe"),
+        (0x106B, 0x2003) => Some("Apple S3X NVMe"),
+        (0x106B, 0x2005) => Some("Apple ANS2 NVMe"),
+        (0x144D, 0xA800) => Some("XP941 PCIe SSD"),
+        (0x144D, 0xA801) => Some("Apple SSUBX PCIe AHCI"),
+        (0x144D, 0xA802) => Some("SM951/PM951 NVMe"),
+        (0x144D, 0xA804) => Some("SM961/PM961 NVMe"),
+        (0x144D, 0xA808) => Some("970 EVO/PRO NVMe"),
+        (0x144D, 0xA809) => Some("980 NVMe"),
+        (0x144D, 0xA80A) => Some("PM9A1/980 PRO NVMe"),
+        (0x11AB, 0x9183) => Some("88SS9183 PCIe AHCI"),
 
         _ => None,
     }
@@ -209,5 +229,20 @@ mod tests {
         assert_eq!(lookup_device_name(0x8086, 0x293A), Some("ICH9 USB2 EHCI"));
         assert_eq!(lookup_device_name(0x8086, 0x2922), Some("ICH9 SATA AHCI"));
         assert_eq!(lookup_device_name(0x10DE, 0x0AC0), Some("MCP79 HD Audio"));
+    }
+
+    #[test]
+    fn recognizes_nvme_and_apple_storage_ids() {
+        assert_eq!(lookup_device_name(0x1B36, 0x0010), Some("QEMU NVMe Ctrl"));
+        assert_eq!(
+            lookup_device_name(0x144D, 0xA801),
+            Some("Apple SSUBX PCIe AHCI")
+        );
+        assert_eq!(lookup_device_name(0x144D, 0xA802), Some("SM951/PM951 NVMe"));
+        assert_eq!(lookup_device_name(0x144D, 0xA808), Some("970 EVO/PRO NVMe"));
+        assert_eq!(lookup_device_name(0x106B, 0x2003), Some("Apple S3X NVMe"));
+        assert_eq!(vendor_short_name(0x15B7), "WD/SanDisk");
+        assert_eq!(vendor_short_name(0x1344), "Crucial");
+        assert_eq!(vendor_short_name(0x1987), "Phison");
     }
 }

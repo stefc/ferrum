@@ -117,7 +117,9 @@ pub struct ShellContext<'a> {
     pub current_frame_us: u64,
     pub pci_devs: &'a [ferrum_hal::bus::pci_scan::PciDeviceInfo],
     pub pci_used_ecam: bool,
-    pub usb_sub: &'a crate::drivers::usb::UsbSubsystem,
+    pub usb_sub: &'a mut crate::drivers::usb::UsbSubsystem,
+    pub storage: &'a mut crate::drivers::storage::BlockSubsystem,
+    pub plat: &'a mut dyn ferrum_common::HalPlatform,
     pub sched: &'a crate::sched::CoopScheduler,
     pub input_sys: &'a mut crate::input::InputSubsystem,
     pub now_ms: u64,
@@ -154,6 +156,8 @@ pub fn execute_command<F: FnMut(&str)>(
         pci_devs,
         pci_used_ecam,
         usb_sub,
+        storage,
+        plat,
         sched,
         input_sys,
         now_ms,
@@ -179,7 +183,6 @@ pub fn execute_command<F: FnMut(&str)>(
     let current_frame_us = *current_frame_us;
     let pci_devs = *pci_devs;
     let pci_used_ecam = *pci_used_ecam;
-    let usb_sub = *usb_sub;
     let sched = *sched;
     let input_sys: &mut crate::input::InputSubsystem = input_sys;
     let now_ms = *now_ms;
@@ -198,7 +201,7 @@ pub fn execute_command<F: FnMut(&str)>(
         "help" => {
             emit_msg(
                 tty_srv,
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | sched | audio | tty | history | clear\n  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | sched | audio | tty | history | clear\n  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n  lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
         }
@@ -232,6 +235,11 @@ pub fn execute_command<F: FnMut(&str)>(
                     t.max_duration_us
                 );
             }
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "lsblk" | "disks" => {
+            crate::drivers::storage::format_lsblk(storage, &mut out);
             emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
@@ -1176,6 +1184,46 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         _ => {
+            if let Some(arg) = cmd.strip_prefix("gpt ") {
+                crate::drivers::storage::format_gpt(storage, arg.trim(), &mut out);
+                emit_msg(tty_srv, out.as_str());
+                return ShellAction::None;
+            }
+            if let Some(arg) = cmd.strip_prefix("blk read ") {
+                let mut parts = arg.split_whitespace();
+                if let (Some(spec), Some(lba_s)) = (parts.next(), parts.next()) {
+                    if let Ok(lba) = lba_s.parse::<u64>() {
+                        let cnt = parts
+                            .next()
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .unwrap_or(1);
+                        crate::drivers::storage::cmd_read_hex(
+                            storage, usb_sub, spec, lba, cnt, *plat, &mut out,
+                        );
+                        emit_msg(tty_srv, out.as_str());
+                        return ShellAction::None;
+                    }
+                }
+            }
+            if let Some(arg) = cmd.strip_prefix("blk unlock-test ") {
+                crate::drivers::storage::cmd_unlock_test(storage, arg.trim(), &mut out);
+                emit_msg(tty_srv, out.as_str());
+                return ShellAction::None;
+            }
+            if let Some(arg) = cmd.strip_prefix("blk test-write ") {
+                let mut parts = arg.split_whitespace();
+                if let Some(spec) = parts.next() {
+                    let lba = parts
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .unwrap_or(0);
+                    crate::drivers::storage::cmd_test_write(
+                        storage, usb_sub, spec, lba, *plat, &mut out,
+                    );
+                    emit_msg(tty_srv, out.as_str());
+                    return ShellAction::None;
+                }
+            }
             if let Some(arg) = cmd.strip_prefix("kbd layout ") {
                 let pol = match arg.trim() {
                     "auto" | "auto-de" => Some(crate::input::LayoutPolicy::AutoDe),

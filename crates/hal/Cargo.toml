@@ -30,6 +30,13 @@ clock = ["dep:ferrum-hal-clock"]
 usb-ehci = ["dep:ferrum-hal-usb", "ferrum-hal-usb/ehci"]
 usb-xhci = ["dep:ferrum-hal-usb", "ferrum-hal-usb/xhci"]
 usb-ohci = ["dep:ferrum-hal-usb", "ferrum-hal-usb/ohci"]
+usb-storage = ["dep:ferrum-hal-usb", "ferrum-hal-usb/storage"]
+
+# 6. HAL-Komponente: Block-Storage (nur im Kernel aktiv, 0 Bytes in ferrum-boot!)
+storage-core = ["dep:ferrum-hal-storage"]
+storage-usb = ["storage-core", "usb-storage", "ferrum-hal-storage/usb-scsi"]
+storage-ahci = ["storage-core", "ferrum-hal-storage/ahci"]
+storage-nvme = ["storage-core", "ferrum-hal-storage/nvme"]
 
 # Modell-Hardware-Profile (Audio-Strategien; USB wird explizit in ferrum-kernel pro Modell gewählt):
 hw-a1181 = ["audio-realtek"]
@@ -45,6 +52,7 @@ ferrum-hal-clock = { path = "../hal-clock", optional = true }
 ferrum-hal-framebuf = { path = "../hal-framebuf" }
 ferrum-hal-gpu = { path = "../hal-gpu", optional = true }
 ferrum-hal-nvram = { path = "../hal-nvram", optional = true }
+ferrum-hal-storage = { path = "../hal-storage", optional = true }
 ferrum-hal-usb = { path = "../hal-usb", optional = true }
 
 [lints]

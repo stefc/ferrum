@@ -482,7 +482,13 @@ fn render_panel_once(
             &mm_kpi,
         );
         pump_now();
-        graphics::diag::render_pci_usb_cards(&mut canvas, &rt.pci_devs, rt.pci_used_ecam, &rt.usb);
+        graphics::diag::render_pci_usb_cards(
+            &mut canvas,
+            &rt.pci_devs,
+            rt.pci_used_ecam,
+            &rt.usb,
+            &rt.storage,
+        );
         pump_now();
     }
 
@@ -1162,7 +1168,9 @@ fn dispatch_shell_line(
         current_frame_us: rt.hud.last_frame_us,
         pci_devs: &rt.pci_devs,
         pci_used_ecam: rt.pci_used_ecam,
-        usb_sub: &rt.usb,
+        usb_sub: &mut rt.usb,
+        storage: &mut rt.storage,
+        plat,
         sched: &rt.sched,
         input_sys: &mut rt.input,
         now_ms,

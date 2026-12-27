@@ -11,6 +11,10 @@ pub const BM_DIR_OUT: u8 = 0x00;
 pub const BM_TYPE_CLASS: u8 = 0x20;
 /// Empfänger: Gerät (`Device`).
 pub const BM_RECIP_DEVICE: u8 = 0x00;
+/// Empfänger: Interface (`Interface`).
+pub const BM_RECIP_INTERFACE: u8 = 0x01;
+/// Empfänger: Endpoint (`Endpoint`).
+pub const BM_RECIP_ENDPOINT: u8 = 0x02;
 /// Empfänger: Sonstige (`Other`, z. B. Hub-Port).
 pub const BM_RECIP_OTHER: u8 = 0x03;
 
@@ -26,6 +30,8 @@ pub const REQ_SET_ADDRESS: u8 = 0x05;
 pub const REQ_GET_DESCRIPTOR: u8 = 0x06;
 /// Standard-Request: `SET_CONFIGURATION`.
 pub const REQ_SET_CONFIGURATION: u8 = 0x09;
+/// Standard-Request: `SET_INTERFACE`.
+pub const REQ_SET_INTERFACE: u8 = 0x0B;
 /// Hub-Class-Request: `SET_HUB_DEPTH` (USB 3.0 SuperSpeed).
 pub const REQ_SET_HUB_DEPTH: u8 = 0x0C;
 
@@ -43,6 +49,8 @@ pub const DESC_ENDPOINT: u8 = 0x05;
 pub const DESC_HUB: u8 = 0x29;
 /// Deskriptortyp: USB-3.0-SuperSpeed-Hub (`0x2A`).
 pub const DESC_SUPERSPEED_HUB: u8 = 0x2A;
+/// Deskriptortyp: USB-3.0-SuperSpeed-Endpoint-Companion (`0x30`).
+pub const DESC_SS_EP_COMPANION: u8 = 0x30;
 
 /// Maximale Anzahl geparster Standard-Interfaces (`bAlternateSetting == 0`).
 pub const MAX_PARSED_INTERFACES: usize = 4;
@@ -181,6 +189,50 @@ impl SetupPacket {
             b_request: REQ_SET_HUB_DEPTH,
             w_value: depth,
             w_index: 0,
+            w_length: 0,
+        }
+    }
+
+    /// Erzeugt `SET_INTERFACE(iface_num, alt_setting)`.
+    pub const fn set_interface(iface_num: u8, alt_setting: u8) -> Self {
+        Self {
+            bm_request_type: BM_DIR_OUT | BM_RECIP_INTERFACE,
+            b_request: REQ_SET_INTERFACE,
+            w_value: alt_setting as u16,
+            w_index: iface_num as u16,
+            w_length: 0,
+        }
+    }
+
+    /// Erzeugt `CLEAR_FEATURE(ENDPOINT_HALT)` für `ep_addr` (inkl. Richtungsbit `0x80`).
+    pub const fn clear_endpoint_halt(ep_addr: u8) -> Self {
+        Self {
+            bm_request_type: BM_DIR_OUT | BM_RECIP_ENDPOINT,
+            b_request: REQ_CLEAR_FEATURE,
+            w_value: 0, // ENDPOINT_HALT = 0
+            w_index: ep_addr as u16,
+            w_length: 0,
+        }
+    }
+
+    /// Erzeugt USB-MSC-BOT `GET_MAX_LUN (0xFE)`.
+    pub const fn msc_get_max_lun(iface_num: u8) -> Self {
+        Self {
+            bm_request_type: BM_DIR_IN | BM_TYPE_CLASS | BM_RECIP_INTERFACE,
+            b_request: 0xFE,
+            w_value: 0,
+            w_index: iface_num as u16,
+            w_length: 1,
+        }
+    }
+
+    /// Erzeugt USB-MSC-BOT `Bulk-Only Mass Storage Reset (0xFF)`.
+    pub const fn msc_bulk_only_reset(iface_num: u8) -> Self {
+        Self {
+            bm_request_type: BM_DIR_OUT | BM_TYPE_CLASS | BM_RECIP_INTERFACE,
+            b_request: 0xFF,
+            w_value: 0,
+            w_index: iface_num as u16,
             w_length: 0,
         }
     }
@@ -346,6 +398,8 @@ pub struct UsbEndpointInfo {
     pub max_packet_size: u16,
     /// `bInterval` (Rohwert aus dem Endpoint-Descriptor).
     pub interval: u8,
+    /// USB-3.0 SuperSpeed `bMaxBurst` (`0..=15`, aus Companion Descriptor `0x30`).
+    pub ss_max_burst: u8,
 }
 
 impl UsbEndpointInfo {
@@ -363,14 +417,19 @@ impl UsbEndpointInfo {
     pub const fn is_interrupt(self) -> bool {
         (self.attributes & EP_ATTR_TYPE_MASK) == EP_ATTR_INTERRUPT
     }
+
+    /// Liefert `true`, wenn es sich um einen Bulk-Endpoint handelt.
+    pub const fn is_bulk(self) -> bool {
+        (self.attributes & EP_ATTR_TYPE_MASK) == EP_ATTR_BULK
+    }
 }
 
-/// Geparster Standard-Interface-Descriptor (`bAlternateSetting == 0`).
+/// Geparster Standard-Interface-Descriptor (inkl. BOT-AltSetting für USB-3.0-Sticks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbInterfaceInfo {
     /// Interface-Nummer (`bInterfaceNumber`).
     pub interface_number: u8,
-    /// Alternate Setting (`bAlternateSetting`, immer `0`).
+    /// Alternate Setting (`bAlternateSetting`).
     pub alternate_setting: u8,
     /// Anzahl Endpoints (`bNumEndpoints`).
     pub num_endpoints: u8,
@@ -384,6 +443,10 @@ pub struct UsbInterfaceInfo {
     pub class_kind: InterfaceClass,
     /// Erster gefundener `Interrupt-IN`-Endpoint dieses Interfaces (`Some` bei HID/Hub).
     pub interrupt_in_ep: Option<UsbEndpointInfo>,
+    /// Erster gefundener `Bulk-IN`-Endpoint dieses Interfaces (`Some` bei Mass Storage BOT).
+    pub bulk_in_ep: Option<UsbEndpointInfo>,
+    /// Erster gefundener `Bulk-OUT`-Endpoint dieses Interfaces (`Some` bei Mass Storage BOT).
+    pub bulk_out_ep: Option<UsbEndpointInfo>,
 }
 
 impl UsbInterfaceInfo {
@@ -398,6 +461,8 @@ impl UsbInterfaceInfo {
             iface_protocol: 0,
             class_kind: InterfaceClass::Other(0),
             interrupt_in_ep: None,
+            bulk_in_ep: None,
+            bulk_out_ep: None,
         }
     }
 }
@@ -441,6 +506,8 @@ impl UsbConfigSummary {
         let mut interfaces = [UsbInterfaceInfo::empty(); MAX_PARSED_INTERFACES];
         let mut interface_count = 0u8;
         let mut current_iface_idx: Option<usize> = None;
+        // 0 = none, 1 = interrupt_in, 2 = bulk_in, 3 = bulk_out
+        let mut last_ep_slot: u8 = 0;
 
         let limit = buf.len().min(total_length as usize);
         let mut offset = buf[0] as usize;
@@ -451,25 +518,53 @@ impl UsbConfigSummary {
                 break;
             }
             if dtype == DESC_INTERFACE && dlen >= 9 {
+                let iface_num = buf[offset + 2];
                 let alt = buf[offset + 3];
-                if alt == 0 && (interface_count as usize) < MAX_PARSED_INTERFACES {
-                    let idx = interface_count as usize;
-                    let iface_class = buf[offset + 5];
-                    let iface_subclass = buf[offset + 6];
-                    let iface_protocol = buf[offset + 7];
+                let iface_class = buf[offset + 5];
+                let iface_subclass = buf[offset + 6];
+                let iface_protocol = buf[offset + 7];
+                let kind = InterfaceClass::from_triple(iface_class, iface_subclass, iface_protocol);
+                last_ep_slot = 0;
+
+                // Dual-Protocol-USB-3.0-Sticks: BOT-AltSetting darf ein UASP-Alt0 überschreiben.
+                let bot_override_idx = if alt != 0 && kind == InterfaceClass::MassStorageBot {
+                    interfaces[..interface_count as usize]
+                        .iter()
+                        .position(|it| {
+                            it.interface_number == iface_num
+                                && it.class_kind == InterfaceClass::MassStorageOther
+                        })
+                } else {
+                    None
+                };
+
+                if let Some(idx) = bot_override_idx {
                     interfaces[idx] = UsbInterfaceInfo {
-                        interface_number: buf[offset + 2],
+                        interface_number: iface_num,
                         alternate_setting: alt,
                         num_endpoints: buf[offset + 4],
                         iface_class,
                         iface_subclass,
                         iface_protocol,
-                        class_kind: InterfaceClass::from_triple(
-                            iface_class,
-                            iface_subclass,
-                            iface_protocol,
-                        ),
+                        class_kind: kind,
                         interrupt_in_ep: None,
+                        bulk_in_ep: None,
+                        bulk_out_ep: None,
+                    };
+                    current_iface_idx = Some(idx);
+                } else if alt == 0 && (interface_count as usize) < MAX_PARSED_INTERFACES {
+                    let idx = interface_count as usize;
+                    interfaces[idx] = UsbInterfaceInfo {
+                        interface_number: iface_num,
+                        alternate_setting: alt,
+                        num_endpoints: buf[offset + 4],
+                        iface_class,
+                        iface_subclass,
+                        iface_protocol,
+                        class_kind: kind,
+                        interrupt_in_ep: None,
+                        bulk_in_ep: None,
+                        bulk_out_ep: None,
                     };
                     current_iface_idx = Some(idx);
                     interface_count += 1;
@@ -477,18 +572,48 @@ impl UsbConfigSummary {
                     current_iface_idx = None;
                 }
             } else if dtype == DESC_ENDPOINT && dlen >= 7 {
+                last_ep_slot = 0;
                 if let Some(idx) = current_iface_idx {
-                    if interfaces[idx].interrupt_in_ep.is_none() {
-                        let ep = UsbEndpointInfo {
-                            address: buf[offset + 2],
-                            attributes: buf[offset + 3],
-                            max_packet_size: u16::from_le_bytes([buf[offset + 4], buf[offset + 5]])
-                                & 0x07FF,
-                            interval: buf[offset + 6],
-                        };
-                        if ep.is_in() && ep.is_interrupt() {
-                            interfaces[idx].interrupt_in_ep = Some(ep);
+                    let ep = UsbEndpointInfo {
+                        address: buf[offset + 2],
+                        attributes: buf[offset + 3],
+                        max_packet_size: u16::from_le_bytes([buf[offset + 4], buf[offset + 5]])
+                            & 0x07FF,
+                        interval: buf[offset + 6],
+                        ss_max_burst: 0,
+                    };
+                    if ep.is_in() && ep.is_interrupt() && interfaces[idx].interrupt_in_ep.is_none()
+                    {
+                        interfaces[idx].interrupt_in_ep = Some(ep);
+                        last_ep_slot = 1;
+                    } else if ep.is_bulk() && ep.is_in() && interfaces[idx].bulk_in_ep.is_none() {
+                        interfaces[idx].bulk_in_ep = Some(ep);
+                        last_ep_slot = 2;
+                    } else if ep.is_bulk() && !ep.is_in() && interfaces[idx].bulk_out_ep.is_none() {
+                        interfaces[idx].bulk_out_ep = Some(ep);
+                        last_ep_slot = 3;
+                    }
+                }
+            } else if dtype == DESC_SS_EP_COMPANION && dlen >= 3 {
+                if let Some(idx) = current_iface_idx {
+                    let burst = buf[offset + 2].min(15);
+                    match last_ep_slot {
+                        1 => {
+                            if let Some(ep) = &mut interfaces[idx].interrupt_in_ep {
+                                ep.ss_max_burst = burst;
+                            }
                         }
+                        2 => {
+                            if let Some(ep) = &mut interfaces[idx].bulk_in_ep {
+                                ep.ss_max_burst = burst;
+                            }
+                        }
+                        3 => {
+                            if let Some(ep) = &mut interfaces[idx].bulk_out_ep {
+                                ep.ss_max_burst = burst;
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -517,6 +642,16 @@ impl UsbConfigSummary {
             .iter()
             .copied()
             .find(|iface| iface.class_kind == InterfaceClass::HidKeyboard)
+    }
+
+    /// Sucht ein USB-Mass-Storage-BOT-Interface (`08:06:50`) mit beiden Bulk-Endpoints.
+    pub fn find_mass_storage_bot_interface(&self) -> Option<UsbInterfaceInfo> {
+        let count = (self.interface_count as usize).min(MAX_PARSED_INTERFACES);
+        self.interfaces[..count].iter().copied().find(|iface| {
+            iface.class_kind == InterfaceClass::MassStorageBot
+                && iface.bulk_in_ep.is_some()
+                && iface.bulk_out_ep.is_some()
+        })
     }
 }
 

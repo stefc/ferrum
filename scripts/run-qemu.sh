@@ -121,12 +121,72 @@ if [[ "${QEMU_USB:-1}" != "0" ]]; then
   esac
 fi
 
-echo "Starte FerrumOS in QEMU mit OVMF: ${OVMF_CODE}"
+QEMU_TARGET="${QEMU_TARGET:-a1278}"
+QEMU_STORAGE="${QEMU_STORAGE:-1}"
+QEMU_NVME_BS="${QEMU_NVME_BS:-512}"
+SMBIOS_ARGS=()
+STORAGE_ARGS=()
+
+if [[ "${QEMU_STORAGE}" != "0" ]]; then
+  DISK_DIR="${QEMU_DISK_DIR:-/tmp/ferrum-qemu-disks}"
+  mkdir -p "${DISK_DIR}"
+  python3 scripts/make-qemu-test-disks.py "${DISK_DIR}/usb-xhci.raw" --block-size 512 --label "USB3"
+  python3 scripts/make-qemu-test-disks.py "${DISK_DIR}/usb-ehci.raw" --block-size 512 --label "USB2"
+  python3 scripts/make-qemu-test-disks.py "${DISK_DIR}/sata.raw" --block-size 512 --label "SATA"
+  python3 scripts/make-qemu-test-disks.py "${DISK_DIR}/nvme.raw" --block-size "${QEMU_NVME_BS}" --label "NVME"
+fi
+
+case "${QEMU_TARGET}" in
+  a1502)
+    SMBIOS_ARGS=(-smbios "type=1,manufacturer=Apple Inc.,product=MacBookPro12,,1")
+    if [[ "${QEMU_STORAGE}" != "0" ]]; then
+      STORAGE_ARGS=(
+        -device "ioh3420,id=rp1,slot=1"
+        -device "ioh3420,id=rp2,slot=2"
+        -device "ioh3420,id=rp3,slot=3"
+        -device "ioh3420,id=rp4,slot=4"
+        -drive "if=none,id=nvme0,format=raw,file=${DISK_DIR}/nvme.raw"
+        -device "nvme,bus=rp4,serial=FERRUMNVME01,drive=nvme0,logical_block_size=${QEMU_NVME_BS},physical_block_size=${QEMU_NVME_BS}"
+        -drive "if=none,id=usb3disk,format=raw,file=${DISK_DIR}/usb-xhci.raw"
+        -device "usb-storage,bus=xhci.0,port=3,drive=usb3disk"
+      )
+    fi
+    ;;
+  a1181)
+    KVM_ARGS=(-cpu core2duo)
+    SMBIOS_ARGS=(-smbios "type=1,manufacturer=Apple Inc.,product=MacBook5,,2")
+    if [[ "${QEMU_STORAGE}" != "0" ]]; then
+      STORAGE_ARGS=(
+        -drive "if=none,id=satadisk,format=raw,file=${DISK_DIR}/sata.raw"
+        -device "ide-hd,bus=ide.1,drive=satadisk"
+        -drive "if=none,id=usb2disk,format=raw,file=${DISK_DIR}/usb-ehci.raw"
+        -device "usb-storage,bus=ehci.0,port=2,drive=usb2disk"
+      )
+    fi
+    ;;
+  *)
+    SMBIOS_ARGS=(-smbios "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2")
+    if [[ "${QEMU_STORAGE}" != "0" ]]; then
+      STORAGE_ARGS=(
+        -drive "if=none,id=satadisk,format=raw,file=${DISK_DIR}/sata.raw"
+        -device "ide-hd,bus=ide.1,drive=satadisk"
+        -drive "if=none,id=usb3disk,format=raw,file=${DISK_DIR}/usb-xhci.raw"
+        -device "usb-storage,bus=xhci.0,port=3,drive=usb3disk"
+        -drive "if=none,id=usb2disk,format=raw,file=${DISK_DIR}/usb-ehci.raw"
+        -device "usb-storage,bus=ehci.0,port=2,drive=usb2disk"
+      )
+    fi
+    ;;
+esac
+
+echo "Starte FerrumOS (${QEMU_TARGET}) in QEMU mit OVMF: ${OVMF_CODE}"
 exec qemu-system-x86_64 \
   "${KVM_ARGS[@]}" \
+  "${SMBIOS_ARGS[@]}" \
   -machine q35 \
   -m 512M \
   "${USB_ARGS[@]}" \
+  "${STORAGE_ARGS[@]}" \
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
   "${OVMF_VARS_ARGS[@]}" \
   "${DISK_ARGS[@]}" \

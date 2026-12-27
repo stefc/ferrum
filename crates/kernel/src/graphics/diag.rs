@@ -545,6 +545,7 @@ pub fn render_pci_usb_cards(
     pci_devs: &[ferrum_hal::bus::pci_scan::PciDeviceInfo],
     used_ecam: bool,
     usb: &crate::drivers::usb::UsbSubsystem,
+    storage: &crate::drivers::storage::BlockSubsystem,
 ) {
     use alloc::vec::Vec;
     use ferrum_hal::bus::pci_ids::class_short_name;
@@ -652,7 +653,8 @@ pub fn render_pci_usb_cards(
         if line.len() > max_chars {
             line.truncate(max_chars);
         }
-        let rgb = if d.class == 0x0C && d.subclass == 0x03 {
+        let rgb = if (d.class == 0x0C && d.subclass == 0x03) || storage.is_bound_pci_storage(d.bdf)
+        {
             ok_rgb
         } else if d.bar_sizing_skipped {
             key_rgb
@@ -947,6 +949,8 @@ pub fn render_pci_usb_cards(
             let route_str = crate::drivers::usb::format_route_path(d.route, &mut rbuf);
             let kbd_badge = if usb.is_bound_keyboard(ci, d.address) {
                 " [KBD]"
+            } else if storage.is_bound_usb_msc(ci, d.address) {
+                " [MSC]"
             } else {
                 ""
             };

@@ -34,5 +34,8 @@ pub use ferrum_hal_gpu as gpu;
 #[cfg(feature = "nvram-read")]
 pub use ferrum_hal_nvram as nvram;
 
+#[cfg(feature = "storage-core")]
+pub use ferrum_hal_storage as storage;
+
 #[cfg(any(feature = "usb-ehci", feature = "usb-xhci", feature = "usb-ohci"))]
 pub use ferrum_hal_usb as usb;
