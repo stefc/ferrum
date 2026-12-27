@@ -199,6 +199,8 @@ fn map_special_key(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -> Op
         0x4F => {
             if layout == KeyboardLayoutKind::MacDeIso && mods.gui() {
                 DecodedKey::End
+            } else if mods.alt() && !mods.ctrl() {
+                DecodedKey::WordRight
             } else {
                 DecodedKey::ArrowRight
             }
@@ -206,12 +208,26 @@ fn map_special_key(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -> Op
         0x50 => {
             if layout == KeyboardLayoutKind::MacDeIso && mods.gui() {
                 DecodedKey::Home
+            } else if mods.alt() && !mods.ctrl() {
+                DecodedKey::WordLeft
             } else {
                 DecodedKey::ArrowLeft
             }
         }
-        0x51 => DecodedKey::ArrowDown,
-        0x52 => DecodedKey::ArrowUp,
+        0x51 => {
+            if mods.shift() && !mods.ctrl() && !mods.alt() {
+                DecodedKey::ScrollLineDown
+            } else {
+                DecodedKey::ArrowDown
+            }
+        }
+        0x52 => {
+            if mods.shift() && !mods.ctrl() && !mods.alt() {
+                DecodedKey::ScrollLineUp
+            } else {
+                DecodedKey::ArrowUp
+            }
+        }
         _ => return None,
     };
     Some(key)

@@ -32,6 +32,7 @@ pub struct TtySessionServer {
     current_line: String,
     max_scrollback_lines: usize,
     buffered_bytes: usize,
+    scroll_offset: usize,
     pub generation: u64,
 }
 
@@ -51,6 +52,7 @@ impl TtySessionServer {
             current_line: String::new(),
             max_scrollback_lines: DEFAULT_MAX_SCROLLBACK_LINES,
             buffered_bytes: 0,
+            scroll_offset: 0,
             generation: 0,
         }
     }
@@ -110,11 +112,48 @@ impl TtySessionServer {
         self.buffered_bytes
     }
 
-    /// Liefert die letzten `max_count` Zeilen in chronologischer Reihenfolge.
+    /// Liefert den aktuellen Scroll-Versatz in Zeilen über dem unteren Ende (`0` = live).
     #[allow(dead_code)]
-    pub fn iter_recent_lines(&self, max_count: usize) -> impl Iterator<Item = &str> {
+    pub const fn scroll_offset(&self) -> usize {
+        self.scroll_offset
+    }
+
+    /// Scrollt `lines` Zeilen nach oben im Ringpuffer (geklemmt auf die Pufferlänge).
+    #[allow(dead_code)]
+    pub fn scroll_up(&mut self, lines: usize, visible_rows: usize) {
+        let max_off = self.line_count().saturating_sub(visible_rows);
+        let next = self.scroll_offset.saturating_add(lines).min(max_off);
+        if next != self.scroll_offset {
+            self.scroll_offset = next;
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// Scrollt `lines` Zeilen nach unten (Richtung `0` = neuestes Ende).
+    #[allow(dead_code)]
+    pub fn scroll_down(&mut self, lines: usize) {
+        let next = self.scroll_offset.saturating_sub(lines);
+        if next != self.scroll_offset {
+            self.scroll_offset = next;
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// Springt sofort zurück ans untere Ende (z. B. beim nächsten Tastendruck im Prompt).
+    #[allow(dead_code)]
+    pub fn reset_scroll(&mut self) {
+        if self.scroll_offset != 0 {
+            self.scroll_offset = 0;
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// Liefert `max_count` sichtbare Zeilen unter Berücksichtigung von [`Self::scroll_offset`].
+    #[allow(dead_code)]
+    pub fn iter_window_lines(&self, max_count: usize) -> impl Iterator<Item = &str> {
         let total = self.line_count();
-        let skip = total.saturating_sub(max_count);
+        let end = total.saturating_sub(self.scroll_offset);
+        let skip = end.saturating_sub(max_count);
         let cur_iter = (!self.current_line.is_empty())
             .then_some(self.current_line.as_str())
             .into_iter();
@@ -123,6 +162,13 @@ impl TtySessionServer {
             .map(String::as_str)
             .chain(cur_iter)
             .skip(skip)
+            .take(max_count)
+    }
+
+    /// Liefert die letzten `max_count` Zeilen in chronologischer Reihenfolge.
+    #[allow(dead_code)]
+    pub fn iter_recent_lines(&self, max_count: usize) -> impl Iterator<Item = &str> {
+        self.iter_window_lines(max_count)
     }
 
     /// Leert den gesamten Scrollback-Puffer und gibt die Strings an den Heap zurück.
@@ -131,6 +177,7 @@ impl TtySessionServer {
         self.scrollback.clear();
         self.current_line.clear();
         self.buffered_bytes = 0;
+        self.scroll_offset = 0;
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -171,5 +218,34 @@ mod tests {
         srv.clear_scrollback();
         assert_eq!(srv.line_count(), 0);
         assert_eq!(srv.buffered_bytes(), 0);
+    }
+
+    #[test]
+    fn scrollback_clamps_to_ring_bounds_and_snaps_back_on_input() {
+        let mut srv = TtySessionServer::new();
+        for i in 0..10 {
+            let line = format!("l{i}\n");
+            srv.push_log_str(&line);
+        }
+        assert_eq!(
+            srv.iter_window_lines(3).collect::<alloc::vec::Vec<_>>(),
+            ["l7", "l8", "l9"]
+        );
+        srv.scroll_up(3, 3);
+        assert_eq!(srv.scroll_offset(), 3);
+        assert_eq!(
+            srv.iter_window_lines(3).collect::<alloc::vec::Vec<_>>(),
+            ["l4", "l5", "l6"]
+        );
+        srv.scroll_up(999, 3);
+        assert_eq!(srv.scroll_offset(), 7);
+        assert_eq!(
+            srv.iter_window_lines(3).collect::<alloc::vec::Vec<_>>(),
+            ["l0", "l1", "l2"]
+        );
+        srv.scroll_down(2);
+        assert_eq!(srv.scroll_offset(), 5);
+        srv.reset_scroll();
+        assert_eq!(srv.scroll_offset(), 0);
     }
 }

@@ -29,6 +29,7 @@ dependencies = [
  "ferrum-hal-audio",
  "ferrum-hal-clock",
  "ferrum-hal-framebuf",
+ "ferrum-hal-fs",
  "ferrum-hal-gpu",
  "ferrum-hal-nvram",
  "ferrum-hal-storage",
@@ -54,6 +55,14 @@ name = "ferrum-hal-framebuf"
 version = "0.9.0"
 dependencies = [
  "ferrum-common",
+]
+
+[[package]]
+name = "ferrum-hal-fs"
+version = "0.9.0"
+dependencies = [
+ "ferrum-common",
+ "ferrum-hal-storage",
 ]
 
 [[package]]

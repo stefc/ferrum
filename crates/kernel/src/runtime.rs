@@ -255,7 +255,7 @@ pub(crate) struct HudRuntimeState {
     pub(crate) fps_window_start_ms: u64,
     pub(crate) measured_fps: u32,
     pub(crate) light_override: Option<(u8, u8)>,
-    pub(crate) fps_mode: graphics::shell_cmd::FpsPacingMode,
+    pub(crate) fps_mode: crate::shell::FpsPacingMode,
     pub(crate) last_breath_step: Option<u8>,
     pub(crate) last_rtc_sec: u64,
     pub(crate) nvram_row_xy: (usize, usize),
@@ -321,6 +321,13 @@ pub(crate) struct KernelRuntimeState {
         feature = "target-a1502"
     ))]
     pub(crate) storage: drivers::storage::BlockSubsystem,
+    #[cfg(any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    pub(crate) vfs: crate::fs::VfsState,
     pub(crate) sched: crate::sched::CoopScheduler,
     pub(crate) usb_hid_task: Option<crate::sched::TaskHandle>,
     pub(crate) kbd_repeat_task: Option<crate::sched::TaskHandle>,
@@ -552,6 +559,13 @@ pub(crate) fn alloc_kernel_runtime_state(
             feature = "target-a1502"
         ))]
         core::ptr::addr_of_mut!((*raw).storage).write(drivers::storage::BlockSubsystem::empty());
+        #[cfg(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        core::ptr::addr_of_mut!((*raw).vfs).write(crate::fs::VfsState::new());
         {
             let sched_ptr = core::ptr::addr_of_mut!((*raw).sched);
             sched_ptr.write_bytes(0, 1);
@@ -754,7 +768,7 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).fps_window_start_ms).write(0);
         core::ptr::addr_of_mut!((*dst).measured_fps).write(0);
         core::ptr::addr_of_mut!((*dst).light_override).write(None);
-        core::ptr::addr_of_mut!((*dst).fps_mode).write(graphics::shell_cmd::FpsPacingMode::Hz120);
+        core::ptr::addr_of_mut!((*dst).fps_mode).write(crate::shell::FpsPacingMode::Hz120);
         core::ptr::addr_of_mut!((*dst).last_breath_step).write(None);
         core::ptr::addr_of_mut!((*dst).last_rtc_sec).write(u64::MAX);
         core::ptr::addr_of_mut!((*dst).nvram_row_xy).write((0, 0));
@@ -894,6 +908,16 @@ pub(crate) fn init_pci_and_usb(
         serial_write_str(line);
         tty_srv.push_log_str(line);
     });
+    crate::fs::automount::auto_mount_boot_esp(
+        &mut rt.vfs,
+        &mut rt.storage,
+        &mut rt.usb,
+        plat,
+        |line| {
+            serial_write_str(line);
+            tty_srv.push_log_str(line);
+        },
+    );
 
     let mut usb_msg = StackBuf::<192>::new();
     let _ = writeln!(

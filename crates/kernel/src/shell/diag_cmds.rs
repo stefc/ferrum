@@ -72,6 +72,10 @@ pub enum ShellAction {
     RefreshPanel,
     /// Führt einen Live-Rescan der USB-Root-Ports aus und aktualisiert die HUD-Card.
     RescanUsb,
+    /// Synchronisiert VFS & Storage (`FLUSH` + `NVMe CC.SHN`) und startet neu.
+    Reboot,
+    /// Synchronisiert VFS & Storage (`FLUSH` + `NVMe CC.SHN`) und schaltet per ACPI S5 aus.
+    PowerOff,
 }
 
 fn parse_hh_mm(s: &str) -> Option<(u8, u8)> {
@@ -119,6 +123,7 @@ pub struct ShellContext<'a> {
     pub pci_used_ecam: bool,
     pub usb_sub: &'a mut crate::drivers::usb::UsbSubsystem,
     pub storage: &'a mut crate::drivers::storage::BlockSubsystem,
+    pub vfs: &'a mut crate::fs::VfsState,
     pub plat: &'a mut dyn ferrum_common::HalPlatform,
     pub sched: &'a crate::sched::CoopScheduler,
     pub input_sys: &'a mut crate::input::InputSubsystem,
@@ -157,6 +162,7 @@ pub fn execute_command<F: FnMut(&str)>(
         pci_used_ecam,
         usb_sub,
         storage,
+        vfs,
         plat,
         sched,
         input_sys,
@@ -191,17 +197,33 @@ pub fn execute_command<F: FnMut(&str)>(
     if cmd.is_empty() {
         return ShellAction::None;
     }
-    let mut out = String::with_capacity(256);
     let mut emit_msg = |srv: &mut TtySessionServer, s: &str| {
         serial_write_str(s);
         srv.push_log_str(s);
     };
 
+    if let Some(refresh_prompt) = crate::shell::fs_cmds::try_execute_fs_command(
+        cmd,
+        vfs,
+        storage,
+        usb_sub,
+        *plat,
+        tty_srv,
+        &mut emit_msg,
+    ) {
+        return if refresh_prompt {
+            ShellAction::RefreshPanel
+        } else {
+            ShellAction::None
+        };
+    }
+
+    let mut out = String::with_capacity(256);
     match cmd {
         "help" => {
             emit_msg(
                 tty_srv,
-                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | sched | audio | tty | history | clear\n  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n  lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "FerrumOS Diagnostic Shell (Ring 0):\n  help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | sched | audio | tty | history | clear\n  pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | stat <path>\n  mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n  lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events\n  fps | fps 60 | fps 120 | fps 240 | fps max\n  gpu | gpu slide | gpu plane status | gpu --test-gen7\n  nvram | date | tz | clock | light | light time HH:MM | light auto\n  reboot | poweroff | shutdown\n  trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
         }
@@ -1003,14 +1025,15 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         "reboot" => {
-            emit_msg(tty_srv, "[POWER] Rebooting via ACPI/PCI...\n");
-            let acpi = crate::arch::acpi::info();
-            crate::arch::power::reboot(&acpi);
+            emit_msg(tty_srv, "[POWER] Syncing VFS/storage & rebooting...\n");
+            ShellAction::Reboot
         }
         "poweroff" | "shutdown" => {
-            emit_msg(tty_srv, "[POWER] Powering off via ACPI S5...\n");
-            let acpi = crate::arch::acpi::info();
-            crate::arch::power::poweroff(&acpi);
+            emit_msg(
+                tty_srv,
+                "[POWER] Syncing VFS/storage & ACPI S5 poweroff...\n",
+            );
+            ShellAction::PowerOff
         }
         "audio" => {
             emit_msg(tty_srv, "[AUDIO] HDA one-shot handoff ready (ur=0)\n");

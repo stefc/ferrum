@@ -15,6 +15,7 @@ extern crate alloc;
 #[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 mod arch;
 mod drivers;
+mod fs;
 #[cfg_attr(
     not(all(
         target_arch = "x86_64",
@@ -41,6 +42,7 @@ mod platform;
 mod runtime;
 #[cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code))]
 mod sched;
+mod shell;
 mod tty;
 
 use core::fmt::Write;

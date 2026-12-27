@@ -162,6 +162,13 @@ case "${QEMU_TARGET}" in
         -drive "if=none,id=usb2disk,format=raw,file=${DISK_DIR}/usb-ehci.raw"
         -device "usb-storage,bus=ehci.0,port=2,drive=usb2disk"
       )
+      if [[ "${QEMU_OHCI_USB:-1}" != "0" ]]; then
+        STORAGE_ARGS+=(
+          -device "pci-ohci,id=ohci"
+          -drive "if=none,id=usb1disk,format=raw,file=${DISK_DIR}/usb-xhci.raw"
+          -device "usb-storage,bus=ohci.0,port=1,drive=usb1disk"
+        )
+      fi
     fi
     ;;
   *)

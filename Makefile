@@ -123,6 +123,10 @@ test:
 	cargo test -p ferrum-hal-storage --no-default-features --features ahci
 	cargo test -p ferrum-hal-storage --no-default-features --features nvme
 	cargo test -p ferrum-hal-storage --no-default-features --features "usb-scsi,ahci,nvme"
+	cargo test -p ferrum-hal-fs --no-default-features
+	cargo test -p ferrum-hal-fs --no-default-features --features fat32
+	cargo test -p ferrum-hal-fs --no-default-features --features exfat
+	cargo test -p ferrum-hal-fs --no-default-features --features "fat32,exfat"
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1181
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1278
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
@@ -152,6 +156,10 @@ check:
 	cargo check -p ferrum-hal-storage --no-default-features --features ahci
 	cargo check -p ferrum-hal-storage --no-default-features --features nvme
 	cargo check -p ferrum-hal-storage --no-default-features --features "usb-scsi,ahci,nvme"
+	cargo check -p ferrum-hal-fs --no-default-features
+	cargo check -p ferrum-hal-fs --no-default-features --features fat32
+	cargo check -p ferrum-hal-fs --no-default-features --features exfat
+	cargo check -p ferrum-hal-fs --no-default-features --features "fat32,exfat"
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425
@@ -186,6 +194,10 @@ clippy:
 	cargo clippy -p ferrum-hal-storage --no-default-features --features ahci -- -D warnings
 	cargo clippy -p ferrum-hal-storage --no-default-features --features nvme -- -D warnings
 	cargo clippy -p ferrum-hal-storage --no-default-features --features "usb-scsi,ahci,nvme" -- -D warnings
+	cargo clippy -p ferrum-hal-fs --no-default-features -- -D warnings
+	cargo clippy -p ferrum-hal-fs --no-default-features --features fat32 -- -D warnings
+	cargo clippy -p ferrum-hal-fs --no-default-features --features exfat -- -D warnings
+	cargo clippy -p ferrum-hal-fs --no-default-features --features "fat32,exfat" -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 -- -D warnings

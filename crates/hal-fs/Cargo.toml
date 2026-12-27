@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-hal-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Filesystem HAL for FerrumOS (FAT32 Read-Only & exFAT Read/Write)"
+
+[features]
+default = []
+fat32 = []
+exfat = []
+
+[dependencies]
+ferrum-common = { path = "../common" }
+ferrum-hal-storage = { path = "../hal-storage" }
+
+[lints]
+workspace = true

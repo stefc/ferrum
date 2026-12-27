@@ -147,9 +147,10 @@ fn kernel_exclusion_bounds(boot_info: &BootInfo) -> (u64, u64) {
 /// und beide Reclaim-Stufen.
 ///
 /// - **Permanent geschützt:** `< 1 MiB`, `KernelLayout`, `boot_info`, `memory_map`,
-///   `backbuffer`, `logo_gear`, `logo_crab`, `smbios` (`64 KiB`), `framebuffer`.
+///   `backbuffer`, `scratch` (`hero_scratch` wird weiter von `BootScreenRenderer` in
+///   `hud_loop` genutzt!), `logo_gear`, `logo_crab`, `smbios` (`64 KiB`), `framebuffer`.
 /// - **Optional (`include_rsdp`):** `rsdp_addr` (`4 KiB`, vor ACPI-Snapshot).
-/// - **Transient (`include_transient_boot_dma`):** `scratch_addr`, `audio.pcm_phys`
+/// - **Transient (`include_transient_boot_dma`):** `audio.pcm_phys`
 ///   (`ring_total_bytes`), `audio.song_addr`.
 #[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 pub(crate) fn collect_exclusions(
@@ -190,6 +191,14 @@ pub(crate) fn collect_exclusions(
         boot_info.anim.backbuffer_bytes,
         false,
     );
+    // `hero_scratch` bleibt permanent geschützt, weil `BootScreenRenderer` im laufenden
+    // HUD-Loop (`restore_sprite_rect` / `tick`) weiterhin Hintergrundpixel hineinschreibt.
+    // Ohne diesen Schutz überschreibt `0x00050607` nach Stufe-B-Reclaim Buddy-Freelist-Köpfe!
+    push_aligned(
+        boot_info.anim.scratch_addr,
+        boot_info.anim.scratch_bytes,
+        false,
+    );
     let sprite_bytes = (boot_info.anim.logo_sprite_w as u64)
         .saturating_mul(boot_info.anim.logo_sprite_h as u64)
         .saturating_mul(4);
@@ -214,11 +223,6 @@ pub(crate) fn collect_exclusions(
 
     // --- Transiente Boot-/DMA-Puffer (geschützt bis Audio-One-Shot beendet ist) ---
     if include_transient_boot_dma {
-        push_aligned(
-            boot_info.anim.scratch_addr,
-            boot_info.anim.scratch_bytes,
-            false,
-        );
         push_aligned(
             boot_info.audio.pcm_phys,
             boot_info.audio.ring_total_bytes,
@@ -516,18 +520,18 @@ mod tests {
         );
 
         // Erwartete freie Seiten in Typ 2 & 4:
-        // - loader_data: 5120 - 1 (BootInfo) - 1 (MemMap) - 4096 (Backbuffer) = 1022
+        // - loader_data: 5120 - 1 (BootInfo) - 1 (MemMap) - 4096 (Backbuffer) - 128 (hero_scratch) = 894
         // - bs_data: 3072 (Audio-Ring jetzt komplett frei!)
-        let expected_stage_b = (loader_data_pages - 1 - 1 - 4096) + bs_data_pages;
+        let expected_stage_b = (loader_data_pages - 1 - 1 - 4096 - 128) + bs_data_pages;
         assert_eq!(stage_b_pages, expected_stage_b);
         assert_eq!(
             buddy.stats().free_pages(),
             free_before_stage_a + stage_a_pages + stage_b_pages
         );
 
-        // Prüfen, dass `zero_pages = true` tatsächlich vor dem Buddy-Header genullt hat.
+        // Prüfen, dass `zero_pages = true` den Audio-Ring genullt, `hero_scratch` aber geschützt hat.
         assert_eq!(arena[audio_ring_page_idx].0[PAGE_SIZE - 1], 0);
-        assert_eq!(arena[scratch_page_idx].0[PAGE_SIZE - 1], 0);
+        assert_eq!(arena[scratch_page_idx].0[PAGE_SIZE - 1], 0x55);
 
         // Alle verfügbaren Seiten aus dem Buddy ziehen und Schutzinvarianten prüfen.
         let mut drained = 0u64;
@@ -541,10 +545,14 @@ mod tests {
                 loader_data_start + 2 * PAGE_SIZE as u64,
                 "leaked MemMap page"
             );
-            // 16-MiB-Retina-Backbuffer
+            // 16-MiB-Retina-Backbuffer & 512-KiB-hero_scratch
             assert!(
                 p < backbuffer_phys || p >= backbuffer_phys + backbuffer_bytes,
                 "leaked backbuffer page: 0x{p:X}"
+            );
+            assert!(
+                p < scratch_phys || p >= scratch_phys + scratch_bytes,
+                "leaked scratch page: 0x{p:X}"
             );
             // KernelLayout
             assert!(

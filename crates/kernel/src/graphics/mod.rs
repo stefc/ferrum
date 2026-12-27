@@ -18,8 +18,6 @@ pub mod header;
     all(test, feature = "target-a1278")
 ))]
 pub mod jetbrains_mono_data;
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
-pub mod shell_cmd;
 
 /// Gebündelter Zeichenkontext für das HUD-Sprite-Panel (vermeidet überlange Parameterlisten).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

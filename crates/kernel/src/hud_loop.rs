@@ -232,8 +232,12 @@ fn draw_status_and_prompt(
         HardwareTarget::A1502 => "ferrum@a1502",
         _ => "ferrum@a1278",
     };
-    let prompt_sep = " / > ";
-    let prefix_len = prompt_user.len() + prompt_sep.len();
+    let cwd_compact = crate::fs::path::compact_prompt_path(rt.vfs.cwd(), 26);
+    let mut prompt_sep = alloc::string::String::with_capacity(cwd_compact.len() + 4);
+    prompt_sep.push(' ');
+    prompt_sep.push_str(&cwd_compact);
+    prompt_sep.push_str(" > ");
+    let prefix_len = prompt_user.len() + prompt_sep.chars().count();
     atlas.draw_text(
         spr,
         hud.panel_stride_px,
@@ -252,7 +256,7 @@ fn draw_status_and_prompt(
         hud.panel_stride_px,
         hud.panel_w,
         hud.panel_h,
-        prompt_sep,
+        prompt_sep.as_str(),
         body_x + prompt_user.len() * cell_w,
         prompt_y,
         (0xFF, 0xB8, 0x70),
@@ -270,19 +274,68 @@ fn draw_status_and_prompt(
         .take(max_input_cols)
         .collect();
     if !visible_input.is_empty() {
-        atlas.draw_text(
-            spr,
-            hud.panel_stride_px,
-            hud.panel_w,
-            hud.panel_h,
-            visible_input.as_str(),
-            body_x + prefix_len * cell_w,
-            prompt_y,
-            (0xF0, 0xF4, 0xF8),
-            false,
-            light,
-            scale,
-        );
+        let first_word = input_str.split_whitespace().next().unwrap_or("");
+        let cmd_color = if crate::shell::completion::is_known_command(first_word) {
+            (0x78, 0xE8, 0xA8)
+        } else {
+            (0xFF, 0xB8, 0x70)
+        };
+        let split_col = if win_start == 0 {
+            let lead_ws = visible_input
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .count();
+            let word_chars = first_word.chars().count();
+            (lead_ws + word_chars).min(visible_input.chars().count())
+        } else {
+            0
+        };
+        if split_col > 0 {
+            let cmd_part: alloc::string::String = visible_input.chars().take(split_col).collect();
+            let rest_part: alloc::string::String = visible_input.chars().skip(split_col).collect();
+            atlas.draw_text(
+                spr,
+                hud.panel_stride_px,
+                hud.panel_w,
+                hud.panel_h,
+                cmd_part.as_str(),
+                body_x + prefix_len * cell_w,
+                prompt_y,
+                cmd_color,
+                false,
+                light,
+                scale,
+            );
+            if !rest_part.is_empty() {
+                atlas.draw_text(
+                    spr,
+                    hud.panel_stride_px,
+                    hud.panel_w,
+                    hud.panel_h,
+                    rest_part.as_str(),
+                    body_x + (prefix_len + split_col) * cell_w,
+                    prompt_y,
+                    (0xF0, 0xF4, 0xF8),
+                    false,
+                    light,
+                    scale,
+                );
+            }
+        } else {
+            atlas.draw_text(
+                spr,
+                hud.panel_stride_px,
+                hud.panel_w,
+                hud.panel_h,
+                visible_input.as_str(),
+                body_x + prefix_len * cell_w,
+                prompt_y,
+                (0xF0, 0xF4, 0xF8),
+                false,
+                light,
+                scale,
+            );
+        }
     }
 
     hud.console_band_y = console_y0;
@@ -1006,8 +1059,12 @@ fn redraw_prompt_row_in_place(
         HardwareTarget::A1502 => "ferrum@a1502",
         _ => "ferrum@a1278",
     };
-    let prompt_sep = " / > ";
-    let prefix_len = prompt_user.len() + prompt_sep.len();
+    let cwd_compact = crate::fs::path::compact_prompt_path(rt.vfs.cwd(), 26);
+    let mut prompt_sep = alloc::string::String::with_capacity(cwd_compact.len() + 4);
+    prompt_sep.push(' ');
+    prompt_sep.push_str(&cwd_compact);
+    prompt_sep.push_str(" > ");
+    let prefix_len = prompt_user.len() + prompt_sep.chars().count();
     atlas.draw_text(
         &mut rt.hud.sprite_overlay_buf,
         rt.hud.panel_stride_px,
@@ -1026,7 +1083,7 @@ fn redraw_prompt_row_in_place(
         rt.hud.panel_stride_px,
         rt.hud.panel_w,
         rt.hud.panel_h,
-        prompt_sep,
+        prompt_sep.as_str(),
         body_x + prompt_user.len() * cell_w,
         prompt_y,
         (0xFF, 0xB8, 0x70),
@@ -1036,29 +1093,76 @@ fn redraw_prompt_row_in_place(
     );
     let max_cols = band_w / cell_w;
     let max_input_cols = max_cols.saturating_sub(prefix_len + 1).max(1);
+    let input_str = tty_srv.ldisc.current_line_str();
     let cur_col = tty_srv.ldisc.cursor_char_index();
     let win_start = cur_col.saturating_sub(max_input_cols.saturating_sub(1));
-    let visible_input: alloc::string::String = tty_srv
-        .ldisc
-        .current_line_str()
+    let visible_input: alloc::string::String = input_str
         .chars()
         .skip(win_start)
         .take(max_input_cols)
         .collect();
     if !visible_input.is_empty() {
-        atlas.draw_text(
-            &mut rt.hud.sprite_overlay_buf,
-            rt.hud.panel_stride_px,
-            rt.hud.panel_w,
-            rt.hud.panel_h,
-            visible_input.as_str(),
-            body_x + prefix_len * cell_w,
-            prompt_y,
-            (0xF0, 0xF4, 0xF8),
-            false,
-            &light,
-            scale,
-        );
+        let first_word = input_str.split_whitespace().next().unwrap_or("");
+        let cmd_color = if crate::shell::completion::is_known_command(first_word) {
+            (0x78, 0xE8, 0xA8)
+        } else {
+            (0xFF, 0xB8, 0x70)
+        };
+        let split_col = if win_start == 0 {
+            let lead_ws = visible_input
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .count();
+            (lead_ws + first_word.chars().count()).min(visible_input.chars().count())
+        } else {
+            0
+        };
+        if split_col > 0 {
+            let cmd_part: alloc::string::String = visible_input.chars().take(split_col).collect();
+            let rest_part: alloc::string::String = visible_input.chars().skip(split_col).collect();
+            atlas.draw_text(
+                &mut rt.hud.sprite_overlay_buf,
+                rt.hud.panel_stride_px,
+                rt.hud.panel_w,
+                rt.hud.panel_h,
+                cmd_part.as_str(),
+                body_x + prefix_len * cell_w,
+                prompt_y,
+                cmd_color,
+                false,
+                &light,
+                scale,
+            );
+            if !rest_part.is_empty() {
+                atlas.draw_text(
+                    &mut rt.hud.sprite_overlay_buf,
+                    rt.hud.panel_stride_px,
+                    rt.hud.panel_w,
+                    rt.hud.panel_h,
+                    rest_part.as_str(),
+                    body_x + (prefix_len + split_col) * cell_w,
+                    prompt_y,
+                    (0xF0, 0xF4, 0xF8),
+                    false,
+                    &light,
+                    scale,
+                );
+            }
+        } else {
+            atlas.draw_text(
+                &mut rt.hud.sprite_overlay_buf,
+                rt.hud.panel_stride_px,
+                rt.hud.panel_w,
+                rt.hud.panel_h,
+                visible_input.as_str(),
+                body_x + prefix_len * cell_w,
+                prompt_y,
+                (0xF0, 0xF4, 0xF8),
+                false,
+                &light,
+                scale,
+            );
+        }
     }
     rt.hud.cursor_panel_xy = (
         body_x + (prefix_len + cur_col.saturating_sub(win_start)) * cell_w,
@@ -1100,7 +1204,7 @@ fn redraw_console_band_in_place(
 
     let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
     let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
-    for (lines_drawn, line) in tty_srv.iter_recent_lines(3).enumerate() {
+    for (lines_drawn, line) in tty_srv.iter_window_lines(3).enumerate() {
         let y = console_y0 + lines_drawn * row_gap;
         let shown: alloc::string::String = line.chars().take(max_cols).collect();
         atlas.draw_text(
@@ -1113,6 +1217,24 @@ fn redraw_console_band_in_place(
             y,
             (0xA8, 0xC6, 0xE8),
             false,
+            &light,
+            scale,
+        );
+    }
+    if tty_srv.scroll_offset() > 0 {
+        let mut badge = StackBuf::<16>::new();
+        let _ = write!(badge, "[-{}L]", tty_srv.scroll_offset());
+        let bx = body_x + max_cols.saturating_sub(badge.as_str().len()) * cell_w;
+        atlas.draw_text(
+            &mut rt.hud.sprite_overlay_buf,
+            rt.hud.panel_stride_px,
+            rt.hud.panel_w,
+            rt.hud.panel_h,
+            badge.as_str(),
+            bx,
+            console_y0,
+            (0xFF, 0xB8, 0x70),
+            true,
             &light,
             scale,
         );
@@ -1147,7 +1269,7 @@ fn dispatch_shell_line(
     tty_srv: &mut tty::TtySessionServer,
     line_str: &str,
 ) {
-    let mut ctx = graphics::shell_cmd::ShellContext {
+    let mut ctx = crate::shell::ShellContext {
         boot_info,
         gpu_info: &rt.hud.gpu_info,
         memmap: &rt.last_memmap,
@@ -1170,48 +1292,64 @@ fn dispatch_shell_line(
         pci_used_ecam: rt.pci_used_ecam,
         usb_sub: &mut rt.usb,
         storage: &mut rt.storage,
+        vfs: &mut rt.vfs,
         plat,
         sched: &rt.sched,
         input_sys: &mut rt.input,
         now_ms,
         tty_srv,
     };
-    let act = graphics::shell_cmd::execute_command(line_str, &mut ctx, serial_write_str);
+    let act = crate::shell::execute_command(line_str, &mut ctx, serial_write_str);
     match act {
-        graphics::shell_cmd::ShellAction::ReplaySlide => {
+        crate::shell::ShellAction::ReplaySlide => {
             rt.hud.slide_spring.reset();
             rt.hud.prev_panel_vis = (0, 0);
             rt.hud.logged_slide_locked = false;
             rt.hud.last_slide_tsc = now_tsc;
         }
-        graphics::shell_cmd::ShellAction::SetLightOverride(ov) => {
+        crate::shell::ShellAction::SetLightOverride(ov) => {
             rt.hud.light_override = ov;
             rt.hud.panel_rendered_once = false;
         }
-        graphics::shell_cmd::ShellAction::SetFpsMode(m) => {
+        crate::shell::ShellAction::SetFpsMode(m) => {
             rt.hud.fps_mode = m;
             rt.next_deadline_tsc = 0;
         }
-        graphics::shell_cmd::ShellAction::Clear
-        | graphics::shell_cmd::ShellAction::RefreshPanel => {
+        crate::shell::ShellAction::Clear | crate::shell::ShellAction::RefreshPanel => {
             rt.hud.refresh_in_place = true;
             rt.hud.panel_rendered_once = false;
         }
-        graphics::shell_cmd::ShellAction::RescanUsb => {
+        crate::shell::ShellAction::RescanUsb => {
+            let detached =
+                drivers::storage::detach_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+            let um = rt.vfs.unmount_disk_ids(&detached);
             let total = drivers::usb::rescan_ports(&mut rt.usb, plat);
-            let mut msg = StackBuf::<96>::new();
+            drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+            let mut msg = StackBuf::<112>::new();
             let _ = writeln!(
                 msg,
-                "[USB] rescan done: {} device(s), {} keyboard(s)\n",
+                "[USB] rescan: {} dev(s), {} kbd(s), detached_msc={} umount={}\n",
                 total,
-                rt.usb.keyboards.len()
+                rt.usb.keyboards.len(),
+                detached.len(),
+                um
             );
             serial_write_str(msg.as_str());
             tty_srv.push_log_str(msg.as_str());
             rt.hud.refresh_in_place = true;
             rt.hud.panel_rendered_once = false;
         }
-        graphics::shell_cmd::ShellAction::None => {}
+        crate::shell::ShellAction::Reboot => {
+            rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
+            drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
+            arch::power::reboot(&rt.acpi_info);
+        }
+        crate::shell::ShellAction::PowerOff => {
+            rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
+            drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
+            arch::power::poweroff(&rt.acpi_info);
+        }
+        crate::shell::ShellAction::None => {}
     }
     serial_write_str("ferrum> ");
 }
@@ -1232,10 +1370,63 @@ fn poll_shell_and_commands(
     now_ms: u64,
     tty_srv: &mut tty::TtySessionServer,
 ) {
-    // 1. Dekodierte USB-HID-Events in dieselbe `LineDiscipline` einspeisen.
+    // 1. Dekodierte USB-HID-Events in dieselbe `LineDiscipline` einspeisen (+ Scrollback & Tab-Completion).
     while let Some(ev) = rt.input.pop_event() {
         if ev.action == crate::input::KeyAction::Release {
             continue;
+        }
+        match ev.decoded {
+            crate::input::DecodedKey::PageUp => {
+                tty_srv.scroll_up(3, 3);
+                continue;
+            }
+            crate::input::DecodedKey::PageDown => {
+                tty_srv.scroll_down(3);
+                continue;
+            }
+            crate::input::DecodedKey::ScrollLineUp => {
+                tty_srv.scroll_up(1, 3);
+                continue;
+            }
+            crate::input::DecodedKey::ScrollLineDown => {
+                tty_srv.scroll_down(1);
+                continue;
+            }
+            crate::input::DecodedKey::Tab => {
+                let outcome = crate::shell::completion::complete_line(
+                    tty_srv.ldisc.current_line_str(),
+                    tty_srv.ldisc.cursor_byte(),
+                    &mut rt.vfs,
+                    &mut rt.storage,
+                    &mut rt.usb,
+                    plat,
+                );
+                match outcome {
+                    crate::shell::completion::CompletionOutcome::Replace {
+                        start_byte,
+                        end_byte,
+                        replacement,
+                    } => {
+                        tty_srv
+                            .ldisc
+                            .replace_range(start_byte, end_byte, &replacement);
+                    }
+                    crate::shell::completion::CompletionOutcome::Choices(list) => {
+                        let mut line = alloc::string::String::from("[TAB] ");
+                        for (i, c) in list.iter().take(12).enumerate() {
+                            if i > 0 {
+                                line.push_str("  ");
+                            }
+                            line.push_str(c);
+                        }
+                        line.push('\n');
+                        tty_srv.push_log_str(&line);
+                    }
+                    crate::shell::completion::CompletionOutcome::None => {}
+                }
+                continue;
+            }
+            _ => tty_srv.reset_scroll(),
         }
         match tty_srv.ldisc.apply_decoded_key(ev.decoded) {
             tty::LdiscEvent::None | tty::LdiscEvent::LineMutated => {}
@@ -1627,7 +1818,11 @@ fn step_settled_hud_and_shell(
             }
             crate::sched::KernelJob::UsbHotplugCheck => {
                 if drivers::usb::check_root_hotplug_nonblocking(&mut rt.usb) {
+                    let detached =
+                        drivers::storage::detach_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+                    let _ = rt.vfs.unmount_disk_ids(&detached);
                     let total = drivers::usb::rescan_ports(&mut rt.usb, plat);
+                    drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
                     let mut hmsg = StackBuf::<96>::new();
                     let _ = writeln!(
                         hmsg,
