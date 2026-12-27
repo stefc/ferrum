@@ -258,3 +258,43 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   Die M8-End-to-End-Matrix (`sata0`, `sata1`, `usb0`, `usb1`, `nvme0n1` `512 B` + `4Kn`, `WPROT` auf `Apple-APFS`, `TEST-WRITE PASS`) läuft bisher
   manuell über [`scripts/run-qemu.sh`](../scripts/run-qemu.sh). *Ziel:* Ein reproduzierbares `Makefile`-Target bzw. ein leichtgewichtiger
   Smoke-Test-Lauf als Regressionsschutz vor M9 (`FAT32`).
+
+---
+
+## 10. Prompt-Navigation, Cursor-Physik & ELF64-Signatur-Note
+
+- [ ] **Physische Cursor-Animation (`Home` / `End`) & pulsierende größere Aura:**
+  - Beim Sprung an den Zeilenanfang (`Home` / `Cmd+←`) bzw. das Zeilenende (`End` / `Cmd+→`) springt der Ember-Textcursor in
+    [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) aktuell verzögerungsfrei auf die Zielspalte und wirkt statisch.
+  - **Zielverhalten:**
+    - *Bewegungsphysik (`Home` / `End`):* Der Cursor soll sich *physisch* anfühlen — beim Start nimmt er über eine kurze Anfahrphase Geschwindigkeit
+      auf (**Ease-In / Trägheit**) und bremst unmittelbar vor dem Ziel ab, um wie von einem Magneten angezogen **präzise auf der Zielzelle
+      einzurasten** (sanft gedämpfter Snap ohne störendes Nachschwingen oder Überschießen über die Prompt-Grenzen).
+    - *Pulsieren & größere Aura:* Im Stillstand (und dezent auch während der Bewegung) pulsiert der Ember-Cursor weich mit einer **sichtbar
+      größeren, radial abfallenden Glow-Aura** über die benachbarten Pixel hinaus (analog zum „Forge Glass“-Ember-Stil, ohne die Lesbarkeit der
+      Nachbarzeichen zu beeinträchtigen).
+  - **Umsetzungshinweise:**
+    - Getrennte **logische** Cursorposition in [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) (Tastatureingaben wirken sofort
+      am Ziel!) und **visuelle** Sub-Pixel-Cursorposition (`f32`/`Fixed-Point`, getaktet über `RDTSC` bei `120 Hz`).
+    - Beibehaltung der kontrastinvertierenden Darstellung (`best_contrast_ink_rgb`) auf der aktiven Zelle sowie **erweiterte
+      Dirty-Rect-Restauration** für den gesamten Aura-Radius (ausschließlich aus RAM-Backbuffer / Glas-Restaurationsfunktion, keine VRAM-Reads,
+      ohne Flackern oder Rückstände); Unterbrechung/Sofort-Retargeting, falls während der Bewegung weitere Tasten gedrückt werden.
+- [ ] **Wortweises Springen im Prompt per `Option + Left` / `Option + Right`:**
+  - In [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs) und
+    [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) soll `Option + ←` (bzw. `Alt + ←` auf PC-Tastaturen) den Cursor an den
+    Anfang des vorherigen Wortes und `Option + →` (`Alt + →`) an das Ende bzw. den Anfang des nächsten Wortes bewegen.
+  - **Wortgrenzen-Regeln:** Konsistentes Verhalten bei mehrfachen Leerzeichen, Pfadtrennern (`/`, `-`, `.`) sowie UTF-8-Sonderzeichen/Umlauten
+    (`ä ö ü Ä Ö Ü ß €`); optional kompatibel mit der physischen Cursor-Animation (oder direkter kurzer Snap bei Einzelsprüngen).
+- [ ] **Ed25519-Signatur direkt in der Executable als `ELF64`-Note ablegen (`.note.ferrum.sig`):**
+  - Aktuell kapselt [`scripts/pack-kernel.py`](../scripts/pack-kernel.py) die Ed25519-Signatur ausschließlich im äußeren `FRLZ4K\0\x02`-Container
+    (`88 B`-Header); die entpackte bzw. unkomprimierte `ELF64`-Datei selbst trägt ihre Signatur nicht mit sich.
+  - **Zielverhalten:** Die Ed25519-Signatur (`64 B` + Signatur-Metadaten wie Algorithmus-/Key-ID) wird zusätzlich bzw. primär als standardkonforme
+    **`ELF64`-`PT_NOTE`-Section** (z. B. `.note.ferrum.sig`, Owner `"FERRUM"`, `n_type = 0x4652_5349`) direkt in die ausführbare `ELF64`-Datei
+    eingebettet.
+  - **Umsetzungshinweise:**
+    - Signier-Workflow (`scripts/sign-kernel.py` / `scripts/pack-kernel.py`): Signatur über den kanonischen Dateiinhalt bzw. alle ladbaren
+      `PT_LOAD`-Segmente berechnen, während der Note-Payload beim Hashen deterministisch ausgenommen oder auf Nullen gesetzt wird (kein
+      Zirkelschluss).
+    - Verifikations-Workflow in `crates/boot` (`ferrum_common::ed25519`, `#![forbid(unsafe_code)]`): `PT_NOTE`-Parsing mit strengen Bounds-Checks
+      gegen den Public Key (`config/kernel-signing.pub`); Abwärtskompatibilität/Migrationspfad zu `FRLZ4K v2` sowie `Host-Unit-Tests` für manipulierte
+      Segmente, fehlende Note und falsche Key-ID einplanen.
