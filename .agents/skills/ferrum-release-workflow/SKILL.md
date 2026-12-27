@@ -20,7 +20,8 @@ Vor dem Start des Releases auf `dev` sicherstellen:
 1. **Milestone-Abschluss vollständig:** Der Skill `ferrum-milestone-closeout` ist durchlaufen
    (`docs/milestone-<N>-abschlussbericht.md` vorhanden, `docs/roadmap.md` aktualisiert, alle Gates
    `make check`, `make test`, `make clippy`, `make image-release` inkl. `scripts/check-stack-sizes.py`
-   und Core-2-Duo-ISA-Check grün).
+   und Core-2-Duo-ISA-Check grün) **und** der GitHub-Actions-`CI`-Lauf auf `dev` ist für den
+   aktuellen Stand nachweislich grün (`success`).
 2. **Sauberer Git-Stand:** `git status` auf `dev` prüfen – keine uncommitteten Release-Dateien,
    keine Build-Artefakte oder lokalen Benutzerpfade. Falls parallele lokale Änderungen im Working Tree
    liegen, niemals blind `git add -A` verwenden, sondern ausschließlich gezielt stagen (`git add <pfade>`).
