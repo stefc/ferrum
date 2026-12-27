@@ -22,7 +22,6 @@ pub mod jetbrains_mono_data;
 /// Gebündelter Zeichenkontext für das HUD-Sprite-Panel (vermeidet überlange Parameterlisten).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub struct HudCanvas<'a> {
-    pub atlas: &'a atlas::GlyphAtlas,
     pub spr: &'a mut [u32],
     pub stride: usize,
     pub width: usize,

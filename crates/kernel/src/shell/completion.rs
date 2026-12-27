@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 
 /// Alle gültigen Shell-Basisbefehle (genutzt für Live-Syntax-Färbung & `Tab`-Completion).
 pub const KNOWN_COMMANDS: &[&str] = &[
-    "acpi", "audio", "blk", "cat", "cd", "clear", "clock", "date", "df", "disks", "fps", "gpt",
-    "gpu", "heap", "help", "history", "idt", "irq", "kbd", "light", "ls", "lsblk", "lspci",
+    "/exit", "acpi", "audio", "blk", "cat", "cd", "clear", "clock", "date", "df", "disks", "fps",
+    "gpt", "gpu", "heap", "help", "history", "idt", "irq", "kbd", "light", "ls", "lsblk", "lspci",
     "lsusb", "mem", "mkdir", "mount", "nvram", "pci", "poweroff", "pwd", "reboot", "rm", "rmdir",
     "sched", "shutdown", "stat", "sys", "timer", "touch", "trap", "tty", "tz", "umount", "uptime",
     "usb", "write",
@@ -210,9 +210,18 @@ mod tests {
 
     #[test]
     fn completes_commands_and_computes_lcp() {
+        assert!(is_known_command("/exit"));
         assert!(is_known_command("cat"));
         assert!(is_known_command("lsblk"));
         assert!(!is_known_command("notacmd"));
+        assert_eq!(
+            complete_command_word("/e", 0, 2),
+            CompletionOutcome::Replace {
+                start_byte: 0,
+                end_byte: 2,
+                replacement: String::from("/exit "),
+            }
+        );
 
         assert_eq!(
             complete_command_word("ca", 0, 2),

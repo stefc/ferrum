@@ -1,5 +1,5 @@
-//! Phase-C-HUD-Hauptschleife, Panel-Renderer, Magnet-Slide-In, Shell-Polling,
-//! PCI-IRQ-Drain (`PCI_IRQ_PENDING`) und 10-Hz-Telemetrie-Footer.
+//! Phase-C-HUD-Hauptschleife, Panel-Renderer, 2D-Single-Buffer-Slide-Transitionen,
+//! Fullscreen (`-2 pt`), Vim-Befehlsmodus (`Esc` + `:`), Shell-Polling und 10-Hz-Windrose-Footer.
 //!
 //! Alle Teilphasen sind gezielt mit `#[inline(never)]` getrennt, sodass jeder
 //! Stack-Frame im Release-Build komfortabel unterhalb des `2.048-B`-Budgets bleibt.
@@ -44,7 +44,7 @@ use ferrum_hal::framebuf::LinearFramebuffer;
     feature = "target-a1502"
 ))]
 use ferrum_hal::gpu::shaders::{
-    cos_2pi_01, render_ember_cursor_argb, render_rusty_forge_frame, render_smoked_paper_glass,
+    cos_2pi_01, render_ember_cursor_argb, render_rusty_forge_frame_opts, render_smoked_paper_glass,
 };
 #[cfg(any(
     feature = "target-a1181",
@@ -52,7 +52,10 @@ use ferrum_hal::gpu::shaders::{
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
-use ferrum_hal::gpu::{LightingRig, SPRITE_DEFAULT_COLOR_KEY};
+use ferrum_hal::gpu::{
+    exit_direction_for_switch, exit_ramp_progress, LightingRig, NormalizedSlideSpring,
+    SPRITE_DEFAULT_COLOR_KEY,
+};
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -93,7 +96,14 @@ use crate::mm;
     feature = "target-a1502"
 ))]
 use crate::platform::serial_write_byte;
-use crate::platform::{read_tsc, serial_write_str, KernelHalPlatform};
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+use crate::platform::serial_write_str;
+use crate::platform::{read_tsc, KernelHalPlatform};
 use crate::runtime::KernelRuntimeState;
 #[cfg(any(
     feature = "target-a1181",
@@ -102,15 +112,35 @@ use crate::runtime::KernelRuntimeState;
     feature = "target-a1502"
 ))]
 use crate::runtime::{
-    select_lighting_rig, StackBuf, CURSOR_PLANE_BUF, GLYPH_ATLAS, ROW_SCRATCH_BUF,
+    select_lighting_rig, ExitAfter, SlidePhase, StackBuf, CURSOR_PLANE_BUF, GLYPH_ATLAS,
+    GLYPH_ATLAS_FS, ROW_SCRATCH_BUF, SPRITE_MAX_H, SPRITE_MAX_W,
 };
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
 use crate::tty;
 
 /// Dauer der sanften Ausblend-Transition nach den echten Bootsteps (ms).
 pub(crate) const FADE_OUT_DURATION_MS: u64 = 250;
 
-/// Zeichnet die kompakte `[SYS]`-Statuszeile, das 3-zeilige Live-Scrollback-Konsolenband
-/// sowie den aktiven Shell-Prompt in `spr` (ausgelagert aus `render_panel_once`).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline]
+fn active_atlas(fullscreen: bool) -> &'static graphics::atlas::GlyphAtlas {
+    if fullscreen {
+        unsafe { &*core::ptr::addr_of!(GLYPH_ATLAS_FS) }
+    } else {
+        unsafe { &*core::ptr::addr_of!(GLYPH_ATLAS) }
+    }
+}
+
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -118,35 +148,350 @@ pub(crate) const FADE_OUT_DURATION_MS: u64 = 250;
     feature = "target-a1502"
 ))]
 #[inline(never)]
-fn draw_status_and_prompt(
+fn ensure_active_atlas_baked<F: FnMut()>(
+    fullscreen: bool,
+    scale: f32,
+    on_slice: F,
+) -> &'static graphics::atlas::GlyphAtlas {
+    let atlas = if fullscreen {
+        unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS_FS) }
+    } else {
+        unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS) }
+    };
+    if !atlas.initialized {
+        atlas.bake_ascii_with_pump(scale, on_slice);
+    }
+    atlas
+}
+
+/// Berechnet die Innengeometrie des TTY-Viewports passend zu Normal vs. Fullscreen und Zellgröße.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline]
+fn compute_console_geometry(
+    panel_w: usize,
+    panel_h: usize,
+    scale: f32,
+    fullscreen: bool,
+    cell_w: usize,
+    cell_h: usize,
+) -> (usize, usize, usize, usize, usize, usize) {
+    let bezel_px = if fullscreen {
+        (3.0 * scale) as usize
+    } else {
+        (11.5 * scale) as usize
+    };
+    let div_h = if scale >= 1.5 { 3usize } else { 2usize };
+    let header_bottom = if fullscreen {
+        bezel_px + (4.0 * scale) as usize
+    } else {
+        ((11.5 + 54.0) * scale) as usize + div_h
+    };
+    let footer_top = panel_h.saturating_sub(bezel_px + (36.0 * scale) as usize);
+    let pad_x = if fullscreen {
+        (10.0 * scale) as usize
+    } else {
+        (22.0 * scale) as usize
+    };
+    let pad_y = (4.0 * scale) as usize;
+    let body_x = bezel_px + pad_x;
+    let band_w = panel_w.saturating_sub(body_x * 2);
+    let max_cols = (band_w / cell_w).max(1);
+    let avail_h = footer_top.saturating_sub(header_bottom + pad_y * 2);
+    let visible_rows = (avail_h / cell_h).max(2);
+    let band_h = visible_rows * cell_h;
+    let console_y0 = header_bottom + pad_y + avail_h.saturating_sub(band_h) / 2;
+    (body_x, console_y0, band_w, band_h, max_cols, visible_rows)
+}
+
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline]
+fn prompt_user_for(target: HardwareTarget) -> &'static str {
+    match target {
+        HardwareTarget::A1181 => "ferrum@a1181",
+        HardwareTarget::A1425 => "ferrum@a1425",
+        HardwareTarget::A1502 => "ferrum@a1502",
+        _ => "ferrum@a1278",
+    }
+}
+
+/// Übernimmt die aktive Panel-Geometrie (Normal vs. Fullscreen) in `rt.hud`.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn apply_panel_geometry(boot_info: &BootInfo, rt: &mut KernelRuntimeState) {
+    let fb_w = boot_info.framebuffer.width as usize;
+    let fb_h = boot_info.framebuffer.height as usize;
+    let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
+    let hud = &mut rt.hud;
+    if rt.sessions.is_fullscreen() {
+        let pw = fb_w.min(SPRITE_MAX_W);
+        let ph = fb_h.min(SPRITE_MAX_H);
+        let pstride_px = ((pw + 15) & !15).min(SPRITE_MAX_W);
+        hud.panel_x = fb_w.saturating_sub(pw) / 2;
+        hud.panel_y_target = fb_h.saturating_sub(ph) / 2;
+        hud.panel_w = pw;
+        hud.panel_h = ph;
+        hud.panel_stride_px = pstride_px;
+        hud.panel_corner_r = 0.0;
+        hud.bezel_px = (3.0 * scale) as usize;
+    } else {
+        hud.panel_x = hud.normal_panel_x;
+        hud.panel_y_target = hud.normal_panel_y_target;
+        hud.panel_w = hud.normal_panel_w;
+        hud.panel_h = hud.normal_panel_h;
+        hud.panel_stride_px = hud.normal_panel_stride_px;
+        hud.panel_corner_r = hud.normal_panel_corner_r;
+        hud.bezel_px = (11.5 * scale) as usize;
+    }
+    hud.soft_pipe.state.sprite.pos_x = hud.panel_x as i32;
+    hud.soft_pipe.state.sprite.pos_y = hud.panel_y_target as i32;
+    hud.soft_pipe.state.sprite.width = hud.panel_w;
+    hud.soft_pipe.state.sprite.height = hud.panel_h;
+    hud.soft_pipe.state.sprite.stride_bytes = hud.panel_stride_px * 4;
+    hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
+}
+
+/// Restauriert das gesamte bisherige Panel-Rechteck sauber aus dem RAM-Backbuffer.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn clear_prev_panel_on_fb(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    atlas: &graphics::atlas::GlyphAtlas,
-    light: &LightingRig,
-    scale: f32,
-    tty_srv: &tty::TtySessionServer,
+    row_scratch: &mut [u32],
 ) {
+    let fb = &boot_info.framebuffer;
+    let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+    if bb_ptr.is_null() || fb.base == 0 {
+        return;
+    }
+    let fb_w = fb.width as usize;
+    let fb_h = fb.height as usize;
+    let backbuffer = unsafe { core::slice::from_raw_parts(bb_ptr, fb_w * fb_h) };
     let hud = &mut rt.hud;
-    let spr: &mut [u32] = &mut hud.sprite_overlay_buf;
-    let cell_w = graphics::atlas::CELL_W;
-    let cell_h = graphics::atlas::CELL_H;
-    let body_x = ((11.5 * scale) as usize) + (24.0 * scale) as usize;
-    let sys_y = ((11.5 * scale) as usize)
-        + (54.0 * scale) as usize
-        + (24.0 * scale) as usize
-        + (224.0 * scale) as usize
-        + (26.0 * scale) as usize
-        + (180.0 * scale) as usize
-        + (9.0 * scale) as usize;
-    let row_gap = cell_h;
+    hud.soft_pipe.state.sprite.enabled = false;
+    let prev = hud.prev_panel_rect;
+    hud.prev_panel_rect = unsafe {
+        hud.soft_pipe.blit_sprite_rect_2d_ram(
+            fb,
+            backbuffer,
+            &hud.sprite_overlay_buf,
+            row_scratch,
+            prev,
+        )
+    };
+}
 
-    let mut sys_line = alloc::string::String::with_capacity(112);
+/// Erstellt einen aktuellen `FooterTelemetry`-Snapshot für die angegebene Session.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn build_footer_telemetry(
+    rt: &KernelRuntimeState,
+    dir: tty::CompassDir,
+    uptime_ms: u64,
+    hda_playing: bool,
+) -> graphics::footer::FooterTelemetry {
+    let live_mm = mm::kpi_snapshot();
+    let free_ram_mib = mm::buddy::BuddyStats::pages_to_mib(live_mm.buddy.free_pages());
+    let heap_used_kib = (live_mm.slub.allocated_bytes as u64).div_ceil(1024);
+    let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
+    let session_state = rt
+        .sessions
+        .get(dir)
+        .map_or(tty::TtySessionState::Idle, |s| s.server.session_state());
+    graphics::footer::FooterTelemetry {
+        uptime_ms,
+        boot_duration_5ms: rt.boot_duration_5ms,
+        tsc_mhz: rt.tsc_hz / 1_000_000,
+        free_ram_mib,
+        heap_used_kib,
+        fps: rt.hud.measured_fps,
+        frame_us: rt.hud.last_frame_us,
+        is_wc: rt.fb_is_wc || live_mm.paging.fb_pat_wc_active,
+        local_weekday: rt.local_now.local.weekday_short(),
+        local_hour: rt.local_now.local.hour,
+        local_min: rt.local_now.local.minute,
+        tz_abbr: rt.local_now.tz_abbr,
+        geo_coord: rt
+            .geo_info
+            .coord
+            .map(|c| (c.lat_deg as f32, c.lng_deg as f32)),
+        is_day: light.is_day,
+        hda_playing,
+        com1_ready: rt.serial_present,
+        session_state,
+        active_dir: Some(dir),
+        occupied_mask: rt.sessions.occupied_mask(),
+        bezel_px: rt.hud.bezel_px,
+    }
+}
+
+/// Formatiert den aktuellen Prompt samt sichtbarem Eingabeausschnitt als echte ANSI-`TtyLine`.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn build_prompt_tty_line(
+    target: HardwareTarget,
+    cwd: &str,
+    input_str: &str,
+    cur_col: usize,
+    max_cols: usize,
+) -> (tty::TtyLine, usize, usize) {
+    let prompt_user = prompt_user_for(target);
+    let cwd_compact = crate::fs::path::compact_prompt_path(cwd, 26);
+    let mut prefix_plain =
+        alloc::string::String::with_capacity(prompt_user.len() + cwd_compact.len() + 4);
+    prefix_plain.push_str(prompt_user);
+    prefix_plain.push(' ');
+    prefix_plain.push_str(&cwd_compact);
+    prefix_plain.push_str(" > ");
+    let prefix_len = prefix_plain.chars().count();
+    let max_input_cols = max_cols.saturating_sub(prefix_len + 1).max(1);
+    let win_start = cur_col.saturating_sub(max_input_cols.saturating_sub(1));
+    let visible_input: alloc::string::String = input_str
+        .chars()
+        .skip(win_start)
+        .take(max_input_cols)
+        .collect();
+
+    let mut ansi = alloc::string::String::with_capacity(prefix_len + visible_input.len() + 48);
+    let _ = write!(
+        ansi,
+        "\x1b[1;32m{}\x1b[0m\x1b[33m {} > \x1b[0m",
+        prompt_user, cwd_compact
+    );
+    if !visible_input.is_empty() {
+        let first_word = input_str.split_whitespace().next().unwrap_or("");
+        let cmd_sgr = if crate::shell::completion::is_known_command(first_word) {
+            "\x1b[32m"
+        } else {
+            "\x1b[33m"
+        };
+        let split_col = if win_start == 0 {
+            let lead_ws = visible_input
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .count();
+            (lead_ws + first_word.chars().count()).min(visible_input.chars().count())
+        } else {
+            0
+        };
+        if split_col > 0 {
+            let cmd_part: alloc::string::String = visible_input.chars().take(split_col).collect();
+            let rest_part: alloc::string::String = visible_input.chars().skip(split_col).collect();
+            let _ = write!(ansi, "{}{}\x1b[0m", cmd_sgr, cmd_part);
+            if !rest_part.is_empty() {
+                let _ = write!(ansi, "\x1b[97m{}\x1b[0m", rest_part);
+            }
+        } else {
+            let _ = write!(ansi, "\x1b[97m{}\x1b[0m", visible_input);
+        }
+    }
+
+    let mut tmp = tty::TtySessionServer::new();
+    tmp.push_log_str(&ansi);
+    let line = tmp
+        .iter_window_styled_lines(1)
+        .next()
+        .cloned()
+        .unwrap_or_default();
+    let cursor_col = prefix_len + cur_col.saturating_sub(win_start);
+    (line, prefix_len, cursor_col)
+}
+
+/// Echo einer abgeschlossenen Shell-Eingabezeile in den Scrollback (mit Syntaxfarbe).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn echo_prompt_command(
+    tty_srv: &mut tty::TtySessionServer,
+    target: HardwareTarget,
+    cwd: &str,
+    line_str: &str,
+) {
+    let prompt_user = prompt_user_for(target);
+    let cwd_compact = crate::fs::path::compact_prompt_path(cwd, 26);
+    let trimmed_start = line_str.trim_start();
+    let first_word = trimmed_start.split_whitespace().next().unwrap_or("");
+    let cmd_sgr = if crate::shell::completion::is_known_command(first_word) {
+        "\x1b[32m"
+    } else {
+        "\x1b[33m"
+    };
+    let mut echo_cmd = alloc::string::String::with_capacity(line_str.len() + 72);
+    if first_word.is_empty() {
+        let _ = writeln!(
+            echo_cmd,
+            "\x1b[1;32m{}\x1b[0m\x1b[33m {} > \x1b[0m",
+            prompt_user, cwd_compact
+        );
+    } else {
+        let lead_bytes = line_str.len() - trimmed_start.len();
+        let split = lead_bytes + first_word.len();
+        let _ = writeln!(
+            echo_cmd,
+            "\x1b[1;32m{}\x1b[0m\x1b[33m {} > \x1b[0m{}{}\x1b[0m{}",
+            prompt_user,
+            cwd_compact,
+            cmd_sgr,
+            &line_str[..split],
+            &line_str[split..]
+        );
+    }
+    tty_srv.push_log_str(echo_cmd.as_str());
+}
+
+/// Schreibt die kompakte `[SYS]`-Statuszeile als ANSI-TTY-Ausgabe in `tty_srv`.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn emit_sys_status_tty_line(
+    boot_info: &BootInfo,
+    rt: &KernelRuntimeState,
+    tty_srv: &mut tty::TtySessionServer,
+) {
     let bc = boot_info.nvram.boot_config;
     let vol = boot_info.nvram.chime_volume;
+    let mut sys_line = alloc::string::String::with_capacity(144);
     if let Some(err) = rt.usb.last_bind_err {
-        let _ = write!(
+        let _ = writeln!(
             sys_line,
-            "{} Vol {}{} -> {}ms (q={}) | {:02}:{:02} UTC | KBD:{} err:{:?}",
+            "\x1b[1;35m[SYS]\x1b[0m {} Vol {}{} -> {}ms (q={}) | {:02}:{:02} UTC | KBD:{} \x1b[33merr:{:?}\x1b[0m",
             get_chime(bc).label(),
             chime_volume(vol),
             if chime_muted(vol) { "M" } else { "/127" },
@@ -158,9 +503,9 @@ fn draw_status_and_prompt(
             err,
         );
     } else {
-        let _ = write!(
+        let _ = writeln!(
             sys_line,
-            "{} Vol {}{} -> {}ms (q={}) | {:02}:{:02} UTC | KBD:{} act",
+            "\x1b[1;35m[SYS]\x1b[0m {} Vol {}{} -> {}ms (q={}) | {:02}:{:02} UTC | KBD:{} \x1b[32mact\x1b[0m",
             get_chime(bc).label(),
             chime_volume(vol),
             if chime_muted(vol) { "M" } else { "/127" },
@@ -171,187 +516,212 @@ fn draw_status_and_prompt(
             rt.usb.keyboards.len(),
         );
     }
-    let tag = "[SYS] ";
-    atlas.draw_text(
-        spr,
-        hud.panel_stride_px,
-        hud.panel_w,
-        hud.panel_h,
-        tag,
-        body_x,
-        sys_y,
-        (0xD8, 0xA8, 0xFF),
-        true,
-        light,
-        scale,
-    );
-    atlas.draw_text(
-        spr,
-        hud.panel_stride_px,
-        hud.panel_w,
-        hud.panel_h,
-        sys_line.as_str(),
-        body_x + tag.len() * cell_w,
-        sys_y,
-        (0xD8, 0xDF, 0xE8),
-        false,
-        light,
-        scale,
-    );
-    hud.nvram_row_xy = (body_x, sys_y);
+    tty_srv.push_log_str(sys_line.as_str());
+}
 
-    // 3 sichtbare Scrollback-Zeilen + 1 aktive Prompt-Zeile.
-    let console_y0 = sys_y + row_gap + (6.0 * scale) as usize;
-    let max_cols = hud
-        .panel_w
-        .saturating_sub(body_x * 2)
-        .checked_div(cell_w)
-        .unwrap_or(60);
-    for (lines_drawn, line) in tty_srv.iter_recent_lines(3).enumerate() {
-        let y = console_y0 + lines_drawn * row_gap;
-        let shown: alloc::string::String = line.chars().take(max_cols).collect();
-        atlas.draw_text(
-            spr,
-            hud.panel_stride_px,
-            hud.panel_w,
-            hud.panel_h,
-            shown.as_str(),
-            body_x,
-            y,
-            (0xA8, 0xC6, 0xE8),
-            false,
-            light,
-            scale,
-        );
-    }
-
-    let prompt_y = console_y0 + 3 * row_gap;
-    let prompt_user = match boot_info.target {
-        HardwareTarget::A1181 => "ferrum@a1181",
-        HardwareTarget::A1425 => "ferrum@a1425",
-        HardwareTarget::A1502 => "ferrum@a1502",
-        _ => "ferrum@a1278",
-    };
-    let cwd_compact = crate::fs::path::compact_prompt_path(rt.vfs.cwd(), 26);
-    let mut prompt_sep = alloc::string::String::with_capacity(cwd_compact.len() + 4);
-    prompt_sep.push(' ');
-    prompt_sep.push_str(&cwd_compact);
-    prompt_sep.push_str(" > ");
-    let prefix_len = prompt_user.len() + prompt_sep.chars().count();
-    atlas.draw_text(
-        spr,
-        hud.panel_stride_px,
-        hud.panel_w,
-        hud.panel_h,
-        prompt_user,
-        body_x,
-        prompt_y,
-        (0x78, 0xE8, 0xA8),
-        true,
-        light,
-        scale,
-    );
-    atlas.draw_text(
-        spr,
-        hud.panel_stride_px,
-        hud.panel_w,
-        hud.panel_h,
-        prompt_sep.as_str(),
-        body_x + prompt_user.len() * cell_w,
-        prompt_y,
-        (0xFF, 0xB8, 0x70),
-        false,
-        light,
-        scale,
-    );
-    let input_str = tty_srv.ldisc.current_line_str();
-    let max_input_cols = max_cols.saturating_sub(prefix_len + 1).max(1);
-    let cur_col = tty_srv.ldisc.cursor_char_index();
-    let win_start = cur_col.saturating_sub(max_input_cols.saturating_sub(1));
-    let visible_input: alloc::string::String = input_str
-        .chars()
-        .skip(win_start)
-        .take(max_input_cols)
-        .collect();
-    if !visible_input.is_empty() {
-        let first_word = input_str.split_whitespace().next().unwrap_or("");
-        let cmd_color = if crate::shell::completion::is_known_command(first_word) {
-            (0x78, 0xE8, 0xA8)
-        } else {
-            (0xFF, 0xB8, 0x70)
-        };
-        let split_col = if win_start == 0 {
-            let lead_ws = visible_input
-                .chars()
-                .take_while(|c| c.is_whitespace())
-                .count();
-            let word_chars = first_word.chars().count();
-            (lead_ws + word_chars).min(visible_input.chars().count())
-        } else {
-            0
-        };
-        if split_col > 0 {
-            let cmd_part: alloc::string::String = visible_input.chars().take(split_col).collect();
-            let rest_part: alloc::string::String = visible_input.chars().skip(split_col).collect();
-            atlas.draw_text(
-                spr,
-                hud.panel_stride_px,
-                hud.panel_w,
-                hud.panel_h,
-                cmd_part.as_str(),
-                body_x + prefix_len * cell_w,
-                prompt_y,
-                cmd_color,
-                false,
-                light,
-                scale,
-            );
-            if !rest_part.is_empty() {
-                atlas.draw_text(
-                    spr,
-                    hud.panel_stride_px,
-                    hud.panel_w,
-                    hud.panel_h,
-                    rest_part.as_str(),
-                    body_x + (prefix_len + split_col) * cell_w,
-                    prompt_y,
-                    (0xF0, 0xF4, 0xF8),
-                    false,
-                    light,
-                    scale,
-                );
+/// Baut die optionale Vim-Status-/Befehlszeile für die unterste TTY-Zeile über dem Footer.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn build_vim_row_line(
+    vim_mode: &tty::WindowCmdMode,
+    vim_status: Option<(&str, bool)>,
+    max_cols: usize,
+) -> Option<(tty::TtyLine, Option<usize>)> {
+    let mut ansi = alloc::string::String::with_capacity(96);
+    let mut cursor_col = None;
+    match vim_mode {
+        tty::WindowCmdMode::Normal => {
+            ansi.push_str("\x1b[1;33;40m [NORMAL] \x1b[0m\x1b[90m : Befehl  i/Esc Eingabe\x1b[0m");
+        }
+        tty::WindowCmdMode::Command(buf) => {
+            let max_buf = max_cols.saturating_sub(2);
+            let shown: alloc::string::String = buf.chars().take(max_buf).collect();
+            let _ = write!(ansi, "\x1b[1;38;5;222m:\x1b[97m{}\x1b[0m", shown);
+            cursor_col = Some(1 + shown.chars().count());
+        }
+        tty::WindowCmdMode::Prompt => {
+            let (text, is_error) = vim_status?;
+            if is_error {
+                let _ = write!(ansi, "\x1b[1;31m{}\x1b[0m", text);
+            } else {
+                let _ = write!(ansi, "\x1b[33m{}\x1b[0m", text);
             }
-        } else {
-            atlas.draw_text(
+        }
+    }
+    let mut tmp = tty::TtySessionServer::new();
+    tmp.push_log_str(&ansi);
+    let line = tmp.iter_window_styled_lines(1).next().cloned()?;
+    Some((line, cursor_col))
+}
+
+/// Zeichnet den gesamten Innenbereich des Fensters für Session `dir` aus dem `SessionManager`.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn draw_console_viewport(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    dir: tty::CompassDir,
+    atlas: &graphics::atlas::GlyphAtlas,
+    light: &LightingRig,
+    scale: f32,
+) {
+    let cell_w = atlas.cell_w();
+    let cell_h = atlas.cell_h();
+    let fullscreen = rt.sessions.is_fullscreen();
+    let (body_x, console_y0, band_w, band_h, max_cols, visible_rows) = compute_console_geometry(
+        rt.hud.panel_w,
+        rt.hud.panel_h,
+        scale,
+        fullscreen,
+        cell_w,
+        cell_h,
+    );
+    let reserve_cmd_row = !matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Prompt)
+        || rt.sessions.vim_status().is_some();
+    let scroll_cap = visible_rows.saturating_sub(if reserve_cmd_row { 2 } else { 1 });
+
+    let (tty_gen, ldisc_rev, prompt_row, cwd_copy, input_copy, cur_char_idx, scroll_off) = {
+        let Some(sess) = rt.sessions.get(dir) else {
+            return;
+        };
+        let tty_srv = &sess.server;
+        let rows = tty_srv.collect_visual_rows(scroll_cap, max_cols);
+        let spr: &mut [u32] = &mut rt.hud.sprite_overlay_buf;
+        for (row_idx, (line, start_char)) in rows.iter().enumerate() {
+            let y = console_y0 + row_idx * cell_h;
+            atlas.draw_tty_line_slice(
                 spr,
-                hud.panel_stride_px,
-                hud.panel_w,
-                hud.panel_h,
-                visible_input.as_str(),
-                body_x + prefix_len * cell_w,
-                prompt_y,
-                (0xF0, 0xF4, 0xF8),
-                false,
+                rt.hud.panel_stride_px,
+                rt.hud.panel_w,
+                rt.hud.panel_h,
+                line,
+                *start_char,
+                max_cols,
+                body_x,
+                y,
                 light,
                 scale,
             );
         }
+        if tty_srv.scroll_offset() > 0 {
+            let mut badge_s = alloc::string::String::with_capacity(28);
+            let _ = write!(
+                badge_s,
+                "\x1b[1;33;40m[-{}L]\x1b[0m",
+                tty_srv.scroll_offset()
+            );
+            let mut tmp = tty::TtySessionServer::new();
+            tmp.push_log_str(&badge_s);
+            let badge_line = tmp.iter_window_styled_lines(1).next().cloned();
+            if let Some(badge_line) = badge_line {
+                let blen = badge_line.char_count();
+                let bx = body_x + max_cols.saturating_sub(blen) * cell_w;
+                atlas.draw_tty_line_slice(
+                    spr,
+                    rt.hud.panel_stride_px,
+                    rt.hud.panel_w,
+                    rt.hud.panel_h,
+                    &badge_line,
+                    0,
+                    blen,
+                    bx,
+                    console_y0,
+                    light,
+                    scale,
+                );
+            }
+        }
+        let pr = if tty_srv.scroll_offset() > 0 {
+            scroll_cap
+        } else {
+            rows.len().min(scroll_cap)
+        };
+        (
+            tty_srv.generation,
+            tty_srv.ldisc.revision(),
+            pr,
+            alloc::string::String::from(sess.cwd.as_str()),
+            alloc::string::String::from(tty_srv.ldisc.current_line_str()),
+            tty_srv.ldisc.cursor_char_index(),
+            tty_srv.scroll_offset(),
+        )
+    };
+    let _ = scroll_off;
+
+    let prompt_y = console_y0 + prompt_row * cell_h;
+    let (prompt_line, prefix_len, cursor_col) = build_prompt_tty_line(
+        boot_info.target,
+        &cwd_copy,
+        &input_copy,
+        cur_char_idx,
+        max_cols,
+    );
+    atlas.draw_tty_line_slice(
+        &mut rt.hud.sprite_overlay_buf,
+        rt.hud.panel_stride_px,
+        rt.hud.panel_w,
+        rt.hud.panel_h,
+        &prompt_line,
+        0,
+        max_cols,
+        body_x,
+        prompt_y,
+        light,
+        scale,
+    );
+
+    let mut cur_xy = (body_x + cursor_col * cell_w, prompt_y);
+    if reserve_cmd_row {
+        let cmd_y = console_y0 + visible_rows.saturating_sub(1) * cell_h;
+        if let Some((vim_line, vim_cur_col)) =
+            build_vim_row_line(&rt.sessions.vim_mode, rt.sessions.vim_status(), max_cols)
+        {
+            atlas.draw_tty_line_slice(
+                &mut rt.hud.sprite_overlay_buf,
+                rt.hud.panel_stride_px,
+                rt.hud.panel_w,
+                rt.hud.panel_h,
+                &vim_line,
+                0,
+                max_cols,
+                body_x,
+                cmd_y,
+                light,
+                scale,
+            );
+            if let Some(col) = vim_cur_col {
+                cur_xy = (body_x + col * cell_w, cmd_y);
+            }
+        }
     }
 
-    hud.console_band_y = console_y0;
-    hud.console_band_h = 4 * row_gap;
-    hud.prompt_row_xy = (body_x, prompt_y);
-    hud.prompt_prefix_len = prefix_len;
-    hud.cursor_panel_xy = (
-        body_x + (prefix_len + cur_col.saturating_sub(win_start)) * cell_w,
-        prompt_y,
-    );
-    hud.last_drawn_tty_gen = tty_srv.generation;
-    hud.last_drawn_ldisc_rev = tty_srv.ldisc.revision();
+    let _ = band_w;
+    rt.hud.console_band_y = console_y0;
+    rt.hud.console_band_h = band_h;
+    rt.hud.console_cols = max_cols;
+    rt.hud.console_visible_rows = visible_rows;
+    rt.hud.prompt_row_xy = (body_x, prompt_y);
+    rt.hud.prompt_prefix_len = prefix_len;
+    rt.hud.cursor_panel_xy = cur_xy;
+    rt.hud.last_drawn_dir = Some(dir);
+    rt.hud.last_drawn_fullscreen = fullscreen;
+    rt.hud.last_drawn_tty_gen = tty_gen;
+    rt.hud.last_drawn_ldisc_rev = ldisc_rev;
+    rt.hud.last_drawn_vim_rev = rt.sessions.vim_rev();
+    rt.hud.rendered_dir = dir;
 }
 
-/// Gibt bei fehlgeschlagenen USB-Ports oder fehlender Tastatur automatisch eine ungekürzte
-/// (~120 Zeichen breite) First-Error-Diagnosezeile in das sichtbare 3-Zeilen-Konsolenband aus.
+/// Gibt bei fehlgeschlagenen USB-Ports eine ungekürzte First-Error-Diagnosezeile aus.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -422,7 +792,8 @@ fn push_usb_fail_diag_if_any(rt: &KernelRuntimeState, tty_srv: &mut tty::TtySess
     }
 }
 
-/// Rendert das komplette „Forge Glass“-Panel einmalig in `hud.sprite_overlay_buf`.
+/// Kopiert den fertig gerenderten Footer-Streifen in `sprite_overlay_buf`, damit
+/// Slide-In- und Slide-Out-Transitionen den Windrose-Footer sauber mitführen.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -430,20 +801,139 @@ fn push_usb_fail_diag_if_any(rt: &KernelRuntimeState, tty_srv: &mut tty::TtySess
     feature = "target-a1502"
 ))]
 #[inline(never)]
-fn render_panel_once(
+fn stamp_footer_into_sprite(
+    rt: &mut KernelRuntimeState,
+    dir: tty::CompassDir,
+    atlas: &graphics::atlas::GlyphAtlas,
+    light: &LightingRig,
+    scale: f32,
+    hda_playing: bool,
+) {
+    let irq_ms = arch::irq::timer_ticks_ms();
+    let uptime_ms = if irq_ms > 0 {
+        rt.boot_irq_offset_ms.saturating_add(irq_ms)
+    } else {
+        rt.fallback_ms
+    };
+    let tel = build_footer_telemetry(rt, dir, uptime_ms, hda_playing);
+    let max_w = rt.hud.panel_w.min(2560);
+    let (x_pad, band_y_rel, band_w, band_h) = graphics::footer::render_footer_to_buf(
+        atlas,
+        rt.hud.panel_w,
+        rt.hud.panel_h,
+        &tel,
+        light,
+        rt.anim_state.last_t,
+        scale,
+        &mut rt.hud.footer_band_buf,
+        max_w,
+    );
+    if band_w == 0 || band_h == 0 {
+        return;
+    }
+    let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
+    let stride = rt.hud.panel_stride_px;
+    for y in 0..band_h {
+        let sy = band_y_rel + y;
+        if sy >= rt.hud.panel_h {
+            break;
+        }
+        let srow = sy * stride + x_pad;
+        let frow = y * band_w;
+        for x in 0..band_w {
+            let mut p = rt.hud.footer_band_buf[frow + x] & 0x00FF_FFFF;
+            if p == key_rgb {
+                p ^= 1;
+            }
+            if srow + x < rt.hud.sprite_overlay_buf.len() {
+                rt.hud.sprite_overlay_buf[srow + x] = p;
+            }
+        }
+    }
+}
+
+/// Gibt die 4 Unicode-Box-Diagnosekarten, `[SYS]`, `[MEMMAP]` und ggf. USB-Fehler
+/// einmalig beim ersten Boot in Session `N` aus (eigener Stack-Frame für `<= 2.048 B`).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn emit_boot_cards_once(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
+    scale: f32,
+    fullscreen: bool,
+    atlas: &graphics::atlas::GlyphAtlas,
+) {
+    rt.hud.boot_boxes_emitted = true;
+    let memmap = unsafe { graphics::diag::MemoryMapSummary::from_boot_info(boot_info) };
+    rt.last_memmap = memmap;
+    let mm_kpi = mm::kpi_snapshot();
+    rt.hud.usable_ram_mib = mm::buddy::BuddyStats::pages_to_mib(mm_kpi.buddy.free_pages());
+    let (_bx, _y0, _bw, _bh, max_cols, _vr) = compute_console_geometry(
+        rt.hud.panel_w,
+        rt.hud.panel_h,
+        scale,
+        fullscreen,
+        atlas.cell_w(),
+        atlas.cell_h(),
+    );
+    let mut sys_card_buf = tty::TtySessionServer::new();
+    graphics::diag::emit_boot_tty_cards(
+        &mut sys_card_buf,
+        max_cols,
+        boot_info,
+        &rt.hud.gpu_info,
+        &mm_kpi,
+        &rt.pci_devs,
+        rt.pci_used_ecam,
+        &rt.usb,
+        &rt.storage,
+    );
+    emit_sys_status_tty_line(boot_info, rt, &mut sys_card_buf);
+    let mut mm_msg = StackBuf::<160>::new();
+    let _ = writeln!(
+        mm_msg,
+        "\x1b[1;36m[MEMMAP]\x1b[0m total={} MiB usable={} MiB descriptors={} | buddy_free={} MiB",
+        graphics::diag::MemoryMapSummary::pages_to_mib(memmap.total_pages),
+        graphics::diag::MemoryMapSummary::pages_to_mib(memmap.usable_pages),
+        memmap.descriptors,
+        rt.hud.usable_ram_mib
+    );
+    serial_write_str(mm_msg.as_str());
+    sys_card_buf.push_log_str(mm_msg.as_str());
+    push_usb_fail_diag_if_any(rt, &mut sys_card_buf);
+
+    if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
+        north.server.append_from(&mut sys_card_buf);
+    }
+}
+
+/// Rendert das komplette „Forge Glass“-Panel für Session `dir` in den einzigen `sprite_overlay_buf`.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn render_panel_for_dir(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    dir: tty::CompassDir,
     backbuffer: &[u32],
     audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
     plat: &KernelHalPlatform,
-    now_tsc: u64,
-    tty_srv: &mut tty::TtySessionServer,
 ) {
-    let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
     let fb = &boot_info.framebuffer;
     let fb_h = fb.height as usize;
     let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
     let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
+    let fullscreen = rt.sessions.is_fullscreen();
+    apply_panel_geometry(boot_info, rt);
 
     let mut pump_now = || {
         if let Some((ref mut ao, sp)) = audio_ctx {
@@ -465,53 +955,40 @@ fn render_panel_once(
         rt.hud.panel_y_target,
     );
     pump_now();
-    render_rusty_forge_frame(
+    render_rusty_forge_frame_opts(
         &mut rt.hud.sprite_overlay_buf,
         rt.hud.panel_stride_px,
         rt.hud.panel_w,
         rt.hud.panel_h,
         rt.hud.panel_corner_r,
+        rt.hud.bezel_px as f32,
+        !fullscreen,
         scale,
         &light,
     );
     pump_now();
 
-    let atlas = unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS) };
-    atlas.bake_ascii_with_pump(scale, &mut pump_now);
+    let atlas = ensure_active_atlas_baked(fullscreen, scale, &mut pump_now);
     pump_now();
 
-    let crab_w = rt.anim_state.logo_sprite_w as usize;
-    let crab_h = rt.anim_state.logo_sprite_h as usize;
-    let crab_slice: &[u32] = if rt.anim_state.logo_crab_addr != 0 && crab_w > 0 && crab_h > 0 {
-        unsafe {
-            core::slice::from_raw_parts(rt.anim_state.logo_crab_addr as *const u32, crab_w * crab_h)
-        }
-    } else {
-        &[]
-    };
-
-    let memmap = unsafe { graphics::diag::MemoryMapSummary::from_boot_info(boot_info) };
-    rt.last_memmap = memmap;
-    let mm_kpi = mm::kpi_snapshot();
-    rt.hud.usable_ram_mib = mm::buddy::BuddyStats::pages_to_mib(mm_kpi.buddy.free_pages());
-    {
-        let mut mm_msg = StackBuf::<112>::new();
-        let _ = writeln!(
-            mm_msg,
-            "[MEMMAP] total={} MiB usable={} MiB descriptors={} | buddy_free={} MiB",
-            graphics::diag::MemoryMapSummary::pages_to_mib(memmap.total_pages),
-            graphics::diag::MemoryMapSummary::pages_to_mib(memmap.usable_pages),
-            memmap.descriptors,
-            rt.hud.usable_ram_mib
-        );
-        serial_write_str(mm_msg.as_str());
-        tty_srv.push_log_str(mm_msg.as_str());
+    if dir == tty::CompassDir::North && !rt.hud.boot_boxes_emitted {
+        emit_boot_cards_once(boot_info, rt, scale, fullscreen, atlas);
     }
-    push_usb_fail_diag_if_any(rt, tty_srv);
 
-    {
+    if !fullscreen {
+        let crab_w = rt.anim_state.logo_sprite_w as usize;
+        let crab_h = rt.anim_state.logo_sprite_h as usize;
+        let crab_slice: &[u32] = if rt.anim_state.logo_crab_addr != 0 && crab_w > 0 && crab_h > 0 {
+            unsafe {
+                core::slice::from_raw_parts(
+                    rt.anim_state.logo_crab_addr as *const u32,
+                    crab_w * crab_h,
+                )
+            }
+        } else {
+            &[]
+        };
         let mut canvas = graphics::HudCanvas {
-            atlas,
             spr: &mut rt.hud.sprite_overlay_buf,
             stride: rt.hud.panel_stride_px,
             width: rt.hud.panel_w,
@@ -527,66 +1004,87 @@ fn render_panel_once(
             boot_info.target,
         );
         pump_now();
-        graphics::diag::render_split_cards(
-            &mut canvas,
-            boot_info,
-            &rt.hud.gpu_info,
-            &memmap,
-            &mm_kpi,
-        );
-        pump_now();
-        graphics::diag::render_pci_usb_cards(
-            &mut canvas,
-            &rt.pci_devs,
-            rt.pci_used_ecam,
-            &rt.usb,
-            &rt.storage,
-        );
-        pump_now();
     }
 
-    draw_status_and_prompt(boot_info, rt, atlas, &light, scale, tty_srv);
+    draw_console_viewport(boot_info, rt, dir, atlas, &light, scale);
+    stamp_footer_into_sprite(rt, dir, atlas, &light, scale, audio_ctx.is_some());
 
-    let hud = &mut rt.hud;
-    let spr: &mut [u32] = &mut hud.sprite_overlay_buf;
     let mut h = 0xCBF2_9CE4_8422_2325u64;
-    for &px in spr.iter().step_by(8) {
+    for &px in rt.hud.sprite_overlay_buf.iter().step_by(8) {
         h ^= px as u64;
         h = h.wrapping_mul(0x0100_0000_01B3);
     }
-    hud.sprite_hash_at_lock = h;
+    rt.hud.sprite_hash_at_lock = h;
+    rt.hud.last_breath_step = None;
+    rt.hud.last_footer_ms = 0;
+}
 
+/// Rendert das Panel einmalig beim Boot oder In-Place-Refresh.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn render_panel_once(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    backbuffer: &[u32],
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    plat: &KernelHalPlatform,
+    now_tsc: u64,
+) {
+    let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
+    let fb = &boot_info.framebuffer;
+    let Some(dir) = rt.sessions.active_dir() else {
+        return;
+    };
+    render_panel_for_dir(boot_info, rt, dir, backbuffer, audio_ctx, plat);
+
+    let hud = &mut rt.hud;
     if hud.refresh_in_place {
         hud.refresh_in_place = false;
-        hud.slide_spring.settled = true;
+        hud.slide_phase = SlidePhase::Idle;
         hud.soft_pipe.state.sprite.enabled = true;
+        hud.soft_pipe.state.sprite.pos_x = hud.panel_x as i32;
         hud.soft_pipe.state.sprite.pos_y = hud.panel_y_target as i32;
+        hud.soft_pipe.state.sprite.width = hud.panel_w;
         hud.soft_pipe.state.sprite.height = hud.panel_h;
         hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
-        unsafe {
-            hud.soft_pipe.blit_sprite_panel_ram(
+        let prev = hud.prev_panel_rect;
+        hud.prev_panel_rect = unsafe {
+            hud.soft_pipe.blit_sprite_rect_2d_ram(
                 fb,
                 backbuffer,
-                spr,
+                &hud.sprite_overlay_buf,
                 row_scratch,
-                hud.prev_panel_vis.0,
-                hud.prev_panel_vis.1,
-            );
-            ferrum_hal::framebuf::flush_wc();
-        }
-        hud.prev_panel_vis = (hud.panel_y_target, hud.panel_y_target + hud.panel_h);
+                prev,
+            )
+        };
     } else {
-        hud.slide_spring.reset();
+        let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
+        let (edx, edy) = dir.vector();
+        hud.slide_phase = SlidePhase::Enter {
+            target: dir,
+            enter_dx: edx,
+            enter_dy: edy,
+            spring: NormalizedSlideSpring::new(scale),
+        };
         hud.last_slide_tsc = now_tsc;
+        hud.logged_slide_locked = false;
         let _ = core::ptr::addr_of!(CURSOR_PLANE_BUF);
+        let light = select_lighting_rig(rt.rtc_now, rt.solar_state, hud.light_override);
         let mut s_msg = StackBuf::<160>::new();
         let _ = writeln!(
             s_msg,
-            "[SLIDE] start panel={}x{} target_y={} r={} | [LIGHT] {:02}:{:02} mode={}",
+            "[SLIDE] start dir={} panel={}x{} fs={} target=({},{}) | [LIGHT] {:02}:{:02} mode={}",
+            dir.label(),
             hud.panel_w,
             hud.panel_h,
+            rt.sessions.is_fullscreen(),
+            hud.panel_x,
             hud.panel_y_target,
-            hud.panel_corner_r as u32,
             rt.rtc_now.hour,
             rt.rtc_now.minute,
             light.mode_label()
@@ -595,8 +1093,7 @@ fn render_panel_once(
     }
 }
 
-/// Schreibt nach dem Einrasten des Panels einmalig `BootConfig` (mit Wear-Leveling)
-/// ins NVRAM und aktualisiert die einzelne `[NVRAM]`-Zeile in-place.
+/// Schreibt nach dem ersten Einrasten einmalig `BootConfig` ins NVRAM.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -604,20 +1101,12 @@ fn render_panel_once(
     feature = "target-a1502"
 ))]
 #[inline(never)]
-fn commit_nvram_and_update_row(
+fn commit_nvram_and_log(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    backbuffer: &[u32],
-    row_scratch: &mut [u32],
     now_tsc: u64,
     fade_elapsed_ms: u64,
 ) {
-    let fb = &boot_info.framebuffer;
-    let fb_w = fb.width as usize;
-    let fb_h = fb.height as usize;
-    let fb_ptr = fb.base as *mut u32;
-    let stride = fb.stride as usize;
-
     rt.boot_duration_raw_ms = rt
         .anim_state
         .elapsed_ms(now_tsc)
@@ -663,148 +1152,69 @@ fn commit_nvram_and_update_row(
     );
     serial_write_str(nv_msg.as_str());
 
-    let hud = &mut rt.hud;
-    if hud.nvram_row_xy.1 == 0 {
-        return;
-    }
-    let spr: &mut [u32] = &mut hud.sprite_overlay_buf;
-    let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
-    let bezel_px = (11.5 * scale) as usize;
-    let row_x = hud.nvram_row_xy.0;
-    let row_y = hud.nvram_row_xy.1;
-    let row_h = (graphics::atlas::CELL_H + 4).min(hud.panel_h.saturating_sub(row_y));
-    let row_w = hud
-        .panel_w
-        .saturating_sub(bezel_px + 2)
-        .saturating_sub(row_x);
-    if row_w == 0 || row_h == 0 {
-        return;
-    }
-
-    let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
-    for dy in 0..row_h {
-        let py = row_y + dy;
-        let bb_y = (hud.panel_y_target + py).min(fb_h - 1);
-        let bb_row = bb_y * fb_w;
-        let spr_row = py * hud.panel_stride_px;
-        for dx in 0..row_w {
-            let px = row_x + dx;
-            let bb_x = (hud.panel_x + px).min(fb_w - 1);
-            let bb_px = backbuffer[bb_row + bb_x];
-            let (br, bg_g, bb_b) = if fb.format == ferrum_common::PixelFormat::Rgb {
-                (
-                    (bb_px & 0xFF) as i32,
-                    ((bb_px >> 8) & 0xFF) as i32,
-                    ((bb_px >> 16) & 0xFF) as i32,
-                )
-            } else {
-                (
-                    ((bb_px >> 16) & 0xFF) as i32,
-                    ((bb_px >> 8) & 0xFF) as i32,
-                    (bb_px & 0xFF) as i32,
-                )
-            };
-            let gr = ferrum_hal::gpu::shaders::paper_grain_i32(px, py);
-            let r = (((9 * 214 + br * 41 + 128) >> 8) + gr).clamp(0, 255) as u32;
-            let g = (((12 * 214 + bg_g * 41 + 128) >> 8) + gr).clamp(0, 255) as u32;
-            let b = (((18 * 214 + bb_b * 41 + 128) >> 8) + gr).clamp(0, 255) as u32;
-            let mut p = (r << 16) | (g << 8) | b;
-            if p == key_rgb {
-                p ^= 1;
-            }
-            spr[spr_row + px] = p;
-        }
-    }
-
-    let mut nvram_line = StackBuf::<96>::new();
+    let mut nvram_tty = alloc::string::String::with_capacity(144);
     let bc = boot_info.nvram.boot_config;
     let vol = boot_info.nvram.chime_volume;
     let _ = write!(
-        nvram_line,
-        "{} Vol {}{} | est ",
+        nvram_tty,
+        "\x1b[1;35m[NVRAM]\x1b[0m {} Vol {}{} | est ",
         get_chime(bc).label(),
         chime_volume(vol),
         if chime_muted(vol) { " (mute)" } else { "/127" },
     );
     if let Some(est_ms) = decode_boot_time_ms(bc) {
-        let _ = write!(nvram_line, "{}ms", est_ms);
+        let _ = write!(nvram_tty, "{}ms", est_ms);
     } else {
-        let _ = write!(nvram_line, "unknown");
+        let _ = write!(nvram_tty, "unknown");
     }
-    let _ = write!(
-        nvram_line,
+    let _ = writeln!(
+        nvram_tty,
         " -> boot {}ms (q={})",
         rt.boot_duration_5ms,
         boot_time_code(rt.nvram_store.handoff().boot_config)
     );
-    let light = select_lighting_rig(rt.rtc_now, rt.solar_state, hud.light_override);
-    let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
-    let tag = "[NVRAM] ";
-    atlas.draw_text(
-        spr,
-        hud.panel_stride_px,
-        hud.panel_w,
-        hud.panel_h,
-        tag,
-        row_x,
-        row_y,
-        (0xD8, 0xA8, 0xFF),
-        true,
-        &light,
-        scale,
-    );
-    atlas.draw_text(
-        spr,
-        hud.panel_stride_px,
-        hud.panel_w,
-        hud.panel_h,
-        nvram_line.as_str(),
-        row_x + tag.len() * graphics::atlas::CELL_W,
-        row_y,
-        (0xD8, 0xDF, 0xE8),
-        false,
-        &light,
-        scale,
-    );
-    for dy in 0..row_h {
-        let py = row_y + dy;
-        let sy = hud.panel_y_target + py;
-        if sy >= fb_h {
-            break;
-        }
-        let spr_row = py * hud.panel_stride_px + row_x;
-        let dst = unsafe { fb_ptr.add(sy * stride + hud.panel_x + row_x) };
-        if fb.format == ferrum_common::PixelFormat::Bgr {
-            unsafe {
-                ferrum_hal::framebuf::blit_span_nt(dst, spr.as_ptr().add(spr_row), row_w);
-            }
-        } else {
-            for dx in 0..row_w {
-                let p = spr[spr_row + dx];
-                row_scratch[dx] = ferrum_common::pixel::pack_rgb(
-                    fb,
-                    ((p >> 16) & 0xFF) as u8,
-                    ((p >> 8) & 0xFF) as u8,
-                    (p & 0xFF) as u8,
-                );
-            }
-            unsafe {
-                ferrum_hal::framebuf::blit_span_nt(dst, row_scratch.as_ptr(), row_w);
-            }
-        }
+    if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
+        north.server.push_log_str(nvram_tty.as_str());
     }
-    ferrum_hal::framebuf::flush_wc();
-
-    let mut h = 0xCBF2_9CE4_8422_2325u64;
-    for &px in spr.iter().step_by(8) {
-        h ^= px as u64;
-        h = h.wrapping_mul(0x0100_0000_01B3);
-    }
-    hud.sprite_hash_at_lock = h;
 }
 
-/// Führt einen Schritt der Magnet-Slide-In-Animation aus und triggert beim Einrasten
-/// den einmaligen NVRAM-Bootzeit-Commit.
+/// Berechnet die minimale Verschiebedistanz in X/Y, damit das Panel vollständig aus dem Viewport gleitet.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline]
+fn slide_travel_px(dir_step: i8, panel_pos: usize, panel_size: usize, fb_size: usize) -> f32 {
+    if dir_step > 0 {
+        fb_size.saturating_sub(panel_pos).saturating_add(12) as f32
+    } else if dir_step < 0 {
+        panel_pos.saturating_add(panel_size).saturating_add(12) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Beendet eine ggf. noch laufende `CloseSession`-Aktion sofort, damit kein Heap-Slot leakt.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+fn finalize_pending_close(rt: &mut KernelRuntimeState) {
+    if let SlidePhase::Exit {
+        after: ExitAfter::CloseSession(closed),
+        ..
+    } = rt.hud.slide_phase
+    {
+        let _ = rt.sessions.close_session(closed);
+        rt.hud.slide_phase = SlidePhase::Idle;
+    }
+}
+
+/// Löst einen Richtungswechsel, Toggle-Hide oder Show per Single-Buffer-Transition aus.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -812,100 +1222,393 @@ fn commit_nvram_and_update_row(
     feature = "target-a1502"
 ))]
 #[inline(never)]
-fn step_slide_and_commit_nvram(
+fn trigger_compass_dir(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    plat: &KernelHalPlatform,
+    now_tsc: u64,
+    target: tty::CompassDir,
+) {
+    let fb = &boot_info.framebuffer;
+    let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+    if bb_ptr.is_null() || fb.base == 0 {
+        return;
+    }
+    let backbuffer =
+        unsafe { core::slice::from_raw_parts(bb_ptr, fb.width as usize * fb.height as usize) };
+    let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
+
+    rt.sessions.sync_cwd_from_vfs(rt.vfs.cwd());
+    finalize_pending_close(rt);
+
+    match rt.sessions.resolve_compass_intent(target) {
+        tty::CompassIntent::Hide(cur) => {
+            let (dx, dy) = cur.vector();
+            rt.hud.slide_phase = SlidePhase::Exit {
+                exit_dx: dx,
+                exit_dy: dy,
+                elapsed_s: 0.0,
+                after: ExitAfter::Hide,
+            };
+            rt.hud.last_slide_tsc = now_tsc;
+            let mut msg = StackBuf::<96>::new();
+            let _ = writeln!(
+                msg,
+                "\n[TTY-SLIDE] hide {} dir=({},{})\n",
+                cur.label(),
+                dx,
+                dy
+            );
+            serial_write_str(msg.as_str());
+        }
+        tty::CompassIntent::Show(to) => {
+            let inherit = alloc::string::String::from(rt.sessions.active_cwd());
+            let (sess, created) = rt.sessions.ensure_session(to, &inherit);
+            if created {
+                sess.emit_welcome_banner();
+            }
+            let valid_cwd = rt.vfs.ensure_valid_cwd(&sess.cwd);
+            sess.cwd = valid_cwd.clone();
+            rt.vfs.set_cwd(valid_cwd);
+            rt.sessions.set_active_raw(Some(to));
+            rt.sessions.vim_mode = tty::WindowCmdMode::Prompt;
+            rt.sessions.clear_vim_status();
+            render_panel_for_dir(boot_info, rt, to, backbuffer, audio_ctx, plat);
+            let (dx, dy) = to.vector();
+            rt.hud.slide_phase = SlidePhase::Enter {
+                target: to,
+                enter_dx: dx,
+                enter_dy: dy,
+                spring: NormalizedSlideSpring::new(scale),
+            };
+            rt.hud.panel_rendered_once = true;
+            rt.hud.last_slide_tsc = now_tsc;
+            rt.hud.logged_slide_locked = false;
+            let mut msg = StackBuf::<96>::new();
+            let _ = writeln!(
+                msg,
+                "\n[TTY-SLIDE] show {} from=({},{})\n",
+                to.label(),
+                dx,
+                dy
+            );
+            serial_write_str(msg.as_str());
+        }
+        tty::CompassIntent::Switch { from, to } => {
+            let (edx, edy) = exit_direction_for_switch(to.vector());
+            let (dx, dy) = to.vector();
+            rt.hud.slide_phase = SlidePhase::Exit {
+                exit_dx: edx,
+                exit_dy: edy,
+                elapsed_s: 0.0,
+                after: ExitAfter::Enter {
+                    to,
+                    enter_dx: dx,
+                    enter_dy: dy,
+                },
+            };
+            rt.hud.last_slide_tsc = now_tsc;
+            let mut msg = StackBuf::<112>::new();
+            let _ = writeln!(
+                msg,
+                "\n[TTY-SLIDE] switch {} -> {} exit=({},{}) enter=({},{})\n",
+                from.label(),
+                to.label(),
+                edx,
+                edy,
+                dx,
+                dy
+            );
+            serial_write_str(msg.as_str());
+        }
+    }
+}
+
+/// Blendet die aktive Session aus, ohne sie zu beenden (`:hide` / `:close`).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn trigger_hide_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
+    if let Some(cur) = rt.sessions.active_dir() {
+        rt.sessions.sync_cwd_from_vfs(rt.vfs.cwd());
+        let (dx, dy) = cur.vector();
+        rt.hud.slide_phase = SlidePhase::Exit {
+            exit_dx: dx,
+            exit_dy: dy,
+            elapsed_s: 0.0,
+            after: ExitAfter::Hide,
+        };
+        rt.hud.last_slide_tsc = now_tsc;
+        let mut msg = StackBuf::<96>::new();
+        let _ = writeln!(
+            msg,
+            "\n[TTY-SLIDE] hide {} dir=({},{})\n",
+            cur.label(),
+            dx,
+            dy
+        );
+        serial_write_str(msg.as_str());
+    }
+}
+
+/// Schließt die aktive Session endgültig (gleitet in ihrer Richtung raus, dann Heap-`drop`).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn trigger_close_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
+    if let Some(cur) = rt.sessions.active_dir() {
+        let (dx, dy) = cur.vector();
+        rt.hud.slide_phase = SlidePhase::Exit {
+            exit_dx: dx,
+            exit_dy: dy,
+            elapsed_s: 0.0,
+            after: ExitAfter::CloseSession(cur),
+        };
+        rt.hud.last_slide_tsc = now_tsc;
+        let mut msg = StackBuf::<96>::new();
+        let _ = writeln!(
+            msg,
+            "\n[TTY-SLIDE] close {} dir=({},{})\n",
+            cur.label(),
+            dx,
+            dy
+        );
+        serial_write_str(msg.as_str());
+    }
+}
+
+/// Schaltet Fullscreen (`Cmd+A` / `:fullscreen`) mit lazy `-2 pt`-Atlas um.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn toggle_fullscreen_mode(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    row_scratch: &mut [u32],
+) {
+    let fs = rt.sessions.toggle_fullscreen();
+    if rt.sessions.active_dir().is_some() {
+        clear_prev_panel_on_fb(boot_info, rt, row_scratch);
+        apply_panel_geometry(boot_info, rt);
+        rt.hud.refresh_in_place = true;
+        rt.hud.panel_rendered_once = false;
+        rt.hud.last_footer_ms = 0;
+        rt.hud.last_breath_step = None;
+    } else {
+        apply_panel_geometry(boot_info, rt);
+    }
+    let mut msg = StackBuf::<96>::new();
+    let _ = writeln!(
+        msg,
+        "\n[FS] fullscreen={} panel={}x{}\n",
+        fs, rt.hud.panel_w, rt.hud.panel_h
+    );
+    serial_write_str(msg.as_str());
+}
+
+/// Führt einen Schritt der überlappungsfreien Single-Buffer-2D-Transition aus.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn step_slide_transition(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
     backbuffer: &[u32],
     row_scratch: &mut [u32],
-    now_tsc: u64,
-    fade_elapsed_ms: u64,
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    plat: &KernelHalPlatform,
+    timing: (u64, u64),
 ) {
+    let (now_tsc, fade_elapsed_ms) = timing;
     let fb = &boot_info.framebuffer;
+    let fb_w = fb.width as usize;
     let fb_h = fb.height as usize;
+    let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
     let tsc_hz = rt.tsc_hz;
-    let hud = &mut rt.hud;
-    let spr: &mut [u32] = &mut hud.sprite_overlay_buf;
 
-    let dt_s = if tsc_hz > 0 && hud.last_slide_tsc != 0 {
-        let ticks = now_tsc.wrapping_sub(hud.last_slide_tsc);
-        (ticks as f64 / tsc_hz as f64) as f32
+    let dt_s = if tsc_hz > 0 && rt.hud.last_slide_tsc != 0 {
+        let ticks = now_tsc.wrapping_sub(rt.hud.last_slide_tsc);
+        ((ticks as f64 / tsc_hz as f64) as f32).clamp(0.0, 0.05)
     } else {
         0.016
     };
-    hud.last_slide_tsc = now_tsc;
-    let y_cur = hud.slide_spring.step_dt(dt_s);
-    if y_cur > hud.slide_max_y {
-        hud.slide_max_y = y_cur;
-    }
+    rt.hud.last_slide_tsc = now_tsc;
 
-    if y_cur < 0 {
-        let clip_top = (-y_cur) as usize;
-        if clip_top >= hud.panel_h {
-            hud.soft_pipe.state.sprite.enabled = false;
-        } else {
-            hud.soft_pipe.state.sprite.enabled = true;
-            hud.soft_pipe.state.sprite.pos_y = 0;
-            hud.soft_pipe.state.sprite.height = hud.panel_h - clip_top;
-            hud.soft_pipe.state.sprite.lin_offset_bytes = clip_top * hud.panel_stride_px * 4;
+    let mut phase = rt.hud.slide_phase;
+    match phase {
+        SlidePhase::Idle => {}
+        SlidePhase::Exit {
+            exit_dx,
+            exit_dy,
+            ref mut elapsed_s,
+            after,
+        } => {
+            *elapsed_s += dt_s;
+            let p = exit_ramp_progress(*elapsed_s);
+            let tx = slide_travel_px(exit_dx, rt.hud.panel_x, rt.hud.panel_w, fb_w);
+            let ty = slide_travel_px(exit_dy, rt.hud.panel_y_target, rt.hud.panel_h, fb_h);
+            let px = rt.hud.panel_x as i32 + (exit_dx as f32 * tx * p) as i32;
+            let py = rt.hud.panel_y_target as i32 + (exit_dy as f32 * ty * p) as i32;
+            if p >= 1.0 {
+                // Vollständig außerhalb: Hintergrund sauber restaurieren, erst danach Phase B!
+                rt.hud.soft_pipe.state.sprite.enabled = false;
+                let prev = rt.hud.prev_panel_rect;
+                rt.hud.prev_panel_rect = unsafe {
+                    rt.hud.soft_pipe.blit_sprite_rect_2d_ram(
+                        fb,
+                        backbuffer,
+                        &rt.hud.sprite_overlay_buf,
+                        row_scratch,
+                        prev,
+                    )
+                };
+                match after {
+                    ExitAfter::Hide => {
+                        rt.sessions.set_active_raw(None);
+                        rt.hud.slide_phase = SlidePhase::Idle;
+                        serial_write_str("[TTY-SLIDE] hidden (live background active)\n");
+                    }
+                    ExitAfter::CloseSession(closed) => {
+                        let _ = rt.sessions.close_session(closed);
+                        rt.hud.slide_phase = SlidePhase::Idle;
+                        let mut msg = StackBuf::<96>::new();
+                        let _ = writeln!(
+                            msg,
+                            "[TTY-SLIDE] closed {} open={}\n",
+                            closed.label(),
+                            rt.sessions.open_count()
+                        );
+                        serial_write_str(msg.as_str());
+                    }
+                    ExitAfter::Enter {
+                        to,
+                        enter_dx,
+                        enter_dy,
+                    } => {
+                        let inherit = alloc::string::String::from(rt.sessions.active_cwd());
+                        let (sess, created) = rt.sessions.ensure_session(to, &inherit);
+                        if created {
+                            sess.emit_welcome_banner();
+                        }
+                        let valid_cwd = rt.vfs.ensure_valid_cwd(&sess.cwd);
+                        sess.cwd = valid_cwd.clone();
+                        rt.vfs.set_cwd(valid_cwd);
+                        rt.sessions.set_active_raw(Some(to));
+                        rt.sessions.vim_mode = tty::WindowCmdMode::Prompt;
+                        rt.sessions.clear_vim_status();
+                        // Denselben Single-Buffer nun überlappungsfrei für `to` neu befüllen.
+                        render_panel_for_dir(boot_info, rt, to, backbuffer, audio_ctx, plat);
+                        rt.hud.slide_phase = SlidePhase::Enter {
+                            target: to,
+                            enter_dx,
+                            enter_dy,
+                            spring: NormalizedSlideSpring::new(scale),
+                        };
+                        rt.hud.last_slide_tsc = now_tsc;
+                        rt.hud.logged_slide_locked = false;
+                    }
+                }
+            } else {
+                rt.hud.soft_pipe.state.sprite.enabled = true;
+                rt.hud.soft_pipe.state.sprite.pos_x = px;
+                rt.hud.soft_pipe.state.sprite.pos_y = py;
+                rt.hud.soft_pipe.state.sprite.width = rt.hud.panel_w;
+                rt.hud.soft_pipe.state.sprite.height = rt.hud.panel_h;
+                rt.hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
+                let prev = rt.hud.prev_panel_rect;
+                rt.hud.prev_panel_rect = unsafe {
+                    rt.hud.soft_pipe.blit_sprite_rect_2d_ram(
+                        fb,
+                        backbuffer,
+                        &rt.hud.sprite_overlay_buf,
+                        row_scratch,
+                        prev,
+                    )
+                };
+                rt.hud.slide_phase = phase;
+            }
         }
-    } else {
-        hud.soft_pipe.state.sprite.enabled = true;
-        hud.soft_pipe.state.sprite.pos_y = y_cur;
-        hud.soft_pipe.state.sprite.height = hud.panel_h;
-        hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
-    }
+        SlidePhase::Enter {
+            target,
+            enter_dx,
+            enter_dy,
+            ref mut spring,
+        } => {
+            let p = spring.step_dt(dt_s);
+            let rem = 1.0 - p;
+            let tx = slide_travel_px(enter_dx, rt.hud.panel_x, rt.hud.panel_w, fb_w);
+            let ty = slide_travel_px(enter_dy, rt.hud.panel_y_target, rt.hud.panel_h, fb_h);
+            let px = rt.hud.panel_x as i32 + (enter_dx as f32 * tx * rem) as i32;
+            let py = rt.hud.panel_y_target as i32 + (enter_dy as f32 * ty * rem) as i32;
+            if py > rt.hud.slide_max_y {
+                rt.hud.slide_max_y = py;
+            }
 
-    let cur_y0 = if hud.soft_pipe.state.sprite.enabled {
-        hud.soft_pipe.state.sprite.pos_y.max(0) as usize
-    } else {
-        0
-    };
-    let cur_y1 = if hud.soft_pipe.state.sprite.enabled {
-        (cur_y0 + hud.soft_pipe.state.sprite.height).min(fb_h)
-    } else {
-        0
-    };
+            rt.hud.soft_pipe.state.sprite.enabled = true;
+            rt.hud.soft_pipe.state.sprite.pos_x = px;
+            rt.hud.soft_pipe.state.sprite.pos_y = py;
+            rt.hud.soft_pipe.state.sprite.width = rt.hud.panel_w;
+            rt.hud.soft_pipe.state.sprite.height = rt.hud.panel_h;
+            rt.hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
+            let prev = rt.hud.prev_panel_rect;
+            rt.hud.prev_panel_rect = unsafe {
+                rt.hud.soft_pipe.blit_sprite_rect_2d_ram(
+                    fb,
+                    backbuffer,
+                    &rt.hud.sprite_overlay_buf,
+                    row_scratch,
+                    prev,
+                )
+            };
 
-    unsafe {
-        hud.soft_pipe.blit_sprite_panel_ram(
-            fb,
-            backbuffer,
-            spr,
-            row_scratch,
-            hud.prev_panel_vis.0,
-            hud.prev_panel_vis.1,
-        );
-        ferrum_hal::framebuf::flush_wc();
-    }
-    hud.prev_panel_vis = (cur_y0, cur_y1);
-
-    if hud.slide_spring.settled && !hud.logged_slide_locked {
-        hud.logged_slide_locked = true;
-        let slide_max_y = hud.slide_max_y;
-        let slide_elapsed_ms = (hud.slide_spring.elapsed_s * 1000.0) as u32;
-        if rt.boot_duration_raw_ms == 0 {
-            commit_nvram_and_update_row(
-                boot_info,
-                rt,
-                backbuffer,
-                row_scratch,
-                now_tsc,
-                fade_elapsed_ms,
-            );
+            if spring.settled() {
+                let elapsed_ms = (spring.elapsed_s() * 1000.0) as u32;
+                rt.hud.slide_phase = SlidePhase::Idle;
+                rt.hud.last_breath_step = None;
+                rt.hud.last_footer_ms = 0;
+                if !rt.hud.logged_slide_locked {
+                    rt.hud.logged_slide_locked = true;
+                    if rt.boot_duration_raw_ms == 0 {
+                        commit_nvram_and_log(boot_info, rt, now_tsc, fade_elapsed_ms);
+                    }
+                    let mut lock_msg = StackBuf::<128>::new();
+                    let _ = writeln!(
+                        lock_msg,
+                        "[SLIDE] locked dir={} x={} y={} elapsed_ms={}",
+                        target.label(),
+                        px,
+                        py,
+                        elapsed_ms
+                    );
+                    serial_write_str(lock_msg.as_str());
+                    serial_write_str("[SHELL] Ready on COM1 (type 'help')\nferrum> ");
+                }
+            } else {
+                rt.hud.slide_phase = phase;
+            }
         }
-        let mut lock_msg = StackBuf::<112>::new();
-        let _ = writeln!(
-            lock_msg,
-            "[SLIDE] locked y={} max_overshoot_y={} elapsed_ms={}",
-            y_cur, slide_max_y, slide_elapsed_ms
-        );
-        serial_write_str(lock_msg.as_str());
-        serial_write_str("[SHELL] Ready on COM1 (type 'help')\nferrum> ");
     }
 }
 
-/// Restauriert einen horizontalen Streifen `(y0..y0+h)` des Panels in `sprite_overlay_buf`
-/// über Smoked-Paper-Glass aus `backbuffer` und blittet ihn zeilenweise ins VRAM.
+/// Restauriert einen rechteckigen Ausschnitt des Panels in `sprite_overlay_buf` exakt
+/// passend zu `render_smoked_paper_glass` (inkl. Papierkorn) aus `backbuffer`.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -930,6 +1633,7 @@ fn clear_and_restore_sprite_band(
     }
     let backbuffer = unsafe { core::slice::from_raw_parts(bb_ptr, fb_w * fb_h) };
     let hud = &mut rt.hud;
+    let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
     let y_end = (y0 + band_h).min(hud.panel_h);
     let x_end = (x0 + band_w).min(hud.panel_w);
     for ly in y0..y_end {
@@ -944,15 +1648,29 @@ fn clear_and_restore_sprite_band(
             if sx >= fb_w {
                 break;
             }
-            let bg = backbuffer[brow + sx];
-            let r = ((bg >> 16) & 0xFF) as u8;
-            let g = ((bg >> 8) & 0xFF) as u8;
-            let b = (bg & 0xFF) as u8;
-            let nr = ((r as u16 * 56) / 100 + 8).min(255) as u8;
-            let ng = ((g as u16 * 56) / 100 + 11).min(255) as u8;
-            let nb = ((b as u16 * 56) / 100 + 16).min(255) as u8;
-            hud.sprite_overlay_buf[srow + lx] =
-                ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32);
+            let bb_px = backbuffer[brow + sx];
+            let (br, bg_g, bb_b) = if fb.format == ferrum_common::PixelFormat::Rgb {
+                (
+                    (bb_px & 0xFF) as i32,
+                    ((bb_px >> 8) & 0xFF) as i32,
+                    ((bb_px >> 16) & 0xFF) as i32,
+                )
+            } else {
+                (
+                    ((bb_px >> 16) & 0xFF) as i32,
+                    ((bb_px >> 8) & 0xFF) as i32,
+                    (bb_px & 0xFF) as i32,
+                )
+            };
+            let gr = ferrum_hal::gpu::shaders::paper_grain_i32(lx, ly);
+            let r = (((9 * 214 + br * 41 + 128) >> 8) + gr).clamp(0, 255) as u32;
+            let g = (((12 * 214 + bg_g * 41 + 128) >> 8) + gr).clamp(0, 255) as u32;
+            let b = (((18 * 214 + bb_b * 41 + 128) >> 8) + gr).clamp(0, 255) as u32;
+            let mut p = (r << 16) | (g << 8) | b;
+            if p == key_rgb {
+                p ^= 1;
+            }
+            hud.sprite_overlay_buf[srow + lx] = p;
         }
     }
 }
@@ -1017,8 +1735,7 @@ fn blit_sprite_band_to_fb(
     ferrum_hal::framebuf::flush_wc();
 }
 
-/// Zeichnet ausschließlich die aktive Prompt-Zeile neu (`< 25 µs`), ohne das restliche Panel
-/// anzufassen. Der alte Cursor-Glow wird automatisch mitbereinigt.
+/// Zeichnet ausschließlich die aktive Prompt-Zeile neu (`< 25 µs`).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1029,150 +1746,75 @@ fn blit_sprite_band_to_fb(
 fn redraw_prompt_row_in_place(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    tty_srv: &tty::TtySessionServer,
+    dir: tty::CompassDir,
     row_scratch: &mut [u32],
 ) {
     let fb_h = boot_info.framebuffer.height as usize;
     let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
-    let cell_w = graphics::atlas::CELL_W;
-    let cell_h = graphics::atlas::CELL_H;
+    let atlas = active_atlas(rt.sessions.is_fullscreen());
+    let cell_w = atlas.cell_w();
+    let cell_h = atlas.cell_h();
     let (body_x, prompt_y) = rt.hud.prompt_row_xy;
     if prompt_y == 0 || rt.hud.panel_w <= body_x * 2 {
         return;
     }
     let band_w = rt.hud.panel_w - body_x * 2;
+    let max_cols = (band_w / cell_w).max(1);
     let old_cur_xy = rt.hud.cursor_panel_xy;
     let cur_sz = if fb_h >= 1200 { 128usize } else { 64usize };
 
-    // Altes Cursor-Rechteck (überragt ggf. vertikal leicht die Prompt-Zeile) sauber zurücksetzen.
     let old_x0 = old_cur_xy.0.saturating_sub(cur_sz / 2);
     let old_y0 = old_cur_xy.1.saturating_sub(cur_sz / 2);
     blit_sprite_band_to_fb(boot_info, rt, row_scratch, old_y0, cur_sz, old_x0, cur_sz);
-
     clear_and_restore_sprite_band(boot_info, rt, prompt_y, cell_h, body_x, band_w);
 
-    let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
-    let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
-    let prompt_user = match boot_info.target {
-        HardwareTarget::A1181 => "ferrum@a1181",
-        HardwareTarget::A1425 => "ferrum@a1425",
-        HardwareTarget::A1502 => "ferrum@a1502",
-        _ => "ferrum@a1278",
+    let (cwd_copy, input_copy, cur_char_idx, ldisc_rev) = {
+        let Some(sess) = rt.sessions.get(dir) else {
+            return;
+        };
+        (
+            alloc::string::String::from(sess.cwd.as_str()),
+            alloc::string::String::from(sess.server.ldisc.current_line_str()),
+            sess.server.ldisc.cursor_char_index(),
+            sess.server.ldisc.revision(),
+        )
     };
-    let cwd_compact = crate::fs::path::compact_prompt_path(rt.vfs.cwd(), 26);
-    let mut prompt_sep = alloc::string::String::with_capacity(cwd_compact.len() + 4);
-    prompt_sep.push(' ');
-    prompt_sep.push_str(&cwd_compact);
-    prompt_sep.push_str(" > ");
-    let prefix_len = prompt_user.len() + prompt_sep.chars().count();
-    atlas.draw_text(
+    let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
+    let (prompt_line, prefix_len, cursor_col) = build_prompt_tty_line(
+        boot_info.target,
+        &cwd_copy,
+        &input_copy,
+        cur_char_idx,
+        max_cols,
+    );
+    atlas.draw_tty_line_slice(
         &mut rt.hud.sprite_overlay_buf,
         rt.hud.panel_stride_px,
         rt.hud.panel_w,
         rt.hud.panel_h,
-        prompt_user,
+        &prompt_line,
+        0,
+        max_cols,
         body_x,
         prompt_y,
-        (0x78, 0xE8, 0xA8),
-        true,
         &light,
         scale,
     );
-    atlas.draw_text(
-        &mut rt.hud.sprite_overlay_buf,
-        rt.hud.panel_stride_px,
-        rt.hud.panel_w,
-        rt.hud.panel_h,
-        prompt_sep.as_str(),
-        body_x + prompt_user.len() * cell_w,
-        prompt_y,
-        (0xFF, 0xB8, 0x70),
-        false,
-        &light,
-        scale,
-    );
-    let max_cols = band_w / cell_w;
-    let max_input_cols = max_cols.saturating_sub(prefix_len + 1).max(1);
-    let input_str = tty_srv.ldisc.current_line_str();
-    let cur_col = tty_srv.ldisc.cursor_char_index();
-    let win_start = cur_col.saturating_sub(max_input_cols.saturating_sub(1));
-    let visible_input: alloc::string::String = input_str
-        .chars()
-        .skip(win_start)
-        .take(max_input_cols)
-        .collect();
-    if !visible_input.is_empty() {
-        let first_word = input_str.split_whitespace().next().unwrap_or("");
-        let cmd_color = if crate::shell::completion::is_known_command(first_word) {
-            (0x78, 0xE8, 0xA8)
-        } else {
-            (0xFF, 0xB8, 0x70)
-        };
-        let split_col = if win_start == 0 {
-            let lead_ws = visible_input
-                .chars()
-                .take_while(|c| c.is_whitespace())
-                .count();
-            (lead_ws + first_word.chars().count()).min(visible_input.chars().count())
-        } else {
-            0
-        };
-        if split_col > 0 {
-            let cmd_part: alloc::string::String = visible_input.chars().take(split_col).collect();
-            let rest_part: alloc::string::String = visible_input.chars().skip(split_col).collect();
-            atlas.draw_text(
-                &mut rt.hud.sprite_overlay_buf,
-                rt.hud.panel_stride_px,
-                rt.hud.panel_w,
-                rt.hud.panel_h,
-                cmd_part.as_str(),
-                body_x + prefix_len * cell_w,
-                prompt_y,
-                cmd_color,
-                false,
-                &light,
-                scale,
-            );
-            if !rest_part.is_empty() {
-                atlas.draw_text(
-                    &mut rt.hud.sprite_overlay_buf,
-                    rt.hud.panel_stride_px,
-                    rt.hud.panel_w,
-                    rt.hud.panel_h,
-                    rest_part.as_str(),
-                    body_x + (prefix_len + split_col) * cell_w,
-                    prompt_y,
-                    (0xF0, 0xF4, 0xF8),
-                    false,
-                    &light,
-                    scale,
-                );
-            }
-        } else {
-            atlas.draw_text(
-                &mut rt.hud.sprite_overlay_buf,
-                rt.hud.panel_stride_px,
-                rt.hud.panel_w,
-                rt.hud.panel_h,
-                visible_input.as_str(),
-                body_x + prefix_len * cell_w,
-                prompt_y,
-                (0xF0, 0xF4, 0xF8),
-                false,
-                &light,
-                scale,
-            );
-        }
-    }
-    rt.hud.cursor_panel_xy = (
-        body_x + (prefix_len + cur_col.saturating_sub(win_start)) * cell_w,
-        prompt_y,
-    );
-    rt.hud.last_drawn_ldisc_rev = tty_srv.ldisc.revision();
+    rt.hud.prompt_prefix_len = prefix_len;
+    rt.hud.cursor_panel_xy = (body_x + cursor_col * cell_w, prompt_y);
+    rt.hud.last_drawn_ldisc_rev = ldisc_rev;
     blit_sprite_band_to_fb(boot_info, rt, row_scratch, prompt_y, cell_h, body_x, band_w);
+    if rt.hud.cursor_frames < 60 && !rt.hud.logged_cursor_verify {
+        let mut h = 0xCBF2_9CE4_8422_2325u64;
+        for &px in rt.hud.sprite_overlay_buf.iter().step_by(8) {
+            h ^= px as u64;
+            h = h.wrapping_mul(0x0100_0000_01B3);
+        }
+        rt.hud.sprite_hash_at_lock = h;
+    }
 }
 
-/// Zeichnet die 3 sichtbaren Scrollback-Zeilen + aktive Prompt-Zeile neu (`< 95 µs`).
+/// Zeichnet den gesamten TTY-Viewport inklusive aktivem Prompt und Vim-Befehlszeile neu.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1183,13 +1825,11 @@ fn redraw_prompt_row_in_place(
 fn redraw_console_band_in_place(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    tty_srv: &tty::TtySessionServer,
+    dir: tty::CompassDir,
     row_scratch: &mut [u32],
 ) {
     let fb_h = boot_info.framebuffer.height as usize;
     let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
-    let cell_w = graphics::atlas::CELL_W;
-    let cell_h = graphics::atlas::CELL_H;
     let body_x = rt.hud.prompt_row_xy.0;
     let console_y0 = rt.hud.console_band_y;
     let band_h = rt.hud.console_band_h;
@@ -1197,62 +1837,36 @@ fn redraw_console_band_in_place(
         return;
     }
     let band_w = rt.hud.panel_w - body_x * 2;
-    let row_gap = cell_h;
-    let max_cols = band_w / cell_w;
-
+    let old_cur_xy = rt.hud.cursor_panel_xy;
+    let cur_sz = if fb_h >= 1200 { 128usize } else { 64usize };
+    let old_x0 = old_cur_xy.0.saturating_sub(cur_sz / 2);
+    let old_y0 = old_cur_xy.1.saturating_sub(cur_sz / 2);
+    blit_sprite_band_to_fb(boot_info, rt, row_scratch, old_y0, cur_sz, old_x0, cur_sz);
     clear_and_restore_sprite_band(boot_info, rt, console_y0, band_h, body_x, band_w);
 
     let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
-    let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
-    for (lines_drawn, line) in tty_srv.iter_window_lines(3).enumerate() {
-        let y = console_y0 + lines_drawn * row_gap;
-        let shown: alloc::string::String = line.chars().take(max_cols).collect();
-        atlas.draw_text(
-            &mut rt.hud.sprite_overlay_buf,
-            rt.hud.panel_stride_px,
-            rt.hud.panel_w,
-            rt.hud.panel_h,
-            shown.as_str(),
-            body_x,
-            y,
-            (0xA8, 0xC6, 0xE8),
-            false,
-            &light,
-            scale,
-        );
-    }
-    if tty_srv.scroll_offset() > 0 {
-        let mut badge = StackBuf::<16>::new();
-        let _ = write!(badge, "[-{}L]", tty_srv.scroll_offset());
-        let bx = body_x + max_cols.saturating_sub(badge.as_str().len()) * cell_w;
-        atlas.draw_text(
-            &mut rt.hud.sprite_overlay_buf,
-            rt.hud.panel_stride_px,
-            rt.hud.panel_w,
-            rt.hud.panel_h,
-            badge.as_str(),
-            bx,
-            console_y0,
-            (0xFF, 0xB8, 0x70),
-            true,
-            &light,
-            scale,
-        );
-    }
+    let atlas = active_atlas(rt.sessions.is_fullscreen());
+    draw_console_viewport(boot_info, rt, dir, atlas, &light, scale);
     blit_sprite_band_to_fb(
         boot_info,
         rt,
         row_scratch,
         console_y0,
-        3 * row_gap,
+        band_h,
         body_x,
         band_w,
     );
-    rt.hud.last_drawn_tty_gen = tty_srv.generation;
-    redraw_prompt_row_in_place(boot_info, rt, tty_srv, row_scratch);
+    if rt.hud.cursor_frames < 60 && !rt.hud.logged_cursor_verify {
+        let mut h = 0xCBF2_9CE4_8422_2325u64;
+        for &px in rt.hud.sprite_overlay_buf.iter().step_by(8) {
+            h ^= px as u64;
+            h = h.wrapping_mul(0x0100_0000_01B3);
+        }
+        rt.hud.sprite_hash_at_lock = h;
+    }
 }
 
-/// Führt eine abgeschlossene Shell-Befehlszeile zentral aus (geteilt von USB-HID & COM1).
+/// Führt eine abgeschlossene Shell-Befehlszeile für Session `dir` aus.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1266,56 +1880,76 @@ fn dispatch_shell_line(
     plat: &mut KernelHalPlatform,
     now_tsc: u64,
     now_ms: u64,
-    tty_srv: &mut tty::TtySessionServer,
+    dir: tty::CompassDir,
     line_str: &str,
 ) {
-    let mut ctx = crate::shell::ShellContext {
-        boot_info,
-        gpu_info: &rt.hud.gpu_info,
-        memmap: &rt.last_memmap,
-        pipe_state: &rt.hud.soft_pipe.state,
-        rtc_now: rt.rtc_now,
-        local_now: rt.local_now,
-        geo_info: &rt.geo_info,
-        solar_state: rt.solar_state,
-        boot_duration_raw_ms: rt.boot_duration_raw_ms,
-        boot_duration_5ms: rt.boot_duration_5ms,
-        reclaimed_acpi_pages: rt.reclaimed_acpi_pages,
-        boot_tsc: rt.irq_start_tsc,
-        tsc_hz: rt.tsc_hz,
-        nvram_commit_msg: rt.nvram_commit_msg.as_str(),
-        light_override: rt.hud.light_override,
-        fps_mode: rt.hud.fps_mode,
-        current_fps: rt.hud.measured_fps,
-        current_frame_us: rt.hud.last_frame_us,
-        pci_devs: &rt.pci_devs,
-        pci_used_ecam: rt.pci_used_ecam,
-        usb_sub: &mut rt.usb,
-        storage: &mut rt.storage,
-        vfs: &mut rt.vfs,
-        plat,
-        sched: &rt.sched,
-        input_sys: &mut rt.input,
-        now_ms,
-        tty_srv,
+    let act = {
+        let Some(sess) = rt.sessions.get_mut(dir) else {
+            return;
+        };
+        let mut ctx = crate::shell::ShellContext {
+            boot_info,
+            gpu_info: &rt.hud.gpu_info,
+            memmap: &rt.last_memmap,
+            pipe_state: &rt.hud.soft_pipe.state,
+            rtc_now: rt.rtc_now,
+            local_now: rt.local_now,
+            geo_info: &rt.geo_info,
+            solar_state: rt.solar_state,
+            boot_duration_raw_ms: rt.boot_duration_raw_ms,
+            boot_duration_5ms: rt.boot_duration_5ms,
+            reclaimed_acpi_pages: rt.reclaimed_acpi_pages,
+            boot_tsc: rt.irq_start_tsc,
+            tsc_hz: rt.tsc_hz,
+            nvram_commit_msg: rt.nvram_commit_msg.as_str(),
+            light_override: rt.hud.light_override,
+            fps_mode: rt.hud.fps_mode,
+            current_fps: rt.hud.measured_fps,
+            current_frame_us: rt.hud.last_frame_us,
+            pci_devs: &rt.pci_devs,
+            pci_used_ecam: rt.pci_used_ecam,
+            usb_sub: &mut rt.usb,
+            storage: &mut rt.storage,
+            vfs: &mut rt.vfs,
+            plat,
+            sched: &rt.sched,
+            input_sys: &mut rt.input,
+            now_ms,
+            tty_srv: &mut sess.server,
+        };
+        crate::shell::execute_command(line_str, &mut ctx, serial_write_str)
     };
-    let act = crate::shell::execute_command(line_str, &mut ctx, serial_write_str);
+    rt.sessions.sync_cwd_from_vfs(rt.vfs.cwd());
+
     match act {
         crate::shell::ShellAction::ReplaySlide => {
-            rt.hud.slide_spring.reset();
-            rt.hud.prev_panel_vis = (0, 0);
+            let scale = if boot_info.framebuffer.height >= 1200 {
+                2.0f32
+            } else {
+                1.0f32
+            };
+            let (dx, dy) = dir.vector();
+            rt.hud.slide_phase = SlidePhase::Enter {
+                target: dir,
+                enter_dx: dx,
+                enter_dy: dy,
+                spring: NormalizedSlideSpring::new(scale),
+            };
+            rt.hud.prev_panel_rect = (0, 0, 0, 0);
             rt.hud.logged_slide_locked = false;
             rt.hud.last_slide_tsc = now_tsc;
         }
         crate::shell::ShellAction::SetLightOverride(ov) => {
             rt.hud.light_override = ov;
+            rt.hud.refresh_in_place = true;
             rt.hud.panel_rendered_once = false;
         }
         crate::shell::ShellAction::SetFpsMode(m) => {
             rt.hud.fps_mode = m;
             rt.next_deadline_tsc = 0;
         }
-        crate::shell::ShellAction::Clear | crate::shell::ShellAction::RefreshPanel => {
+        crate::shell::ShellAction::Clear => {}
+        crate::shell::ShellAction::RefreshPanel => {
             rt.hud.refresh_in_place = true;
             rt.hud.panel_rendered_once = false;
         }
@@ -1335,9 +1969,14 @@ fn dispatch_shell_line(
                 um
             );
             serial_write_str(msg.as_str());
-            tty_srv.push_log_str(msg.as_str());
+            if let Some(sess) = rt.sessions.get_mut(dir) {
+                sess.server.push_log_str(msg.as_str());
+            }
             rt.hud.refresh_in_place = true;
             rt.hud.panel_rendered_once = false;
+        }
+        crate::shell::ShellAction::CloseSession => {
+            trigger_close_active(rt, now_tsc);
         }
         crate::shell::ShellAction::Reboot => {
             rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
@@ -1354,7 +1993,74 @@ fn dispatch_shell_line(
     serial_write_str("ferrum> ");
 }
 
-/// Pollt nicht-blockierend USB-HID-Events und COM1-Eingaben und führt fertige Shell-Kommandos aus.
+/// Führt einen geparsten Vim-`:`-Befehl aus.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn execute_vim_cmd(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    plat: &KernelHalPlatform,
+    row_scratch: &mut [u32],
+    now_tsc: u64,
+    cmd: tty::VimCmd,
+) {
+    rt.sessions.bump_vim_rev();
+    match cmd {
+        tty::VimCmd::Noop => {
+            rt.sessions.clear_vim_status();
+        }
+        tty::VimCmd::Quit => {
+            rt.sessions.clear_vim_status();
+            trigger_close_active(rt, now_tsc);
+        }
+        tty::VimCmd::ToggleFullscreen => {
+            rt.sessions.clear_vim_status();
+            toggle_fullscreen_mode(boot_info, rt, row_scratch);
+        }
+        tty::VimCmd::Compass(dir) => {
+            rt.sessions.clear_vim_status();
+            trigger_compass_dir(boot_info, rt, audio_ctx, plat, now_tsc, dir);
+        }
+        tty::VimCmd::Hide => {
+            rt.sessions.clear_vim_status();
+            trigger_hide_active(rt, now_tsc);
+        }
+        tty::VimCmd::ListSessions => {
+            rt.sessions.clear_vim_status();
+            let mut list = alloc::string::String::with_capacity(256);
+            rt.sessions.format_session_list(&mut list);
+            serial_write_str("\n");
+            serial_write_str(list.as_str());
+            if let Some(sess) = rt.sessions.active_session_mut() {
+                sess.server.push_log_str(list.as_str());
+            }
+        }
+        tty::VimCmd::Clear => {
+            rt.sessions.clear_vim_status();
+            if let Some(sess) = rt.sessions.active_session_mut() {
+                sess.server.clear_scrollback();
+            }
+            serial_write_str("\x1b[2J\x1b[H");
+        }
+        tty::VimCmd::Unknown(name) => {
+            let mut err_msg = alloc::string::String::with_capacity(name.len() + 32);
+            let _ = write!(err_msg, "[ERR] Unbekannter Befehl: :{}", name);
+            serial_write_str("\n");
+            serial_write_str(err_msg.as_str());
+            serial_write_str("\n");
+            rt.sessions.set_vim_status(err_msg, true);
+        }
+    }
+    serial_write_str("ferrum> ");
+}
+
+/// Pollt nicht-blockierend USB-HID-Events (`Cmd`-Kompass vor `ldisc` + Vim-Modus) und `COM1`.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1365,100 +2071,206 @@ fn dispatch_shell_line(
 fn poll_shell_and_commands(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
     plat: &mut KernelHalPlatform,
+    row_scratch: &mut [u32],
     now_tsc: u64,
     now_ms: u64,
-    tty_srv: &mut tty::TtySessionServer,
 ) {
-    // 1. Dekodierte USB-HID-Events in dieselbe `LineDiscipline` einspeisen (+ Scrollback & Tab-Completion).
+    let scroll_cap = rt.hud.console_visible_rows.saturating_sub(1).max(1);
+
+    // 1. USB-HID-Events: erst Cmd-Shortcuts (ohne Ctrl/Alt), dann Vim-Modus, dann `ldisc`.
     while let Some(ev) = rt.input.pop_event() {
         if ev.action == crate::input::KeyAction::Release {
             continue;
         }
-        match ev.decoded {
-            crate::input::DecodedKey::PageUp => {
-                tty_srv.scroll_up(3, 3);
-                continue;
-            }
-            crate::input::DecodedKey::PageDown => {
-                tty_srv.scroll_down(3);
-                continue;
-            }
-            crate::input::DecodedKey::ScrollLineUp => {
-                tty_srv.scroll_up(1, 3);
-                continue;
-            }
-            crate::input::DecodedKey::ScrollLineDown => {
-                tty_srv.scroll_down(1);
-                continue;
-            }
-            crate::input::DecodedKey::Tab => {
-                let outcome = crate::shell::completion::complete_line(
-                    tty_srv.ldisc.current_line_str(),
-                    tty_srv.ldisc.cursor_byte(),
-                    &mut rt.vfs,
-                    &mut rt.storage,
-                    &mut rt.usb,
-                    plat,
-                );
-                match outcome {
-                    crate::shell::completion::CompletionOutcome::Replace {
-                        start_byte,
-                        end_byte,
-                        replacement,
-                    } => {
-                        tty_srv
-                            .ldisc
-                            .replace_range(start_byte, end_byte, &replacement);
-                    }
-                    crate::shell::completion::CompletionOutcome::Choices(list) => {
-                        let mut line = alloc::string::String::from("[TAB] ");
-                        for (i, c) in list.iter().take(12).enumerate() {
-                            if i > 0 {
-                                line.push_str("  ");
-                            }
-                            line.push_str(c);
-                        }
-                        line.push('\n');
-                        tty_srv.push_log_str(&line);
-                    }
-                    crate::shell::completion::CompletionOutcome::None => {}
+        if ev.modifiers.gui() && !ev.modifiers.ctrl() && !ev.modifiers.alt() {
+            if ev.action == crate::input::KeyAction::Press {
+                if ev.usage == 0x04 {
+                    // Cmd+A: Fullscreen-Toggle (-2 pt Atlas)
+                    toggle_fullscreen_mode(boot_info, rt, row_scratch);
+                    continue;
                 }
+                if ev.usage == 0x14 {
+                    // Cmd+Q: aktive Session endgültig schließen
+                    trigger_close_active(rt, now_tsc);
+                    continue;
+                }
+                if let Some(dir) = tty::CompassDir::from_hid_usage(ev.usage) {
+                    trigger_compass_dir(boot_info, rt, audio_ctx, plat, now_tsc, dir);
+                    continue;
+                }
+            }
+            // Cmd+Left / Cmd+Right bleiben Home / End auf MacDeIso!
+            if !matches!(
+                ev.decoded,
+                crate::input::DecodedKey::Home | crate::input::DecodedKey::End
+            ) {
                 continue;
             }
-            _ => tty_srv.reset_scroll(),
         }
-        match tty_srv.ldisc.apply_decoded_key(ev.decoded) {
-            tty::LdiscEvent::None | tty::LdiscEvent::LineMutated => {}
-            tty::LdiscEvent::EchoByte(b) => serial_write_byte(b),
-            tty::LdiscEvent::EchoBackspace => serial_write_str("\x08 \x08"),
-            tty::LdiscEvent::Interrupt => serial_write_str("^C\nferrum> "),
-            tty::LdiscEvent::ClearScreen => {
-                rt.hud.panel_rendered_once = false;
-                serial_write_str("\nferrum> ");
+
+        let Some(active_dir) = rt.sessions.active_dir() else {
+            continue;
+        };
+
+        // Vim-ähnlicher Esc + `:` Befehlsmodus
+        if matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Prompt) {
+            rt.sessions.clear_vim_status();
+        }
+        match tty::apply_key_to_vim_mode(&mut rt.sessions.vim_mode, ev.decoded) {
+            tty::VimKeyOutcome::Passthrough => {}
+            tty::VimKeyOutcome::Consumed => continue,
+            tty::VimKeyOutcome::ModeChanged => {
+                rt.sessions.bump_vim_rev();
+                continue;
             }
-            tty::LdiscEvent::LineReady(_) => {
-                serial_write_str("\n");
-                let line_str = alloc::string::String::from(tty_srv.ldisc.take_line());
-                let mut echo_cmd = alloc::string::String::with_capacity(line_str.len() + 6);
-                let _ = writeln!(echo_cmd, "> {}", line_str);
-                tty_srv.push_log_str(echo_cmd.as_str());
-                dispatch_shell_line(boot_info, rt, plat, now_tsc, now_ms, tty_srv, &line_str);
+            tty::VimKeyOutcome::Execute(cmd) => {
+                execute_vim_cmd(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, cmd);
+                continue;
             }
+        }
+
+        let mut ready_line: Option<alloc::string::String> = None;
+        {
+            let Some(sess) = rt.sessions.get_mut(active_dir) else {
+                continue;
+            };
+            let tty_srv = &mut sess.server;
+            match ev.decoded {
+                crate::input::DecodedKey::PageUp => {
+                    tty_srv.scroll_up(scroll_cap, scroll_cap);
+                    continue;
+                }
+                crate::input::DecodedKey::PageDown => {
+                    tty_srv.scroll_down(scroll_cap);
+                    continue;
+                }
+                crate::input::DecodedKey::ScrollLineUp => {
+                    tty_srv.scroll_up(1, scroll_cap);
+                    continue;
+                }
+                crate::input::DecodedKey::ScrollLineDown => {
+                    tty_srv.scroll_down(1);
+                    continue;
+                }
+                crate::input::DecodedKey::Tab => {
+                    let outcome = crate::shell::completion::complete_line(
+                        tty_srv.ldisc.current_line_str(),
+                        tty_srv.ldisc.cursor_byte(),
+                        &mut rt.vfs,
+                        &mut rt.storage,
+                        &mut rt.usb,
+                        plat,
+                    );
+                    match outcome {
+                        crate::shell::completion::CompletionOutcome::Replace {
+                            start_byte,
+                            end_byte,
+                            replacement,
+                        } => {
+                            tty_srv
+                                .ldisc
+                                .replace_range(start_byte, end_byte, &replacement);
+                        }
+                        crate::shell::completion::CompletionOutcome::Choices(list) => {
+                            let mut line = alloc::string::String::from("\x1b[36m[TAB]\x1b[0m ");
+                            for (i, c) in list.iter().take(12).enumerate() {
+                                if i > 0 {
+                                    line.push_str("  ");
+                                }
+                                line.push_str(c);
+                            }
+                            line.push('\n');
+                            tty_srv.push_log_str(&line);
+                        }
+                        crate::shell::completion::CompletionOutcome::None => {}
+                    }
+                    continue;
+                }
+                _ => tty_srv.reset_scroll(),
+            }
+            match tty_srv.ldisc.apply_decoded_key(ev.decoded) {
+                tty::LdiscEvent::None
+                | tty::LdiscEvent::LineMutated
+                | tty::LdiscEvent::EnterVimCommand => {}
+                tty::LdiscEvent::EchoByte(b) => serial_write_byte(b),
+                tty::LdiscEvent::EchoBackspace => serial_write_str("\x08 \x08"),
+                tty::LdiscEvent::Interrupt => serial_write_str("^C\nferrum> "),
+                tty::LdiscEvent::ClearScreen => {
+                    tty_srv.clear_scrollback();
+                    serial_write_str("\x1b[2J\x1b[Hferrum> ");
+                }
+                tty::LdiscEvent::LineReady(_) => {
+                    serial_write_str("\n");
+                    let line_str = alloc::string::String::from(tty_srv.ldisc.take_line());
+                    echo_prompt_command(tty_srv, boot_info.target, rt.vfs.cwd(), &line_str);
+                    ready_line = Some(line_str);
+                }
+            }
+        }
+        if let Some(line_str) = ready_line {
+            dispatch_shell_line(boot_info, rt, plat, now_tsc, now_ms, active_dir, &line_str);
         }
     }
 
-    // 2. COM1-Serial-Eingaben parallel unterstützen.
+    // 2. COM1-Serial-Eingaben parallel unterstützen (auch wenn alle Sessions geschlossen sind!).
     if rt.serial_present {
         while let Some(rx_b) = tty::serial_client::try_read_com1_byte() {
-            tty_srv.ldisc.push_rx_byte(rx_b);
+            if let Some(sess) = rt.sessions.active_session_mut() {
+                sess.server.ldisc.push_rx_byte(rx_b);
+            } else {
+                rt.com1_fallback_ldisc.push_rx_byte(rx_b);
+            }
         }
     }
     loop {
-        match tty_srv.ldisc.process_next() {
+        if !matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Prompt) {
+            let next_b = if let Some(sess) = rt.sessions.active_session_mut() {
+                sess.server.ldisc.pop_rx_byte()
+            } else {
+                rt.com1_fallback_ldisc.pop_rx_byte()
+            };
+            let Some(b) = next_b else {
+                break;
+            };
+            match tty::apply_byte_to_vim_mode(&mut rt.sessions.vim_mode, b) {
+                tty::VimKeyOutcome::Passthrough | tty::VimKeyOutcome::Consumed => {}
+                tty::VimKeyOutcome::ModeChanged => {
+                    if b == 0x08 || b == 0x7F {
+                        serial_write_str("\x08 \x08");
+                    } else if (0x20..=0x7E).contains(&b) {
+                        serial_write_byte(b);
+                    }
+                    rt.sessions.bump_vim_rev();
+                }
+                tty::VimKeyOutcome::Execute(cmd) => {
+                    execute_vim_cmd(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, cmd);
+                }
+            }
+            continue;
+        }
+
+        let active_dir = rt.sessions.active_dir();
+        let ev = if let Some(dir) = active_dir {
+            match rt.sessions.get_mut(dir) {
+                Some(sess) => sess.server.ldisc.process_next(),
+                None => tty::LdiscEvent::None,
+            }
+        } else {
+            rt.com1_fallback_ldisc.process_next()
+        };
+        match ev {
             tty::LdiscEvent::None => break,
             tty::LdiscEvent::LineMutated => {}
+            tty::LdiscEvent::EnterVimCommand => {
+                rt.sessions.clear_vim_status();
+                rt.sessions.vim_mode = tty::WindowCmdMode::Command(alloc::string::String::new());
+                rt.sessions.bump_vim_rev();
+                serial_write_byte(b':');
+            }
             tty::LdiscEvent::EchoByte(b) => {
+                rt.sessions.clear_vim_status();
                 serial_write_byte(b);
             }
             tty::LdiscEvent::EchoBackspace => {
@@ -1468,22 +2280,39 @@ fn poll_shell_and_commands(
                 serial_write_str("^C\nferrum> ");
             }
             tty::LdiscEvent::ClearScreen => {
-                rt.hud.panel_rendered_once = false;
-                serial_write_str("\nferrum> ");
+                if let Some(sess) = rt.sessions.active_session_mut() {
+                    sess.server.clear_scrollback();
+                }
+                serial_write_str("\x1b[2J\x1b[Hferrum> ");
             }
             tty::LdiscEvent::LineReady(_) => {
+                rt.sessions.clear_vim_status();
                 serial_write_str("\n");
-                let line_str = alloc::string::String::from(tty_srv.ldisc.take_line());
-                let mut echo_cmd = alloc::string::String::with_capacity(line_str.len() + 6);
-                let _ = writeln!(echo_cmd, "> {}", line_str);
-                tty_srv.push_log_str(echo_cmd.as_str());
-                dispatch_shell_line(boot_info, rt, plat, now_tsc, now_ms, tty_srv, &line_str);
+                if let Some(dir) = active_dir {
+                    let line_str = match rt.sessions.get_mut(dir) {
+                        Some(sess) => {
+                            let s = alloc::string::String::from(sess.server.ldisc.take_line());
+                            echo_prompt_command(
+                                &mut sess.server,
+                                boot_info.target,
+                                rt.vfs.cwd(),
+                                &s,
+                            );
+                            s
+                        }
+                        None => continue,
+                    };
+                    dispatch_shell_line(boot_info, rt, plat, now_tsc, now_ms, dir, &line_str);
+                } else {
+                    let _ = rt.com1_fallback_ldisc.take_line();
+                    serial_write_str("[TTY] No active session (use Cmd+E or ESC:north)\nferrum> ");
+                }
             }
         }
     }
 }
 
-/// Rendert den atmenden Ember-Glow-Cursor auf der Cursor Plane (`Z=2`), ohne `sprite_overlay_buf` zu verändern.
+/// Rendert den atmenden Ember-Glow-Cursor auf der Cursor Plane (`Z=2`).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1505,8 +2334,9 @@ fn step_cursor_plane(
     let is_retina = fb_h >= 1200;
     let scale = if is_retina { 2.0f32 } else { 1.0f32 };
     let cur_sz = if is_retina { 128usize } else { 64usize };
-    let cell_w = graphics::atlas::CELL_W;
-    let cell_h = graphics::atlas::CELL_H;
+    let atlas = active_atlas(rt.sessions.is_fullscreen());
+    let cell_w = atlas.cell_w();
+    let cell_h = atlas.cell_h();
 
     let hud = &mut rt.hud;
     let spr: &[u32] = &hud.sprite_overlay_buf;
@@ -1519,7 +2349,6 @@ fn step_cursor_plane(
         render_ember_cursor_argb(cur_buf, cur_sz, cell_w, cell_h, breath, scale);
     }
 
-    let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
     let glyph_x0 = hud.panel_x + hud.cursor_panel_xy.0;
     let glyph_y0 = hud.panel_y_target + hud.cursor_panel_xy.1;
     let cur_center_x = glyph_x0 + cell_w / 2;
@@ -1563,8 +2392,6 @@ fn step_cursor_plane(
                 base_rgb,
                 cur_buf[cy * cur_sz + cx],
             );
-            // Steht der Cursor auf einem Zeichen, wird die Glyphe in der kontraststärksten
-            // Farbe (z. B. tiefschwarz auf hellem Ember-Glow) scharf darübergeblendet.
             if let Some(ch) = overlay_ch {
                 if sx >= glyph_x0
                     && sx < glyph_x0 + cell_w
@@ -1615,7 +2442,7 @@ fn step_cursor_plane(
     }
 }
 
-/// Aktualisiert den 10-Hz-Telemetrie-Footer inklusive 1-Hz-RTC-Poll und FPS-Zähler.
+/// Aktualisiert den 10-Hz-Footer (`N` = Telemetrie + Windrose, andere 7 = nur Windrose).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1626,10 +2453,10 @@ fn step_cursor_plane(
 fn step_footer_10hz(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
+    dir: tty::CompassDir,
     row_scratch: &mut [u32],
     now_tsc: u64,
     hda_playing: bool,
-    tty_srv: &tty::TtySessionServer,
 ) {
     let fb = &boot_info.framebuffer;
     let fb_h = fb.height as usize;
@@ -1661,7 +2488,6 @@ fn step_footer_10hz(
     }
     hud.last_footer_ms = uptime_ms;
 
-    // CMOS-RTC nur 1× pro Sekunde pollen (spart 90 % langsame Port-I/O).
     let cur_sec = uptime_ms / 1_000;
     if cur_sec != hud.last_rtc_sec {
         hud.last_rtc_sec = cur_sec;
@@ -1679,32 +2505,9 @@ fn step_footer_10hz(
         );
     }
     let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
-    let live_mm = mm::kpi_snapshot();
-    rt.hud.usable_ram_mib = mm::buddy::BuddyStats::pages_to_mib(live_mm.buddy.free_pages());
-    let heap_used_kib = (live_mm.slub.allocated_bytes as u64).div_ceil(1024);
-    let tel = graphics::footer::FooterTelemetry {
-        uptime_ms,
-        boot_duration_5ms: rt.boot_duration_5ms,
-        tsc_mhz: rt.tsc_hz / 1_000_000,
-        free_ram_mib: rt.hud.usable_ram_mib,
-        heap_used_kib,
-        fps: rt.hud.measured_fps,
-        frame_us: rt.hud.last_frame_us,
-        is_wc: rt.fb_is_wc || live_mm.paging.fb_pat_wc_active,
-        local_weekday: rt.local_now.local.weekday_short(),
-        local_hour: rt.local_now.local.hour,
-        local_min: rt.local_now.local.minute,
-        tz_abbr: rt.local_now.tz_abbr,
-        geo_coord: rt
-            .geo_info
-            .coord
-            .map(|c| (c.lat_deg as f32, c.lng_deg as f32)),
-        is_day: light.is_day,
-        hda_playing,
-        com1_ready: rt.serial_present,
-        session_state: tty_srv.session_state(),
-    };
-    let atlas = unsafe { &(*core::ptr::addr_of!(GLYPH_ATLAS)) };
+    let tel = build_footer_telemetry(rt, dir, uptime_ms, hda_playing);
+    rt.hud.usable_ram_mib = tel.free_ram_mib;
+    let atlas = active_atlas(rt.sessions.is_fullscreen());
     let band_buf: &mut [u32] = &mut rt.hud.footer_band_buf;
     unsafe {
         graphics::footer::render_telemetry_footer(
@@ -1729,7 +2532,8 @@ fn step_footer_10hz(
         let mut fmsg = StackBuf::<128>::new();
         let _ = writeln!(
             fmsg,
-            "[FOOTER] UP={}ms RAM={}MiB fps={} frame={}us LIGHT={} HDA={}",
+            "[FOOTER] dir={} UP={}ms RAM={}MiB fps={} frame={}us LIGHT={} HDA={}",
+            dir.label(),
             tel.uptime_ms,
             tel.free_ram_mib,
             tel.fps,
@@ -1741,8 +2545,7 @@ fn step_footer_10hz(
     }
 }
 
-/// Führt nach dem Ende des One-Shot-Boot-Sounds (oder beim Eintritt in Phase C ohne Audio)
-/// einmalig Stufe B des UEFI-Memory-Reclaims (`EfiLoaderData` + `EfiBootServicesData`) aus.
+/// Führt Stufe B des UEFI-Memory-Reclaims nach dem One-Shot-Boot-Sound aus.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1750,11 +2553,7 @@ fn step_footer_10hz(
     feature = "target-a1502"
 ))]
 #[inline(never)]
-fn trigger_post_audio_reclaim(
-    boot_info: &BootInfo,
-    rt: &mut KernelRuntimeState,
-    tty_srv: &mut tty::TtySessionServer,
-) {
+fn trigger_post_audio_reclaim(boot_info: &BootInfo, rt: &mut KernelRuntimeState) {
     let pages = mm::reclaim_boot_data_memory_once(boot_info);
     if pages > 0 {
         let live_mm = mm::kpi_snapshot();
@@ -1767,14 +2566,18 @@ fn trigger_post_audio_reclaim(
             pages / 256
         );
         serial_write_str(msg.as_str());
-        tty_srv.push_log_str(msg.as_str());
-        rt.hud.refresh_in_place = true;
-        rt.hud.panel_rendered_once = false;
+        if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
+            north.server.push_log_str(msg.as_str());
+        }
+        if rt.sessions.active_dir().is_some() && matches!(rt.hud.slide_phase, SlidePhase::Idle) {
+            rt.hud.refresh_in_place = true;
+            rt.hud.panel_rendered_once = false;
+        }
     }
 }
 
-/// Führt den kooperativen 1000-Hz-Scheduler aus (`usb-hid-poll`, `kbd-typematic`,
-/// `usb-hotplug`, `hud-footer`, `rtc-solar`).
+/// Führt den kooperativen 1000-Hz-Scheduler, Eingabe-Polling, Dirty-Redraw,
+/// Hintergrund-Funken, Cursor Plane und Footer aus.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1787,26 +2590,19 @@ fn step_settled_hud_and_shell(
     rt: &mut KernelRuntimeState,
     renderer: &mut BootScreenRenderer,
     fb_sink: &mut Option<LinearFramebuffer>,
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
     plat: &mut KernelHalPlatform,
-    frame_meta: (u64, bool),
-    tty_srv: &mut tty::TtySessionServer,
+    now_tsc: u64,
 ) {
-    if !rt.hud.logged_slide_locked {
-        rt.hud.logged_slide_locked = true;
-        serial_write_str("[SHELL] Ready on COM1 (type 'help')\nferrum> ");
-    }
-    let (now_tsc, hda_playing) = frame_meta;
     let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
     let now_ms = arch::irq::timer_ticks_ms();
 
-    // Ausstehende PCI-/USB-Interrupts drainen & HID-Task sofort aufwecken.
     if drivers::usb::poll_pending_irqs(&mut rt.usb) > 0 {
         if let Some(h) = rt.usb_hid_task {
             rt.sched.wake_now(h);
         }
     }
 
-    // Kooperativen Scheduler einmalig für alle fälligen Jobs abarbeiten.
     while let Some((handle, job)) = rt.sched.next_ready(now_ms) {
         let t0 = read_tsc();
         match job {
@@ -1831,9 +2627,15 @@ fn step_settled_hud_and_shell(
                         rt.usb.keyboards.len()
                     );
                     serial_write_str(hmsg.as_str());
-                    tty_srv.push_log_str(hmsg.as_str());
-                    rt.hud.refresh_in_place = true;
-                    rt.hud.panel_rendered_once = false;
+                    if let Some(sess) = rt.sessions.active_session_mut() {
+                        sess.server.push_log_str(hmsg.as_str());
+                    }
+                    if rt.sessions.active_dir().is_some()
+                        && matches!(rt.hud.slide_phase, SlidePhase::Idle)
+                    {
+                        rt.hud.refresh_in_place = true;
+                        rt.hud.panel_rendered_once = false;
+                    }
                 }
             }
             crate::sched::KernelJob::HudFooter10Hz
@@ -1844,13 +2646,55 @@ fn step_settled_hud_and_shell(
             .record_duration(handle, read_tsc().wrapping_sub(t0), rt.tsc_hz);
     }
 
-    poll_shell_and_commands(boot_info, rt, plat, now_tsc, now_ms, tty_srv);
+    poll_shell_and_commands(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, now_ms);
 
-    // 0-µs-Dirty-Check für das Live-Konsolenfenster im „Forge Glass“-Panel.
-    if tty_srv.generation != rt.hud.last_drawn_tty_gen {
-        redraw_console_band_in_place(boot_info, rt, tty_srv, row_scratch);
-    } else if tty_srv.ldisc.revision() != rt.hud.last_drawn_ldisc_rev {
-        redraw_prompt_row_in_place(boot_info, rt, tty_srv, row_scratch);
+    // Falls ein Shortcut gerade eine Transition oder Refresh gestartet hat, hier keinen
+    // Cursor/Footer auf den unfertigen Zustand zeichnen!
+    if !matches!(rt.hud.slide_phase, SlidePhase::Idle) || !rt.hud.panel_rendered_once {
+        return;
+    }
+
+    let Some(dir) = rt.sessions.active_dir() else {
+        // Leerer Desktop: nur der animierte Live-Hintergrund läuft weiter.
+        if let Some(ref mut sink) = fb_sink {
+            renderer.tick_background_through_sprite(
+                sink,
+                &mut rt.anim_state,
+                now_tsc,
+                0,
+                0,
+                0,
+                0,
+                &[],
+                0,
+                SPRITE_DEFAULT_COLOR_KEY,
+                0.0,
+            );
+        }
+        return;
+    };
+
+    let (tty_gen, ldisc_rev, cur_char) = match rt.sessions.get(dir) {
+        Some(sess) => (
+            sess.server.generation,
+            sess.server.ldisc.revision(),
+            if matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Prompt) {
+                sess.server.ldisc.char_at_cursor()
+            } else {
+                None
+            },
+        ),
+        None => return,
+    };
+
+    let need_full_band = rt.hud.last_drawn_dir != Some(dir)
+        || rt.hud.last_drawn_fullscreen != rt.sessions.is_fullscreen()
+        || rt.hud.last_drawn_tty_gen != tty_gen
+        || rt.hud.last_drawn_vim_rev != rt.sessions.vim_rev();
+    if need_full_band {
+        redraw_console_band_in_place(boot_info, rt, dir, row_scratch);
+    } else if rt.hud.last_drawn_ldisc_rev != ldisc_rev {
+        redraw_prompt_row_in_place(boot_info, rt, dir, row_scratch);
     }
 
     if let Some(ref mut sink) = fb_sink {
@@ -1871,11 +2715,18 @@ fn step_settled_hud_and_shell(
         );
     }
 
-    step_cursor_plane(boot_info, rt, row_scratch, tty_srv.ldisc.char_at_cursor());
-    step_footer_10hz(boot_info, rt, row_scratch, now_tsc, hda_playing, tty_srv);
+    step_cursor_plane(boot_info, rt, row_scratch, cur_char);
+    step_footer_10hz(
+        boot_info,
+        rt,
+        dir,
+        row_scratch,
+        now_tsc,
+        audio_ctx.is_some(),
+    );
 }
 
-/// Führt einen Phase-C-Frame aus (Panel-Render, Slide-In oder eingerastetes HUD).
+/// Führt einen Phase-C-Frame aus (Panel-Render, 2D-Slide-Transition oder eingerastetes HUD).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1890,50 +2741,42 @@ fn step_phase_c_frame(
     audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
     plat: &mut KernelHalPlatform,
     timing: (u64, u64),
-    tty_srv: &mut tty::TtySessionServer,
 ) {
     let (renderer, fb_sink) = display;
     let (now_tsc, fade_elapsed_ms) = timing;
     let fb = &boot_info.framebuffer;
-    let fb_w = fb.width as usize;
-    let fb_h = fb.height as usize;
-    let bb_len = fb_w * fb_h;
+    let bb_len = fb.width as usize * fb.height as usize;
     let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
     if bb_ptr.is_null() || fb.base == 0 {
         return;
     }
     let backbuffer = unsafe { core::slice::from_raw_parts(bb_ptr, bb_len) };
 
-    if !rt.hud.panel_rendered_once {
+    if !rt.hud.panel_rendered_once && rt.sessions.active_dir().is_some() {
         rt.hud.panel_rendered_once = true;
-        render_panel_once(boot_info, rt, backbuffer, audio_ctx, plat, now_tsc, tty_srv);
+        render_panel_once(boot_info, rt, backbuffer, audio_ctx, plat, now_tsc);
     }
 
-    if !rt.hud.slide_spring.settled {
+    if !matches!(rt.hud.slide_phase, SlidePhase::Idle) {
         let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
-        step_slide_and_commit_nvram(
+        let now_ms = arch::irq::timer_ticks_ms();
+        // Eingaben auch während Transitionen annehmen (z. B. schnelles Cmd+X oder ESC:south).
+        poll_shell_and_commands(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, now_ms);
+        step_slide_transition(
             boot_info,
             rt,
             backbuffer,
             row_scratch,
-            now_tsc,
-            fade_elapsed_ms,
+            audio_ctx,
+            plat,
+            (now_tsc, fade_elapsed_ms),
         );
     } else {
-        let hda_playing = audio_ctx.is_some();
-        step_settled_hud_and_shell(
-            boot_info,
-            rt,
-            renderer,
-            fb_sink,
-            plat,
-            (now_tsc, hda_playing),
-            tty_srv,
-        );
+        step_settled_hud_and_shell(boot_info, rt, renderer, fb_sink, audio_ctx, plat, now_tsc);
     }
 }
 
-/// Führt pro Frame den One-Shot-Audio-Pump aus und beendet den Stream sauber nach dem ersten Durchlauf.
+/// Führt pro Frame den One-Shot-Audio-Pump aus und beendet den Stream nach dem ersten Durchlauf.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1948,7 +2791,6 @@ fn pump_audio_oneshot(
     plat: &KernelHalPlatform,
     prev_song_pos: &mut usize,
     song_drain_left_ms: &mut Option<u64>,
-    tty_srv: &mut tty::TtySessionServer,
 ) {
     let mut stop_audio_now = false;
     if let Some((ref mut audio_out, song_ptr)) = audio_ctx {
@@ -1972,7 +2814,7 @@ fn pump_audio_oneshot(
     }
     if stop_audio_now {
         *audio_ctx = None;
-        trigger_post_audio_reclaim(boot_info, rt, tty_srv);
+        trigger_post_audio_reclaim(boot_info, rt);
     }
 }
 
@@ -2065,7 +2907,6 @@ pub(crate) fn run_main_loop(
     ))]
     mut audio_ctx: Option<(AudioOutput, *mut Song)>,
     mut plat: KernelHalPlatform,
-    tty_srv: &mut tty::TtySessionServer,
 ) -> ! {
     rt.fade_start_tsc = read_tsc();
     rt.fade_start_progress = rt.anim_state.progress.clamp(0.0, 1.0);
@@ -2103,7 +2944,6 @@ pub(crate) fn run_main_loop(
             &plat,
             &mut prev_song_pos,
             &mut song_drain_left_ms,
-            tty_srv,
         );
 
         let now_tsc = read_tsc();
@@ -2119,7 +2959,9 @@ pub(crate) fn run_main_loop(
                 if !rt.logged_fade_start {
                     rt.logged_fade_start = true;
                     rt.fade_start_progress = rt.anim_state.progress.clamp(0.0, 1.0);
-                    serial_write_str("[KERNEL] Echte Bootsteps fertig – blende Vordergrund aus\n");
+                    crate::platform::serial_write_str(
+                        "[KERNEL] Echte Bootsteps fertig – blende Vordergrund aus\n",
+                    );
                 }
                 let t_fade =
                     (fade_elapsed_ms as f32 / FADE_OUT_DURATION_MS.max(1) as f32).clamp(0.0, 1.0);
@@ -2142,8 +2984,8 @@ pub(crate) fn run_main_loop(
             } else {
                 if !rt.logged_ambient_start {
                     rt.logged_ambient_start = true;
-                    serial_write_str(
-                        "[KERNEL] Phase C aktiv (Stufe 1: Smoked-Glass + Magnet-Slide-In)\n",
+                    crate::platform::serial_write_str(
+                        "[KERNEL] Phase C aktiv (8-Wege TTY-Kompass + Single-Buffer-Transition)\n",
                     );
                     if let Some(ref mut sink) = fb_sink {
                         r.clear_foreground_once(sink);
@@ -2155,7 +2997,7 @@ pub(crate) fn run_main_loop(
                         feature = "target-a1502"
                     ))]
                     if audio_ctx.is_none() {
-                        trigger_post_audio_reclaim(boot_info, rt, tty_srv);
+                        trigger_post_audio_reclaim(boot_info, rt);
                     }
                 }
                 #[cfg(any(
@@ -2171,7 +3013,6 @@ pub(crate) fn run_main_loop(
                     &mut audio_ctx,
                     &mut plat,
                     (now_tsc, fade_elapsed_ms),
-                    tty_srv,
                 );
                 #[cfg(not(any(
                     feature = "target-a1181",
@@ -2179,7 +3020,7 @@ pub(crate) fn run_main_loop(
                     feature = "target-a1425",
                     feature = "target-a1502"
                 )))]
-                let _ = (boot_info, tty_srv);
+                let _ = boot_info;
             }
         }
 

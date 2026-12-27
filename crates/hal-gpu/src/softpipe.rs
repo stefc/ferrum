@@ -303,6 +303,145 @@ impl SoftwareDisplayPipeA {
         }
         flush_wc();
     }
+
+    /// Flackerfreier 2D-Zero-VRAM-Read-Blit für die Single-Buffer-Slide-Transitionen.
+    ///
+    /// - Unterstützt beliebige positive und negative `(pos_x, pos_y)`-Positionen inkl.
+    ///   vollständigem Clipping an allen vier Bildschirmrändern.
+    /// - Restauriert ausschließlich die vom vorherigen Frame `prev_rect = (x0, y0, x1, y1)`
+    ///   freigegebenen Streifen atomar aus dem RAM-`backbuffer` (keine VRAM-Reads!).
+    /// - Bei `!sprite.enabled` wird `prev_rect` komplett restauriert und `(0, 0, 0, 0)` geliefert.
+    /// - Rückgabe: das neu sichtbare Bildschirmrechteck `(vx0, vy0, vx1, vy1)`.
+    ///
+    /// # Safety
+    /// `fb.base` muss gültig sein und für `fb.stride * fb.height` `u32`-Pixel reichen.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn blit_sprite_rect_2d_ram(
+        &self,
+        fb: &FramebufferInfo,
+        backbuffer: &[u32],
+        sprite_buf: &[u32],
+        row_scratch: &mut [u32],
+        prev_rect: (i32, i32, i32, i32),
+    ) -> (i32, i32, i32, i32) {
+        if fb.base == 0 {
+            return (0, 0, 0, 0);
+        }
+        let fb_ptr = fb.base as *mut u32;
+        let fb_w = fb.width as usize;
+        let fb_h = fb.height as usize;
+        let fb_stride = fb.stride as usize;
+
+        let px0 = prev_rect.0.clamp(0, fb_w as i32) as usize;
+        let py0 = prev_rect.1.clamp(0, fb_h as i32) as usize;
+        let px1 = prev_rect.2.clamp(0, fb_w as i32) as usize;
+        let py1 = prev_rect.3.clamp(0, fb_h as i32) as usize;
+
+        let (vx0, vy0, vx1, vy1, src_x0, src_y0) = if self.state.sprite.enabled {
+            let sx = self.state.sprite.pos_x;
+            let sy = self.state.sprite.pos_y;
+            let sw = self.state.sprite.width as i32;
+            let sh = self.state.sprite.height as i32;
+            let cx0 = sx.clamp(0, fb_w as i32) as usize;
+            let cy0 = sy.clamp(0, fb_h as i32) as usize;
+            let cx1 = (sx.saturating_add(sw)).clamp(0, fb_w as i32) as usize;
+            let cy1 = (sy.saturating_add(sh)).clamp(0, fb_h as i32) as usize;
+            let ox = (-sx).max(0) as usize;
+            let oy = (-sy).max(0) as usize;
+            (cx0, cy0, cx1, cy1, ox, oy)
+        } else {
+            (0, 0, 0, 0, 0, 0)
+        };
+
+        // 1. Vom vorherigen Frame verlassene Bereiche aus dem RAM-Backbuffer restaurieren.
+        if px1 > px0 && py1 > py0 {
+            for y in py0..py1 {
+                let bb_row = y * fb_w;
+                if y < vy0 || y >= vy1 || vx1 <= vx0 {
+                    let w = px1 - px0;
+                    if bb_row + px1 <= backbuffer.len() {
+                        unsafe {
+                            let dst = fb_ptr.add(y * fb_stride + px0);
+                            blit_span_nt(dst, backbuffer.as_ptr().add(bb_row + px0), w);
+                        }
+                    }
+                    continue;
+                }
+                if px0 < vx0 {
+                    let end = vx0.min(px1);
+                    let w = end.saturating_sub(px0);
+                    if w > 0 && bb_row + end <= backbuffer.len() {
+                        unsafe {
+                            let dst = fb_ptr.add(y * fb_stride + px0);
+                            blit_span_nt(dst, backbuffer.as_ptr().add(bb_row + px0), w);
+                        }
+                    }
+                }
+                if px1 > vx1 {
+                    let start = vx1.max(px0);
+                    let w = px1.saturating_sub(start);
+                    if w > 0 && bb_row + px1 <= backbuffer.len() {
+                        unsafe {
+                            let dst = fb_ptr.add(y * fb_stride + start);
+                            blit_span_nt(dst, backbuffer.as_ptr().add(bb_row + start), w);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Sichtbaren Teil des Sprites in `row_scratch` komponieren & streamen.
+        let vis_w = vx1.saturating_sub(vx0).min(row_scratch.len());
+        if vis_w > 0 && vy1 > vy0 {
+            let spr_stride_px = self.state.sprite.stride_bytes / 4;
+            let spr_off_px = self.state.sprite.lin_offset_bytes / 4;
+            let key_rgb = self.state.sprite.color_key_rgb & 0x00FF_FFFF;
+            let is_bgr = fb.format == PixelFormat::Bgr;
+            for (rel_y, y) in (vy0..vy1).enumerate() {
+                let bb_row = y * fb_w + vx0;
+                let spr_row = spr_off_px + (src_y0 + rel_y) * spr_stride_px + src_x0;
+                if spr_row + vis_w > sprite_buf.len() || bb_row + vis_w > backbuffer.len() {
+                    continue;
+                }
+                let row_out = &mut row_scratch[..vis_w];
+                if is_bgr {
+                    for x in 0..vis_w {
+                        let sp = sprite_buf[spr_row + x] & 0x00FF_FFFF;
+                        row_out[x] = if sp == key_rgb {
+                            backbuffer[bb_row + x]
+                        } else {
+                            sp
+                        };
+                    }
+                } else {
+                    for x in 0..vis_w {
+                        let sp = sprite_buf[spr_row + x] & 0x00FF_FFFF;
+                        if sp == key_rgb {
+                            row_out[x] = backbuffer[bb_row + x];
+                        } else {
+                            row_out[x] = pack_rgb(
+                                fb,
+                                ((sp >> 16) & 0xFF) as u8,
+                                ((sp >> 8) & 0xFF) as u8,
+                                (sp & 0xFF) as u8,
+                            );
+                        }
+                    }
+                }
+                unsafe {
+                    let dst = fb_ptr.add(y * fb_stride + vx0);
+                    blit_span_nt(dst, row_out.as_ptr(), vis_w);
+                }
+            }
+        }
+        flush_wc();
+
+        if vis_w > 0 && vy1 > vy0 {
+            (vx0 as i32, vy0 as i32, (vx0 + vis_w) as i32, vy1 as i32)
+        } else {
+            (0, 0, 0, 0)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -353,5 +492,68 @@ mod tests {
         let cx = (pipe.state.cursor.pos_x + 32) as usize;
         let cy = (pipe.state.cursor.pos_y + 32) as usize;
         assert_eq!(backing[cy * fb_w + cx], pack_rgb(&fb, 0xFF, 0xD0, 0x8A));
+    }
+
+    #[test]
+    fn blit_2d_clips_all_edges_and_restores_background() {
+        let fb_w = 64usize;
+        let fb_h = 48usize;
+        let bg = 0x0011_2233u32;
+        let fg = 0x00AA_BBCCu32;
+        let key = crate::SPRITE_DEFAULT_COLOR_KEY;
+        let backbuffer = vec![bg; fb_w * fb_h];
+        let mut backing = backbuffer.clone();
+        let mut row_scratch = vec![0u32; fb_w];
+        let fb = FramebufferInfo {
+            base: backing.as_mut_ptr() as u64,
+            size: (backing.len() * 4) as u64,
+            width: fb_w as u32,
+            height: fb_h as u32,
+            stride: fb_w as u32,
+            format: PixelFormat::Bgr,
+            red_mask: 0x00FF_0000,
+            green_mask: 0x0000_FF00,
+            blue_mask: 0x0000_00FF,
+            _pad: 0,
+        };
+
+        let mut pipe = SoftwareDisplayPipeA::new(fb_w, fb_h);
+        let mut sprite = vec![fg; 20 * 16];
+        sprite[0] = key; // obere linke Ecke transparent
+        pipe.state.sprite.enabled = true;
+        pipe.state.sprite.width = 20;
+        pipe.state.sprite.height = 16;
+        pipe.state.sprite.stride_bytes = 20 * 4;
+        pipe.state.sprite.lin_offset_bytes = 0;
+
+        // 1. Diagonal oben links teilweise außerhalb.
+        pipe.state.sprite.pos_x = -8;
+        pipe.state.sprite.pos_y = -6;
+        let r1 = unsafe {
+            pipe.blit_sprite_rect_2d_ram(&fb, &backbuffer, &sprite, &mut row_scratch, (0, 0, 0, 0))
+        };
+        assert_eq!(r1, (0, 0, 12, 10));
+        assert_eq!(backing[0], fg);
+        assert_eq!(backing[9 * fb_w + 11], fg);
+        assert_eq!(backing[10 * fb_w], bg);
+
+        // 2. Diagonal unten rechts: alter Bereich muss komplett restauriert sein.
+        pipe.state.sprite.pos_x = 54;
+        pipe.state.sprite.pos_y = 40;
+        let r2 = unsafe {
+            pipe.blit_sprite_rect_2d_ram(&fb, &backbuffer, &sprite, &mut row_scratch, r1)
+        };
+        assert_eq!(r2, (54, 40, 64, 48));
+        assert_eq!(backing[0], bg);
+        assert_eq!(backing[40 * fb_w + 54], bg); // Color-Key-Ecke!
+        assert_eq!(backing[41 * fb_w + 55], fg);
+
+        // 3. Deaktivieren (Exit fertig) -> gesamtes Bild wieder reiner Backbuffer.
+        pipe.state.sprite.enabled = false;
+        let r3 = unsafe {
+            pipe.blit_sprite_rect_2d_ram(&fb, &backbuffer, &sprite, &mut row_scratch, r2)
+        };
+        assert_eq!(r3, (0, 0, 0, 0));
+        assert!(backing.iter().all(|&p| p == bg));
     }
 }

@@ -139,6 +139,16 @@ mod active {
             }
         }
 
+        /// Prüft, ob `candidate` weiterhin erreichbar ist; sonst Fallback `"/"`.
+        pub fn ensure_valid_cwd(&self, candidate: &str) -> String {
+            let norm = resolve_canonical_path("/", candidate);
+            if self.is_virtual_dir(&norm) || self.find_mount_idx(&norm).is_some() {
+                norm
+            } else {
+                String::from("/")
+            }
+        }
+
         pub fn resolve(&self, input: &str) -> String {
             resolve_canonical_path(&self.cwd, input)
         }

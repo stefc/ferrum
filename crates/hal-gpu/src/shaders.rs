@@ -276,9 +276,35 @@ pub fn render_rusty_forge_frame(
     scale: f32,
     light: &LightingRig,
 ) {
+    render_rusty_forge_frame_opts(
+        sprite_buf,
+        sprite_stride_px,
+        panel_w,
+        panel_h,
+        corner_radius_px,
+        11.5 * scale,
+        true,
+        scale,
+        light,
+    );
+}
+
+/// Konfigurierbare Variante von [`render_rusty_forge_frame`] (u. a. für Fullscreen
+/// mit dünnem Außenrahmen und ausgeblendeter Header-Trennlinie).
+#[allow(clippy::too_many_arguments)]
+pub fn render_rusty_forge_frame_opts(
+    sprite_buf: &mut [u32],
+    sprite_stride_px: usize,
+    panel_w: usize,
+    panel_h: usize,
+    corner_radius_px: f32,
+    bezel_w: f32,
+    draw_header_divider: bool,
+    scale: f32,
+    light: &LightingRig,
+) {
     let hw = panel_w as f32 * 0.5;
     let hh = panel_h as f32 * 0.5;
-    let bezel_w = 11.5 * scale;
     let tex_scale = 0.085 / max_f32(scale, 0.5);
 
     // Basisfarben: Walzeisen (#302624), tiefrotes Eisenoxid (#8F3D1C), Ocker-Rostader (#D66B26).
@@ -290,9 +316,13 @@ pub fn render_rusty_forge_frame(
     let h_vec = normalize3(l[0], l[1], l[2] + 1.0);
     let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
 
-    // 1. Äußerer 11,5-px-Rost-Rahmen (nur Pixel nahe der Außenkante bearbeiten -> extrem schnell!).
+    // 1. Äußerer Rost-Rahmen (nur Pixel nahe der Außenkante bearbeiten -> extrem schnell!).
     let margin = (bezel_w + 4.0) as usize;
-    let corner_box = (corner_radius_px + bezel_w + 4.0) as usize;
+    let corner_box = if corner_radius_px > 0.5 {
+        (corner_radius_px + bezel_w + 4.0) as usize
+    } else {
+        0
+    };
     for y in 0..panel_h {
         let row_dst = y * sprite_stride_px;
         let py = (y as f32 + 0.5) - hh;
@@ -408,14 +438,19 @@ pub fn render_rusty_forge_frame(
         }
     }
 
-    // 2. Zwei horizontale 1,5-px-Rost-Kupfer-Trennlinien für Header & Footer.
+    // 2. Horizontale Rost-Kupfer-Trennlinien für Header (optional) & Footer.
     let header_y = (bezel_w + 54.0 * scale) as usize;
     let footer_y = panel_h.saturating_sub((bezel_w + 36.0 * scale) as usize);
     let div_h = if scale >= 1.5 { 3usize } else { 2usize };
     let x_start = (bezel_w as usize) + 1;
     let x_end = panel_w.saturating_sub((bezel_w as usize) + 1);
 
-    for &dy0 in &[header_y, footer_y] {
+    let dividers: &[usize] = if draw_header_divider {
+        &[header_y, footer_y]
+    } else {
+        &[footer_y]
+    };
+    for &dy0 in dividers {
         for off in 0..div_h {
             let y = dy0 + off;
             if y >= panel_h {

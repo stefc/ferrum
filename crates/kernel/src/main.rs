@@ -533,29 +533,34 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
-    runtime::init_pci_and_usb(
-        boot_info,
-        &mut rt,
-        &mut plat,
-        &mut audio_ctx,
-        tty_srv,
-        |anim_state, now| {
-            if let (Some(ref mut ren), Some(ref mut sink)) = (&mut renderer, fb_sink.as_mut()) {
-                let total_ms = anim_state
-                    .elapsed_ms(now)
-                    .unwrap_or(timing.handoff_elapsed_ms);
-                let est = compute_boot_progress(total_ms, timing.splash_target_ms).min(0.97);
-                anim_state.progress = anim_state.progress.max(est).clamp(0.0, 0.97);
-                ren.tick(
-                    *sink,
-                    anim_state,
-                    now,
-                    "8. PCIe fabric & USB bus enumeration (M6)",
-                    "Resuming HDA stream, scanning PCI & USB...",
-                );
-            }
-        },
-    );
+    {
+        runtime::init_pci_and_usb(
+            boot_info,
+            &mut rt,
+            &mut plat,
+            &mut audio_ctx,
+            tty_srv,
+            |anim_state, now| {
+                if let (Some(ref mut ren), Some(ref mut sink)) = (&mut renderer, fb_sink.as_mut()) {
+                    let total_ms = anim_state
+                        .elapsed_ms(now)
+                        .unwrap_or(timing.handoff_elapsed_ms);
+                    let est = compute_boot_progress(total_ms, timing.splash_target_ms).min(0.97);
+                    anim_state.progress = anim_state.progress.max(est).clamp(0.0, 0.97);
+                    ren.tick(
+                        *sink,
+                        anim_state,
+                        now,
+                        "8. PCIe fabric & USB bus enumeration (M6)",
+                        "Resuming HDA stream, scanning PCI & USB...",
+                    );
+                }
+            },
+        );
+        if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
+            north.server.append_from(tty_srv);
+        }
+    }
 
     if renderer.is_some() {
         serial_write_str("[KERNEL] Grafik-Handoff aktiv (BootScreenRenderer)\n");
@@ -585,7 +590,6 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         ))]
         audio_ctx,
         plat,
-        tty_srv,
     );
 }
 

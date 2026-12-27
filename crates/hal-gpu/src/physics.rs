@@ -14,6 +14,81 @@ pub const PHYSICS_SUBSTEP_S: f32 = 0.0005;
 /// Dauer des Kupfer-Induktionsschimmers nach dem Einrasten (`140 ms`).
 pub const LOCK_PULSE_DURATION_S: f32 = 0.140;
 
+/// Dauer der Ausblend-Phase A (`Exit`) beim 2D-Session-Wechsel / Toggle-Hide.
+pub const EXIT_DURATION_S: f32 = 0.220;
+
+/// Berechnet den normierten Exit-Fortschritt (`0.0..=1.0`) für Phase A (schnelles
+/// Beschleunigen aus dem Viewport ohne Überlappung mit der nächsten Session).
+#[inline]
+pub fn exit_ramp_progress(elapsed_s: f32) -> f32 {
+    let t = clamp_f32(elapsed_s / EXIT_DURATION_S, 0.0, 1.0);
+    // Sanfter Anlauf, zügiger Abflug: 0 -> 1 mit p(0)=0, p(1)=1, monoton steigend.
+    clamp_f32(t * t * (2.2 - 1.2 * t), 0.0, 1.0)
+}
+
+/// Berechnet den Austritts-Einheitsvektor für Phase A beim Wechsel von einer
+/// aktiven Session zu einer anderen Zielrichtung (`-target_dir`).
+#[inline]
+pub const fn exit_direction_for_switch(target_dir: (i8, i8)) -> (i8, i8) {
+    (-target_dir.0, -target_dir.1)
+}
+
+/// Normierte 2D-Eintritts-Feder (`p: 0.0 -> ~1.03 -> 1.0`) auf Basis von
+/// [`MagneticSpringDamper`], geeignet für beliebige Richtungen `(dx, dy)`.
+#[derive(Clone, Copy, Debug)]
+pub struct NormalizedSlideSpring {
+    inner: MagneticSpringDamper,
+    y_start: f32,
+    span: f32,
+}
+
+impl NormalizedSlideSpring {
+    /// Erzeugt eine normierte Feder (`0.0` = außerhalb, `1.0` = exakt eingerastet).
+    pub fn new(scale: f32) -> Self {
+        let s = max_f32(scale, 0.5);
+        let inner = MagneticSpringDamper::new(728.0 * s, 36.0 * s, s);
+        let y_start = inner.y;
+        let span = max_f32(inner.y_target - y_start, 1.0);
+        Self {
+            inner,
+            y_start,
+            span,
+        }
+    }
+
+    /// Setzt die Feder auf `p = 0.0` zurück.
+    pub fn reset(&mut self) {
+        self.inner.reset();
+        self.y_start = self.inner.y;
+        self.span = max_f32(self.inner.y_target - self.y_start, 1.0);
+    }
+
+    /// Integriert um `dt_s` Sekunden und liefert den normierten Fortschritt `p`.
+    pub fn step_dt(&mut self, dt_s: f32) -> f32 {
+        let _ = self.inner.step_dt(dt_s);
+        if self.inner.settled {
+            1.0
+        } else {
+            (self.inner.y - self.y_start) / self.span
+        }
+    }
+
+    #[inline]
+    pub const fn settled(&self) -> bool {
+        self.inner.settled
+    }
+
+    #[inline]
+    pub const fn elapsed_s(&self) -> f32 {
+        self.inner.elapsed_s
+    }
+
+    #[inline]
+    pub fn lock_pulse(&self) -> f32 {
+        self.inner.lock_pulse()
+    }
+}
+
 /// Zweistufiges Feder-Dämpfer-System mit nichtlinearem Neodym-Magnetfeld.
 #[derive(Clone, Copy, Debug)]
 pub struct MagneticSpringDamper {
@@ -175,5 +250,35 @@ mod tests {
             "expected lock at {y_target}, got {y_700}"
         );
         assert!(s.settled);
+    }
+
+    #[test]
+    fn normalized_spring_exit_ramp_and_switch_vectors() {
+        // Exit-Rampe: monoton von 0.0 auf 1.0 innerhalb EXIT_DURATION_S.
+        assert_eq!(exit_ramp_progress(0.0), 0.0);
+        let p_mid = exit_ramp_progress(EXIT_DURATION_S * 0.5);
+        assert!(p_mid > 0.25 && p_mid < 0.75, "unexpected mid ramp {p_mid}");
+        assert_eq!(exit_ramp_progress(EXIT_DURATION_S), 1.0);
+        assert_eq!(exit_ramp_progress(EXIT_DURATION_S * 2.0), 1.0);
+
+        // Gegenrichtungs-Vektoren für Phase A (Exit vor Enter).
+        assert_eq!(exit_direction_for_switch((0, 1)), (0, -1)); // Wechsel nach S -> Exit nach N
+        assert_eq!(exit_direction_for_switch((-1, -1)), (1, 1)); // Wechsel nach NW -> Exit nach SE
+        assert_eq!(exit_direction_for_switch((1, 0)), (-1, 0)); // Wechsel nach E -> Exit nach W
+
+        // Normierte Eintritts-Feder: Overshoot > 1.01, dann Lock exakt bei 1.0.
+        let mut ns = NormalizedSlideSpring::new(1.0);
+        let mut max_p = 0.0f32;
+        let mut p_end = 0.0f32;
+        for _ in 0..700 {
+            let p = ns.step_dt(0.001);
+            if p > max_p {
+                max_p = p;
+            }
+            p_end = p;
+        }
+        assert!(max_p > 1.01 && max_p < 1.08, "unexpected overshoot {max_p}");
+        assert_eq!(p_end, 1.0);
+        assert!(ns.settled());
     }
 }
