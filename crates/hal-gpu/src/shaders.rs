@@ -989,9 +989,9 @@ pub fn cos_2pi_01(phase_01: f32) -> f32 {
 /// `FS_EMBER_CURSOR`: Rendert den atmenden „Ember Glow“-Kupfer-Glut-Cursor direkt
 /// als **Premultiplied `ARGB8888`** in die `Cursor Plane` (`64×64` bzw. `128×128`).
 ///
-/// - Abgerundeter Glut-Kern (`#FFD08A` -> `#E87424`)
+/// - Abgerundeter Glut-Kern (`#FFD08A` -> `#E87424`), leicht vergrößert mit weichen Ecken
 /// - Weicher radialer Kupfer-Halo (`approx exp(-d * 0.55)`)
-/// - `breath` ∈ `[0.0, 1.0]` moduliert die Glut-Intensität
+/// - `breath` ∈ `[0.0, 1.0]` moduliert Glut-Intensität und sanft die Kerngröße
 pub fn render_ember_cursor_argb(
     cursor_buf: &mut [u32],
     cur_size_px: usize,
@@ -1005,10 +1005,11 @@ pub fn render_ember_cursor_argb(
     }
     let cx = cur_size_px as f32 * 0.5;
     let cy = cur_size_px as f32 * 0.5;
-    let hw = cell_w as f32 * 0.5;
-    let hh = cell_h as f32 * 0.42;
-    let r = 2.5 * scale;
     let b = clamp_f32(breath, 0.0, 1.0);
+    let size_pulse = 0.96 + 0.12 * b;
+    let hw = cell_w as f32 * 0.56 * size_pulse;
+    let hh = cell_h as f32 * 0.47 * size_pulse;
+    let r = (4.2 * scale).min(hw).min(hh);
     let glow_gain = 0.65 + 0.35 * b;
 
     for y in 0..cur_size_px {
@@ -1332,11 +1333,13 @@ mod tests {
 
     #[test]
     fn ember_cursor_has_bright_core_and_fading_halo() {
-        let mut cur = vec![0u32; 64 * 64];
-        render_ember_cursor_argb(&mut cur, 64, 12, 26, 1.0, 1.0);
-        let center = cur[32 * 64 + 32];
-        let halo = cur[32 * 64 + 44];
-        let edge = cur[0];
+        let mut cur_lo = vec![0u32; 64 * 64];
+        let mut cur_hi = vec![0u32; 64 * 64];
+        render_ember_cursor_argb(&mut cur_lo, 64, 12, 26, 0.0, 1.0);
+        render_ember_cursor_argb(&mut cur_hi, 64, 12, 26, 1.0, 1.0);
+        let center = cur_hi[32 * 64 + 32];
+        let halo = cur_hi[32 * 64 + 44];
+        let edge = cur_hi[0];
         assert_eq!((center >> 24) & 0xFF, 255, "core must be opaque");
         let halo_a = (halo >> 24) & 0xFF;
         assert!(
@@ -1344,5 +1347,11 @@ mod tests {
             "halo must be translucent, got {halo_a}"
         );
         assert_eq!(edge, 0, "outer corner of cursor plane must be transparent");
+        let opaque_lo = cur_lo.iter().filter(|&&p| (p >> 24) == 0xFF).count();
+        let opaque_hi = cur_hi.iter().filter(|&&p| (p >> 24) == 0xFF).count();
+        assert!(
+            opaque_hi > opaque_lo,
+            "cursor core should pulse larger ({opaque_hi} > {opaque_lo})"
+        );
     }
 }

@@ -217,10 +217,10 @@ fn compute_console_geometry(
 #[inline]
 fn prompt_user_for(target: HardwareTarget) -> &'static str {
     match target {
-        HardwareTarget::A1181 => "ferrum@a1181",
-        HardwareTarget::A1425 => "ferrum@a1425",
-        HardwareTarget::A1502 => "ferrum@a1502",
-        _ => "ferrum@a1278",
+        HardwareTarget::A1181 => "root@A1181",
+        HardwareTarget::A1425 => "root@A1425",
+        HardwareTarget::A1502 => "root@A1502",
+        _ => "root@A1278",
     }
 }
 
