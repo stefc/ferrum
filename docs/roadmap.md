@@ -10,7 +10,7 @@ Der A1278 bootet per UEFI, zeigt ein PNG-Bild, spielt einen Boot-Sound ab, nimmt
 startet einen eigenen Terminalemulator mit Nerd Font und einer kleinen Shell (Befehle orientiert an den Rust-Coreutils `uutils`).
 
 **Nicht im Umfang von 1.0:** WLAN, 3D-Beschleunigung, Sway/Wayland, Linux-Syscall-Kompatibilität, echte `uutils`-Binaries, andere Dateisysteme als
-FAT.
+FAT32/exFAT.
 
 ## Meilensteine im Überblick
 
@@ -24,7 +24,7 @@ FAT.
 | **M6** | PCI-Geräteliste und enumerierte USB-Geräte werden auf dem Bildschirm angezeigt *(QEMU/OVMF verifiziert; echte Hardware offen)* | 6 ✅ |
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen *(Multi-Tier-USB-Hubs, HID-Boot-Keyboards auf `xHCI`/`EHCI`/`OHCI`, `DeIso`/`MacDeIso`, Live-HUD-Konsole auf QEMU & `A1181`–`A1502`)* | 7 ✅ |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt *(modellspezifische Feature-Flags: `USB-BOT`, `SATA-AHCI`, `PCIe-NVMe`, `MCFG`-ECAM Bus `> 3`, `Apple-APFS`-Write-Guard; QEMU & `A1181`–`A1502` verifiziert)* | 8 ✅ |
-| **M9** | Verzeichnisinhalt einer FAT-Partition wird angezeigt | 9 |
+| **M9** | FAT32 & exFAT unterstützt, ESP des USB-Sticks nach dem Booten unter `/boot/efi` gemountet, rudimentäre Befehle `cd`, `pwd`, `ls`, `cat` | 9 |
 | **M10** | Sinuston über Intel HDA hörbar | 10 |
 | **M11** | Boot-Sound (WAV) beim Start | 11 |
 | **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
@@ -183,17 +183,19 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 **Milestone M8:** ✅ **Erreicht** (`v0.8.0`) – Partitionen der SSD/HDD/USB-Sticks werden erkannt und angezeigt (Abschlussbericht: [`docs/milestone-8-abschlussbericht.md`](milestone-8-abschlussbericht.md); Top-5-Tech-Debts `[TD-06]`–`[TD-10]` im [`docs/backlog-plan.md`](backlog-plan.md)).
 **Wichtig:** Zum Testen nur eine eigene Testpartition oder einen USB-Stick beschreiben, nie das produktive macOS-Volume.
 
-## Sprint 9 – FAT-Dateisystem (Woche 25–27)
+## Sprint 9 – FAT32- & exFAT-Dateisystem (Woche 25–27)
 
-**Ziel:** Dateien lesen und schreiben.
+**Ziel:** Dateien auf FAT32- und exFAT-Volumes lesen/schreiben, Boot-ESP automatisch mounten und per Shell navigieren.
 
-- [ ] FAT32 anbinden (Crate `fatfs` oder Eigenbau)
+- [ ] FAT32 **und exFAT** anbinden (`#![no_std]`-Treiber bzw. passende Crate/Eigenbau)
+- [ ] Nach dem Booten den USB-Stick mit der EFI-System-Partition (ESP) automatisch unter `/boot/efi` mounten
 - [ ] Verzeichnisse lesen, Dateien lesen
 - [ ] Dateien anlegen, schreiben, löschen, Verzeichnisse anlegen
-- [ ] Pfad-Auflösung (absolut und relativ), aktuelles Verzeichnis
+- [ ] Pfad-Auflösung (absolut und relativ), aktuelles Arbeitsverzeichnis
+- [ ] Rudimentäre Shell-Befehle `cd`, `pwd`, `ls` und `cat` funktionsfähig machen
 - [ ] Nerd-Font-Datei und WAV-Datei auf die Partition legen
 
-**Milestone M9:** Verzeichnisliste der FAT-Partition erscheint auf dem Bildschirm.
+**Milestone M9:** Neben FAT32 wird auch exFAT unterstützt; nach dem Booten ist die ESP des USB-Sticks unter `/boot/efi` gemountet und die Befehle `cd`, `pwd`, `ls` und `cat` funktionieren rudimentär.
 
 ## Sprint 10 – Audio I: Intel HDA (Woche 28–30)
 
