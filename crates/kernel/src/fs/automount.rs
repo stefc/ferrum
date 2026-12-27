@@ -1,4 +1,4 @@
-//! Dreistufiger Auto-Mount-Matcher für `/boot/efi` (`FAT32, ro`) und optionales `/mnt/data` (`exFAT, ro`).
+//! Dreistufiger Auto-Mount-Matcher für `/boot/efi` (`FAT32, ro`) und optionales `/mnt/data` (`exFAT, rw`).
 
 use alloc::string::String;
 use core::fmt::Write;
@@ -155,9 +155,10 @@ pub fn auto_mount_boot_esp<F: FnMut(&str)>(
         }
     }
 
-    // Bonus: Falls auf demselben Boot-Stick eine 2. exFAT-Partition ('FERRUM-TEST' / 'FERRUM-DATA')
-    // existiert, diese initial Read-Only unter /mnt/data einhängen (per 'mount --rw' beschreibbar).
-    let mut data_candidate: Option<(PartitionRef, String, String, u64)> = None;
+    // Bonus: Falls auf demselben Boot-Stick eine 2. exFAT-Partition ('FERRUM-TEST', 'FERRUM-DATA'
+    // oder Microsoft Basic Data mit exFAT) existiert, diese per Default `rw` unter /mnt/data einhängen
+    // (Fallback `ro`, falls durch `WriteProtectPolicy` geschützt).
+    let mut data_candidates = alloc::vec::Vec::new();
     for d in &storage.disks {
         if d.id != boot_pref.disk_id {
             continue;
@@ -167,23 +168,22 @@ pub fn auto_mount_boot_esp<F: FnMut(&str)>(
             if p.first_lba == boot_pref.first_lba {
                 continue;
             }
-            if p.name_str() == "FERRUM-TEST" || p.kind == GptPartitionKind::FerrumTest {
+            if p.name_str() == "FERRUM-TEST"
+                || p.name_str() == "FERRUM-DATA"
+                || p.kind == GptPartitionKind::FerrumTest
+                || p.kind == GptPartitionKind::MicrosoftBasicData
+            {
                 if let Some(pref) = d.partition_ref(pi) {
                     let size_mib = pref
                         .block_count()
                         .saturating_mul(pref.logical_block_size as u64)
                         / (1024 * 1024);
-                    data_candidate = Some((
-                        pref,
-                        d.format_part_name(pi),
-                        String::from(p.name_str()),
-                        size_mib,
-                    ));
+                    data_candidates.push((pref, d.format_part_name(pi), size_mib));
                 }
             }
         }
     }
-    if let Some((dpref, dname, _plbl, dmib)) = data_candidate {
+    for (dpref, dname, dmib) in data_candidates {
         let mut io = KernelPartitionIo {
             disks: &mut storage.disks,
             usb,
@@ -193,11 +193,11 @@ pub fn auto_mount_boot_esp<F: FnMut(&str)>(
         };
         let is_exfat = probe_and_mount(&mut io, true).is_ok_and(|v| v.as_fs() == FsKind::ExFat);
         if is_exfat {
-            if let Ok(stats) = vfs.mount_partition(
+            if let Ok((stats, actual_mode)) = vfs.mount_partition_with_default(
                 "/mnt/data",
                 &dname,
                 dpref,
-                MountMode::ReadOnly,
+                None,
                 storage,
                 usb,
                 plat,
@@ -205,14 +205,16 @@ pub fn auto_mount_boot_esp<F: FnMut(&str)>(
                 let mut msg = String::new();
                 let _ = writeln!(
                     msg,
-                    "[FS] /mnt/data -> {} ({} '{}', {} MiB, ro)",
+                    "[FS] /mnt/data -> {} ({} '{}', {} MiB, {})",
                     dname,
                     stats.kind.as_str(),
                     stats.label,
-                    dmib
+                    dmib,
+                    actual_mode.as_str()
                 );
                 emit(&msg);
             }
+            break;
         }
     }
 }

@@ -181,30 +181,12 @@ impl TtySession {
             Box::from_raw(raw)
         }
     }
-
-    /// Schreibt ein kompaktes Begrüßungsbanner für neu geöffnete reguläre/wiedergeöffnete Sessions.
-    pub fn emit_welcome_banner(&mut self) {
-        let role = if self.dir.is_system_session() {
-            "System"
-        } else {
-            "TTY"
-        };
-        let mut banner = String::with_capacity(128);
-        let _ = writeln!(
-            banner,
-            "\x1b[1;38;5;222m[TTY]\x1b[0m Session \x1b[1;33m{}\x1b[0m ({}, {}) bereit | cwd: \x1b[36m{}\x1b[0m | /exit oder Cmd+Q zum Schliessen",
-            self.dir.label(),
-            self.dir.key_hint(),
-            role,
-            self.cwd
-        );
-        self.server.push_log_str(banner.as_str());
-    }
 }
 
-/// Zentraler Verwalter aller 8 lazy-allozierten TTY-Sessions samt Fullscreen- & Vim-Zustand.
+/// Zentraler Verwalter aller 8 lazy-allozierten TTY-Sessions samt Focus-Historie, Fullscreen- & Vim-Zustand.
 pub struct SessionManager {
     slots: [Option<Box<TtySession>>; MAX_SESSIONS],
+    focus_history: [Option<CompassDir>; MAX_SESSIONS],
     active: Option<CompassDir>,
     fullscreen: bool,
     pub vim_mode: WindowCmdMode,
@@ -223,6 +205,7 @@ impl SessionManager {
     pub const fn new() -> Self {
         Self {
             slots: [None, None, None, None, None, None, None, None],
+            focus_history: [None; MAX_SESSIONS],
             active: None,
             fullscreen: false,
             vim_mode: WindowCmdMode::Prompt,
@@ -238,8 +221,10 @@ impl SessionManager {
     pub unsafe fn init_in_place(dst: *mut Self) {
         unsafe {
             let slots_ptr = core::ptr::addr_of_mut!((*dst).slots) as *mut Option<Box<TtySession>>;
+            let hist_ptr = core::ptr::addr_of_mut!((*dst).focus_history) as *mut Option<CompassDir>;
             for i in 0..MAX_SESSIONS {
                 slots_ptr.add(i).write(None);
+                hist_ptr.add(i).write(None);
             }
             core::ptr::addr_of_mut!((*dst).active).write(None);
             core::ptr::addr_of_mut!((*dst).fullscreen).write(false);
@@ -249,6 +234,40 @@ impl SessionManager {
         }
     }
 
+    fn remove_from_history(&mut self, dir: CompassDir) {
+        let mut out = [None; MAX_SESSIONS];
+        let mut n = 0usize;
+        for d in self.focus_history.into_iter().flatten() {
+            if d != dir && n < MAX_SESSIONS {
+                out[n] = Some(d);
+                n += 1;
+            }
+        }
+        self.focus_history = out;
+    }
+
+    fn push_focus_history(&mut self, dir: CompassDir) {
+        self.remove_from_history(dir);
+        for slot in &mut self.focus_history {
+            if slot.is_none() {
+                *slot = Some(dir);
+                return;
+            }
+        }
+    }
+
+    /// Liefert die zuletzt fokussierte, noch offene Session außer `excluding`.
+    pub fn previous_session(&self, excluding: CompassDir) -> Option<CompassDir> {
+        for d in self.focus_history.iter().rev().flatten() {
+            if *d != excluding && self.slots[d.index()].is_some() {
+                return Some(*d);
+            }
+        }
+        CompassDir::ALL
+            .into_iter()
+            .find(|&d| d != excluding && self.slots[d.index()].is_some())
+    }
+
     #[inline]
     pub const fn active_dir(&self) -> Option<CompassDir> {
         self.active
@@ -256,6 +275,9 @@ impl SessionManager {
 
     #[inline]
     pub fn set_active_raw(&mut self, dir: Option<CompassDir>) {
+        if let Some(d) = dir {
+            self.push_focus_history(d);
+        }
         if self.active != dir {
             self.active = dir;
             self.vim_rev = self.vim_rev.wrapping_add(1);
@@ -388,11 +410,13 @@ impl SessionManager {
     }
 
     /// Schließt eine Session endgültig und gibt ihren Heap-Speicher sofort frei (`drop`).
-    /// Falls `dir` aktiv war, wird `active` auf `None` gesetzt.
+    /// Falls `dir` aktiv war, kommt automatisch die zuletzt fokussierte übrige Session
+    /// in den Vordergrund (oder `None`, falls keine Session mehr offen ist).
     pub fn close_session(&mut self, dir: CompassDir) -> bool {
         let removed = self.slots[dir.index()].take().is_some();
+        self.remove_from_history(dir);
         if self.active == Some(dir) {
-            self.active = None;
+            self.active = self.previous_session(dir);
             self.vim_mode = WindowCmdMode::Prompt;
             self.vim_status = None;
             self.vim_rev = self.vim_rev.wrapping_add(1);
@@ -532,10 +556,12 @@ mod tests {
         assert_eq!(n2.cwd, "/boot/efi");
         assert_eq!(n2.server.iter_recent_lines(1).next(), Some("boot-n"));
 
-        // S schließen & N (System-Session) ebenfalls schließen -> leerer Desktop!
+        // S schließen -> zuletzt aktive Session N kommt sofort in den Vordergrund!
         assert!(mgr.close_session(CompassDir::South));
         assert!(!mgr.close_session(CompassDir::South));
         assert_eq!(mgr.open_count(), 1);
+        assert_eq!(mgr.active_dir(), Some(CompassDir::North));
+        // N (letzte Session) schließen -> leerer Desktop!
         assert!(mgr.close_session(CompassDir::North));
         assert_eq!(mgr.open_count(), 0);
         assert_eq!(mgr.active_dir(), None);

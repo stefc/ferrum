@@ -339,7 +339,18 @@ impl TtySessionServer {
     }
 
     /// Schreibt einen UTF-8-/ASCII-/ANSI-String in den `VtParser` und den Scrollback-Puffer.
+    /// Nicht bereits eingefärbte Kernel-Tag-Präfixe wie `[MM]`, `[USB]`, `[PCI]`, `[BLK]`,
+    /// `[ACPI]`, `[IRQ]` usw. erhalten automatisch ihren eigenen fetten ANSI-256-Farbcode.
     pub fn push_log_str(&mut self, s: &str) {
+        if s.contains('[') {
+            let colorized = colorize_tag_prefixes(s);
+            self.push_log_str_raw(colorized.as_str());
+        } else {
+            self.push_log_str_raw(s);
+        }
+    }
+
+    fn push_log_str_raw(&mut self, s: &str) {
         for ch in s.chars() {
             if ch.is_ascii() {
                 match self.vt.feed(ch as u8) {
@@ -542,6 +553,145 @@ impl TtySessionServer {
     }
 }
 
+/// Liefert den eindeutigen ANSI-256-Farbcode für ein Kernel-/Subsystem-Tag (`[MM]`, `[USB]`, …).
+fn tag_ansi_color(tag: &str) -> u8 {
+    match tag {
+        "KERNEL" => 214,
+        "MM" => 45,
+        "BUDDY" => 75,
+        "SLUB" => 111,
+        "PAGING" => 39,
+        "RECLAIM" => 117,
+        "STACK" => 147,
+        "HEAP" | "HEAP-BENCH" => 81,
+        "ACPI" => 177,
+        "IRQ" | "IDT" => 213,
+        "TIMER" => 220,
+        "TTY" => 114,
+        "RTC" => 159,
+        "NVRAM" => 183,
+        "MTRR" => 110,
+        "GPU" => 208,
+        "PCI" | "PCI -v" => 78,
+        "USB" => 48,
+        "USB-ERR" => 196,
+        "BLK" => 179,
+        "BLK-ERR" => 203,
+        "FS" => 120,
+        "KBD" | "KBD-EV" => 222,
+        "SYS" => 207,
+        "MEMMAP" => 51,
+        "AUDIO" => 141,
+        "POWER" => 202,
+        "FPS" => 154,
+        "LIGHT" => 228,
+        "TRAP" => 198,
+        "ERR" => 196,
+        "HISTORY" => 180,
+        "GPT" => 173,
+        "REBOOT" => 202,
+        other => {
+            const PALETTE: [u8; 12] = [44, 74, 114, 141, 173, 179, 208, 213, 220, 81, 120, 183];
+            let mut h = 0u32;
+            for b in other.bytes() {
+                h = h.wrapping_mul(33).wrapping_add(b as u32);
+            }
+            PALETTE[(h as usize) % PALETTE.len()]
+        }
+    }
+}
+
+/// Färbt `[TAG]`-Präfixe am Zeilenanfang oder nach `" | "` automatisch ein,
+/// sofern an dieser Stelle nicht bereits eine ANSI-Escape-Sequenz aktiv ist.
+fn colorize_tag_prefixes(input: &str) -> String {
+    use core::fmt::Write;
+    let mut out = String::with_capacity(input.len() + 24);
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    let mut at_tag_pos = true;
+    let mut in_esc = false;
+    let mut in_osc = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_osc {
+            out.push(b as char);
+            if b == 0x07 {
+                in_osc = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_esc {
+            out.push(b as char);
+            if b == b']' {
+                in_osc = true;
+                in_esc = false;
+            } else if b != b'[' && (0x40..=0x7E).contains(&b) {
+                in_esc = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == 0x1B {
+            in_esc = true;
+            at_tag_pos = false;
+            out.push('\x1b');
+            i += 1;
+            continue;
+        }
+        if at_tag_pos && b == b'[' {
+            let mut end = i + 1;
+            while end < bytes.len()
+                && end - (i + 1) <= 14
+                && (bytes[end].is_ascii_uppercase()
+                    || bytes[end].is_ascii_digit()
+                    || matches!(bytes[end], b'-' | b' '))
+            {
+                end += 1;
+            }
+            if end < bytes.len() && bytes[end] == b']' && end > i + 1 {
+                let tag = &input[i + 1..end];
+                let trimmed = tag.trim();
+                let is_tag = !trimmed.is_empty()
+                    && trimmed.bytes().any(|c| c.is_ascii_uppercase())
+                    && !matches!(trimmed, "KBD" if i > 0 && &input[i.saturating_sub(1)..i] == " ");
+                if is_tag && !trimmed.starts_with('-') {
+                    let color = tag_ansi_color(trimmed);
+                    let _ = write!(out, "\x1b[1;38;5;{}m[{}]\x1b[0m", color, tag);
+                    i = end + 1;
+                    at_tag_pos = false;
+                    continue;
+                }
+            }
+        }
+
+        if b == b'\n' {
+            out.push('\n');
+            at_tag_pos = true;
+            i += 1;
+            continue;
+        }
+        if i + 3 <= bytes.len() && &bytes[i..i + 3] == b" | " {
+            out.push_str(" | ");
+            at_tag_pos = true;
+            i += 3;
+            continue;
+        }
+
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+            if ch != ' ' {
+                at_tag_pos = false;
+            }
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,5 +796,22 @@ mod tests {
         for l in lines {
             assert_eq!(l.chars().count(), 20 + 2 + 20);
         }
+    }
+
+    #[test]
+    fn colorizes_distinct_kernel_tag_prefixes() {
+        let mut srv = TtySessionServer::new();
+        srv.push_log_str("[MM] ok\n[TTY] com1 | [RTC] 12:00 | [NVRAM] n/a\n[USB] active\n");
+        let lines: Vec<&TtyLine> = srv.iter_window_styled_lines(3).collect();
+        assert_eq!(lines[0].as_str(), "[MM] ok");
+        assert_eq!(lines[0].style_at_char(0).fg, ansi_256_rgb(45));
+        assert!(lines[0].style_at_char(0).bold);
+        assert_eq!(lines[1].style_at_char(0).fg, ansi_256_rgb(114)); // [TTY]
+        let rtc_pos = lines[1].as_str().find("[RTC]").unwrap();
+        assert_eq!(lines[1].style_at_char(rtc_pos).fg, ansi_256_rgb(159));
+        let nv_pos = lines[1].as_str().find("[NVRAM]").unwrap();
+        assert_eq!(lines[1].style_at_char(nv_pos).fg, ansi_256_rgb(183));
+        assert_eq!(lines[2].style_at_char(0).fg, ansi_256_rgb(48)); // [USB]
+        assert_ne!(lines[0].style_at_char(0).fg, lines[2].style_at_char(0).fg);
     }
 }

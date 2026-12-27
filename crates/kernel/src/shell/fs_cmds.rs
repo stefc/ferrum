@@ -366,13 +366,13 @@ mod active {
                     }
                     return Some(false);
                 }
-                let mut mode = MountMode::ReadOnly;
+                let mut mode: Option<MountMode> = None;
                 let mut args: Vec<&str> = Vec::new();
                 for tok in rest.split_whitespace() {
                     if tok == "--rw" {
-                        mode = MountMode::ReadWrite;
+                        mode = Some(MountMode::ReadWrite);
                     } else if tok == "--ro" {
-                        mode = MountMode::ReadOnly;
+                        mode = Some(MountMode::ReadOnly);
                     } else {
                         args.push(tok);
                     }
@@ -395,8 +395,9 @@ mod active {
                     emit(tty_srv, "[FS] invalid partition\n");
                     return Some(false);
                 };
-                match vfs.mount_partition(mp, dev_spec, pref, mode, storage, usb, plat) {
-                    Ok(stats) => {
+                match vfs.mount_partition_with_default(mp, dev_spec, pref, mode, storage, usb, plat)
+                {
+                    Ok((stats, actual_mode)) => {
                         let _ = writeln!(
                             out,
                             "[FS] mounted {} on {} ({}, '{}', {})",
@@ -404,7 +405,7 @@ mod active {
                             mp,
                             stats.kind.as_str(),
                             stats.label,
-                            mode.as_str()
+                            actual_mode.as_str()
                         );
                     }
                     Err(e) => {

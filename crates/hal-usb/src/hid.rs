@@ -103,6 +103,8 @@ pub struct HidKeyTransition {
     pub modifiers: u8,
     /// `true`, wenn das Gerät als Apple-Tastatur (`VID == 0x05AC`) erkannt wurde.
     pub is_apple: bool,
+    /// Zustand des Apple-`Fn`-Bits (Report-Byte `8`, Bit `0`).
+    pub apple_fn: bool,
 }
 
 /// Zustandshaltende Differenzmaschine für USB-HID-Boot-Keyboards.
@@ -180,6 +182,7 @@ impl HidBootKeyboard {
                         pressed: (cur_mods & mask) != 0,
                         modifiers: cur_mods,
                         is_apple: self.is_apple,
+                        apple_fn: self.apple_fn,
                     };
                     count += 1;
                 }
@@ -198,6 +201,7 @@ impl HidBootKeyboard {
                     pressed: false,
                     modifiers: cur_mods,
                     is_apple: self.is_apple,
+                    apple_fn: self.apple_fn,
                 };
                 count += 1;
             }
@@ -215,6 +219,7 @@ impl HidBootKeyboard {
                     pressed: true,
                     modifiers: cur_mods,
                     is_apple: self.is_apple,
+                    apple_fn: self.apple_fn,
                 };
                 count += 1;
             }
@@ -236,6 +241,7 @@ mod tests {
             pressed: false,
             modifiers: 0,
             is_apple: false,
+            apple_fn: false,
         }; 16]
     }
 
@@ -254,6 +260,7 @@ mod tests {
                 pressed: true,
                 modifiers: HID_MOD_LSHIFT,
                 is_apple: false,
+                apple_fn: false,
             }
         );
 
@@ -314,6 +321,7 @@ mod tests {
         assert!(out[0].pressed);
         assert!(out[0].is_apple);
         assert!(kb.apple_fn());
+        assert!(out[0].apple_fn);
 
         // Setup-Helfer prüfen
         let proto = hid_set_protocol(1, true);

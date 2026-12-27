@@ -2067,29 +2067,6 @@ impl<'a> Canvas<'a> {
             let sc = orange.lerp(white_gold, spark_rng.range(0.15, 0.85));
             self.add_spark(sx, sy, sr, sc, spark_rng.range(0.18, 0.58));
         }
-
-        // Sanfte dunkle Vignette hinter dem Zentrum für knackigen Kontrast von Logo & Text.
-        let (lx0, ly0) = self.uv_to_px(-0.82, -0.66);
-        let (lx1, ly1) = self.uv_to_px(0.82, 0.52);
-        for y in ly0.max(0) as usize..(ly1 + 1).min(self.height as i32) as usize {
-            let v = (y as f32 - self.half_h) * self.inv_half_h;
-            for x in lx0.max(0) as usize..(lx1 + 1).min(self.width as i32) as usize {
-                let u = (x as f32 - self.half_w) * self.inv_half_h;
-                let d_ell = sqrt_f(u * u * 1.45 + (v + 0.08) * (v + 0.08) * 2.1);
-                if d_ell < 0.94 {
-                    let dim = 0.28 + 0.72 * smoothstep(0.30, 0.94, d_ell);
-                    let idx = y * self.width + x;
-                    let cur = self.unpack(self.buf[idx]).scale(dim);
-                    self.buf[idx] = pack_pixel(
-                        f32_to_u8(cur.r),
-                        f32_to_u8(cur.g),
-                        f32_to_u8(cur.b),
-                        self.format,
-                        self.masks,
-                    );
-                }
-            }
-        }
     }
 
     /// Pass 4: Zentrales 3D-beleuchtetes Rost-Logo (Zahnrad + Krabbe).

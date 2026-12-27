@@ -5,11 +5,15 @@
 //! - Brand-Wortmarke `ϜerrumΩΣ` (`U+03DC`, `U+03A9`, `U+03A3`, nur GOP/GPU!) + Version
 //! - 3 schwebende Apple-„Liquid Glass“-Status-Widgets oben rechts
 
+use core::fmt::Write;
+
 use ferrum_common::font::{
     dist_sq_seg_compact, fast_isqrt_u32, lookup_char, tessellate_glyph_compact, SegCompact,
 };
 use ferrum_common::HardwareTarget;
-use ferrum_hal::gpu::shaders::{render_apple_liquid_glass_pill, render_textured_sprite_bilinear};
+use ferrum_hal::gpu::shaders::{
+    render_apple_liquid_glass_pill, render_polished_copper_bar, render_textured_sprite_bilinear,
+};
 use ferrum_hal::gpu::SPRITE_DEFAULT_COLOR_KEY;
 
 use crate::graphics::HudCanvas;
@@ -130,7 +134,35 @@ fn measure_utf8_px(text: &str, cap_h_px: i32, tracking_units: i32) -> i32 {
     pen_q4 >> 4
 }
 
-/// Rendert den kompletten `[E3]`-HUD-Header in `canvas.spr`.
+struct GhzBuf {
+    buf: [u8; 16],
+    len: usize,
+}
+
+impl GhzBuf {
+    const fn new() -> Self {
+        Self {
+            buf: [0; 16],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("— GHz")
+    }
+}
+
+impl Write for GhzBuf {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        let n = bytes.len().min(self.buf.len().saturating_sub(self.len));
+        self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+/// Rendert den kompletten `[E3]`-HUD-Header in `canvas.spr` (opakes poliertes Kupfer).
 #[inline(never)]
 pub fn render_hud_header(
     canvas: &mut HudCanvas<'_>,
@@ -138,15 +170,31 @@ pub fn render_hud_header(
     crab_w: usize,
     crab_h: usize,
     target: HardwareTarget,
+    corner_radius_px: f32,
+    tsc_mhz: u64,
 ) {
     let scale = canvas.scale;
     let bezel_px = (11.5 * scale) as usize;
     let header_h = (54.0 * scale) as usize;
     let header_cy = (bezel_px + header_h / 2) as i32;
 
-    // 1. Originales Ferrum-Krabben-Emblem oben links.
-    let icon_sz = (36.0 * scale) as usize;
-    let icon_x = bezel_px + (16.0 * scale) as usize;
+    // 0. Opaker polierter Kupfer-Hintergrund (exakt innerhalb des Squircle-Rahmens).
+    render_polished_copper_bar(
+        canvas.spr,
+        canvas.stride,
+        canvas.width,
+        canvas.height,
+        bezel_px,
+        header_h,
+        corner_radius_px,
+        bezel_px as f32,
+        canvas.light,
+        scale,
+    );
+
+    // 1. Originales Ferrum-Krabben-Emblem oben links (vergrößert).
+    let icon_sz = (46.0 * scale) as usize;
+    let icon_x = bezel_px + (12.0 * scale) as usize;
     let icon_y = bezel_px + header_h.saturating_sub(icon_sz) / 2;
     if !crab_sprite.is_empty() && crab_w > 0 && crab_h > 0 {
         render_textured_sprite_bilinear(
@@ -165,11 +213,11 @@ pub fn render_hud_header(
     }
 
     // 2. Wortmarke `ϜerrumΩΣ` (nur GOP/GPU!) – vertikal zentriert, ohne Subline/Version.
-    let text_x = (icon_x + icon_sz + (14.0 * scale) as usize) as i32;
+    let text_x = (icon_x + icon_sz + (12.0 * scale) as usize) as i32;
     let brand_h = (20.0 * scale) as i32;
     let brand_stroke = (brand_h * 16 * 52 / 1000).max(11);
     let brand_tracking = 3;
-    // Leichter Kontaktschatten für Plastizität unter dem Sonnenbogen.
+    // Tiefer Kontaktschatten für klaren Kontrast auf poliertem Kupfer.
     let _ = draw_spline_text_on_sprite(
         canvas,
         "ϜerrumΩΣ",
@@ -180,7 +228,7 @@ pub fn render_hud_header(
         brand_h,
         brand_stroke,
         brand_tracking,
-        (0x12, 0x0A, 0x06),
+        (0x1A, 0x09, 0x04),
     );
     let _ = draw_spline_text_on_sprite(
         canvas,
@@ -189,36 +237,43 @@ pub fn render_hud_header(
         brand_h,
         brand_stroke,
         brand_tracking,
-        (0xFF, 0xE2, 0xB8),
+        (0xFF, 0xF0, 0xD8),
     );
 
-    // 3. Drei schwebende Apple-„Liquid Glass“-Status-Pills oben rechts (keine Buttons).
+    // 3. Drei schwebende Apple-„Liquid Glass“-Status-Pills oben rechts (inkl. CPU-Takt in GHz).
     let (model_lbl, arch_lbl): (&str, &str) = match target {
         HardwareTarget::A1181 => ("MacBook5,2 · A1181", "Core 2 Duo · SSE2"),
         HardwareTarget::A1425 => ("MacBookPro10,2 · A1425", "Ivy Bridge · AVX"),
         HardwareTarget::A1502 => ("MacBookPro12,1 · A1502", "Broadwell · AVX2"),
         _ => ("MacBookPro9,2 · A1278", "Ivy Bridge · AVX"),
     };
-    struct GlassPillSpec {
-        label: &'static str,
+    let mut ghz_buf = GhzBuf::new();
+    if tsc_mhz > 0 {
+        let ghz_t = (tsc_mhz + 50) / 100;
+        let _ = write!(ghz_buf, "{}.{} GHz", ghz_t / 10, ghz_t % 10);
+    } else {
+        let _ = write!(ghz_buf, "— GHz");
+    }
+    struct GlassPillSpec<'a> {
+        label: &'a str,
         tint: [f32; 3],
         text_rgb: (u8, u8, u8),
     }
     let pills = [
         GlassPillSpec {
             label: model_lbl,
-            tint: [0.30, 0.56, 0.90],
-            text_rgb: (0xE8, 0xF2, 0xFF),
+            tint: [0.22, 0.44, 0.78],
+            text_rgb: (0xF0, 0xF6, 0xFF),
         },
         GlassPillSpec {
             label: arch_lbl,
-            tint: [0.85, 0.50, 0.22],
-            text_rgb: (0xFF, 0xE8, 0xCC),
+            tint: [0.42, 0.24, 0.14],
+            text_rgb: (0xFF, 0xF2, 0xE0),
         },
         GlassPillSpec {
-            label: "CPL0 · CLI",
-            tint: [0.22, 0.72, 0.48],
-            text_rgb: (0xD6, 0xFF, 0xE8),
+            label: ghz_buf.as_str(),
+            tint: [0.14, 0.48, 0.34],
+            text_rgb: (0xE6, 0xFF, 0xF0),
         },
     ];
 

@@ -337,6 +337,7 @@ pub fn format_lsblk(sub: &BlockSubsystem, out: &mut String) {
             d.write_mode.as_str(),
             d.info.model_str()
         );
+        let part_count = d.layout.as_slice().len();
         for (i, p) in d.layout.as_slice().iter().enumerate() {
             let mut pbuf = [0u8; 16];
             let psz = fmt_size_human(
@@ -355,9 +356,15 @@ pub fn format_lsblk(sub: &BlockSubsystem, out: &mut String) {
             } else {
                 "RO"
             };
+            let branch = if i + 1 == part_count {
+                " └─"
+            } else {
+                " ├─"
+            };
             let _ = writeln!(
                 out,
-                " +-p{:<4} {:<10} {:>4} {:>7} {:<8} LBA {}..{} '{}'",
+                "{}p{:<4} {:<10} {:>4} {:>7} {:<8} LBA {}..{} '{}'",
+                branch,
                 i + 1,
                 p.kind.as_str(),
                 d.info.logical_block_size,

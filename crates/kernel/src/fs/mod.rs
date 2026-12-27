@@ -179,7 +179,7 @@ mod active {
 
         /// Hängt eine Partition unter `mountpoint` ein (`Option A`: `mount --rw` nur auf `exFAT`
         /// und ausschließlich nach `WriteProtectPolicy`-Prüfung!).
-        #[allow(clippy::too_many_arguments)]
+        #[allow(dead_code, clippy::too_many_arguments)]
         pub fn mount_partition(
             &mut self,
             mountpoint: &str,
@@ -190,6 +190,32 @@ mod active {
             usb: &mut UsbSubsystem,
             plat: &mut dyn HalPlatform,
         ) -> Result<FsVolumeStats, FsError> {
+            self.mount_partition_with_default(
+                mountpoint,
+                device_name,
+                pref,
+                Some(requested_mode),
+                storage,
+                usb,
+                plat,
+            )
+            .map(|(stats, _)| stats)
+        }
+
+        /// Hängt eine Partition ein; bei `requested_mode == None` wird `exFAT` standardmäßig
+        /// `rw` gemountet (sofern `WriteProtectPolicy` es erlaubt), `FAT32` und geschützte
+        /// Partitionen bleiben `ro`.
+        #[allow(clippy::too_many_arguments)]
+        pub fn mount_partition_with_default(
+            &mut self,
+            mountpoint: &str,
+            device_name: &str,
+            pref: PartitionRef,
+            requested_mode: Option<MountMode>,
+            storage: &mut BlockSubsystem,
+            usb: &mut UsbSubsystem,
+            plat: &mut dyn HalPlatform,
+        ) -> Result<(FsVolumeStats, MountMode), FsError> {
             let mp = resolve_canonical_path("/", mountpoint);
             if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
                 return Err(FsError::AlreadyExists);
@@ -203,35 +229,63 @@ mod active {
                 .position(|d| d.id == pref.disk_id)
                 .ok_or(FsError::NotFound)?;
 
-            if requested_mode == MountMode::ReadWrite {
+            let rw_allowed = {
                 let d = &storage.disks[disk_idx];
                 let p = &d.layout.partitions[pref.part_idx];
                 let is_ferrum_test =
                     p.kind == GptPartitionKind::FerrumTest || p.name_str() == "FERRUM-TEST";
-                if mp == "/boot/efi"
-                    || WriteProtectPolicy::is_protected_partition_kind(p.kind)
-                    || (!d.info.removable && !is_ferrum_test)
-                {
-                    return Err(FsError::WriteProtected);
-                }
+                mp != "/boot/efi"
+                    && !WriteProtectPolicy::is_protected_partition_kind(p.kind)
+                    && (d.info.removable || is_ferrum_test)
+            };
+
+            if requested_mode == Some(MountMode::ReadWrite) && !rw_allowed {
+                return Err(FsError::WriteProtected);
             }
 
-            let force_ro = requested_mode == MountMode::ReadOnly;
+            let probe_ro = requested_mode != Some(MountMode::ReadWrite);
+            let mut volume = {
+                let mut io = KernelPartitionIo {
+                    disks: &mut storage.disks,
+                    usb,
+                    plat,
+                    pref,
+                    read_only: probe_ro,
+                };
+                probe_and_mount(&mut io, probe_ro)?
+            };
+            let fs_kind = volume.as_fs();
+            if requested_mode == Some(MountMode::ReadWrite) && fs_kind == FsKind::Fat32 {
+                return Err(FsError::ReadOnlyFilesystem);
+            }
+
+            let actual_mode = match requested_mode {
+                Some(m) => m,
+                None if fs_kind == FsKind::ExFat && rw_allowed => MountMode::ReadWrite,
+                None => MountMode::ReadOnly,
+            };
+
+            if probe_ro && actual_mode == MountMode::ReadWrite {
+                let mut io = KernelPartitionIo {
+                    disks: &mut storage.disks,
+                    usb,
+                    plat,
+                    pref,
+                    read_only: false,
+                };
+                volume = probe_and_mount(&mut io, false)?;
+            }
+
             let mut io = KernelPartitionIo {
                 disks: &mut storage.disks,
                 usb,
                 plat,
                 pref,
-                read_only: force_ro,
+                read_only: actual_mode == MountMode::ReadOnly,
             };
-            let mut volume = probe_and_mount(&mut io, force_ro)?;
-            let fs_kind = volume.as_fs();
-            if requested_mode == MountMode::ReadWrite && fs_kind == FsKind::Fat32 {
-                return Err(FsError::ReadOnlyFilesystem);
-            }
             let stats = volume.stats(&mut io)?;
 
-            if requested_mode == MountMode::ReadWrite {
+            if actual_mode == MountMode::ReadWrite {
                 let d = &mut storage.disks[disk_idx];
                 d.write_mode = WriteGuardMode::TestRangeUnlocked {
                     start_lba: pref.first_lba,
@@ -243,12 +297,12 @@ mod active {
                 mountpoint: mp,
                 device_name: String::from(device_name),
                 pref,
-                mode: requested_mode,
+                mode: actual_mode,
                 fs_kind,
                 label: stats.label.clone(),
                 volume,
             });
-            Ok(stats)
+            Ok((stats, actual_mode))
         }
 
         /// Flusht und entfernt einen Mountpunkt (gesperrt, wenn `cwd` darunter liegt? -> setzt `cwd` auf `/`).

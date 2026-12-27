@@ -53,8 +53,7 @@ use ferrum_hal::gpu::shaders::{
     feature = "target-a1502"
 ))]
 use ferrum_hal::gpu::{
-    exit_direction_for_switch, exit_ramp_progress, LightingRig, NormalizedSlideSpring,
-    SPRITE_DEFAULT_COLOR_KEY,
+    exit_ramp_progress, LightingRig, NormalizedSlideSpring, SPRITE_DEFAULT_COLOR_KEY,
 };
 #[cfg(any(
     feature = "target-a1181",
@@ -112,8 +111,8 @@ use crate::runtime::KernelRuntimeState;
     feature = "target-a1502"
 ))]
 use crate::runtime::{
-    select_lighting_rig, ExitAfter, SlidePhase, StackBuf, CURSOR_PLANE_BUF, GLYPH_ATLAS,
-    GLYPH_ATLAS_FS, ROW_SCRATCH_BUF, SPRITE_MAX_H, SPRITE_MAX_W,
+    select_lighting_rig, CrossfadeMode, ExitAfter, SlidePhase, StackBuf, CURSOR_PLANE_BUF,
+    GLYPH_ATLAS, GLYPH_ATLAS_FS, ROW_SCRATCH_BUF, SPRITE_MAX_H, SPRITE_MAX_W,
 };
 #[cfg(any(
     feature = "target-a1181",
@@ -181,15 +180,14 @@ fn compute_console_geometry(
     cell_h: usize,
 ) -> (usize, usize, usize, usize, usize, usize) {
     let bezel_px = if fullscreen {
-        (3.0 * scale) as usize
+        0usize
     } else {
         (11.5 * scale) as usize
     };
-    let div_h = if scale >= 1.5 { 3usize } else { 2usize };
     let header_bottom = if fullscreen {
-        bezel_px + (4.0 * scale) as usize
+        (6.0 * scale) as usize
     } else {
-        ((11.5 + 54.0) * scale) as usize + div_h
+        ((11.5 + 54.0) * scale) as usize
     };
     let footer_top = panel_h.saturating_sub(bezel_px + (36.0 * scale) as usize);
     let pad_x = if fullscreen {
@@ -247,7 +245,7 @@ fn apply_panel_geometry(boot_info: &BootInfo, rt: &mut KernelRuntimeState) {
         hud.panel_h = ph;
         hud.panel_stride_px = pstride_px;
         hud.panel_corner_r = 0.0;
-        hud.bezel_px = (3.0 * scale) as usize;
+        hud.bezel_px = 0;
     } else {
         hud.panel_x = hud.normal_panel_x;
         hud.panel_y_target = hud.normal_panel_y_target;
@@ -325,7 +323,6 @@ fn build_footer_telemetry(
     graphics::footer::FooterTelemetry {
         uptime_ms,
         boot_duration_5ms: rt.boot_duration_5ms,
-        tsc_mhz: rt.tsc_hz / 1_000_000,
         free_ram_mib,
         heap_used_kib,
         fps: rt.hud.measured_fps,
@@ -346,6 +343,7 @@ fn build_footer_telemetry(
         active_dir: Some(dir),
         occupied_mask: rt.sessions.occupied_mask(),
         bezel_px: rt.hud.bezel_px,
+        corner_radius_px: rt.hud.panel_corner_r,
     }
 }
 
@@ -833,14 +831,28 @@ fn stamp_footer_into_sprite(
     }
     let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
     let stride = rt.hud.panel_stride_px;
+    let clip_corners = rt.hud.bezel_px > 0 && rt.hud.panel_corner_r > 0.5;
     for y in 0..band_h {
         let sy = band_y_rel + y;
         if sy >= rt.hud.panel_h {
             break;
         }
+        let (ix0, ix1) = if clip_corners {
+            ferrum_hal::gpu::shaders::panel_interior_row_span(
+                sy,
+                rt.hud.panel_w,
+                rt.hud.panel_h,
+                rt.hud.panel_corner_r,
+                rt.hud.bezel_px as f32,
+            )
+        } else {
+            (x_pad, x_pad + band_w)
+        };
+        let lx0 = ix0.saturating_sub(x_pad).min(band_w);
+        let lx1 = ix1.saturating_sub(x_pad).min(band_w);
         let srow = sy * stride + x_pad;
         let frow = y * band_w;
-        for x in 0..band_w {
+        for x in lx0..lx1 {
             let mut p = rt.hud.footer_band_buf[frow + x] & 0x00FF_FFFF;
             if p == key_rgb {
                 p ^= 1;
@@ -955,18 +967,20 @@ fn render_panel_for_dir(
         rt.hud.panel_y_target,
     );
     pump_now();
-    render_rusty_forge_frame_opts(
-        &mut rt.hud.sprite_overlay_buf,
-        rt.hud.panel_stride_px,
-        rt.hud.panel_w,
-        rt.hud.panel_h,
-        rt.hud.panel_corner_r,
-        rt.hud.bezel_px as f32,
-        !fullscreen,
-        scale,
-        &light,
-    );
-    pump_now();
+    if !fullscreen {
+        render_rusty_forge_frame_opts(
+            &mut rt.hud.sprite_overlay_buf,
+            rt.hud.panel_stride_px,
+            rt.hud.panel_w,
+            rt.hud.panel_h,
+            rt.hud.panel_corner_r,
+            rt.hud.bezel_px as f32,
+            true,
+            scale,
+            &light,
+        );
+        pump_now();
+    }
 
     let atlas = ensure_active_atlas_baked(fullscreen, scale, &mut pump_now);
     pump_now();
@@ -1002,6 +1016,8 @@ fn render_panel_for_dir(
             crab_w,
             crab_h,
             boot_info.target,
+            rt.hud.panel_corner_r,
+            rt.tsc_hz / 1_000_000,
         );
         pump_now();
     }
@@ -1204,17 +1220,110 @@ fn slide_travel_px(dir_step: i8, panel_pos: usize, panel_size: usize, fb_size: u
     feature = "target-a1502"
 ))]
 fn finalize_pending_close(rt: &mut KernelRuntimeState) {
-    if let SlidePhase::Exit {
-        after: ExitAfter::CloseSession(closed),
-        ..
-    } = rt.hud.slide_phase
-    {
-        let _ = rt.sessions.close_session(closed);
-        rt.hud.slide_phase = SlidePhase::Idle;
+    match rt.hud.slide_phase {
+        SlidePhase::Exit {
+            after: ExitAfter::CloseSession(closed),
+            ..
+        }
+        | SlidePhase::Crossfade {
+            mode:
+                CrossfadeMode::Switch {
+                    close_after: Some(closed),
+                }
+                | CrossfadeMode::FadeOut(ExitAfter::CloseSession(closed)),
+            ..
+        } => {
+            let _ = rt.sessions.close_session(closed);
+            rt.hud.slide_phase = SlidePhase::Idle;
+        }
+        SlidePhase::Switch {
+            close_after: Some(closed),
+            ..
+        } => {
+            let _ = rt.sessions.close_session(closed);
+            rt.hud.slide_phase = SlidePhase::Idle;
+        }
+        _ => {}
     }
 }
 
-/// Löst einen Richtungswechsel, Toggle-Hide oder Show per Single-Buffer-Transition aus.
+/// Startet einen nahtlos gekoppelten magnetischen Slide-Wechsel (oder ein lückenloses
+/// Crossfade im Fullscreen-Modus).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn start_coupled_switch(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    backbuffer: &[u32],
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    plat: &KernelHalPlatform,
+    now_tsc: u64,
+    to: tty::CompassDir,
+    enter_dir: (i8, i8),
+    close_after: Option<tty::CompassDir>,
+) {
+    let fb = &boot_info.framebuffer;
+    let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
+    let need_len = rt.hud.sprite_overlay_buf.len();
+    if rt.hud.sprite_prev_buf.len() != need_len {
+        rt.hud.sprite_prev_buf = alloc::vec![0u32; need_len];
+    }
+    if let Some(cur_dir) = rt.sessions.active_dir() {
+        let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
+        let atlas = active_atlas(rt.sessions.is_fullscreen());
+        stamp_footer_into_sprite(rt, cur_dir, atlas, &light, scale, audio_ctx.is_some());
+    }
+    let from_geom_base = (
+        rt.hud.panel_x as i32,
+        rt.hud.panel_y_target as i32,
+        rt.hud.panel_w,
+        rt.hud.panel_h,
+        rt.hud.panel_stride_px,
+    );
+    let prev_from_rect = rt.hud.prev_panel_rect;
+    core::mem::swap(&mut rt.hud.sprite_overlay_buf, &mut rt.hud.sprite_prev_buf);
+
+    let inherit = alloc::string::String::from(rt.sessions.active_cwd());
+    let (sess, _created) = rt.sessions.ensure_session(to, &inherit);
+    let valid_cwd = rt.vfs.ensure_valid_cwd(&sess.cwd);
+    sess.cwd = valid_cwd.clone();
+    rt.vfs.set_cwd(valid_cwd);
+    rt.sessions.set_active_raw(Some(to));
+    rt.sessions.vim_mode = tty::WindowCmdMode::Prompt;
+    rt.sessions.clear_vim_status();
+    render_panel_for_dir(boot_info, rt, to, backbuffer, audio_ctx, plat);
+
+    if rt.sessions.is_fullscreen() {
+        rt.hud.slide_phase = SlidePhase::Crossfade {
+            target: to,
+            elapsed_s: 0.0,
+            duration_s: 0.24,
+            mode: CrossfadeMode::Switch { close_after },
+        };
+    } else {
+        rt.hud.slide_phase = SlidePhase::Switch {
+            target: to,
+            enter_dx: enter_dir.0,
+            enter_dy: enter_dir.1,
+            spring: NormalizedSlideSpring::new(scale),
+            from_geom_base,
+            prev_from_rect,
+            prev_to_rect: (0, 0, 0, 0),
+            close_after,
+        };
+    }
+    rt.hud.panel_rendered_once = true;
+    rt.hud.last_slide_tsc = now_tsc;
+    rt.hud.logged_slide_locked = false;
+}
+
+/// Löst einen Richtungswechsel, Toggle-Hide oder Show per gekoppelter Magnet-Transition aus.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1245,18 +1354,28 @@ fn trigger_compass_dir(
     match rt.sessions.resolve_compass_intent(target) {
         tty::CompassIntent::Hide(cur) => {
             let (dx, dy) = cur.vector();
-            rt.hud.slide_phase = SlidePhase::Exit {
-                exit_dx: dx,
-                exit_dy: dy,
-                elapsed_s: 0.0,
-                after: ExitAfter::Hide,
-            };
+            if rt.sessions.is_fullscreen() {
+                rt.hud.slide_phase = SlidePhase::Crossfade {
+                    target: cur,
+                    elapsed_s: 0.0,
+                    duration_s: 0.22,
+                    mode: CrossfadeMode::FadeOut(ExitAfter::Hide),
+                };
+            } else {
+                rt.hud.slide_phase = SlidePhase::Exit {
+                    exit_dx: dx,
+                    exit_dy: dy,
+                    elapsed_s: 0.0,
+                    after: ExitAfter::Hide,
+                };
+            }
             rt.hud.last_slide_tsc = now_tsc;
             let mut msg = StackBuf::<96>::new();
             let _ = writeln!(
                 msg,
-                "\n[TTY-SLIDE] hide {} dir=({},{})\n",
+                "\n[TTY-SLIDE] hide {} fs={} dir=({},{})\n",
                 cur.label(),
+                rt.sessions.is_fullscreen(),
                 dx,
                 dy
             );
@@ -1264,10 +1383,7 @@ fn trigger_compass_dir(
         }
         tty::CompassIntent::Show(to) => {
             let inherit = alloc::string::String::from(rt.sessions.active_cwd());
-            let (sess, created) = rt.sessions.ensure_session(to, &inherit);
-            if created {
-                sess.emit_welcome_banner();
-            }
+            let (sess, _created) = rt.sessions.ensure_session(to, &inherit);
             let valid_cwd = rt.vfs.ensure_valid_cwd(&sess.cwd);
             sess.cwd = valid_cwd.clone();
             rt.vfs.set_cwd(valid_cwd);
@@ -1276,47 +1392,54 @@ fn trigger_compass_dir(
             rt.sessions.clear_vim_status();
             render_panel_for_dir(boot_info, rt, to, backbuffer, audio_ctx, plat);
             let (dx, dy) = to.vector();
-            rt.hud.slide_phase = SlidePhase::Enter {
-                target: to,
-                enter_dx: dx,
-                enter_dy: dy,
-                spring: NormalizedSlideSpring::new(scale),
-            };
+            if rt.sessions.is_fullscreen() {
+                rt.hud.slide_phase = SlidePhase::Crossfade {
+                    target: to,
+                    elapsed_s: 0.0,
+                    duration_s: 0.22,
+                    mode: CrossfadeMode::FadeIn,
+                };
+            } else {
+                rt.hud.slide_phase = SlidePhase::Enter {
+                    target: to,
+                    enter_dx: dx,
+                    enter_dy: dy,
+                    spring: NormalizedSlideSpring::new(scale),
+                };
+            }
             rt.hud.panel_rendered_once = true;
             rt.hud.last_slide_tsc = now_tsc;
             rt.hud.logged_slide_locked = false;
             let mut msg = StackBuf::<96>::new();
             let _ = writeln!(
                 msg,
-                "\n[TTY-SLIDE] show {} from=({},{})\n",
+                "\n[TTY-SLIDE] show {} fs={} from=({},{})\n",
                 to.label(),
+                rt.sessions.is_fullscreen(),
                 dx,
                 dy
             );
             serial_write_str(msg.as_str());
         }
         tty::CompassIntent::Switch { from, to } => {
-            let (edx, edy) = exit_direction_for_switch(to.vector());
             let (dx, dy) = to.vector();
-            rt.hud.slide_phase = SlidePhase::Exit {
-                exit_dx: edx,
-                exit_dy: edy,
-                elapsed_s: 0.0,
-                after: ExitAfter::Enter {
-                    to,
-                    enter_dx: dx,
-                    enter_dy: dy,
-                },
-            };
-            rt.hud.last_slide_tsc = now_tsc;
+            start_coupled_switch(
+                boot_info,
+                rt,
+                backbuffer,
+                audio_ctx,
+                plat,
+                now_tsc,
+                to,
+                (dx, dy),
+                None,
+            );
             let mut msg = StackBuf::<112>::new();
             let _ = writeln!(
                 msg,
-                "\n[TTY-SLIDE] switch {} -> {} exit=({},{}) enter=({},{})\n",
+                "\n[TTY-SLIDE] switch {} -> {} coupled enter=({},{})\n",
                 from.label(),
                 to.label(),
-                edx,
-                edy,
                 dx,
                 dy
             );
@@ -1337,12 +1460,21 @@ fn trigger_hide_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
     if let Some(cur) = rt.sessions.active_dir() {
         rt.sessions.sync_cwd_from_vfs(rt.vfs.cwd());
         let (dx, dy) = cur.vector();
-        rt.hud.slide_phase = SlidePhase::Exit {
-            exit_dx: dx,
-            exit_dy: dy,
-            elapsed_s: 0.0,
-            after: ExitAfter::Hide,
-        };
+        if rt.sessions.is_fullscreen() {
+            rt.hud.slide_phase = SlidePhase::Crossfade {
+                target: cur,
+                elapsed_s: 0.0,
+                duration_s: 0.22,
+                mode: CrossfadeMode::FadeOut(ExitAfter::Hide),
+            };
+        } else {
+            rt.hud.slide_phase = SlidePhase::Exit {
+                exit_dx: dx,
+                exit_dy: dy,
+                elapsed_s: 0.0,
+                after: ExitAfter::Hide,
+            };
+        }
         rt.hud.last_slide_tsc = now_tsc;
         let mut msg = StackBuf::<96>::new();
         let _ = writeln!(
@@ -1356,7 +1488,8 @@ fn trigger_hide_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
     }
 }
 
-/// Schließt die aktive Session endgültig (gleitet in ihrer Richtung raus, dann Heap-`drop`).
+/// Schließt die aktive Session endgültig (bringt die vorherige offene Session nahtlos
+/// in den Vordergrund oder zeigt den leeren Desktop, falls keine Session übrig ist).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1364,26 +1497,74 @@ fn trigger_hide_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
     feature = "target-a1502"
 ))]
 #[inline(never)]
-fn trigger_close_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
-    if let Some(cur) = rt.sessions.active_dir() {
-        let (dx, dy) = cur.vector();
+fn trigger_close_active(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    plat: &KernelHalPlatform,
+    now_tsc: u64,
+) {
+    finalize_pending_close(rt);
+    let Some(cur) = rt.sessions.active_dir() else {
+        return;
+    };
+    let (dx, dy) = cur.vector();
+    if let Some(prev) = rt.sessions.previous_session(cur) {
+        let fb = &boot_info.framebuffer;
+        let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+        if !bb_ptr.is_null() && fb.base != 0 {
+            let backbuffer = unsafe {
+                core::slice::from_raw_parts(bb_ptr, fb.width as usize * fb.height as usize)
+            };
+            start_coupled_switch(
+                boot_info,
+                rt,
+                backbuffer,
+                audio_ctx,
+                plat,
+                now_tsc,
+                prev,
+                (-dx, -dy),
+                Some(cur),
+            );
+            let mut msg = StackBuf::<112>::new();
+            let _ = writeln!(
+                msg,
+                "\n[TTY-SLIDE] close {} -> focus {} dir=({},{})\n",
+                cur.label(),
+                prev.label(),
+                dx,
+                dy
+            );
+            serial_write_str(msg.as_str());
+            return;
+        }
+    }
+    if rt.sessions.is_fullscreen() {
+        rt.hud.slide_phase = SlidePhase::Crossfade {
+            target: cur,
+            elapsed_s: 0.0,
+            duration_s: 0.22,
+            mode: CrossfadeMode::FadeOut(ExitAfter::CloseSession(cur)),
+        };
+    } else {
         rt.hud.slide_phase = SlidePhase::Exit {
             exit_dx: dx,
             exit_dy: dy,
             elapsed_s: 0.0,
             after: ExitAfter::CloseSession(cur),
         };
-        rt.hud.last_slide_tsc = now_tsc;
-        let mut msg = StackBuf::<96>::new();
-        let _ = writeln!(
-            msg,
-            "\n[TTY-SLIDE] close {} dir=({},{})\n",
-            cur.label(),
-            dx,
-            dy
-        );
-        serial_write_str(msg.as_str());
     }
+    rt.hud.last_slide_tsc = now_tsc;
+    let mut msg = StackBuf::<96>::new();
+    let _ = writeln!(
+        msg,
+        "\n[TTY-SLIDE] close {} dir=({},{})\n",
+        cur.label(),
+        dx,
+        dy
+    );
+    serial_write_str(msg.as_str());
 }
 
 /// Schaltet Fullscreen (`Cmd+A` / `:fullscreen`) mit lazy `-2 pt`-Atlas um.
@@ -1419,7 +1600,117 @@ fn toggle_fullscreen_mode(
     serial_write_str(msg.as_str());
 }
 
-/// Führt einen Schritt der überlappungsfreien Single-Buffer-2D-Transition aus.
+/// Zeichnet den kurzen Kupfer-Induktionsschimmer (`lock_pulse`) nach dem magnetischen Einrasten
+/// entlang der 4 äußeren Panel-Kanten ohne VRAM-Reads und ohne `sprite_overlay_buf` zu verändern.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn render_lock_pulse_rim(
+    boot_info: &BootInfo,
+    rt: &KernelRuntimeState,
+    row_scratch: &mut [u32],
+    pulse: f32,
+) {
+    let fb = &boot_info.framebuffer;
+    let fb_ptr = fb.base as *mut u32;
+    let fb_w = fb.width as usize;
+    let fb_h = fb.height as usize;
+    let stride = fb.stride as usize;
+    if fb_ptr.is_null() {
+        return;
+    }
+    let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
+    let rim_px = (3.0 * scale) as usize;
+    let hud = &rt.hud;
+    let spr = &hud.sprite_overlay_buf;
+    let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
+    let glow_a = (pulse * 0.72).clamp(0.0, 0.72);
+    let glow_r = 255.0f32;
+    let glow_g = 166.0f32;
+    let glow_b = 76.0f32;
+    let mix_px = |sp: u32, strength: f32| -> u32 {
+        let a = (glow_a * strength).clamp(0.0, 1.0);
+        let r = (((sp >> 16) & 0xFF) as f32 * (1.0 - a) + glow_r * a + 0.5) as u8;
+        let g = (((sp >> 8) & 0xFF) as f32 * (1.0 - a) + glow_g * a + 0.5) as u8;
+        let b = ((sp & 0xFF) as f32 * (1.0 - a) + glow_b * a + 0.5) as u8;
+        ferrum_common::pixel::pack_rgb(fb, r, g, b)
+    };
+    let mut draw_edge_span = |ly: usize, x0: usize, x1: usize, strength: f32| {
+        let sy = hud.panel_y_target + ly;
+        if sy >= fb_h || x1 <= x0 {
+            return;
+        }
+        let srow = ly * hud.panel_stride_px;
+        let mut run_start: Option<usize> = None;
+        for lx in x0..x1.min(hud.panel_w) {
+            let sx = hud.panel_x + lx;
+            if sx >= fb_w {
+                break;
+            }
+            let sp = spr[srow + lx] & 0x00FF_FFFF;
+            if sp == key_rgb {
+                if let Some(rs) = run_start.take() {
+                    let len = lx - rs;
+                    if len > 0 {
+                        unsafe {
+                            let dst = fb_ptr.add(sy * stride + hud.panel_x + rs);
+                            ferrum_hal::framebuf::blit_span_nt(dst, row_scratch.as_ptr(), len);
+                        }
+                    }
+                }
+                continue;
+            }
+            let rs = *run_start.get_or_insert(lx);
+            let dst_i = lx - rs;
+            if dst_i < row_scratch.len() {
+                row_scratch[dst_i] = mix_px(sp, strength);
+            }
+        }
+        if let Some(rs) = run_start {
+            let end = x1.min(hud.panel_w).min(fb_w.saturating_sub(hud.panel_x));
+            let len = end.saturating_sub(rs).min(row_scratch.len());
+            if len > 0 {
+                unsafe {
+                    let dst = fb_ptr.add(sy * stride + hud.panel_x + rs);
+                    ferrum_hal::framebuf::blit_span_nt(dst, row_scratch.as_ptr(), len);
+                }
+            }
+        }
+    };
+    let corner_skip = if hud.panel_corner_r > 0.5 {
+        (hud.panel_corner_r as usize).min(hud.panel_w / 4)
+    } else {
+        0
+    };
+    for k in 0..rim_px {
+        let strength = 1.0 - (k as f32 / rim_px as f32) * 0.65;
+        draw_edge_span(
+            k,
+            corner_skip,
+            hud.panel_w.saturating_sub(corner_skip),
+            strength,
+        );
+        draw_edge_span(
+            hud.panel_h.saturating_sub(1 + k),
+            corner_skip,
+            hud.panel_w.saturating_sub(corner_skip),
+            strength,
+        );
+    }
+    let y_lo = corner_skip;
+    let y_hi = hud.panel_h.saturating_sub(corner_skip);
+    for ly in y_lo..y_hi {
+        draw_edge_span(ly, 0, rim_px, 0.90);
+        draw_edge_span(ly, hud.panel_w.saturating_sub(rim_px), hud.panel_w, 0.90);
+    }
+    ferrum_hal::framebuf::flush_wc();
+}
+
+/// Führt einen Schritt der gekoppelten magnetischen 2D-Transition aus.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1432,8 +1723,6 @@ fn step_slide_transition(
     rt: &mut KernelRuntimeState,
     backbuffer: &[u32],
     row_scratch: &mut [u32],
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
-    plat: &KernelHalPlatform,
     timing: (u64, u64),
 ) {
     let (now_tsc, fade_elapsed_ms) = timing;
@@ -1454,6 +1743,132 @@ fn step_slide_transition(
     let mut phase = rt.hud.slide_phase;
     match phase {
         SlidePhase::Idle => {}
+        SlidePhase::LockPulse { ref mut spring } => {
+            let _ = spring.step_dt(dt_s);
+            let pulse = spring.lock_pulse();
+            render_lock_pulse_rim(boot_info, rt, row_scratch, pulse);
+            if pulse <= 0.001 {
+                rt.hud.slide_phase = SlidePhase::Idle;
+            } else {
+                rt.hud.slide_phase = phase;
+            }
+        }
+        SlidePhase::Crossfade {
+            target,
+            ref mut elapsed_s,
+            duration_s,
+            mode,
+        } => {
+            *elapsed_s += dt_s;
+            let t = (*elapsed_s / duration_s.max(0.01)).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            let alpha_q8 = (smooth * 256.0 + 0.5) as u32;
+            let pw = rt.hud.panel_w.min(fb_w);
+            let ph = rt.hud.panel_h.min(fb_h);
+            match mode {
+                CrossfadeMode::Switch { close_after } => unsafe {
+                    rt.hud.soft_pipe.blit_crossfade_2d_ram(
+                        fb,
+                        &rt.hud.sprite_prev_buf,
+                        rt.hud.panel_stride_px,
+                        false,
+                        &rt.hud.sprite_overlay_buf,
+                        rt.hud.panel_stride_px,
+                        false,
+                        pw,
+                        ph,
+                        alpha_q8,
+                        row_scratch,
+                    );
+                    if t >= 1.0 {
+                        if let Some(closed) = close_after {
+                            let _ = rt.sessions.close_session(closed);
+                        }
+                        rt.hud.soft_pipe.state.sprite.enabled = true;
+                        rt.hud.soft_pipe.state.sprite.pos_x = 0;
+                        rt.hud.soft_pipe.state.sprite.pos_y = 0;
+                        rt.hud.soft_pipe.state.sprite.width = pw;
+                        rt.hud.soft_pipe.state.sprite.height = ph;
+                        rt.hud.prev_panel_rect = (0, 0, pw as i32, ph as i32);
+                        rt.hud.slide_phase = SlidePhase::Idle;
+                        rt.hud.last_breath_step = None;
+                        rt.hud.last_footer_ms = 0;
+                        let mut msg = StackBuf::<112>::new();
+                        let _ = writeln!(
+                            msg,
+                            "[CROSSFADE] locked dir={} open={}",
+                            target.label(),
+                            rt.sessions.open_count()
+                        );
+                        serial_write_str(msg.as_str());
+                        serial_write_str("[SHELL] Ready on COM1 (type 'help')\nferrum> ");
+                    } else {
+                        rt.hud.slide_phase = phase;
+                    }
+                },
+                CrossfadeMode::FadeIn => unsafe {
+                    rt.hud.soft_pipe.blit_crossfade_2d_ram(
+                        fb,
+                        backbuffer,
+                        fb_w,
+                        true,
+                        &rt.hud.sprite_overlay_buf,
+                        rt.hud.panel_stride_px,
+                        false,
+                        pw,
+                        ph,
+                        alpha_q8,
+                        row_scratch,
+                    );
+                    if t >= 1.0 {
+                        rt.hud.prev_panel_rect = (0, 0, pw as i32, ph as i32);
+                        rt.hud.slide_phase = SlidePhase::Idle;
+                        rt.hud.last_breath_step = None;
+                        rt.hud.last_footer_ms = 0;
+                    } else {
+                        rt.hud.slide_phase = phase;
+                    }
+                },
+                CrossfadeMode::FadeOut(after) => unsafe {
+                    rt.hud.soft_pipe.blit_crossfade_2d_ram(
+                        fb,
+                        &rt.hud.sprite_overlay_buf,
+                        rt.hud.panel_stride_px,
+                        false,
+                        backbuffer,
+                        fb_w,
+                        true,
+                        pw,
+                        ph,
+                        alpha_q8,
+                        row_scratch,
+                    );
+                    if t >= 1.0 {
+                        rt.hud.prev_panel_rect = (0, 0, 0, 0);
+                        match after {
+                            ExitAfter::Hide => {
+                                rt.sessions.set_active_raw(None);
+                                serial_write_str("[CROSSFADE] hidden (live background active)\n");
+                            }
+                            ExitAfter::CloseSession(closed) => {
+                                let _ = rt.sessions.close_session(closed);
+                                let mut msg = StackBuf::<96>::new();
+                                let _ = writeln!(
+                                    msg,
+                                    "[CROSSFADE] closed {} open={}\n",
+                                    closed.label(),
+                                    rt.sessions.open_count()
+                                );
+                                serial_write_str(msg.as_str());
+                            }
+                        }
+                        rt.hud.slide_phase = SlidePhase::Idle;
+                    } else {
+                        rt.hud.slide_phase = phase;
+                    }
+                },
+            }
+        }
         SlidePhase::Exit {
             exit_dx,
             exit_dy,
@@ -1467,7 +1882,6 @@ fn step_slide_transition(
             let px = rt.hud.panel_x as i32 + (exit_dx as f32 * tx * p) as i32;
             let py = rt.hud.panel_y_target as i32 + (exit_dy as f32 * ty * p) as i32;
             if p >= 1.0 {
-                // Vollständig außerhalb: Hintergrund sauber restaurieren, erst danach Phase B!
                 rt.hud.soft_pipe.state.sprite.enabled = false;
                 let prev = rt.hud.prev_panel_rect;
                 rt.hud.prev_panel_rect = unsafe {
@@ -1496,33 +1910,6 @@ fn step_slide_transition(
                             rt.sessions.open_count()
                         );
                         serial_write_str(msg.as_str());
-                    }
-                    ExitAfter::Enter {
-                        to,
-                        enter_dx,
-                        enter_dy,
-                    } => {
-                        let inherit = alloc::string::String::from(rt.sessions.active_cwd());
-                        let (sess, created) = rt.sessions.ensure_session(to, &inherit);
-                        if created {
-                            sess.emit_welcome_banner();
-                        }
-                        let valid_cwd = rt.vfs.ensure_valid_cwd(&sess.cwd);
-                        sess.cwd = valid_cwd.clone();
-                        rt.vfs.set_cwd(valid_cwd);
-                        rt.sessions.set_active_raw(Some(to));
-                        rt.sessions.vim_mode = tty::WindowCmdMode::Prompt;
-                        rt.sessions.clear_vim_status();
-                        // Denselben Single-Buffer nun überlappungsfrei für `to` neu befüllen.
-                        render_panel_for_dir(boot_info, rt, to, backbuffer, audio_ctx, plat);
-                        rt.hud.slide_phase = SlidePhase::Enter {
-                            target: to,
-                            enter_dx,
-                            enter_dy,
-                            spring: NormalizedSlideSpring::new(scale),
-                        };
-                        rt.hud.last_slide_tsc = now_tsc;
-                        rt.hud.logged_slide_locked = false;
                     }
                 }
             } else {
@@ -1555,8 +1942,15 @@ fn step_slide_transition(
             let rem = 1.0 - p;
             let tx = slide_travel_px(enter_dx, rt.hud.panel_x, rt.hud.panel_w, fb_w);
             let ty = slide_travel_px(enter_dy, rt.hud.panel_y_target, rt.hud.panel_h, fb_h);
-            let px = rt.hud.panel_x as i32 + (enter_dx as f32 * tx * rem) as i32;
-            let py = rt.hud.panel_y_target as i32 + (enter_dy as f32 * ty * rem) as i32;
+            let disp_px = |travel: f32| -> f32 {
+                if rem >= 0.0 {
+                    travel * rem
+                } else {
+                    rem * travel.min(768.0 * scale)
+                }
+            };
+            let px = rt.hud.panel_x as i32 + (enter_dx as f32 * disp_px(tx)) as i32;
+            let py = rt.hud.panel_y_target as i32 + (enter_dy as f32 * disp_px(ty)) as i32;
             if py > rt.hud.slide_max_y {
                 rt.hud.slide_max_y = py;
             }
@@ -1580,7 +1974,7 @@ fn step_slide_transition(
 
             if spring.settled() {
                 let elapsed_ms = (spring.elapsed_s() * 1000.0) as u32;
-                rt.hud.slide_phase = SlidePhase::Idle;
+                rt.hud.slide_phase = SlidePhase::LockPulse { spring: *spring };
                 rt.hud.last_breath_step = None;
                 rt.hud.last_footer_ms = 0;
                 if !rt.hud.logged_slide_locked {
@@ -1600,6 +1994,96 @@ fn step_slide_transition(
                     serial_write_str(lock_msg.as_str());
                     serial_write_str("[SHELL] Ready on COM1 (type 'help')\nferrum> ");
                 }
+            } else {
+                rt.hud.slide_phase = phase;
+            }
+        }
+        SlidePhase::Switch {
+            target,
+            enter_dx,
+            enter_dy,
+            ref mut spring,
+            from_geom_base,
+            ref mut prev_from_rect,
+            ref mut prev_to_rect,
+            close_after,
+        } => {
+            let p = spring.step_dt(dt_s);
+            let fullscreen = rt.sessions.is_fullscreen();
+            let gap_x = if fullscreen {
+                (16.0 * scale) as usize
+            } else {
+                rt.hud.panel_x.saturating_add(4)
+            };
+            let gap_y = if fullscreen {
+                (16.0 * scale) as usize
+            } else {
+                rt.hud.panel_y_target.saturating_add(4)
+            };
+            let tx = from_geom_base.2.max(rt.hud.panel_w).saturating_add(gap_x) as f32;
+            let ty = from_geom_base.3.max(rt.hud.panel_h).saturating_add(gap_y) as f32;
+            let rem = 1.0 - p;
+            let to_disp = |travel: f32| -> f32 {
+                if rem >= 0.0 {
+                    travel * rem
+                } else {
+                    rem * travel.min(768.0 * scale)
+                }
+            };
+            let fx = from_geom_base.0 - (enter_dx as f32 * tx * p) as i32;
+            let fy = from_geom_base.1 - (enter_dy as f32 * ty * p) as i32;
+            let mx = rt.hud.panel_x as i32 + (enter_dx as f32 * to_disp(tx)) as i32;
+            let my = rt.hud.panel_y_target as i32 + (enter_dy as f32 * to_disp(ty)) as i32;
+
+            let (new_f, new_t) = unsafe {
+                rt.hud.soft_pipe.blit_coupled_sprites_2d_ram(
+                    fb,
+                    backbuffer,
+                    &rt.hud.sprite_prev_buf,
+                    (fx, fy, from_geom_base.2, from_geom_base.3, from_geom_base.4),
+                    &rt.hud.sprite_overlay_buf,
+                    (
+                        mx,
+                        my,
+                        rt.hud.panel_w,
+                        rt.hud.panel_h,
+                        rt.hud.panel_stride_px,
+                    ),
+                    row_scratch,
+                    *prev_from_rect,
+                    *prev_to_rect,
+                )
+            };
+            *prev_from_rect = new_f;
+            *prev_to_rect = new_t;
+            rt.hud.prev_panel_rect = new_t;
+
+            if spring.settled() {
+                if let Some(closed) = close_after {
+                    let _ = rt.sessions.close_session(closed);
+                }
+                rt.hud.soft_pipe.state.sprite.enabled = true;
+                rt.hud.soft_pipe.state.sprite.pos_x = rt.hud.panel_x as i32;
+                rt.hud.soft_pipe.state.sprite.pos_y = rt.hud.panel_y_target as i32;
+                rt.hud.soft_pipe.state.sprite.width = rt.hud.panel_w;
+                rt.hud.soft_pipe.state.sprite.height = rt.hud.panel_h;
+                rt.hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
+                rt.hud.slide_phase = SlidePhase::LockPulse { spring: *spring };
+                rt.hud.last_breath_step = None;
+                rt.hud.last_footer_ms = 0;
+                let elapsed_ms = (spring.elapsed_s() * 1000.0) as u32;
+                let mut lock_msg = StackBuf::<128>::new();
+                let _ = writeln!(
+                    lock_msg,
+                    "[SLIDE] locked dir={} x={} y={} elapsed_ms={} open={}",
+                    target.label(),
+                    mx,
+                    my,
+                    elapsed_ms,
+                    rt.sessions.open_count()
+                );
+                serial_write_str(lock_msg.as_str());
+                serial_write_str("[SHELL] Ready on COM1 (type 'help')\nferrum> ");
             } else {
                 rt.hud.slide_phase = phase;
             }
@@ -1874,9 +2358,11 @@ fn redraw_console_band_in_place(
     feature = "target-a1502"
 ))]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn dispatch_shell_line(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
+    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
     plat: &mut KernelHalPlatform,
     now_tsc: u64,
     now_ms: u64,
@@ -1976,7 +2462,7 @@ fn dispatch_shell_line(
             rt.hud.panel_rendered_once = false;
         }
         crate::shell::ShellAction::CloseSession => {
-            trigger_close_active(rt, now_tsc);
+            trigger_close_active(boot_info, rt, audio_ctx, plat, now_tsc);
         }
         crate::shell::ShellAction::Reboot => {
             rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
@@ -2005,7 +2491,7 @@ fn execute_vim_cmd(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
     audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
-    plat: &KernelHalPlatform,
+    plat: &mut KernelHalPlatform,
     row_scratch: &mut [u32],
     now_tsc: u64,
     cmd: tty::VimCmd,
@@ -2017,7 +2503,7 @@ fn execute_vim_cmd(
         }
         tty::VimCmd::Quit => {
             rt.sessions.clear_vim_status();
-            trigger_close_active(rt, now_tsc);
+            trigger_close_active(boot_info, rt, audio_ctx, plat, now_tsc);
         }
         tty::VimCmd::ToggleFullscreen => {
             rt.sessions.clear_vim_status();
@@ -2047,6 +2533,18 @@ fn execute_vim_cmd(
                 sess.server.clear_scrollback();
             }
             serial_write_str("\x1b[2J\x1b[H");
+        }
+        tty::VimCmd::Reboot => {
+            rt.sessions.clear_vim_status();
+            serial_write_str("\n[POWER] Syncing VFS/storage & rebooting...\n");
+            if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
+                north
+                    .server
+                    .push_log_str("[POWER] Syncing VFS/storage & rebooting...\n");
+            }
+            rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
+            drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
+            arch::power::reboot(&rt.acpi_info);
         }
         tty::VimCmd::Unknown(name) => {
             let mut err_msg = alloc::string::String::with_capacity(name.len() + 32);
@@ -2092,8 +2590,8 @@ fn poll_shell_and_commands(
                     continue;
                 }
                 if ev.usage == 0x14 {
-                    // Cmd+Q: aktive Session endgültig schließen
-                    trigger_close_active(rt, now_tsc);
+                    // Cmd+Q: aktive Session endgültig schließen (vorherige kommt in den Vordergrund)
+                    trigger_close_active(boot_info, rt, audio_ctx, plat, now_tsc);
                     continue;
                 }
                 if let Some(dir) = tty::CompassDir::from_hid_usage(ev.usage) {
@@ -2113,6 +2611,41 @@ fn poll_shell_and_commands(
         let Some(active_dir) = rt.sessions.active_dir() else {
             continue;
         };
+
+        // Scrollback (PgUp/PgDn bzw. Fn+Up/Down & Shift+Up/Down) auch im Normal-Modus erlauben.
+        if !matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Command(_)) {
+            let page_step = scroll_cap.saturating_sub(1).max(1);
+            let scrolled = match ev.decoded {
+                crate::input::DecodedKey::PageUp => {
+                    if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                        sess.server.scroll_up(page_step, scroll_cap);
+                    }
+                    true
+                }
+                crate::input::DecodedKey::PageDown => {
+                    if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                        sess.server.scroll_down(page_step);
+                    }
+                    true
+                }
+                crate::input::DecodedKey::ScrollLineUp => {
+                    if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                        sess.server.scroll_up(1, scroll_cap);
+                    }
+                    true
+                }
+                crate::input::DecodedKey::ScrollLineDown => {
+                    if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                        sess.server.scroll_down(1);
+                    }
+                    true
+                }
+                _ => false,
+            };
+            if scrolled {
+                continue;
+            }
+        }
 
         // Vim-ähnlicher Esc + `:` Befehlsmodus
         if matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Prompt) {
@@ -2138,22 +2671,6 @@ fn poll_shell_and_commands(
             };
             let tty_srv = &mut sess.server;
             match ev.decoded {
-                crate::input::DecodedKey::PageUp => {
-                    tty_srv.scroll_up(scroll_cap, scroll_cap);
-                    continue;
-                }
-                crate::input::DecodedKey::PageDown => {
-                    tty_srv.scroll_down(scroll_cap);
-                    continue;
-                }
-                crate::input::DecodedKey::ScrollLineUp => {
-                    tty_srv.scroll_up(1, scroll_cap);
-                    continue;
-                }
-                crate::input::DecodedKey::ScrollLineDown => {
-                    tty_srv.scroll_down(1);
-                    continue;
-                }
                 crate::input::DecodedKey::Tab => {
                     let outcome = crate::shell::completion::complete_line(
                         tty_srv.ldisc.current_line_str(),
@@ -2210,7 +2727,9 @@ fn poll_shell_and_commands(
             }
         }
         if let Some(line_str) = ready_line {
-            dispatch_shell_line(boot_info, rt, plat, now_tsc, now_ms, active_dir, &line_str);
+            dispatch_shell_line(
+                boot_info, rt, audio_ctx, plat, now_tsc, now_ms, active_dir, &line_str,
+            );
         }
     }
 
@@ -2302,7 +2821,9 @@ fn poll_shell_and_commands(
                         }
                         None => continue,
                     };
-                    dispatch_shell_line(boot_info, rt, plat, now_tsc, now_ms, dir, &line_str);
+                    dispatch_shell_line(
+                        boot_info, rt, audio_ctx, plat, now_tsc, now_ms, dir, &line_str,
+                    );
                 } else {
                     let _ = rt.com1_fallback_ldisc.take_line();
                     serial_write_str("[TTY] No active session (use Cmd+E or ESC:north)\nferrum> ");
@@ -2353,19 +2874,28 @@ fn step_cursor_plane(
     let glyph_y0 = hud.panel_y_target + hud.cursor_panel_xy.1;
     let cur_center_x = glyph_x0 + cell_w / 2;
     let cur_center_y = glyph_y0 + cell_h / 2;
-    let cur_x0 = cur_center_x.saturating_sub(cur_sz / 2);
-    let cur_y0 = cur_center_y.saturating_sub(cur_sz / 2);
+    let cur_x0_i = cur_center_x as i32 - (cur_sz as i32 / 2);
+    let cur_y0_i = cur_center_y as i32 - (cur_sz as i32 / 2);
     let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
     let overlay_ch = cur_char.filter(|&c| c != ' ');
 
     for cy in 0..cur_sz {
-        let sy = cur_y0 + cy;
+        let sy_i = cur_y0_i + cy as i32;
+        if sy_i < 0 {
+            continue;
+        }
+        let sy = sy_i as usize;
         if sy >= fb_h {
             break;
         }
+        let mut sx_start: Option<usize> = None;
         let mut w_out = 0usize;
         for cx in 0..cur_sz {
-            let sx = cur_x0 + cx;
+            let sx_i = cur_x0_i + cx as i32;
+            if sx_i < 0 {
+                continue;
+            }
+            let sx = sx_i as usize;
             if sx >= fb_w {
                 break;
             }
@@ -2411,13 +2941,16 @@ fn step_cursor_plane(
                     }
                 }
             }
-            row_scratch[cx] = ferrum_common::pixel::pack_rgb(fb, mixed.0, mixed.1, mixed.2);
-            w_out = cx + 1;
+            let _ = sx_start.get_or_insert(sx);
+            row_scratch[w_out] = ferrum_common::pixel::pack_rgb(fb, mixed.0, mixed.1, mixed.2);
+            w_out += 1;
         }
-        if w_out > 0 {
-            unsafe {
-                let dst = fb_ptr.add(sy * stride + cur_x0);
-                ferrum_hal::framebuf::blit_span_nt(dst, row_scratch.as_ptr(), w_out);
+        if let Some(sx0) = sx_start {
+            if w_out > 0 {
+                unsafe {
+                    let dst = fb_ptr.add(sy * stride + sx0);
+                    ferrum_hal::framebuf::blit_span_nt(dst, row_scratch.as_ptr(), w_out);
+                }
             }
         }
     }
@@ -2627,8 +3160,8 @@ fn step_settled_hud_and_shell(
                         rt.usb.keyboards.len()
                     );
                     serial_write_str(hmsg.as_str());
-                    if let Some(sess) = rt.sessions.active_session_mut() {
-                        sess.server.push_log_str(hmsg.as_str());
+                    if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
+                        north.server.push_log_str(hmsg.as_str());
                     }
                     if rt.sessions.active_dir().is_some()
                         && matches!(rt.hud.slide_phase, SlidePhase::Idle)
@@ -2650,7 +3183,11 @@ fn step_settled_hud_and_shell(
 
     // Falls ein Shortcut gerade eine Transition oder Refresh gestartet hat, hier keinen
     // Cursor/Footer auf den unfertigen Zustand zeichnen!
-    if !matches!(rt.hud.slide_phase, SlidePhase::Idle) || !rt.hud.panel_rendered_once {
+    if !matches!(
+        rt.hud.slide_phase,
+        SlidePhase::Idle | SlidePhase::LockPulse { .. }
+    ) || !rt.hud.panel_rendered_once
+    {
         return;
     }
 
@@ -2760,17 +3297,28 @@ fn step_phase_c_frame(
     if !matches!(rt.hud.slide_phase, SlidePhase::Idle) {
         let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
         let now_ms = arch::irq::timer_ticks_ms();
-        // Eingaben auch während Transitionen annehmen (z. B. schnelles Cmd+X oder ESC:south).
-        poll_shell_and_commands(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, now_ms);
-        step_slide_transition(
-            boot_info,
-            rt,
-            backbuffer,
-            row_scratch,
-            audio_ctx,
-            plat,
-            (now_tsc, fade_elapsed_ms),
-        );
+        if matches!(rt.hud.slide_phase, SlidePhase::LockPulse { .. }) {
+            step_settled_hud_and_shell(boot_info, rt, renderer, fb_sink, audio_ctx, plat, now_tsc);
+            if matches!(rt.hud.slide_phase, SlidePhase::LockPulse { .. }) {
+                step_slide_transition(
+                    boot_info,
+                    rt,
+                    backbuffer,
+                    row_scratch,
+                    (now_tsc, fade_elapsed_ms),
+                );
+            }
+        } else {
+            // Eingaben auch während Transitionen annehmen (z. B. schnelles Cmd+X oder ESC:south).
+            poll_shell_and_commands(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, now_ms);
+            step_slide_transition(
+                boot_info,
+                rt,
+                backbuffer,
+                row_scratch,
+                (now_tsc, fade_elapsed_ms),
+            );
+        }
     } else {
         step_settled_hud_and_shell(boot_info, rt, renderer, fb_sink, audio_ctx, plat, now_tsc);
     }

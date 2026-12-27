@@ -33,6 +33,7 @@ pub enum VimCmd {
     Hide,
     ListSessions,
     Clear,
+    Reboot,
     Noop,
     Unknown(String),
 }
@@ -70,6 +71,7 @@ pub fn parse_vim_command(raw: &str) -> VimCmd {
         "hide" | "close" => VimCmd::Hide,
         "sessions" | "ls" => VimCmd::ListSessions,
         "clear" => VimCmd::Clear,
+        "reboot" => VimCmd::Reboot,
         other => VimCmd::Unknown(String::from(other)),
     }
 }
@@ -177,6 +179,7 @@ mod tests {
             ("sessions", VimCmd::ListSessions),
             ("ls", VimCmd::ListSessions),
             ("clear", VimCmd::Clear),
+            ("reboot", VimCmd::Reboot),
             ("", VimCmd::Noop),
             ("   ", VimCmd::Noop),
             ("bogus", VimCmd::Unknown(String::from("bogus"))),

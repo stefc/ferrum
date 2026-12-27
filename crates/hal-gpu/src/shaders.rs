@@ -73,9 +73,13 @@ pub fn render_smoked_paper_glass(
     let base_b = 18.0f32 / 255.0;
     let inv_255 = 1.0f32 / 255.0;
     let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
-    let r_cut = ((corner_radius_px as usize).saturating_add(2))
-        .min(panel_w / 2)
-        .min(panel_h / 2);
+    let r_cut = if corner_radius_px <= 0.5 {
+        0
+    } else {
+        ((corner_radius_px as usize).saturating_add(2))
+            .min(panel_w / 2)
+            .min(panel_h / 2)
+    };
 
     let fb_w = fb.width as usize;
     let fb_h = fb.height as usize;
@@ -290,7 +294,7 @@ pub fn render_rusty_forge_frame(
 }
 
 /// Konfigurierbare Variante von [`render_rusty_forge_frame`] (u. a. für Fullscreen
-/// mit dünnem Außenrahmen und ausgeblendeter Header-Trennlinie).
+/// ohne Rahmen; Header- und Footer-Trennlinien bleiben bewusst deaktiviert).
 #[allow(clippy::too_many_arguments)]
 pub fn render_rusty_forge_frame_opts(
     sprite_buf: &mut [u32],
@@ -299,7 +303,7 @@ pub fn render_rusty_forge_frame_opts(
     panel_h: usize,
     corner_radius_px: f32,
     bezel_w: f32,
-    draw_header_divider: bool,
+    _draw_header_divider: bool,
     scale: f32,
     light: &LightingRig,
 ) {
@@ -437,46 +441,241 @@ pub fn render_rusty_forge_frame_opts(
             sprite_buf[row_dst + x] = packed;
         }
     }
+}
 
-    // 2. Horizontale Rost-Kupfer-Trennlinien für Header (optional) & Footer.
-    let header_y = (bezel_w + 54.0 * scale) as usize;
-    let footer_y = panel_h.saturating_sub((bezel_w + 36.0 * scale) as usize);
-    let div_h = if scale >= 1.5 { 3usize } else { 2usize };
-    let x_start = (bezel_w as usize) + 1;
-    let x_end = panel_w.saturating_sub((bezel_w as usize) + 1);
+/// Prüft, ob `(x, y)` innerhalb des abgerundeten Panel-Innenbereichs (`d <= -bezel_w`) liegt.
+#[inline]
+pub fn is_inside_panel_interior(
+    x: usize,
+    y: usize,
+    panel_w: usize,
+    panel_h: usize,
+    corner_radius_px: f32,
+    bezel_w: f32,
+) -> bool {
+    if bezel_w <= 0.0 || corner_radius_px <= 0.5 {
+        return x < panel_w && y < panel_h;
+    }
+    let hw = panel_w as f32 * 0.5;
+    let hh = panel_h as f32 * 0.5;
+    let px = (x as f32 + 0.5) - hw;
+    let py = (y as f32 + 0.5) - hh;
+    sdf_apple_squircle_euclid(px, py, hw, hh, corner_radius_px) <= -bezel_w
+}
 
-    let dividers: &[usize] = if draw_header_divider {
-        &[header_y, footer_y]
-    } else {
-        &[footer_y]
-    };
-    for &dy0 in dividers {
-        for off in 0..div_h {
-            let y = dy0 + off;
-            if y >= panel_h {
+/// Berechnet die gültige horizontale Spanne `[x0, x1)` einer Zeile `y` innerhalb
+/// der Panel-Innenfläche (für rahmen- und artefaktfreie Rounded-Corner-Streifen).
+#[inline(never)]
+pub fn panel_interior_row_span(
+    y: usize,
+    panel_w: usize,
+    panel_h: usize,
+    corner_radius_px: f32,
+    bezel_w: f32,
+) -> (usize, usize) {
+    let bx = bezel_w.max(0.0) as usize;
+    if corner_radius_px <= 0.5 || bx == 0 {
+        return (bx, panel_w.saturating_sub(bx));
+    }
+    let r_check = (corner_radius_px + 2.0) as usize;
+    if y >= r_check && y < panel_h.saturating_sub(r_check) {
+        return (bx, panel_w.saturating_sub(bx));
+    }
+    let mut x0 = bx;
+    let max_x = panel_w.saturating_sub(bx);
+    while x0 < max_x
+        && !is_inside_panel_interior(x0, y, panel_w, panel_h, corner_radius_px, bezel_w)
+    {
+        x0 += 1;
+    }
+    let mut x1 = max_x;
+    while x1 > x0
+        && !is_inside_panel_interior(x1 - 1, y, panel_w, panel_h, corner_radius_px, bezel_w)
+    {
+        x1 -= 1;
+    }
+    (x0, x1)
+}
+
+#[derive(Clone, Copy)]
+struct MetalBandSpec {
+    panel_w: usize,
+    panel_h: usize,
+    dst_x_off: usize,
+    dst_y0: usize,
+    band_y_panel: usize,
+    band_h: usize,
+    corner_radius_px: f32,
+    bezel_w: f32,
+    base_rgb: [f32; 3],
+    hi_rgb: [f32; 3],
+    scale: f32,
+    clip_corners: bool,
+}
+
+#[inline(never)]
+fn render_brushed_metal_band(
+    buf: &mut [u32],
+    stride_px: usize,
+    spec: &MetalBandSpec,
+    light: &LightingRig,
+) {
+    if spec.band_h == 0 || spec.panel_w == 0 {
+        return;
+    }
+    let panel_w = spec.panel_w;
+    let panel_h = spec.panel_h;
+    let dst_x_off = spec.dst_x_off;
+    let dst_y0 = spec.dst_y0;
+    let band_y_panel = spec.band_y_panel;
+    let band_h = spec.band_h;
+    let corner_radius_px = spec.corner_radius_px;
+    let bezel_w = spec.bezel_w;
+    let base_rgb = spec.base_rgb;
+    let hi_rgb = spec.hi_rgb;
+    let scale = spec.scale;
+    let clip_corners = spec.clip_corners;
+    let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
+    let inv_h = 1.0 / max_f32((band_h.saturating_sub(1)) as f32, 1.0);
+    let inv_w = 1.0 / max_f32(panel_w as f32, 1.0);
+    let s = max_f32(scale, 0.5);
+    let lx = light.dir[0];
+    let bevel_px = 4.0 * s;
+
+    for ly in 0..band_h {
+        let py_panel = band_y_panel + ly;
+        let (ix0, ix1) = if clip_corners {
+            panel_interior_row_span(py_panel, panel_w, panel_h, corner_radius_px, bezel_w)
+        } else {
+            let bx = bezel_w.max(0.0) as usize;
+            (bx, panel_w.saturating_sub(bx))
+        };
+        if ix1 <= ix0 {
+            continue;
+        }
+        let v = ly as f32 * inv_h;
+        // Satinierte horizontale Glanzband-Reflexion (oben-mittig).
+        let sheen_d = (v - 0.34) / 0.30;
+        let sheen = 1.0 / (1.0 + sheen_d * sheen_d * 2.2);
+        let sub_d = (v - 0.80) / 0.24;
+        let sub_sheen = 0.28 / (1.0 + sub_d * sub_d * 3.0);
+        // Dezente vertikale Kantenfase oben und unten.
+        let top_ao = clamp_f32((ly as f32 + 1.0) / bevel_px, 0.0, 1.0);
+        let bot_ao = clamp_f32(((band_h - ly) as f32) / bevel_px, 0.0, 1.0);
+        let edge_ao = 0.72 + 0.28 * top_ao.min(bot_ao);
+        let row_brush =
+            (((ly as u32).wrapping_mul(0x85EB_CA6B) ^ 0x9E37_79B9) & 0xFF) as f32 / 255.0;
+        let row_streak = (row_brush - 0.5) * 0.045;
+        let dst_row = (dst_y0 + ly) * stride_px;
+        let y_freq = (py_panel as f32) * (0.48 / s);
+
+        let base_r = lerp_f32(
+            base_rgb[0],
+            hi_rgb[0],
+            clamp_f32(sheen * 0.86 + sub_sheen, 0.0, 1.0),
+        );
+        let base_g = lerp_f32(
+            base_rgb[1],
+            hi_rgb[1],
+            clamp_f32(sheen * 0.86 + sub_sheen, 0.0, 1.0),
+        );
+        let base_b = lerp_f32(
+            base_rgb[2],
+            hi_rgb[2],
+            clamp_f32(sheen * 0.86 + sub_sheen, 0.0, 1.0),
+        );
+
+        // Feine horizontale Polierstreifen + dezente Tageslicht-Richtung.
+        for px_panel in ix0..ix1 {
+            if px_panel < dst_x_off {
+                continue;
+            }
+            let dx = px_panel - dst_x_off;
+            if dst_row + dx >= buf.len() {
                 break;
             }
-            let row_dst = y * sprite_stride_px;
-            let row_shade = if off == 0 { 1.15f32 } else { 0.62f32 };
-            for x in x_start..x_end {
-                if row_dst + x >= sprite_buf.len() {
-                    break;
-                }
-                let n = rust_fbm_4oct(x as f32 * tex_scale * 1.4, y as f32 * tex_scale * 1.4);
-                let rm = clamp_f32((n - 0.35) * 2.2, 0.0, 1.0);
-                let r = lerp_f32(iron[0] * 1.25, ochre[0] * 0.92, rm) * row_shade * light.rgb[0];
-                let g = lerp_f32(iron[1] * 1.20, ochre[1] * 0.72, rm) * row_shade * light.rgb[1];
-                let b = lerp_f32(iron[2] * 1.15, oxide[2] * 0.85, rm) * row_shade * light.rgb[2];
-                let mut packed = ((clamp_f32(r, 0.0, 1.0) * 255.0 + 0.5) as u32) << 16
-                    | ((clamp_f32(g, 0.0, 1.0) * 255.0 + 0.5) as u32) << 8
-                    | ((clamp_f32(b, 0.0, 1.0) * 255.0 + 0.5) as u32);
-                if packed == key_rgb {
-                    packed ^= 1;
-                }
-                sprite_buf[row_dst + x] = packed;
+            let u = px_panel as f32 * inv_w - 0.5;
+            let light_tilt = 0.94 + 0.14 * clamp_f32(u * lx * 2.2 + 0.5, 0.0, 1.0);
+            let micro = (value_noise(px_panel as f32 * (0.018 / s), y_freq) - 0.5) * 0.048;
+            let gain = (light_tilt + row_streak + micro) * edge_ao;
+            // Dezente Lichtwärme ohne die Metallfarbe auszuwaschen.
+            let r = clamp_f32(base_r * gain * (0.88 + 0.12 * light.rgb[0]), 0.0, 1.0);
+            let g = clamp_f32(base_g * gain * (0.88 + 0.12 * light.rgb[1]), 0.0, 1.0);
+            let b = clamp_f32(base_b * gain * (0.88 + 0.12 * light.rgb[2]), 0.0, 1.0);
+            let mut packed = ((r * 255.0 + 0.5) as u32) << 16
+                | ((g * 255.0 + 0.5) as u32) << 8
+                | ((b * 255.0 + 0.5) as u32);
+            if packed == key_rgb {
+                packed ^= 1;
             }
+            buf[dst_row + dx] = packed;
         }
     }
+}
+
+/// Rendert einen opaken Hintergrund aus **poliertem Kupfer** für den HUD-Header
+/// (pixelgenau innerhalb des abgerundeten Rahmens geclippt).
+#[allow(clippy::too_many_arguments)]
+pub fn render_polished_copper_bar(
+    sprite_buf: &mut [u32],
+    sprite_stride_px: usize,
+    panel_w: usize,
+    panel_h: usize,
+    band_y: usize,
+    band_h: usize,
+    corner_radius_px: f32,
+    bezel_w: f32,
+    light: &LightingRig,
+    scale: f32,
+) {
+    let spec = MetalBandSpec {
+        panel_w,
+        panel_h,
+        dst_x_off: 0,
+        dst_y0: band_y,
+        band_y_panel: band_y,
+        band_h,
+        corner_radius_px,
+        bezel_w,
+        base_rgb: [0.37, 0.16, 0.075], // dunkles poliertes Kupfer
+        hi_rgb: [0.72, 0.36, 0.18],    // glänzendes Kupfer-Highlight
+        scale,
+        clip_corners: true,
+    };
+    render_brushed_metal_band(sprite_buf, sprite_stride_px, &spec, light);
+}
+
+/// Rendert einen opaken Hintergrund aus **poliertem Kupfer** in den kompakten
+/// Footer-Streifen (passend zum Header, `dst_x_off = x_pad`, `dst_y0 = 0`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_polished_copper_footer_bar(
+    band_buf: &mut [u32],
+    band_stride_px: usize,
+    panel_w: usize,
+    panel_h: usize,
+    x_pad: usize,
+    band_y_panel: usize,
+    band_h: usize,
+    corner_radius_px: f32,
+    bezel_w: f32,
+    light: &LightingRig,
+    scale: f32,
+) {
+    let spec = MetalBandSpec {
+        panel_w,
+        panel_h,
+        dst_x_off: x_pad,
+        dst_y0: 0,
+        band_y_panel,
+        band_h,
+        corner_radius_px,
+        bezel_w,
+        base_rgb: [0.37, 0.16, 0.075], // gleiches poliertes Kupfer wie im Header
+        hi_rgb: [0.68, 0.34, 0.17],    // etwas beruhigtes Highlight für helle Footer-Schrift
+        scale,
+        clip_corners: false,
+    };
+    render_brushed_metal_band(band_buf, band_stride_px, &spec, light);
 }
 
 /// Bilineares Alpha-Blitting eines `ARGB8888`-Sprites (z. B. `logo_crab`) in die

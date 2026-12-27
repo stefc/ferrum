@@ -96,18 +96,31 @@ impl KeymapState {
 
     /// Übersetzt einen gedrückten USB-HID-Usage-Code (`0x04..=0x65`) unter dem
     /// angegebenen Layout und den aktiven Modifiern in bis zu 2 [`DecodedKey`]s.
+    #[allow(dead_code)]
     pub fn process_usage(
         &mut self,
         usage: u8,
         mods: Modifiers,
         layout: KeyboardLayoutKind,
     ) -> KeyDecodeResult {
+        self.process_usage_with_fn(usage, mods, layout, false)
+    }
+
+    /// Übersetzt einen gedrückten USB-HID-Usage-Code inklusive Apple-`Fn`-Taste
+    /// (`Fn+Up/Down/Left/Right/Backspace` -> `PageUp`/`PageDown`/`Home`/`End`/`Delete`).
+    pub fn process_usage_with_fn(
+        &mut self,
+        usage: u8,
+        mods: Modifiers,
+        layout: KeyboardLayoutKind,
+        apple_fn: bool,
+    ) -> KeyDecodeResult {
         // Lock-Taste (`CapsLock`) und reine Modifier-Usages verändern keinen Dead-Key.
         if usage == 0x39 || usage >= 0xE0 {
             return KeyDecodeResult::empty();
         }
 
-        let mapped = translate_usage_raw(usage, mods, layout);
+        let mapped = translate_usage_raw(usage, mods, layout, apple_fn);
 
         // Falls bereits eine Tottaste aktiv ist, wird sie jetzt aufgelöst.
         if let Some(dead) = self.pending_dead.take() {
@@ -145,7 +158,12 @@ impl KeymapState {
 }
 
 /// Übersetzt ein Usage ohne Dead-Key-Zustand.
-fn translate_usage_raw(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -> RawMap {
+fn translate_usage_raw(
+    usage: u8,
+    mods: Modifiers,
+    layout: KeyboardLayoutKind,
+    apple_fn: bool,
+) -> RawMap {
     // Auf deutschen Apple-ISO-Tastaturen sind `0x35` (< > |) und `0x64` (^ °) physisch vertauscht.
     let eff_usage = if matches!(layout, KeyboardLayoutKind::MacDeIso) {
         match usage {
@@ -157,8 +175,8 @@ fn translate_usage_raw(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -
         usage
     };
 
-    // Layoutunabhängige Sondertasten & Navigation (inkl. Mac Cmd+Left/Right -> Home/End).
-    if let Some(special) = map_special_key(eff_usage, mods, layout) {
+    // Layoutunabhängige Sondertasten & Navigation (inkl. Mac Cmd+Left/Right & Fn+Arrows).
+    if let Some(special) = map_special_key(eff_usage, mods, layout, apple_fn) {
         return RawMap::Key(special);
     }
 
@@ -183,11 +201,22 @@ fn translate_usage_raw(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -
 }
 
 /// Sondertasten, Funktionstasten und Pfeiltasten.
-fn map_special_key(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -> Option<DecodedKey> {
+fn map_special_key(
+    usage: u8,
+    mods: Modifiers,
+    layout: KeyboardLayoutKind,
+    apple_fn: bool,
+) -> Option<DecodedKey> {
     let key = match usage {
         0x28 | 0x58 => DecodedKey::Enter,
         0x29 => DecodedKey::Escape,
-        0x2A => DecodedKey::Backspace,
+        0x2A => {
+            if apple_fn {
+                DecodedKey::Delete
+            } else {
+                DecodedKey::Backspace
+            }
+        }
         0x2B => DecodedKey::Tab,
         0x2C => DecodedKey::Unicode(' '),
         0x3A..=0x45 => DecodedKey::Function(usage - 0x3A + 1),
@@ -197,7 +226,7 @@ fn map_special_key(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -> Op
         0x4D => DecodedKey::End,
         0x4E => DecodedKey::PageDown,
         0x4F => {
-            if layout == KeyboardLayoutKind::MacDeIso && mods.gui() {
+            if apple_fn || (layout == KeyboardLayoutKind::MacDeIso && mods.gui()) {
                 DecodedKey::End
             } else if mods.alt() && !mods.ctrl() {
                 DecodedKey::WordRight
@@ -206,7 +235,7 @@ fn map_special_key(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -> Op
             }
         }
         0x50 => {
-            if layout == KeyboardLayoutKind::MacDeIso && mods.gui() {
+            if apple_fn || (layout == KeyboardLayoutKind::MacDeIso && mods.gui()) {
                 DecodedKey::Home
             } else if mods.alt() && !mods.ctrl() {
                 DecodedKey::WordLeft
@@ -215,14 +244,18 @@ fn map_special_key(usage: u8, mods: Modifiers, layout: KeyboardLayoutKind) -> Op
             }
         }
         0x51 => {
-            if mods.shift() && !mods.ctrl() && !mods.alt() {
+            if apple_fn {
+                DecodedKey::PageDown
+            } else if mods.shift() && !mods.ctrl() && !mods.alt() {
                 DecodedKey::ScrollLineDown
             } else {
                 DecodedKey::ArrowDown
             }
         }
         0x52 => {
-            if mods.shift() && !mods.ctrl() && !mods.alt() {
+            if apple_fn {
+                DecodedKey::PageUp
+            } else if mods.shift() && !mods.ctrl() && !mods.alt() {
                 DecodedKey::ScrollLineUp
             } else {
                 DecodedKey::ArrowUp
@@ -552,6 +585,28 @@ mod tests {
         // Cmd+Left / Cmd+Right -> Home / End.
         assert_eq!(km.process_usage(0x50, gui, mac).keys[0], DecodedKey::Home);
         assert_eq!(km.process_usage(0x4F, gui, mac).keys[0], DecodedKey::End);
+
+        // Apple Fn+Up/Down/Left/Right/Backspace -> PageUp/PageDown/Home/End/Delete.
+        assert_eq!(
+            km.process_usage_with_fn(0x52, none, mac, true).keys[0],
+            DecodedKey::PageUp
+        );
+        assert_eq!(
+            km.process_usage_with_fn(0x51, none, mac, true).keys[0],
+            DecodedKey::PageDown
+        );
+        assert_eq!(
+            km.process_usage_with_fn(0x50, none, mac, true).keys[0],
+            DecodedKey::Home
+        );
+        assert_eq!(
+            km.process_usage_with_fn(0x4F, none, mac, true).keys[0],
+            DecodedKey::End
+        );
+        assert_eq!(
+            km.process_usage_with_fn(0x2A, none, mac, true).keys[0],
+            DecodedKey::Delete
+        );
     }
 
     #[test]

@@ -118,7 +118,7 @@ pub(crate) static mut GLYPH_ATLAS: graphics::atlas::GlyphAtlas =
 pub(crate) static mut GLYPH_ATLAS_FS: graphics::atlas::GlyphAtlas =
     graphics::atlas::GlyphAtlas::empty_with_metrics(graphics::atlas::AtlasMetrics::COMPACT);
 
-/// Anschlussaktion nach Abschluss einer Exit-Slide-Transition (Phase A).
+/// Anschlussaktion nach Abschluss einer Exit-Slide-Transition (nur ohne Nachfolge-Session).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -129,14 +129,28 @@ pub(crate) static mut GLYPH_ATLAS_FS: graphics::atlas::GlyphAtlas =
 pub(crate) enum ExitAfter {
     Hide,
     CloseSession(tty::CompassDir),
-    Enter {
-        to: tty::CompassDir,
-        enter_dx: i8,
-        enter_dy: i8,
-    },
 }
 
-/// Aktive Phase der überlappungsfreien Single-Buffer-2D-Transition.
+/// Modus eines lückenlosen Fullscreen-Crossfades (ohne Slide-Bewegung).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CrossfadeMode {
+    /// Blendet `sprite_prev_buf` direkt in `sprite_overlay_buf` über.
+    Switch {
+        close_after: Option<tty::CompassDir>,
+    },
+    /// Blendet `backbuffer` direkt in `sprite_overlay_buf` ein.
+    FadeIn,
+    /// Blendet `sprite_overlay_buf` direkt in `backbuffer` aus.
+    FadeOut(ExitAfter),
+}
+
+/// Aktive Phase der gekoppelten magnetischen 2D-Slide-Transitionen bzw. Fullscreen-Crossfades.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -156,6 +170,25 @@ pub(crate) enum SlidePhase {
         target: tty::CompassDir,
         enter_dx: i8,
         enter_dy: i8,
+        spring: NormalizedSlideSpring,
+    },
+    Switch {
+        target: tty::CompassDir,
+        enter_dx: i8,
+        enter_dy: i8,
+        spring: NormalizedSlideSpring,
+        from_geom_base: (i32, i32, usize, usize, usize),
+        prev_from_rect: (i32, i32, i32, i32),
+        prev_to_rect: (i32, i32, i32, i32),
+        close_after: Option<tty::CompassDir>,
+    },
+    Crossfade {
+        target: tty::CompassDir,
+        elapsed_s: f32,
+        duration_s: f32,
+        mode: CrossfadeMode,
+    },
+    LockPulse {
         spring: NormalizedSlideSpring,
     },
 }
@@ -295,6 +328,8 @@ pub(crate) struct HudRuntimeState {
     pub(crate) normal_panel_corner_r: f32,
     pub(crate) slide_phase: SlidePhase,
     pub(crate) sprite_overlay_buf: alloc::vec::Vec<u32>,
+    /// Lazy allozierter zweiter RAM-Puffer für nahtlose gekoppelte Slide-Wechsel.
+    pub(crate) sprite_prev_buf: alloc::vec::Vec<u32>,
     pub(crate) footer_band_buf: alloc::vec::Vec<u32>,
     pub(crate) panel_rendered_once: bool,
     pub(crate) refresh_in_place: bool,
@@ -842,6 +877,7 @@ unsafe fn init_hud_runtime_state(
             spring,
         });
         core::ptr::addr_of_mut!((*dst).sprite_overlay_buf).write(sprite_buf);
+        core::ptr::addr_of_mut!((*dst).sprite_prev_buf).write(alloc::vec::Vec::new());
         core::ptr::addr_of_mut!((*dst).footer_band_buf).write(footer_buf);
         core::ptr::addr_of_mut!((*dst).panel_rendered_once).write(false);
         core::ptr::addr_of_mut!((*dst).refresh_in_place).write(false);
