@@ -29,6 +29,10 @@ vgl. Skill `rust-uefi-qemu-testing`):
    - Prüfen, dass `target/i686-unknown-uefi-sse2/release/ferrum-boot.efi` (`BOOTIA32.EFI`) und
      `target/x86_64-unknown-none-core2/release/ferrum-kernel` (`kernel.a1181`) **0** AVX/VEX/SSE4.1-Instruktionen
      enthalten (`/usr/bin/llvm-objdump -d`).
+   - **Feature-Isolations-Gate (bei modellspezifischen Cargo-Features):** Per `llvm-nm` prüfen,
+     dass ausgeschlossene Targets **0** Fremd-/Altcode-Symbole enthalten (z. B. `0` `nvme` in
+     `core2`/`ivy`, `0` `ahci` in `broadwell`) und `BOOTX64.EFI`/`BOOTIA32.EFI` **0**
+     Kernel-only-HAL-Symbole (z. B. `ferrum_hal_storage`) einlinken.
 4. **QEMU/OVMF-End-to-End-Lauf:**
    - Auf einer Kopie von `target/ferrumos.img` in QEMU/OVMF-KVM booten (mit aktiven Geräten an jedem im
      Milestone relevanten Controller).
@@ -37,6 +41,13 @@ vgl. Skill `rust-uefi-qemu-testing`):
 5. **Ehrliche Hardware-Status-Aufnahme:**
    - Für jedes Zielgerät (**A1181**, **A1278**, **A1425**, **A1502**) exakt festhalten, was auf echter
      Hardware verifiziert wurde und welche Tests noch offen sind (niemals vermuten oder stillschweigend abhaken).
+   - Falls der `FERRUMOS`-Stick steckt: per `udisksctl mount -b /dev/sdX1` (`BypassSandbox: true`,
+     sofern noch nicht gemountet) die neuesten `<MODELL>-*-boot.log` und `<MODELL>-hardware.txt`
+     auslesen und Messwerte in `docs/audio-benchmarks.md` sowie exakte PCI-IDs im Abschlussbericht
+     festhalten.
+   - **Stick am Ende des Closeouts immer sauber aushängen:** Ist ein `FERRUMOS`-USB-Stick beim Closeout
+     gemountet (unabhängig davon, ob man ihn selbst gemountet hat), vor dem Abschlussbericht bzw.
+     Closeout-Commit `sync && udisksctl unmount -b /dev/sdX1` ausführen.
 
 ## 2. Abschlussbericht anlegen (`docs/milestone-<N>-abschlussbericht.md`)
 
