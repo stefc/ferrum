@@ -80,7 +80,10 @@ fn alloc_gpt_layout_boxed() -> Box<GptDiskLayout> {
         core::ptr::addr_of_mut!((*raw).header_crc_ok).write(false);
         core::ptr::addr_of_mut!((*raw).entries_crc_ok).write(false);
         core::ptr::addr_of_mut!((*raw).count).write(0);
-        for p in &mut *core::ptr::addr_of_mut!((*raw).partitions) {
+        let parts = core::ptr::addr_of_mut!((*raw).partitions)
+            .cast::<ferrum_hal::storage::GptPartitionEntry>();
+        for idx in 0..ferrum_hal::storage::gpt::MAX_GPT_PARTITIONS {
+            let p = parts.add(idx);
             core::ptr::addr_of_mut!((*p).kind).write(GptPartitionKind::Other);
             core::ptr::addr_of_mut!((*p).name_len).write(0);
         }
