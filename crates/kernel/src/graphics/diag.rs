@@ -1,18 +1,20 @@
-//! `[E5]` Strukturelle Rex-Split-Cards (`HARDWARE & PROTECTION SUMMARY` |
-//! `MEMORY & LINUX-SLUB HEAP KPIs`).
+//! Boot-Diagnosezusammenfassung für die reine ANSI-TTY-Konsole (`HARDWARE & PROTECTION`,
+//! `MEMORY & LINUX-SLUB HEAP`, `PCIe / PCI FABRIC`, `USB CONTROLLERS & DEVICES`).
 //!
 //! Liest ausschließlich **echte Live-Werte** aus `BootInfo`, x86_64-Kontrollregistern
-//! (`CR0`, `CR3`, `CR4`, `XCR0`) sowie dem Zoned-Buddy-/Paging-/SLUB-Subsystem (`mm`).
+//! (`CR0`, `CR3`, `CR4`, `XCR0`), `mm`, `pci_devs`, `usb` und `storage` und gibt sie
+//! als zwei ANSI-gefärbte ASCII-Boxpaare direkt in den [`TtySessionServer`] aus.
 
 use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use ferrum_common::{BootInfo, HardwareTarget};
-use ferrum_hal::gpu::shaders::render_rounded_card_frame;
 use ferrum_hal::gpu::GpuProbeInfo;
 
-use crate::graphics::atlas::{CELL_H, CELL_W};
 use crate::mm::buddy::BuddyStats;
 use crate::mm::MmKpiSnapshot;
+use crate::tty::{format_box_pair, TtySessionServer};
 
 /// Formatiert eine `u64`-Zahl mit englischem Tausendertrennzeichen (`,`), z. B.
 /// `8067` -> `"8,067"`, `115212` -> `"115,212"`. 100 % `#![no_std]` & heap-frei.
@@ -154,191 +156,36 @@ const fn target_label(target: HardwareTarget) -> &'static str {
     }
 }
 
-/// Zeichnet eine `KEY: value`-Zeile (Key in Bold-Acryl, Value in flachem Regular).
-fn draw_kv_row(
-    canvas: &mut crate::graphics::HudCanvas<'_>,
-    x: usize,
-    y: usize,
-    key: &str,
-    val: &str,
-    key_rgb: (u8, u8, u8),
-    val_rgb: (u8, u8, u8),
-) {
-    canvas.atlas.draw_text(
-        canvas.spr,
-        canvas.stride,
-        canvas.width,
-        canvas.height,
-        key,
-        x,
-        y,
-        key_rgb,
-        true,
-        canvas.light,
-        canvas.scale,
-    );
-    canvas.atlas.draw_text(
-        canvas.spr,
-        canvas.stride,
-        canvas.width,
-        canvas.height,
-        val,
-        x + key.len() * CELL_W,
-        y,
-        val_rgb,
-        false,
-        canvas.light,
-        canvas.scale,
-    );
+/// Priorität für die kompakte On-Screen-PCI-Ansicht (wichtigste Bus-/Systemgeräte zuerst).
+#[inline]
+fn pci_display_priority(d: &ferrum_hal::bus::pci_scan::PciDeviceInfo) -> u8 {
+    match (d.class, d.subclass) {
+        (0x0C, 0x03) => 0, // USB-Controller (xHCI/EHCI/OHCI)
+        (0x03, _) => 1,    // Display / GPU
+        (0x04, 0x03) => 2, // HD Audio
+        (0x01, _) => 3,    // SATA / NVMe
+        (0x02, _) => 4,    // Netzwerk
+        (0x06, 0x00) => 5, // Host Bridge
+        (0x06, 0x01) => 6, // LPC / ISA
+        _ => 9,
+    }
 }
 
-/// Rendert beide nebeneinanderliegenden Rex-Split-Cards (`[E5]`) in `canvas.spr`.
+fn kv_ansi(key: &str, val: &str, val_sgr: &str) -> String {
+    format!("\x1b[1;34m{}\x1b[0m {}{}\x1b[0m", key, val_sgr, val)
+}
+
+/// Baut die beiden oberen ANSI-Boxen (`HARDWARE & PROTECTION` | `MEMORY & SLUB KPIs`).
 #[inline(never)]
-pub fn render_split_cards(
-    canvas: &mut crate::graphics::HudCanvas<'_>,
+fn emit_top_summary_boxes(
+    tty_srv: &mut TtySessionServer,
+    box_w: usize,
+    gap: usize,
     boot_info: &BootInfo,
     gpu_info: &GpuProbeInfo,
-    _memmap: &MemoryMapSummary,
     mm_kpi: &MmKpiSnapshot,
 ) {
-    let scale = canvas.scale;
-    let panel_w = canvas.width;
-    let panel_h = canvas.height;
-    let bezel_px = (11.5 * scale) as usize;
-    let pad_x = (22.0 * scale) as usize;
-    let gap_x = (18.0 * scale) as usize;
-    let card_y = bezel_px + (54.0 * scale) as usize + (24.0 * scale) as usize;
-    let card_h = (224.0 * scale) as usize;
-    let inner_w = panel_w.saturating_sub((bezel_px + pad_x) * 2);
-    let card_w = inner_w.saturating_sub(gap_x) / 2;
-    let left_x = bezel_px + pad_x;
-    let right_x = left_x + card_w + gap_x;
-    let corner_r = 12.0 * scale;
-    let copper = [0.84, 0.48, 0.24];
-    let title_rgb = (0xFF, 0xCC, 0x88);
-    let key_rgb = (0xA8, 0xC6, 0xE8);
-    let val_rgb = (0xDE, 0xE4, 0xEC);
-    let ok_rgb = (0x78, 0xE8, 0xA8);
-    let warn_rgb = (0xFF, 0xC8, 0x70);
-
-    // 1. Linke Card: HARDWARE & PROTECTION SUMMARY
-    let left_title = "HARDWARE & PROTECTION SUMMARY";
-    let lt_x = left_x + (18.0 * scale) as usize;
-    let lt_w = left_title.len() * CELL_W;
-    render_rounded_card_frame(
-        canvas.spr,
-        canvas.stride,
-        panel_w,
-        panel_h,
-        left_x,
-        card_y,
-        card_w,
-        card_h,
-        corner_r,
-        lt_x.saturating_sub((8.0 * scale) as usize),
-        lt_x + lt_w + (8.0 * scale) as usize,
-        copper,
-        canvas.light,
-        scale,
-    );
-    canvas.atlas.draw_text(
-        canvas.spr,
-        canvas.stride,
-        panel_w,
-        panel_h,
-        left_title,
-        lt_x,
-        card_y.saturating_sub(CELL_H / 2),
-        title_rgb,
-        true,
-        canvas.light,
-        scale,
-    );
-
     let (cr0, cr4, xcr0) = read_control_regs();
-    let row_h = CELL_H + (3.0 * scale) as usize;
-    let tx_l = left_x + (18.0 * scale) as usize;
-    let ty0 = card_y + (18.0 * scale) as usize;
-
-    draw_kv_row(
-        canvas,
-        tx_l,
-        ty0,
-        "TARGET  ",
-        target_label(boot_info.target),
-        key_rgb,
-        val_rgb,
-    );
-    let line = format!(
-        "{:04X}:{:04X} ({}x{})",
-        gpu_info.vendor_id,
-        gpu_info.device_id,
-        boot_info.framebuffer.width,
-        boot_info.framebuffer.height
-    );
-    draw_kv_row(
-        canvas,
-        tx_l,
-        ty0 + row_h,
-        "DISPLAY ",
-        &line,
-        key_rgb,
-        val_rgb,
-    );
-    let line = format!("0x{:X} / 0x{:X}", cr0, cr4);
-    draw_kv_row(
-        canvas,
-        tx_l,
-        ty0 + row_h * 2,
-        "CR0/CR4 ",
-        &line,
-        key_rgb,
-        val_rgb,
-    );
-    let line = format!(
-        "0x{:X} ({}b) W^X:{} RWX:{} STK:16K",
-        mm_kpi.paging.cr3,
-        mm_kpi.paging.max_phys_bits,
-        if mm_kpi.paging.wx_active { "ON" } else { "OFF" },
-        mm_kpi.paging.rwx_pages
-    );
-    draw_kv_row(
-        canvas,
-        tx_l,
-        ty0 + row_h * 3,
-        "CR3/MMU ",
-        &line,
-        key_rgb,
-        if mm_kpi.paging.wx_active {
-            ok_rgb
-        } else {
-            warn_rgb
-        },
-    );
-    let line = format!("0x{:X}  RSDP 0x{:X}", xcr0, boot_info.rsdp_addr);
-    draw_kv_row(
-        canvas,
-        tx_l,
-        ty0 + row_h * 4,
-        "XCR0    ",
-        &line,
-        key_rgb,
-        val_rgb,
-    );
-    let line = format!(
-        "0x{:X} - 0x{:X}",
-        boot_info.kernel_load_start, boot_info.kernel_load_end
-    );
-    draw_kv_row(
-        canvas,
-        tx_l,
-        ty0 + row_h * 5,
-        "KERNEL  ",
-        &line,
-        key_rgb,
-        val_rgb,
-    );
-
     let acpi = crate::arch::acpi::info();
     let timer = crate::arch::timer::info();
     let acpi_line = if acpi.valid {
@@ -357,282 +204,202 @@ pub fn render_split_cards(
     } else {
         format!("n/a ({} {}Hz)", timer.source.label(), timer.target_hz)
     };
-    draw_kv_row(
-        canvas,
-        tx_l,
-        ty0 + row_h * 6,
-        "ACPI/IRQ",
-        &acpi_line,
-        key_rgb,
-        if acpi.valid && timer.lapic_ticks_per_ms > 0 {
-            ok_rgb
-        } else {
-            warn_rgb
-        },
-    );
+    let acpi_col = if acpi.valid && timer.lapic_ticks_per_ms > 0 {
+        "\x1b[32m"
+    } else {
+        "\x1b[33m"
+    };
+    let wx_col = if mm_kpi.paging.wx_active {
+        "\x1b[32m"
+    } else {
+        "\x1b[33m"
+    };
+    let left_rows = alloc::vec![
+        kv_ansi("TARGET ", target_label(boot_info.target), "\x1b[37m"),
+        kv_ansi(
+            "DISPLAY",
+            &format!(
+                "{:04X}:{:04X} ({}x{})",
+                gpu_info.vendor_id,
+                gpu_info.device_id,
+                boot_info.framebuffer.width,
+                boot_info.framebuffer.height
+            ),
+            "\x1b[37m",
+        ),
+        kv_ansi("CR0/CR4", &format!("0x{:X} / 0x{:X}", cr0, cr4), "\x1b[37m",),
+        kv_ansi(
+            "CR3/MMU",
+            &format!(
+                "0x{:X} ({}b) W^X:{} RWX:{}",
+                mm_kpi.paging.cr3,
+                mm_kpi.paging.max_phys_bits,
+                if mm_kpi.paging.wx_active { "ON" } else { "OFF" },
+                mm_kpi.paging.rwx_pages
+            ),
+            wx_col,
+        ),
+        kv_ansi(
+            "XCR0   ",
+            &format!("0x{:X} RSDP 0x{:X}", xcr0, boot_info.rsdp_addr),
+            "\x1b[37m",
+        ),
+        kv_ansi(
+            "KERNEL ",
+            &format!(
+                "0x{:X}-0x{:X} STK:16K",
+                boot_info.kernel_load_start, boot_info.kernel_load_end
+            ),
+            "\x1b[37m",
+        ),
+        kv_ansi("ACPI   ", &acpi_line, acpi_col),
+    ];
 
-    // 2. Rechte Card: MEMORY & LINUX-SLUB HEAP KPIs
-    let right_title = "MEMORY & LINUX-SLUB HEAP KPIs";
-    let rt_x = right_x + (18.0 * scale) as usize;
-    let rt_w = right_title.len() * CELL_W;
-    render_rounded_card_frame(
-        canvas.spr,
-        canvas.stride,
-        panel_w,
-        panel_h,
-        right_x,
-        card_y,
-        card_w,
-        card_h,
-        corner_r,
-        rt_x.saturating_sub((8.0 * scale) as usize),
-        rt_x + rt_w + (8.0 * scale) as usize,
-        copper,
-        canvas.light,
-        scale,
-    );
-    canvas.atlas.draw_text(
-        canvas.spr,
-        canvas.stride,
-        panel_w,
-        panel_h,
-        right_title,
-        rt_x,
-        card_y.saturating_sub(CELL_H / 2),
-        title_rgb,
-        true,
-        canvas.light,
-        scale,
-    );
-
-    let tx_r = right_x + (18.0 * scale) as usize;
     let mut n1 = [0u8; 32];
     let mut n2 = [0u8; 32];
     let mut n3 = [0u8; 32];
-
-    let line = format!(
-        "{} / {} MiB ({} pg)",
-        fmt_u64_commas(BuddyStats::pages_to_mib(mm_kpi.buddy.free_pages()), &mut n1),
-        fmt_u64_commas(
-            BuddyStats::pages_to_mib(mm_kpi.buddy.total_pages()),
-            &mut n2
-        ),
-        fmt_u64_commas(mm_kpi.buddy.free_pages(), &mut n3)
-    );
-    draw_kv_row(canvas, tx_r, ty0, "BUDDY   ", &line, key_rgb, ok_rgb);
-
-    let line = format!(
-        "DMA32 {} MiB | NORM {} MiB",
-        fmt_u64_commas(
-            BuddyStats::pages_to_mib(mm_kpi.buddy.dma32_free_pages),
-            &mut n1
-        ),
-        fmt_u64_commas(
-            BuddyStats::pages_to_mib(mm_kpi.buddy.normal_free_pages),
-            &mut n2
-        )
-    );
-    draw_kv_row(
-        canvas,
-        tx_r,
-        ty0 + row_h,
-        "ZONES   ",
-        &line,
-        key_rgb,
-        val_rgb,
-    );
-
-    let line = format!(
-        "2M:{} 4K:{} | FB:{}",
-        fmt_u64_commas(mm_kpi.paging.mapped_2m_pages, &mut n1),
-        fmt_u64_commas(mm_kpi.paging.mapped_4k_pages, &mut n2),
-        if mm_kpi.paging.fb_pat_wc_active {
-            "PAT-WC"
-        } else {
-            "UC"
-        }
-    );
-    draw_kv_row(
-        canvas,
-        tx_r,
-        ty0 + row_h * 2,
-        "PAGING  ",
-        &line,
-        key_rgb,
-        if mm_kpi.paging.fb_pat_wc_active {
-            ok_rgb
-        } else {
-            warn_rgb
-        },
-    );
-
     let used_kib = (mm_kpi.slub.allocated_bytes as u64).div_ceil(1024);
     let res_kib = (mm_kpi
         .slub
         .slub_reserved_bytes
         .saturating_add(mm_kpi.slub.large_alloc_bytes) as u64)
         .div_ceil(1024);
-    let peak_kib = (mm_kpi.slub.peak_allocated_bytes as u64).div_ceil(1024);
-    let _ = peak_kib;
-    let line = format!(
-        "{} / {} KiB (XOR+BMAP)",
-        fmt_u64_commas(used_kib, &mut n1),
-        fmt_u64_commas(res_kib, &mut n2)
-    );
-    draw_kv_row(
-        canvas,
-        tx_r,
-        ty0 + row_h * 3,
-        "SLUB    ",
-        &line,
-        key_rgb,
-        val_rgb,
-    );
+    let pat_col = if mm_kpi.paging.fb_pat_wc_active {
+        "\x1b[32m"
+    } else {
+        "\x1b[33m"
+    };
+    let lat_col = if mm_kpi.selftest_ok {
+        "\x1b[32m"
+    } else {
+        "\x1b[33m"
+    };
+    let right_rows = alloc::vec![
+        kv_ansi(
+            "BUDDY  ",
+            &format!(
+                "{}/{} MiB ({} pg)",
+                fmt_u64_commas(BuddyStats::pages_to_mib(mm_kpi.buddy.free_pages()), &mut n1),
+                fmt_u64_commas(
+                    BuddyStats::pages_to_mib(mm_kpi.buddy.total_pages()),
+                    &mut n2
+                ),
+                fmt_u64_commas(mm_kpi.buddy.free_pages(), &mut n3)
+            ),
+            "\x1b[32m",
+        ),
+        kv_ansi(
+            "ZONES  ",
+            &format!(
+                "DMA32 {} MiB | NORM {} MiB",
+                fmt_u64_commas(
+                    BuddyStats::pages_to_mib(mm_kpi.buddy.dma32_free_pages),
+                    &mut n1
+                ),
+                fmt_u64_commas(
+                    BuddyStats::pages_to_mib(mm_kpi.buddy.normal_free_pages),
+                    &mut n2
+                )
+            ),
+            "\x1b[37m",
+        ),
+        kv_ansi(
+            "PAGING ",
+            &format!(
+                "2M:{} 4K:{} FB:{}",
+                fmt_u64_commas(mm_kpi.paging.mapped_2m_pages, &mut n1),
+                fmt_u64_commas(mm_kpi.paging.mapped_4k_pages, &mut n2),
+                if mm_kpi.paging.fb_pat_wc_active {
+                    "PAT-WC"
+                } else {
+                    "UC"
+                }
+            ),
+            pat_col,
+        ),
+        kv_ansi(
+            "SLUB   ",
+            &format!(
+                "{}/{} KiB (XOR+BMAP)",
+                fmt_u64_commas(used_kib, &mut n1),
+                fmt_u64_commas(res_kib, &mut n2)
+            ),
+            "\x1b[37m",
+        ),
+        kv_ansi(
+            "OPS/HIT",
+            &format!(
+                "{}/{} | O(1) {}%",
+                fmt_u64_commas(mm_kpi.slub.alloc_count, &mut n1),
+                fmt_u64_commas(mm_kpi.slub.free_count, &mut n2),
+                mm_kpi.slub.fast_hit_pct()
+            ),
+            "\x1b[37m",
+        ),
+        kv_ansi(
+            "LATENCY",
+            &format!(
+                "{} cyc (~{} ns) frag {}%",
+                fmt_u64_commas(mm_kpi.slub.avg_alloc_cycles, &mut n1),
+                fmt_u64_commas(mm_kpi.avg_alloc_ns(), &mut n2),
+                mm_kpi.slub.frag_pct()
+            ),
+            lat_col,
+        ),
+        kv_ansi(
+            "STATUS ",
+            if mm_kpi.selftest_ok {
+                "MM/SLUB selftest PASS"
+            } else {
+                "MM/SLUB selftest WARN"
+            },
+            lat_col,
+        ),
+    ];
 
-    let line = format!(
-        "{} / {} | O(1) hit {}%",
-        fmt_u64_commas(mm_kpi.slub.alloc_count, &mut n1),
-        fmt_u64_commas(mm_kpi.slub.free_count, &mut n2),
-        mm_kpi.slub.fast_hit_pct()
+    let mut out = String::with_capacity(1024);
+    format_box_pair(
+        &mut out,
+        box_w,
+        gap,
+        "HARDWARE & PROTECTION SUMMARY",
+        &left_rows,
+        "MEMORY & LINUX-SLUB HEAP KPIs",
+        &right_rows,
     );
-    draw_kv_row(
-        canvas,
-        tx_r,
-        ty0 + row_h * 4,
-        "OPS/HIT ",
-        &line,
-        key_rgb,
-        val_rgb,
-    );
-
-    let line = format!(
-        "{} cyc (~{} ns) | frag {}%",
-        fmt_u64_commas(mm_kpi.slub.avg_alloc_cycles, &mut n1),
-        fmt_u64_commas(mm_kpi.avg_alloc_ns(), &mut n2),
-        mm_kpi.slub.frag_pct()
-    );
-    draw_kv_row(
-        canvas,
-        tx_r,
-        ty0 + row_h * 5,
-        "LATENCY ",
-        &line,
-        key_rgb,
-        if mm_kpi.selftest_ok { ok_rgb } else { warn_rgb },
-    );
+    tty_srv.push_log_str(&out);
 }
 
-/// Priorität für die kompakte On-Screen-PCI-Ansicht (wichtigste Bus-/Systemgeräte zuerst).
-#[inline]
-fn pci_display_priority(d: &ferrum_hal::bus::pci_scan::PciDeviceInfo) -> u8 {
-    match (d.class, d.subclass) {
-        (0x0C, 0x03) => 0, // USB-Controller (xHCI/EHCI/OHCI)
-        (0x03, _) => 1,    // Display / GPU
-        (0x04, 0x03) => 2, // HD Audio
-        (0x01, _) => 3,    // SATA / NVMe
-        (0x02, _) => 4,    // Netzwerk
-        (0x06, 0x00) => 5, // Host Bridge
-        (0x06, 0x01) => 6, // LPC / ISA
-        _ => 9,
-    }
-}
-
-/// Rendert die M6-Cards `PCIe / PCI FABRIC` (links) und `USB CONTROLLERS & DEVICES` (rechts)
-/// direkt unterhalb der oberen Split-Cards in den RAM-Sprite-Puffer (`0` Hz Zusatzlast im Hauptloop).
+/// Baut die beiden unteren ANSI-Boxen (`PCIe / PCI FABRIC` | `USB CONTROLLERS & DEVICES`).
 #[inline(never)]
-pub fn render_pci_usb_cards(
-    canvas: &mut crate::graphics::HudCanvas<'_>,
+fn emit_pci_usb_boxes(
+    tty_srv: &mut TtySessionServer,
+    box_w: usize,
+    gap: usize,
     pci_devs: &[ferrum_hal::bus::pci_scan::PciDeviceInfo],
     used_ecam: bool,
     usb: &crate::drivers::usb::UsbSubsystem,
     storage: &crate::drivers::storage::BlockSubsystem,
 ) {
-    use alloc::vec::Vec;
     use ferrum_hal::bus::pci_ids::class_short_name;
 
-    let atlas = canvas.atlas;
-    let spr = &mut *canvas.spr;
-    let spr_stride = canvas.stride;
-    let panel_w = canvas.width;
-    let panel_h = canvas.height;
-    let light = canvas.light;
-    let scale = canvas.scale;
-
-    let bezel_px = (11.5 * scale) as usize;
-    let pad_x = (22.0 * scale) as usize;
-    let gap_x = (18.0 * scale) as usize;
-    let card_y = bezel_px
-        + (54.0 * scale) as usize
-        + (24.0 * scale) as usize
-        + (224.0 * scale) as usize
-        + (26.0 * scale) as usize;
-    let card_h = (180.0 * scale) as usize;
-    let inner_w = panel_w.saturating_sub((bezel_px + pad_x) * 2);
-    let card_w = inner_w.saturating_sub(gap_x) / 2;
-    let left_x = bezel_px + pad_x;
-    let right_x = left_x + card_w + gap_x;
-    let corner_r = 12.0 * scale;
-    let copper = [0.84, 0.48, 0.24];
-    let title_rgb = (0xFF, 0xCC, 0x88);
-    let key_rgb = (0x8E, 0xC6, 0xFF);
-    let val_rgb = (0xDE, 0xE4, 0xEC);
-    let ok_rgb = (0x78, 0xE8, 0xA8);
-    let muted_rgb = (0x98, 0xA4, 0xB4);
-    let row_h = CELL_H + (1.0 * scale) as usize;
     let max_rows = 5usize;
-    let max_chars = card_w
-        .saturating_sub((30.0 * scale) as usize)
-        .checked_div(CELL_W)
-        .unwrap_or(0);
+    let inner_w = box_w.saturating_sub(4);
 
-    // 1. Linke Card: PCIe / PCI FABRIC
     let left_title = format!(
-        "PCIe / PCI FABRIC ({} funcs, {})",
+        "PCIe/PCI ({} funcs, {})",
         pci_devs.len(),
         if used_ecam { "ECAM" } else { "PORT" }
     );
-    let lt_x = left_x + (18.0 * scale) as usize;
-    render_rounded_card_frame(
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        left_x,
-        card_y,
-        card_w,
-        card_h,
-        corner_r,
-        lt_x.saturating_sub((8.0 * scale) as usize),
-        lt_x + left_title.len() * CELL_W + (8.0 * scale) as usize,
-        copper,
-        light,
-        scale,
-    );
-    atlas.draw_text(
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        &left_title,
-        lt_x,
-        card_y.saturating_sub(CELL_H / 2),
-        title_rgb,
-        true,
-        light,
-        scale,
-    );
-
     let mut ordered: Vec<&ferrum_hal::bus::pci_scan::PciDeviceInfo> = pci_devs.iter().collect();
     ordered.sort_unstable_by_key(|d| (pci_display_priority(d), d.bdf.bus, d.bdf.dev, d.bdf.func));
-
-    let tx_l = left_x + (16.0 * scale) as usize;
-    let ty0 = card_y + (16.0 * scale) as usize;
     let show_count = if ordered.len() > max_rows {
         max_rows - 1
     } else {
         ordered.len()
     };
-    for (i, d) in ordered.iter().take(show_count).enumerate() {
+    let mut left_rows: Vec<String> = Vec::with_capacity(max_rows);
+    for d in ordered.iter().take(show_count) {
         let tag = if d.bar_sizing_skipped {
             " RO"
         } else if d.caps.msi.is_some() {
@@ -640,8 +407,17 @@ pub fn render_pci_usb_cards(
         } else {
             ""
         };
-        let mut line = format!(
-            "{:02X}:{:02X}.{} {:04X}:{:04X} {}{}",
+        let col = if (d.class == 0x0C && d.subclass == 0x03) || storage.is_bound_pci_storage(d.bdf)
+        {
+            "\x1b[32m"
+        } else if d.bar_sizing_skipped {
+            "\x1b[34m"
+        } else {
+            "\x1b[37m"
+        };
+        left_rows.push(format!(
+            "{}{:02X}:{:02X}.{} {:04X}:{:04X} {}{}\x1b[0m",
+            col,
             d.bdf.bus,
             d.bdf.dev,
             d.bdf.func,
@@ -649,182 +425,115 @@ pub fn render_pci_usb_cards(
             d.device_id,
             class_short_name(d.class, d.subclass, d.prog_if),
             tag
-        );
-        if line.len() > max_chars {
-            line.truncate(max_chars);
-        }
-        let rgb = if (d.class == 0x0C && d.subclass == 0x03) || storage.is_bound_pci_storage(d.bdf)
-        {
-            ok_rgb
-        } else if d.bar_sizing_skipped {
-            key_rgb
-        } else {
-            val_rgb
-        };
-        atlas.draw_text(
-            spr,
-            spr_stride,
-            panel_w,
-            panel_h,
-            &line,
-            tx_l,
-            ty0 + i * row_h,
-            rgb,
-            false,
-            light,
-            scale,
-        );
+        ));
     }
     if ordered.len() > show_count {
-        let more = format!(
-            "+{} more (run 'lspci')",
+        left_rows.push(format!(
+            "\x1b[2m+{} more (run 'lspci')\x1b[0m",
             ordered.len().saturating_sub(show_count)
-        );
-        atlas.draw_text(
-            spr,
-            spr_stride,
-            panel_w,
-            panel_h,
-            &more,
-            tx_l,
-            ty0 + show_count * row_h,
-            muted_rgb,
-            false,
-            light,
-            scale,
-        );
+        ));
     }
 
-    // 2. Rechte Card: USB CONTROLLERS & DEVICES
-    let total_usb_devs = usb.total_devices();
     let right_title = format!(
-        "USB CONTROLLERS & DEVICES ({} HC, {} dev)",
+        "USB ({} HC, {} dev)",
         usb.controllers.len(),
-        total_usb_devs
+        usb.total_devices()
     );
-    let rt_x = right_x + (18.0 * scale) as usize;
-    render_rounded_card_frame(
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        right_x,
-        card_y,
-        card_w,
-        card_h,
-        corner_r,
-        rt_x.saturating_sub((8.0 * scale) as usize),
-        rt_x + right_title.len() * CELL_W + (8.0 * scale) as usize,
-        copper,
-        light,
-        scale,
-    );
-    atlas.draw_text(
-        spr,
-        spr_stride,
-        panel_w,
-        panel_h,
-        &right_title,
-        rt_x,
-        card_y.saturating_sub(CELL_H / 2),
-        title_rgb,
-        true,
-        light,
-        scale,
-    );
-
-    let tx_r = right_x + (16.0 * scale) as usize;
-    let mut row_idx = 0usize;
+    let mut right_rows: Vec<String> = Vec::with_capacity(max_rows);
     if usb.controllers.is_empty() {
-        atlas.draw_text(
-            spr,
-            spr_stride,
-            panel_w,
-            panel_h,
-            "No active USB host controllers",
-            tx_r,
-            ty0,
-            muted_rgb,
-            false,
-            light,
-            scale,
-        );
-        return;
-    }
-
-    let compact_hcs = usb.controllers.len() >= 3;
-    for (ci, hc) in usb.controllers.iter().enumerate() {
-        if row_idx >= max_rows {
-            break;
-        }
-        let c = hc.controller.as_controller();
-        let irq_txt = match hc.irq.mode {
-            crate::arch::pci_irq::PciIrqMode::Msi { vector } => format!("MSI 0x{:02X}", vector),
-            crate::arch::pci_irq::PciIrqMode::MsiX { vector } => format!("MSIX 0x{:02X}", vector),
-            crate::arch::pci_irq::PciIrqMode::IoApicGsi { gsi, .. } => format!("GSI {}", gsi),
-            crate::arch::pci_irq::PciIrqMode::PolledFallback => alloc::string::String::from("poll"),
-            crate::arch::pci_irq::PciIrqMode::None => alloc::string::String::from("none"),
-        };
-        let empty_diag = if hc.inventory.count == 0 {
-            let mut ccs_cnt = 0u8;
-            for p in 1..=c.port_count() {
-                if c.port_status(p).connected {
-                    ccs_cnt = ccs_cnt.saturating_add(1);
-                }
+        right_rows.push(String::from("\x1b[2mNo active USB host controllers\x1b[0m"));
+    } else {
+        let compact_hcs = usb.controllers.len() >= 3;
+        for (ci, hc) in usb.controllers.iter().enumerate() {
+            if right_rows.len() >= max_rows {
+                break;
             }
-            let err_txt = match hc.inventory.last_fail_err {
-                Some(e) => format!(
-                    " {}:{}",
-                    hc.inventory.last_fail_step,
-                    match e {
-                        ferrum_hal::usb::UsbError::Timeout => "TMO",
-                        ferrum_hal::usb::UsbError::Stall => "STL",
-                        ferrum_hal::usb::UsbError::Babble => "BAB",
-                        ferrum_hal::usb::UsbError::TransactionError => "TXE",
-                        ferrum_hal::usb::UsbError::DmaAllocFailed => "DMA",
-                        ferrum_hal::usb::UsbError::NoSlots => "SLT",
-                        ferrum_hal::usb::UsbError::ProtocolError => "PRO",
-                        ferrum_hal::usb::UsbError::ControllerHalted => "HLT",
-                        ferrum_hal::usb::UsbError::Unsupported => "UNS",
-                        _ => "ERR",
-                    }
-                ),
-                None => alloc::string::String::new(),
+            let c = hc.controller.as_controller();
+            let irq_txt = match hc.irq.mode {
+                crate::arch::pci_irq::PciIrqMode::Msi { vector } => {
+                    format!("MSI 0x{:02X}", vector)
+                }
+                crate::arch::pci_irq::PciIrqMode::MsiX { vector } => {
+                    format!("MSIX 0x{:02X}", vector)
+                }
+                crate::arch::pci_irq::PciIrqMode::IoApicGsi { gsi, .. } => format!("GSI {}", gsi),
+                crate::arch::pci_irq::PciIrqMode::PolledFallback => String::from("poll"),
+                crate::arch::pci_irq::PciIrqMode::None => String::from("none"),
             };
-            Some((ccs_cnt, err_txt))
-        } else {
-            None
-        };
-        let mut hc_line = if let Some((ccs_cnt, ref err_txt)) = empty_diag {
-            if compact_hcs {
-                #[cfg(any(
-                    feature = "target-a1181",
-                    feature = "target-a1278",
-                    feature = "target-a1425"
-                ))]
-                if let crate::drivers::usb::ActiveUsbController::Ehci(ref ehci) = hc.controller {
-                    if ccs_cnt > 0 && hc.inventory.failed_ports > 0 {
-                        let d = ehci.debug_diag(1);
-                        let es = if d.first_err_sts != 0 {
-                            d.first_err_sts
-                        } else {
-                            d.usbsts
-                        };
-                        format!(
-                            "HC{} {:02X} {}{} p={:04X} s={:04X} l={:04X} a={}",
-                            ci,
-                            hc.bdf.dev,
-                            err_txt.trim_start(),
-                            if !d.first_err_step.is_empty() {
-                                format!("/{}", d.first_err_step)
+            let empty_diag = if hc.inventory.count == 0 {
+                let mut ccs_cnt = 0u8;
+                for p in 1..=c.port_count() {
+                    if c.port_status(p).connected {
+                        ccs_cnt = ccs_cnt.saturating_add(1);
+                    }
+                }
+                let err_txt = match hc.inventory.last_fail_err {
+                    Some(e) => format!(
+                        " {}:{}",
+                        hc.inventory.last_fail_step,
+                        match e {
+                            ferrum_hal::usb::UsbError::Timeout => "TMO",
+                            ferrum_hal::usb::UsbError::Stall => "STL",
+                            ferrum_hal::usb::UsbError::Babble => "BAB",
+                            ferrum_hal::usb::UsbError::TransactionError => "TXE",
+                            ferrum_hal::usb::UsbError::DmaAllocFailed => "DMA",
+                            ferrum_hal::usb::UsbError::NoSlots => "SLT",
+                            ferrum_hal::usb::UsbError::ProtocolError => "PRO",
+                            ferrum_hal::usb::UsbError::ControllerHalted => "HLT",
+                            ferrum_hal::usb::UsbError::Unsupported => "UNS",
+                            _ => "ERR",
+                        }
+                    ),
+                    None => String::new(),
+                };
+                Some((ccs_cnt, err_txt))
+            } else {
+                None
+            };
+            let hc_txt = if let Some((ccs_cnt, ref err_txt)) = empty_diag {
+                if compact_hcs {
+                    #[cfg(any(
+                        feature = "target-a1181",
+                        feature = "target-a1278",
+                        feature = "target-a1425"
+                    ))]
+                    if let crate::drivers::usb::ActiveUsbController::Ehci(ref ehci) = hc.controller
+                    {
+                        if ccs_cnt > 0 && hc.inventory.failed_ports > 0 {
+                            let d = ehci.debug_diag(1);
+                            let es = if d.first_err_sts != 0 {
+                                d.first_err_sts
                             } else {
-                                alloc::string::String::new()
-                            },
-                            d.portsc & 0xFFFF,
-                            es & 0xFFFF,
-                            (d.legsup_after >> 16) & 0xFFFF,
-                            d.hccparams & 1
-                        )
+                                d.usbsts
+                            };
+                            format!(
+                                "HC{} {:02X} {}{} p={:04X} s={:04X} l={:04X}",
+                                ci,
+                                hc.bdf.dev,
+                                err_txt.trim_start(),
+                                if !d.first_err_step.is_empty() {
+                                    format!("/{}", d.first_err_step)
+                                } else {
+                                    String::new()
+                                },
+                                d.portsc & 0xFFFF,
+                                es & 0xFFFF,
+                                (d.legsup_after >> 16) & 0xFFFF,
+                            )
+                        } else {
+                            format!(
+                                "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
+                                ci,
+                                hc.kind.as_str(),
+                                hc.bdf.bus,
+                                hc.bdf.dev,
+                                hc.bdf.func,
+                                c.port_count(),
+                                ccs_cnt,
+                                hc.inventory.failed_ports,
+                                err_txt
+                            )
+                        }
                     } else {
                         format!(
                             "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
@@ -839,7 +548,11 @@ pub fn render_pci_usb_cards(
                             err_txt
                         )
                     }
-                } else {
+                    #[cfg(not(any(
+                        feature = "target-a1181",
+                        feature = "target-a1278",
+                        feature = "target-a1425"
+                    )))]
                     format!(
                         "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
                         ci,
@@ -852,24 +565,18 @@ pub fn render_pci_usb_cards(
                         hc.inventory.failed_ports,
                         err_txt
                     )
+                } else {
+                    format!(
+                        "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
+                        ci,
+                        hc.kind.as_str(),
+                        hc.bdf.bus,
+                        hc.bdf.dev,
+                        hc.bdf.func,
+                        c.port_count(),
+                        irq_txt
+                    )
                 }
-                #[cfg(not(any(
-                    feature = "target-a1181",
-                    feature = "target-a1278",
-                    feature = "target-a1425"
-                )))]
-                format!(
-                    "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
-                    ci,
-                    hc.kind.as_str(),
-                    hc.bdf.bus,
-                    hc.bdf.dev,
-                    hc.bdf.func,
-                    c.port_count(),
-                    ccs_cnt,
-                    hc.inventory.failed_ports,
-                    err_txt
-                )
             } else {
                 format!(
                     "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
@@ -881,110 +588,89 @@ pub fn render_pci_usb_cards(
                     c.port_count(),
                     irq_txt
                 )
-            }
-        } else {
-            format!(
-                "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
-                ci,
-                hc.kind.as_str(),
-                hc.bdf.bus,
-                hc.bdf.dev,
-                hc.bdf.func,
-                c.port_count(),
-                irq_txt
-            )
-        };
-        if hc_line.len() > max_chars {
-            hc_line.truncate(max_chars);
-        }
-        atlas.draw_text(
-            spr,
-            spr_stride,
-            panel_w,
-            panel_h,
-            &hc_line,
-            tx_r,
-            ty0 + row_idx * row_h,
-            key_rgb,
-            true,
-            light,
-            scale,
-        );
-        row_idx += 1;
-
-        if let Some((ccs_cnt, err_txt)) = empty_diag {
-            if !compact_hcs && row_idx < max_rows {
-                let empty_msg = format!(
-                    "+- (0d ccs={} f={}{})",
-                    ccs_cnt, hc.inventory.failed_ports, err_txt
-                );
-                atlas.draw_text(
-                    spr,
-                    spr_stride,
-                    panel_w,
-                    panel_h,
-                    &empty_msg,
-                    tx_r + CELL_W,
-                    ty0 + row_idx * row_h,
-                    muted_rgb,
-                    false,
-                    light,
-                    scale,
-                );
-                row_idx += 1;
-            }
-            continue;
-        }
-
-        for d in hc.inventory.as_slice() {
-            if row_idx >= max_rows {
-                break;
-            }
-            let name = if !d.product_str().is_empty() {
-                d.product_str()
-            } else {
-                d.iface_class.as_str()
             };
-            let mut rbuf = [0u8; 24];
-            let route_str = crate::drivers::usb::format_route_path(d.route, &mut rbuf);
-            let kbd_badge = if usb.is_bound_keyboard(ci, d.address) {
-                " [KBD]"
-            } else if storage.is_bound_usb_msc(ci, d.address) {
-                " [MSC]"
-            } else {
-                ""
-            };
-            let prefix = format!(
-                "+- {}->A{} [{}] {:04X}:{:04X} ",
-                route_str,
-                d.address,
-                d.speed.as_str(),
-                d.vendor_id,
-                d.product_id
-            );
-            let avail_name = max_chars
-                .saturating_sub(1)
-                .saturating_sub(prefix.len())
-                .saturating_sub(kbd_badge.len());
-            let mut short_name = alloc::string::String::from(name);
-            if short_name.len() > avail_name {
-                short_name.truncate(avail_name);
+            right_rows.push(format!("\x1b[1;34m{}\x1b[0m", hc_txt));
+
+            if let Some((ccs_cnt, err_txt)) = empty_diag {
+                if !compact_hcs && right_rows.len() < max_rows {
+                    right_rows.push(format!(
+                        " \x1b[2m└─ (0d ccs={} f={}{})\x1b[0m",
+                        ccs_cnt, hc.inventory.failed_ports, err_txt
+                    ));
+                }
+                continue;
             }
-            let d_line = format!("{}{}{}", prefix, short_name, kbd_badge);
-            atlas.draw_text(
-                spr,
-                spr_stride,
-                panel_w,
-                panel_h,
-                &d_line,
-                tx_r + CELL_W,
-                ty0 + row_idx * row_h,
-                ok_rgb,
-                false,
-                light,
-                scale,
-            );
-            row_idx += 1;
+
+            for d in hc.inventory.as_slice() {
+                if right_rows.len() >= max_rows {
+                    break;
+                }
+                let name = if !d.product_str().is_empty() {
+                    d.product_str()
+                } else {
+                    d.iface_class.as_str()
+                };
+                let mut rbuf = [0u8; 24];
+                let route_str = crate::drivers::usb::format_route_path(d.route, &mut rbuf);
+                let kbd_badge = if usb.is_bound_keyboard(ci, d.address) {
+                    " [KBD]"
+                } else if storage.is_bound_usb_msc(ci, d.address) {
+                    " [MSC]"
+                } else {
+                    ""
+                };
+                let prefix = format!(
+                    " └─ {}->A{} {:04X}:{:04X} ",
+                    route_str, d.address, d.vendor_id, d.product_id
+                );
+                let avail_name = inner_w
+                    .saturating_sub(prefix.chars().count())
+                    .saturating_sub(kbd_badge.chars().count());
+                let mut short_name = String::from(name);
+                if short_name.len() > avail_name {
+                    short_name.truncate(avail_name);
+                }
+                right_rows.push(format!(
+                    "\x1b[32m{}{}{}\x1b[0m",
+                    prefix, short_name, kbd_badge
+                ));
+            }
         }
     }
+
+    let mut out = String::with_capacity(1024);
+    format_box_pair(
+        &mut out,
+        box_w,
+        gap,
+        &left_title,
+        &left_rows,
+        &right_title,
+        &right_rows,
+    );
+    tty_srv.push_log_str(&out);
+}
+
+/// Gibt alle vier Diagnose-Boxen als reine, ANSI-gefärbte ASCII-TTY-Ausgabe in
+/// den [`TtySessionServer`] aus (kein separates Grafik-Overlay im Terminalfenster).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn emit_boot_tty_cards(
+    tty_srv: &mut TtySessionServer,
+    max_cols: usize,
+    boot_info: &BootInfo,
+    gpu_info: &GpuProbeInfo,
+    mm_kpi: &MmKpiSnapshot,
+    pci_devs: &[ferrum_hal::bus::pci_scan::PciDeviceInfo],
+    used_ecam: bool,
+    usb: &crate::drivers::usb::UsbSubsystem,
+    storage: &crate::drivers::storage::BlockSubsystem,
+) {
+    let gap = 2usize;
+    let box_w = max_cols.saturating_sub(gap) / 2;
+    if box_w < 24 {
+        return;
+    }
+    emit_top_summary_boxes(tty_srv, box_w, gap, boot_info, gpu_info, mm_kpi);
+    emit_pci_usb_boxes(tty_srv, box_w, gap, pci_devs, used_ecam, usb, storage);
 }

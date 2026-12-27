@@ -24,7 +24,10 @@ pub mod softpipe;
 pub mod gen7;
 
 pub use lighting::LightingRig;
-pub use physics::MagneticSpringDamper;
+pub use physics::{
+    exit_direction_for_switch, exit_ramp_progress, MagneticSpringDamper, NormalizedSlideSpring,
+    EXIT_DURATION_S,
+};
 pub use planes::{
     probe_display_adapter, CursorMode, DisplayPipeState, DisplayPlane, GpuAdapterKind,
     GpuProbeInfo, PlaneSoloMode, SPRITE_DEFAULT_COLOR_KEY,

@@ -597,6 +597,7 @@ pub fn poll_hid_keyboards(
         pressed: false,
         modifiers: 0,
         is_apple: false,
+        apple_fn: false,
     }; 16];
 
     for kbd in &mut sub.keyboards {
@@ -610,11 +611,12 @@ pub fn poll_hid_keyboards(
                 kbd.report_count = kbd.report_count.saturating_add(1);
                 let count = kbd.state.diff_report(&report[..n], &mut transitions);
                 for tr in &transitions[..count] {
-                    if input_sys.handle_transition(
+                    if input_sys.handle_transition_with_fn(
                         tr.usage,
                         tr.pressed,
                         tr.modifiers,
                         tr.is_apple,
+                        tr.apple_fn,
                         now_ms,
                     ) {
                         led_sync_needed = true;

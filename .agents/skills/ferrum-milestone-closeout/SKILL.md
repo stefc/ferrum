@@ -5,7 +5,7 @@ description: >-
   quality, stack-size, ISA, and QEMU verification gates, running a Top-5 tech debt audit
   into `docs/backlog-plan.md`, writing `docs/milestone-<N>-abschlussbericht.md`, updating
   `docs/roadmap.md` and project docs, recording honest hardware test status, committing
-  cleanly on `dev`, and handing off to `ferrum-release-workflow`.
+  cleanly on `dev`, verifying a green CI run on `dev`, and handing off to `ferrum-release-workflow`.
 ---
 
 # FerrumOS Milestone-Abschluss (Closeout-Workflow)
@@ -94,18 +94,27 @@ Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulde
      relevante Hardware-Quirks oder Architektur-Invarianten kompakt ergänzen.
    - `README.md`: prüfen, ob Status-/Feature-Übersicht aktualisiert werden sollte.
 
-## 5. Arbeitsbaum-Hygiene & Abschluss-Commit auf `dev`
+## 5. Arbeitsbaum-Hygiene, Abschluss-Commit & grünes CI-Gate auf `dev`
 
 1. `git status` und `git diff --stat` prüfen:
    - Keine Build-Artefakte (`target/`, `dist/`, `*.efi`, `*.img`, `*.icns`) im Commit.
    - Keine lokalen Benutzerpfade (`/home/...`) in Repo-Dateien.
    - Keine vergessenen Debug-Logs oder temporären Test-Änderungen.
-2. Gezielt stagen (`git add <pfade>`, kein blindes `git add -A`) und mit klarer deutscher/englischer
-   Commit-Nachricht auf `dev` committen (z. B. `docs(m<N>): Milestone-<N>-Abschlussbericht und Roadmap-Update`).
+2. Gezielt stagen (`git add <pfade>`, kein blindes `git add -A`), mit klarer deutscher/englischer
+   Commit-Nachricht auf `dev` committen (z. B. `docs(m<N>): Milestone-<N>-Abschlussbericht und Roadmap-Update`)
+   und nach `origin/dev` pushen.
+3. **Pflicht-Gate: CI auf `dev` muss grün sein:**
+   - Nach dem Push den GitHub-Actions-Workflow `CI` (`.github/workflows/ci.yml`) für den aktuellen
+     `dev`-Commit prüfen und abwarten (`gh run list --branch dev --workflow CI --limit 5` bzw.
+     `gh run watch <run-id> --exit-status`).
+   - **Ein Milestone gilt erst als abgeschlossen, wenn der CI-Lauf auf `dev` nachweislich grün (`success`) ist.**
+   - Schlägt die CI fehl, muss der Fehler zuerst auf `dev` behoben, erneut gepusht und per grünem
+     CI-Lauf verifiziert werden, bevor der Milestone abgeschlossen gemeldet oder ein Release gestartet wird.
 
 ## 6. Übergang zum Release
 
-- Mit dem Abschluss-Commit auf `dev` ist der Milestone fachlich abgeschlossen.
+- Erst mit dem Abschluss-Commit **und** nachweislich grünem CI-Lauf auf `dev` ist der Milestone
+  fachlich abgeschlossen.
 - **Nicht eigenmächtig zum nächsten Milestone springen.**
 - Wenn der Nutzer anschließend das GitHub-Release (`v0.<N>.0`) durchführen möchte, nahtlos an den
   Skill `ferrum-release-workflow` übergeben (`dev` → `main` → `release/vX.Y.Z` → QEMU-Screenshot →

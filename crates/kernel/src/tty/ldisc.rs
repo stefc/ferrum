@@ -47,6 +47,8 @@ pub enum LdiscEvent {
     Interrupt,
     /// `Ctrl+L` (Clear Screen).
     ClearScreen,
+    /// `ESC :` über `COM1` – wechselt direkt in den Vim-Befehlsmodus.
+    EnterVimCommand,
 }
 
 /// Zeilendisziplin mit statischem `rx_ring`, UTF-8-Cursor-Editing und Heap-History.
@@ -96,6 +98,40 @@ impl LineDiscipline {
             history: VecDeque::new(),
             history_cursor: None,
         }
+    }
+
+    /// Initialisiert einen `alloc_zeroed`-Speicherplatz explizit und niche-sicher in-place.
+    ///
+    /// # Safety
+    /// `dst` muss auf gültigen, ausgerichteten Speicher für `LineDiscipline` zeigen.
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        unsafe {
+            core::ptr::addr_of_mut!((*dst).mode).write(LdiscMode::Canonical);
+            core::ptr::addr_of_mut!((*dst).echo).write(true);
+            core::ptr::addr_of_mut!((*dst).rx_head).write(0);
+            core::ptr::addr_of_mut!((*dst).rx_tail).write(0);
+            core::ptr::addr_of_mut!((*dst).line_buf).write(Vec::new());
+            core::ptr::addr_of_mut!((*dst).cursor_byte).write(0);
+            core::ptr::addr_of_mut!((*dst).revision).write(0);
+            core::ptr::addr_of_mut!((*dst).utf8_buf).write([0; 4]);
+            core::ptr::addr_of_mut!((*dst).utf8_len).write(0);
+            core::ptr::addr_of_mut!((*dst).utf8_expected).write(0);
+            core::ptr::addr_of_mut!((*dst).esc_state).write(EscState::Ground);
+            core::ptr::addr_of_mut!((*dst).csi_param).write(0);
+            core::ptr::addr_of_mut!((*dst).last_ready_line).write(String::new());
+            core::ptr::addr_of_mut!((*dst).history).write(VecDeque::new());
+            core::ptr::addr_of_mut!((*dst).history_cursor).write(None);
+        }
+    }
+
+    /// Entnimmt ein rohes Byte direkt aus dem `rx_ring` (z. B. für Vim-`:`-Eingaben).
+    pub fn pop_rx_byte(&mut self) -> Option<u8> {
+        if self.rx_tail == self.rx_head {
+            return None;
+        }
+        let b = self.rx_ring[self.rx_tail];
+        self.rx_tail = (self.rx_tail + 1) & 0xFF;
+        Some(b)
     }
 
     /// Monoton steigender Revisionszähler (ändert sich bei jeder sichtbaren Text-/Cursor-Änderung).
@@ -235,32 +271,86 @@ impl LineDiscipline {
         true
     }
 
+    /// Klassifiziert Wortzeichen für `Option + ←/→` und `Ctrl+W`
+    /// (`/` `-` `.` und Leerzeichen trennen Pfadsegmente sauber; UTF-8-Umlaute sind Wortzeichen).
+    #[inline]
+    fn is_word_char(ch: char) -> bool {
+        ch.is_ascii_alphanumeric() || ch == '_' || !ch.is_ascii()
+    }
+
+    /// Berechnet die Byte-Position am Anfang des vorherigen Wortsegments.
+    fn word_left_boundary(&self, from_byte: usize) -> usize {
+        let s = self.current_line_str();
+        let mut start = from_byte.min(s.len());
+        while start > 0 {
+            let prev = self.prev_char_boundary(start);
+            let ch = s[prev..start].chars().next();
+            if matches!(ch, Some(c) if !Self::is_word_char(c)) {
+                start = prev;
+            } else {
+                break;
+            }
+        }
+        while start > 0 {
+            let prev = self.prev_char_boundary(start);
+            let ch = s[prev..start].chars().next();
+            if matches!(ch, Some(c) if Self::is_word_char(c)) {
+                start = prev;
+            } else {
+                break;
+            }
+        }
+        start
+    }
+
+    /// Berechnet die Byte-Position am Ende/Beginn des nächsten Wortsegments.
+    fn word_right_boundary(&self, from_byte: usize) -> usize {
+        let s = self.current_line_str();
+        let len = s.len();
+        let mut pos = from_byte.min(len);
+        while pos < len {
+            let next = self.next_char_boundary(pos);
+            let ch = s[pos..next].chars().next();
+            if matches!(ch, Some(c) if !Self::is_word_char(c)) {
+                pos = next;
+            } else {
+                break;
+            }
+        }
+        while pos < len {
+            let next = self.next_char_boundary(pos);
+            let ch = s[pos..next].chars().next();
+            if matches!(ch, Some(c) if Self::is_word_char(c)) {
+                pos = next;
+            } else {
+                break;
+            }
+        }
+        pos
+    }
+
+    /// Ersetzt das Token `[start_byte..end_byte]` (z. B. durch `Tab`-Completion).
+    pub fn replace_range(&mut self, start_byte: usize, end_byte: usize, replacement: &str) {
+        let s_byte = start_byte.min(self.line_buf.len());
+        let e_byte = end_byte.max(s_byte).min(self.line_buf.len());
+        let rep_bytes = replacement.as_bytes();
+        let new_len = self.line_buf.len() - (e_byte - s_byte) + rep_bytes.len();
+        if new_len > MAX_LINE_BYTES {
+            return;
+        }
+        self.line_buf
+            .splice(s_byte..e_byte, rep_bytes.iter().copied());
+        self.cursor_byte = s_byte + rep_bytes.len();
+        self.history_cursor = None;
+        self.bump_revision();
+    }
+
     fn kill_prev_word(&mut self) -> bool {
         if self.cursor_byte == 0 {
             return false;
         }
         let end = self.cursor_byte.min(self.line_buf.len());
-        let mut start = end;
-        // 1. Rückwärts über Leerzeichen vor dem Cursor.
-        while start > 0 {
-            let prev = self.prev_char_boundary(start);
-            let ch = self.current_line_str()[prev..start].chars().next();
-            if matches!(ch, Some(c) if c.is_whitespace()) {
-                start = prev;
-            } else {
-                break;
-            }
-        }
-        // 2. Rückwärts bis zum Anfang des Wortes.
-        while start > 0 {
-            let prev = self.prev_char_boundary(start);
-            let ch = self.current_line_str()[prev..start].chars().next();
-            if matches!(ch, Some(c) if !c.is_whitespace()) {
-                start = prev;
-            } else {
-                break;
-            }
-        }
+        let start = self.word_left_boundary(end);
         if start == end {
             return false;
         }
@@ -326,6 +416,26 @@ impl LineDiscipline {
             }
             DecodedKey::ArrowRight => {
                 let next = self.next_char_boundary(self.cursor_byte);
+                if next != self.cursor_byte {
+                    self.cursor_byte = next;
+                    self.bump_revision();
+                    LdiscEvent::LineMutated
+                } else {
+                    LdiscEvent::None
+                }
+            }
+            DecodedKey::WordLeft => {
+                let prev = self.word_left_boundary(self.cursor_byte);
+                if prev != self.cursor_byte {
+                    self.cursor_byte = prev;
+                    self.bump_revision();
+                    LdiscEvent::LineMutated
+                } else {
+                    LdiscEvent::None
+                }
+            }
+            DecodedKey::WordRight => {
+                let next = self.word_right_boundary(self.cursor_byte);
                 if next != self.cursor_byte {
                     self.cursor_byte = next;
                     self.bump_revision();
@@ -415,6 +525,8 @@ impl LineDiscipline {
             | DecodedKey::Escape
             | DecodedKey::PageUp
             | DecodedKey::PageDown
+            | DecodedKey::ScrollLineUp
+            | DecodedKey::ScrollLineDown
             | DecodedKey::Function(_) => LdiscEvent::None,
         }
     }
@@ -442,12 +554,15 @@ impl LineDiscipline {
             return LdiscEvent::EchoByte(b);
         }
 
-        // 1. Escape- / CSI-Parser (`ESC [ A/B/C/D/H/F`, `ESC [ 3 ~`).
+        // 1. Escape- / CSI-Parser (`ESC [ A/B/C/D/H/F`, `ESC [ 3 ~`, `ESC :` für Vim-Befehle).
         match self.esc_state {
             EscState::Esc => {
                 if b == b'[' {
                     self.esc_state = EscState::Csi;
                     self.csi_param = 0;
+                } else if b == b':' {
+                    self.esc_state = EscState::Ground;
+                    return LdiscEvent::EnterVimCommand;
                 } else {
                     self.esc_state = EscState::Ground;
                 }
@@ -811,5 +926,73 @@ mod tests {
         }
         assert_eq!(ld.current_line_str(), "aäb");
         assert_eq!(ld.cursor_byte(), "aäb".len());
+    }
+
+    #[test]
+    fn option_arrow_jumps_utf8_words_and_path_segments() {
+        let mut ld = LineDiscipline::new();
+        let line = "cat /boot/efi/gruß-äöü€.txt";
+        ld.set_line_str(line);
+        assert_eq!(
+            ld.apply_decoded_key(DecodedKey::WordLeft),
+            LdiscEvent::LineMutated
+        );
+        assert_eq!(
+            &ld.current_line_str()[..ld.cursor_byte()],
+            "cat /boot/efi/gruß-äöü€."
+        );
+        assert_eq!(
+            ld.apply_decoded_key(DecodedKey::WordLeft),
+            LdiscEvent::LineMutated
+        );
+        assert_eq!(
+            &ld.current_line_str()[..ld.cursor_byte()],
+            "cat /boot/efi/gruß-"
+        );
+        assert_eq!(
+            ld.apply_decoded_key(DecodedKey::WordLeft),
+            LdiscEvent::LineMutated
+        );
+        assert_eq!(&ld.current_line_str()[..ld.cursor_byte()], "cat /boot/efi/");
+        assert_eq!(
+            ld.apply_decoded_key(DecodedKey::WordRight),
+            LdiscEvent::LineMutated
+        );
+        assert_eq!(
+            &ld.current_line_str()[..ld.cursor_byte()],
+            "cat /boot/efi/gruß"
+        );
+        ld.replace_range(ld.cursor_byte(), line.len(), "ß.txt");
+        assert_eq!(ld.current_line_str(), "cat /boot/efi/grußß.txt");
+    }
+
+    #[test]
+    fn esc_colon_enters_vim_command_without_breaking_csi_arrows() {
+        let mut ld = LineDiscipline::new();
+        for &b in b"sys\r" {
+            assert!(ld.push_rx_byte(b));
+        }
+        while ld.process_next() != LdiscEvent::LineReady(3) {}
+
+        // `\x1b:` öffnet den Vim-Befehlsmodus und lässt Restbytes im rx_ring für vim_cmd.
+        for &b in b"\x1b:south\r" {
+            assert!(ld.push_rx_byte(b));
+        }
+        assert_eq!(ld.process_next(), LdiscEvent::None); // 0x1B
+        assert_eq!(ld.process_next(), LdiscEvent::EnterVimCommand); // ':'
+        let mut rest = Vec::new();
+        while let Some(b) = ld.pop_rx_byte() {
+            rest.push(b);
+        }
+        assert_eq!(rest.as_slice(), b"south\r");
+
+        // `\x1b[A` ruft weiterhin normal den History-Eintrag ab.
+        for &b in b"\x1b[A" {
+            assert!(ld.push_rx_byte(b));
+        }
+        assert_eq!(ld.process_next(), LdiscEvent::None); // 0x1B
+        assert_eq!(ld.process_next(), LdiscEvent::None); // '['
+        assert_eq!(ld.process_next(), LdiscEvent::LineMutated); // 'A'
+        assert_eq!(ld.current_line_str(), "sys");
     }
 }

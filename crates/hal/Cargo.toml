@@ -38,6 +38,11 @@ storage-usb = ["storage-core", "usb-storage", "ferrum-hal-storage/usb-scsi"]
 storage-ahci = ["storage-core", "ferrum-hal-storage/ahci"]
 storage-nvme = ["storage-core", "ferrum-hal-storage/nvme"]
 
+# 7. HAL-Komponente: Dateisysteme (FAT32 Read-Only & exFAT Read/Write, 0 Bytes in ferrum-boot!)
+fs-core = ["dep:ferrum-hal-fs", "storage-core"]
+fs-fat32 = ["fs-core", "ferrum-hal-fs/fat32"]
+fs-exfat = ["fs-core", "ferrum-hal-fs/exfat"]
+
 # Modell-Hardware-Profile (Audio-Strategien; USB wird explizit in ferrum-kernel pro Modell gewählt):
 hw-a1181 = ["audio-realtek"]
 hw-a1278 = ["audio-intel-hda"]
@@ -50,6 +55,7 @@ ferrum-common = { path = "../common" }
 ferrum-hal-audio = { path = "../hal-audio", optional = true }
 ferrum-hal-clock = { path = "../hal-clock", optional = true }
 ferrum-hal-framebuf = { path = "../hal-framebuf" }
+ferrum-hal-fs = { path = "../hal-fs", optional = true }
 ferrum-hal-gpu = { path = "../hal-gpu", optional = true }
 ferrum-hal-nvram = { path = "../hal-nvram", optional = true }
 ferrum-hal-storage = { path = "../hal-storage", optional = true }

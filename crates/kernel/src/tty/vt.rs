@@ -1,5 +1,119 @@
 #![allow(dead_code)]
-//! Kompakter `#![no_std]` VT/ANSI/OSC-Parser mit Rex-`OSC 7501` Session-States.
+//! Kompakter `#![no_std]` VT/ANSI/OSC-Parser mit Rex-`OSC 7501` Session-States
+//! sowie SGR-Farben (`16`, `256`-Color & `Truecolor`) und Bildschirm-Steuersequenzen
+//! (`ESC[2J`, `ESC[3J`, `ESC[H`, `ESC[K`).
+
+/// RGB-Farbtripel `(R, G, B)`.
+pub type Rgb = (u8, u8, u8);
+
+/// Aufgelöster Darstellungsstil `(fg, bg, bold)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedStyle {
+    pub fg: Rgb,
+    pub bg: Option<Rgb>,
+    pub bold: bool,
+}
+
+/// Aktiver Zeichenstil aus dem ANSI-SGR-Zustand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TtyStyle {
+    pub fg: Rgb,
+    pub bg: Option<Rgb>,
+    pub bold: bool,
+    pub dim: bool,
+    pub inverse: bool,
+}
+
+/// Standard-Vordergrundfarbe im Smoked-Paper-Glass-Terminal.
+pub const DEFAULT_FG_RGB: Rgb = (0xCE, 0xD8, 0xE6);
+/// Ersatz-Hintergrund für `SGR 7` (Inverse), falls kein explizites `bg` gesetzt ist.
+pub const DEFAULT_BG_RGB: Rgb = (0x0E, 0x12, 0x1A);
+
+impl TtyStyle {
+    pub const fn default_style() -> Self {
+        Self {
+            fg: DEFAULT_FG_RGB,
+            bg: None,
+            bold: false,
+            dim: false,
+            inverse: false,
+        }
+    }
+
+    /// Liefert die effektiv zu rendernde `(fg, bg, bold)`-Kombination unter
+    /// Berücksichtigung von `dim` und `inverse`.
+    #[inline]
+    pub const fn resolve(self) -> ResolvedStyle {
+        let mut fg = self.fg;
+        let mut bg = self.bg;
+        if self.dim {
+            fg = (
+                ((fg.0 as u16 * 62) / 100) as u8,
+                ((fg.1 as u16 * 62) / 100) as u8,
+                ((fg.2 as u16 * 62) / 100) as u8,
+            );
+        }
+        if self.inverse {
+            let old_bg = match bg {
+                Some(b) => b,
+                None => DEFAULT_BG_RGB,
+            };
+            bg = Some(fg);
+            fg = old_bg;
+        }
+        ResolvedStyle {
+            fg,
+            bg,
+            bold: self.bold,
+        }
+    }
+}
+
+impl Default for TtyStyle {
+    fn default() -> Self {
+        Self::default_style()
+    }
+}
+
+/// Standard-16-Farben-Palette (abgestimmt auf dunkles Smoked-Paper-Glass).
+pub const fn ansi_16_rgb(idx: u8) -> (u8, u8, u8) {
+    match idx & 0x0F {
+        0 => (0x1E, 0x22, 0x2A),  // Black
+        1 => (0xE0, 0x6C, 0x75),  // Red
+        2 => (0x78, 0xE8, 0xA8),  // Green
+        3 => (0xFF, 0xC8, 0x70),  // Yellow / Amber
+        4 => (0x70, 0xA8, 0xF0),  // Blue
+        5 => (0xD8, 0xA8, 0xFF),  // Magenta
+        6 => (0x66, 0xD9, 0xEF),  // Cyan
+        7 => (0xCE, 0xD8, 0xE6),  // White
+        8 => (0x6A, 0x74, 0x84),  // Bright Black (Gray)
+        9 => (0xFF, 0x84, 0x8C),  // Bright Red
+        10 => (0x96, 0xF5, 0xBE), // Bright Green
+        11 => (0xFF, 0xE0, 0x9C), // Bright Yellow
+        12 => (0x92, 0xC4, 0xFF), // Bright Blue
+        13 => (0xE8, 0xBE, 0xFF), // Bright Magenta
+        14 => (0x8A, 0xEC, 0xFF), // Bright Cyan
+        _ => (0xF4, 0xF7, 0xFB),  // Bright White
+    }
+}
+
+/// Wandelt einen xterm-256-Farbindex in RGB um.
+pub const fn ansi_256_rgb(idx: u8) -> (u8, u8, u8) {
+    if idx < 16 {
+        return ansi_16_rgb(idx);
+    }
+    if idx >= 232 {
+        let level = 8u16 + (idx - 232) as u16 * 10u16;
+        let v = if level > 255 { 255 } else { level as u8 };
+        return (v, v, v);
+    }
+    let c = idx - 16;
+    let r = c / 36;
+    let g = (c / 6) % 6;
+    let b = c % 6;
+    const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    (CUBE[r as usize], CUBE[g as usize], CUBE[b as usize])
+}
 
 /// Strukturierter Sitzungszustand gemäß Rex-Protokoll (`OSC 7501`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +155,12 @@ pub enum VtEvent {
     Newline,
     /// Wagenrücklauf (`\r`).
     CarriageReturn,
+    /// Bildschirm löschen (`ESC[2J` / `ESC[3J`).
+    ClearScreen,
+    /// Cursor nach oben links (`ESC[H` / `ESC[r;cH`).
+    CursorHome,
+    /// Bis Zeilenende löschen (`ESC[K` / `ESC[0K`).
+    EraseLine,
     /// Neuer Rex-Sitzungszustand über `OSC 7501`.
     SessionState(TtySessionState),
 }
@@ -53,11 +173,18 @@ enum ParserState {
     Osc,
 }
 
-/// Minimaler VT/OSC-Zustandsautomat ohne Heap.
+const MAX_CSI_PARAMS: usize = 16;
+
+/// Minimaler VT/ANSI/OSC-Zustandsautomat ohne Heap.
 pub struct VtParser {
     state: ParserState,
     osc_buf: [u8; 48],
     osc_len: usize,
+    csi_params: [u16; MAX_CSI_PARAMS],
+    csi_count: usize,
+    csi_cur: u16,
+    csi_has_digit: bool,
+    pub style: TtyStyle,
     pub session_state: TtySessionState,
     pub cursor_shape: TtyCursorShape,
 }
@@ -74,9 +201,54 @@ impl VtParser {
             state: ParserState::Ground,
             osc_buf: [0; 48],
             osc_len: 0,
+            csi_params: [0; MAX_CSI_PARAMS],
+            csi_count: 0,
+            csi_cur: 0,
+            csi_has_digit: false,
+            style: TtyStyle::default_style(),
             session_state: TtySessionState::Idle,
             cursor_shape: TtyCursorShape::Block,
         }
+    }
+
+    /// Initialisiert einen `alloc_zeroed`-Speicherplatz explizit und niche-sicher in-place.
+    ///
+    /// # Safety
+    /// `dst` muss auf gültigen, ausgerichteten Speicher für `VtParser` zeigen.
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        unsafe {
+            core::ptr::addr_of_mut!((*dst).state).write(ParserState::Ground);
+            core::ptr::addr_of_mut!((*dst).osc_buf).write([0; 48]);
+            core::ptr::addr_of_mut!((*dst).osc_len).write(0);
+            core::ptr::addr_of_mut!((*dst).csi_params).write([0; MAX_CSI_PARAMS]);
+            core::ptr::addr_of_mut!((*dst).csi_count).write(0);
+            core::ptr::addr_of_mut!((*dst).csi_cur).write(0);
+            core::ptr::addr_of_mut!((*dst).csi_has_digit).write(false);
+            core::ptr::addr_of_mut!((*dst).style).write(TtyStyle::default_style());
+            core::ptr::addr_of_mut!((*dst).session_state).write(TtySessionState::Idle);
+            core::ptr::addr_of_mut!((*dst).cursor_shape).write(TtyCursorShape::Block);
+        }
+    }
+
+    /// Setzt den aktiven ANSI-Stil auf Standardwerte zurück.
+    pub fn reset_style(&mut self) {
+        self.style = TtyStyle::default_style();
+    }
+
+    fn reset_csi(&mut self) {
+        self.csi_params = [0; MAX_CSI_PARAMS];
+        self.csi_count = 0;
+        self.csi_cur = 0;
+        self.csi_has_digit = false;
+    }
+
+    fn push_csi_param(&mut self) {
+        if self.csi_count < MAX_CSI_PARAMS {
+            self.csi_params[self.csi_count] = if self.csi_has_digit { self.csi_cur } else { 0 };
+            self.csi_count += 1;
+        }
+        self.csi_cur = 0;
+        self.csi_has_digit = false;
     }
 
     /// Speist ein Byte in den Parser ein und liefert ein optionales `VtEvent`.
@@ -95,6 +267,7 @@ impl VtParser {
             ParserState::Escape => match byte {
                 b'[' => {
                     self.state = ParserState::Csi;
+                    self.reset_csi();
                     VtEvent::None
                 }
                 b']' => {
@@ -107,12 +280,29 @@ impl VtParser {
                     VtEvent::None
                 }
             },
-            ParserState::Csi => {
-                if (0x40..=0x7E).contains(&byte) {
-                    self.state = ParserState::Ground;
+            ParserState::Csi => match byte {
+                b'0'..=b'9' => {
+                    self.csi_cur = self
+                        .csi_cur
+                        .saturating_mul(10)
+                        .saturating_add((byte - b'0') as u16);
+                    self.csi_has_digit = true;
+                    VtEvent::None
                 }
-                VtEvent::None
-            }
+                b';' => {
+                    self.push_csi_param();
+                    VtEvent::None
+                }
+                b':' | b'?' => VtEvent::None,
+                0x40..=0x7E => {
+                    if self.csi_has_digit || self.csi_count > 0 {
+                        self.push_csi_param();
+                    }
+                    self.state = ParserState::Ground;
+                    self.handle_csi(byte)
+                }
+                _ => VtEvent::None,
+            },
             ParserState::Osc => {
                 if byte == 0x07 {
                     self.state = ParserState::Ground;
@@ -124,6 +314,84 @@ impl VtParser {
                 }
                 VtEvent::None
             }
+        }
+    }
+
+    fn handle_csi(&mut self, final_byte: u8) -> VtEvent {
+        match final_byte {
+            b'm' => {
+                self.apply_sgr();
+                VtEvent::None
+            }
+            b'J' => {
+                let p = if self.csi_count > 0 {
+                    self.csi_params[0]
+                } else {
+                    0
+                };
+                if p == 2 || p == 3 {
+                    VtEvent::ClearScreen
+                } else {
+                    VtEvent::None
+                }
+            }
+            b'H' | b'f' => VtEvent::CursorHome,
+            b'K' => VtEvent::EraseLine,
+            _ => VtEvent::None,
+        }
+    }
+
+    fn apply_sgr(&mut self) {
+        if self.csi_count == 0 {
+            self.style = TtyStyle::default_style();
+            return;
+        }
+        let mut i = 0usize;
+        while i < self.csi_count {
+            let p = self.csi_params[i];
+            match p {
+                0 => self.style = TtyStyle::default_style(),
+                1 => self.style.bold = true,
+                2 => self.style.dim = true,
+                7 => self.style.inverse = true,
+                22 => {
+                    self.style.bold = false;
+                    self.style.dim = false;
+                }
+                27 => self.style.inverse = false,
+                30..=37 => self.style.fg = ansi_16_rgb((p - 30) as u8),
+                39 => self.style.fg = DEFAULT_FG_RGB,
+                40..=47 => self.style.bg = Some(ansi_16_rgb((p - 40) as u8)),
+                49 => self.style.bg = None,
+                90..=97 => self.style.fg = ansi_16_rgb((p - 90 + 8) as u8),
+                100..=107 => self.style.bg = Some(ansi_16_rgb((p - 100 + 8) as u8)),
+                38 | 48 => {
+                    let is_fg = p == 38;
+                    if i + 2 < self.csi_count && self.csi_params[i + 1] == 5 {
+                        let rgb = ansi_256_rgb(self.csi_params[i + 2].min(255) as u8);
+                        if is_fg {
+                            self.style.fg = rgb;
+                        } else {
+                            self.style.bg = Some(rgb);
+                        }
+                        i += 2;
+                    } else if i + 4 < self.csi_count && self.csi_params[i + 1] == 2 {
+                        let rgb = (
+                            self.csi_params[i + 2].min(255) as u8,
+                            self.csi_params[i + 3].min(255) as u8,
+                            self.csi_params[i + 4].min(255) as u8,
+                        );
+                        if is_fg {
+                            self.style.fg = rgb;
+                        } else {
+                            self.style.bg = Some(rgb);
+                        }
+                        i += 4;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
         }
     }
 
@@ -153,15 +421,57 @@ impl VtParser {
 mod tests {
     use super::*;
 
+    fn feed_all(p: &mut VtParser, s: &[u8]) -> VtEvent {
+        let mut last = VtEvent::None;
+        for &b in s {
+            last = p.feed(b);
+        }
+        last
+    }
+
     #[test]
     fn parses_osc_7501_session_state() {
         let mut p = VtParser::new();
         assert_eq!(p.session_state, TtySessionState::Idle);
-        let mut last = VtEvent::None;
-        for &b in b"\x1b]7501;state=working\x07" {
-            last = p.feed(b);
-        }
+        let last = feed_all(&mut p, b"\x1b]7501;state=working\x07");
         assert_eq!(last, VtEvent::SessionState(TtySessionState::Working));
         assert_eq!(p.session_state, TtySessionState::Working);
+    }
+
+    #[test]
+    fn parses_sgr_16_256_truecolor_and_reset() {
+        let mut p = VtParser::new();
+        assert_eq!(p.style, TtyStyle::default_style());
+
+        feed_all(&mut p, b"\x1b[1;32;44m");
+        assert!(p.style.bold);
+        assert_eq!(p.style.fg, ansi_16_rgb(2));
+        assert_eq!(p.style.bg, Some(ansi_16_rgb(4)));
+
+        feed_all(&mut p, b"\x1b[93;49m");
+        assert_eq!(p.style.fg, ansi_16_rgb(11));
+        assert_eq!(p.style.bg, None);
+
+        feed_all(&mut p, b"\x1b[38;5;173;48;2;10;20;30m");
+        assert_eq!(p.style.fg, ansi_256_rgb(173));
+        assert_eq!(p.style.bg, Some((10, 20, 30)));
+
+        feed_all(&mut p, b"\x1b[7;2m");
+        let resolved = p.style.resolve();
+        assert_eq!(resolved.fg, (10, 20, 30));
+        assert!(resolved.bg.is_some());
+
+        feed_all(&mut p, b"\x1b[m");
+        assert_eq!(p.style, TtyStyle::default_style());
+    }
+
+    #[test]
+    fn parses_clear_and_cursor_home() {
+        let mut p = VtParser::new();
+        assert_eq!(feed_all(&mut p, b"\x1b[2J"), VtEvent::ClearScreen);
+        assert_eq!(feed_all(&mut p, b"\x1b[3J"), VtEvent::ClearScreen);
+        assert_eq!(feed_all(&mut p, b"\x1b[H"), VtEvent::CursorHome);
+        assert_eq!(feed_all(&mut p, b"\x1b[1;1H"), VtEvent::CursorHome);
+        assert_eq!(feed_all(&mut p, b"\x1b[K"), VtEvent::EraseLine);
     }
 }

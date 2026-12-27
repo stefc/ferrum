@@ -10,8 +10,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
-BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.8.0)}"
-BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.8.0)}"
+BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.9.0)}"
+BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.9.0)}"
+ENSURE_EXFAT_PART="${ENSURE_EXFAT_PART:-1}"
+EXFAT_SIZE_MIB="${EXFAT_SIZE_MIB:-512}"
+EXFAT_PARTLABEL="${EXFAT_PARTLABEL:-FERRUM-TEST}"
+EXFAT_LABEL="${EXFAT_LABEL:-FERRUM-DATA}"
 
 PART="${1:-/dev/sda1}"
 EFI_BIN="${2:-${REPO_ROOT}/target/ferrumOs.efi64}"
@@ -140,3 +144,77 @@ fi
 sync
 echo "OK: ${EFI_BIN} -> ${PART}:/EFI/BOOT/BOOTX64.EFI aktualisiert und geprüft."
 ls -lh "${MOUNT_DIR}/EFI/BOOT/"
+
+# Sicherstellen, dass auf dem Test-USB-Stick auch Partition 2 (512 MiB exFAT) existiert
+PARENT_DEV="/dev/${PARENT_NAME}"
+if [[ "${PARENT_DEV}" =~ [0-9]$ ]]; then
+  PART2="${PARENT_DEV}p2"
+else
+  PART2="${PARENT_DEV}2"
+fi
+
+if [[ -b "${PART2}" ]]; then
+  P2_FS="$(lsblk -no FSTYPE "${PART2}" | head -n1 | tr -d '[:space:]')"
+  P2_LBL="$(lsblk -no LABEL "${PART2}" | head -n1 | tr -d '[:space:]')"
+  P2_SZ="$(lsblk -no SIZE "${PART2}" | head -n1 | tr -d '[:space:]')"
+  echo "OK: Zweite Partition vorhanden: ${PART2} (${P2_FS:-unbekannt}, LABEL='${P2_LBL:-}', ${P2_SZ}) — Daten bleiben erhalten."
+elif [[ "${ENSURE_EXFAT_PART}" == "1" && "${EXFAT_SIZE_MIB}" -gt 0 ]] && \
+     command -v parted >/dev/null 2>&1 && command -v mkfs.exfat >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+  echo "Partition 2 fehlt auf '${PARENT_DEV}' – lege ${EXFAT_SIZE_MIB} MiB exFAT-Partition ('${EXFAT_LABEL}', PARTLABEL='${EXFAT_PARTLABEL}') an ..."
+  sudo python3 - "${PARENT_DEV}" <<'PY'
+import os, struct, sys, zlib
+
+path = sys.argv[1]
+with open(path, "r+b", buffering=0) as f:
+    f.seek(0, os.SEEK_END)
+    total_lbas = f.tell() // 512
+    f.seek(512)
+    hdr = bytearray(f.read(512))
+    if hdr[:8] != b"EFI PART":
+        sys.exit(0)
+    hdr_size = struct.unpack_from("<I", hdr, 12)[0]
+    my_lba, old_alt, _, _ = struct.unpack_from("<QQQQ", hdr, 24)
+    part_lba, num_parts, part_size, _ = struct.unpack_from("<QIII", hdr, 72)
+    entries_bytes = num_parts * part_size
+    entries_blocks = (entries_bytes + 511) // 512
+    new_alt = total_lbas - 1
+    if old_alt == new_alt:
+        sys.exit(0)
+    new_b_ent = new_alt - entries_blocks
+    f.seek(part_lba * 512)
+    entries = f.read(entries_bytes)
+    struct.pack_into("<Q", hdr, 32, new_alt)
+    struct.pack_into("<Q", hdr, 48, new_b_ent - 1)
+    struct.pack_into("<I", hdr, 16, 0)
+    struct.pack_into("<I", hdr, 16, zlib.crc32(hdr[:hdr_size]) & 0xFFFFFFFF)
+    f.seek(my_lba * 512)
+    f.write(hdr)
+    f.seek(new_b_ent * 512)
+    f.write(entries)
+    bhdr = bytearray(hdr)
+    struct.pack_into("<QQ", bhdr, 24, new_alt, my_lba)
+    struct.pack_into("<Q", bhdr, 72, new_b_ent)
+    struct.pack_into("<I", bhdr, 16, 0)
+    struct.pack_into("<I", bhdr, 16, zlib.crc32(bhdr[:hdr_size]) & 0xFFFFFFFF)
+    f.seek(new_alt * 512)
+    f.write(bhdr)
+    f.seek(0)
+    mbr = bytearray(f.read(512))
+    if mbr[510:512] == b"\x55\xaa" and mbr[450] == 0xEE:
+        struct.pack_into("<I", mbr, 458, min(0xFFFFFFFF, total_lbas - 1))
+        f.seek(0)
+        f.write(mbr)
+PY
+  P1_START_SEC="$(cat "/sys/class/block/$(basename "${PART}")/start")"
+  P1_SIZE_SEC="$(cat "/sys/class/block/$(basename "${PART}")/size")"
+  P2_START_MIB=$(( ( (P1_START_SEC + P1_SIZE_SEC) * 512 + 1048575 ) / 1048576 ))
+  P2_END_MIB=$(( P2_START_MIB + EXFAT_SIZE_MIB ))
+  sudo parted -s "${PARENT_DEV}" mkpart "${EXFAT_PARTLABEL}" ntfs "${P2_START_MIB}MiB" "${P2_END_MIB}MiB"
+  command -v partprobe >/dev/null 2>&1 && sudo partprobe "${PARENT_DEV}" || true
+  command -v udevadm >/dev/null 2>&1 && sudo udevadm settle || true
+  if [[ -b "${PART2}" ]]; then
+    sudo mkfs.exfat -L "${EXFAT_LABEL}" "${PART2}" >/dev/null
+    sync
+    echo "OK: ${PART2} (${EXFAT_SIZE_MIB} MiB exFAT, LABEL='${EXFAT_LABEL}') erstellt."
+  fi
+fi

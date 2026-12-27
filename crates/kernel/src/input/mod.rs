@@ -33,6 +33,7 @@ pub struct InputSubsystem {
     pub queue: InputEventQueue<128>,
     pub recent_raw: RecentRawEventRing,
     pub modifiers: Modifiers,
+    pub apple_fn: bool,
     pub led_mask: u8,
 }
 
@@ -46,6 +47,7 @@ impl InputSubsystem {
             queue: InputEventQueue::new(),
             recent_raw: RecentRawEventRing::new(),
             modifiers: Modifiers::new(0, false),
+            apple_fn: false,
             led_mask: 0,
         }
     }
@@ -56,16 +58,31 @@ impl InputSubsystem {
         (self.led_mask & HID_LED_CAPS_LOCK) != 0
     }
 
-    /// Verarbeitet einen einzelnen HID-Tastenübergang.
+    /// Verarbeitet einen einzelnen HID-Tastenübergang ohne Apple-`Fn`.
     ///
     /// Gibt `true` zurück, wenn sich [`Self::led_mask`] geändert hat (z. B.
     /// durch `CapsLock`), damit der USB-Treiber `SET_REPORT` senden kann.
+    #[allow(dead_code)]
     pub fn handle_transition(
         &mut self,
         usage: u8,
         pressed: bool,
         raw_mods: u8,
         is_apple: bool,
+        now_ms: u64,
+    ) -> bool {
+        self.handle_transition_with_fn(usage, pressed, raw_mods, is_apple, false, now_ms)
+    }
+
+    /// Verarbeitet einen einzelnen HID-Tastenübergang inklusive Apple-`Fn`-Status
+    /// (für `Fn+Pfeil hoch/runter` -> `PageUp`/`PageDown` auf MacBooks).
+    pub fn handle_transition_with_fn(
+        &mut self,
+        usage: u8,
+        pressed: bool,
+        raw_mods: u8,
+        is_apple: bool,
+        apple_fn: bool,
         now_ms: u64,
     ) -> bool {
         self.recent_raw.record(RawEventLogEntry {
@@ -90,15 +107,21 @@ impl InputSubsystem {
         }
 
         let new_mods = Modifiers::new(raw_mods, caps_lock);
-        if !new_mods.same_chord(self.modifiers) {
+        if !new_mods.same_chord(self.modifiers) || apple_fn != self.apple_fn {
             self.repeat.on_modifier_change(new_mods);
+            if apple_fn != self.apple_fn {
+                self.repeat.stop();
+            }
         }
         self.modifiers = new_mods;
+        self.apple_fn = apple_fn;
 
         let layout = self.layout_policy.resolve(is_apple);
 
         if pressed {
-            let result = self.keymap.process_usage(usage, new_mods, layout);
+            let result = self
+                .keymap
+                .process_usage_with_fn(usage, new_mods, layout, apple_fn);
             if result.count == 0 {
                 self.repeat.on_key_transition(
                     usage,

@@ -30,7 +30,7 @@ use ferrum_hal::gpu::Gen7BatchValidator;
     feature = "target-a1502"
 ))]
 use ferrum_hal::gpu::{
-    LightingRig, MagneticSpringDamper, SoftwareDisplayPipeA, SPRITE_DEFAULT_COLOR_KEY,
+    LightingRig, NormalizedSlideSpring, SoftwareDisplayPipeA, SPRITE_DEFAULT_COLOR_KEY,
 };
 use ferrum_hal::nvram::{
     geo::fmt_hex_geo_or_na, EfiGetVariableReader, EfiRuntimeNvramBackend, NvramKernelStore,
@@ -50,26 +50,26 @@ use crate::mm;
 use crate::platform::{serial_write_str, KernelHalPlatform};
 use crate::tty;
 
-/// Statischer `.bss`-Puffer für das Rex-TTY-Backend (0 Bytes Heap).
+/// Statischer `.bss`-Puffer für frühe Boot-Logs vor `mm::init()` (wird danach in Session `N` verschoben).
 pub(crate) static mut TTY_SERVER: tty::TtySessionServer = tty::TtySessionServer::new();
 
-/// Maximale Abmessungen für die `SpriteOverlay Plane` (64-Byte-Stride).
-/// - A1278 / QEMU (`1280×800`): `1216×728` (~3,38 MiB Heap in `ZoneNormal`)
-/// - A1425 / A1502 Retina (`2560×1600`): `2432×1456` (~13,5 MiB Heap in `ZoneNormal`)
+/// Maximale Abmessungen für die `SpriteOverlay Plane` (volle Framebuffer-Auflösung für Fullscreen).
+/// - A1181 / A1278 / QEMU (`1280×800`): `1280×800` (~3,9 MiB Heap, nur 1 Puffer!)
+/// - A1425 / A1502 Retina (`2560×1600`): `2560×1600` (~15,6 MiB Heap, nur 1 Puffer!)
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
-pub(crate) const SPRITE_MAX_W: usize = 1216;
+pub(crate) const SPRITE_MAX_W: usize = 1280;
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
-pub(crate) const SPRITE_MAX_H: usize = 728;
+pub(crate) const SPRITE_MAX_H: usize = 800;
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
-pub(crate) const SPRITE_MAX_W: usize = 2432;
+pub(crate) const SPRITE_MAX_W: usize = 2560;
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
-pub(crate) const SPRITE_MAX_H: usize = 1456;
+pub(crate) const SPRITE_MAX_H: usize = 1600;
 
 /// Maximale Pixelzahl des RAM-Streifenpuffers für das 10-Hz-Footer-Update.
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
-pub(crate) const FOOTER_MAX_PIXELS: usize = 1200 * 40;
+pub(crate) const FOOTER_MAX_PIXELS: usize = 1280 * 44;
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
-pub(crate) const FOOTER_MAX_PIXELS: usize = 2400 * 72;
+pub(crate) const FOOTER_MAX_PIXELS: usize = 2560 * 76;
 
 /// RAM-Zeilenpuffer für flackerfreies Zero-VRAM-Read-Compositing (`<= 2560 px` breit).
 #[cfg(any(
@@ -98,7 +98,7 @@ pub(crate) struct AlignedCursorBuf(pub(crate) [u32; 256 * 256]);
 ))]
 pub(crate) static mut CURSOR_PLANE_BUF: AlignedCursorBuf = AlignedCursorBuf([0; 256 * 256]);
 
-/// Kompakter Header für den heap-basierten 2-Kanal-`RG8Unorm`-Glyphen-Atlas.
+/// Kompakter Header für den heap-basierten 2-Kanal-`RG8Unorm`-Glyphen-Atlas (`15 pt` Normal).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -107,6 +107,91 @@ pub(crate) static mut CURSOR_PLANE_BUF: AlignedCursorBuf = AlignedCursorBuf([0; 
 ))]
 pub(crate) static mut GLYPH_ATLAS: graphics::atlas::GlyphAtlas =
     graphics::atlas::GlyphAtlas::empty();
+
+/// Zweiter, lazy-gebakener `-2 pt`-Atlas für Fullscreen (`Cmd+A` / `:fullscreen`).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+pub(crate) static mut GLYPH_ATLAS_FS: graphics::atlas::GlyphAtlas =
+    graphics::atlas::GlyphAtlas::empty_with_metrics(graphics::atlas::AtlasMetrics::COMPACT);
+
+/// Anschlussaktion nach Abschluss einer Exit-Slide-Transition (nur ohne Nachfolge-Session).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ExitAfter {
+    Hide,
+    CloseSession(tty::CompassDir),
+}
+
+/// Modus eines lückenlosen Fullscreen-Crossfades (ohne Slide-Bewegung).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CrossfadeMode {
+    /// Blendet `sprite_prev_buf` direkt in `sprite_overlay_buf` über.
+    Switch {
+        close_after: Option<tty::CompassDir>,
+    },
+    /// Blendet `backbuffer` direkt in `sprite_overlay_buf` ein.
+    FadeIn,
+    /// Blendet `sprite_overlay_buf` direkt in `backbuffer` aus.
+    FadeOut(ExitAfter),
+}
+
+/// Aktive Phase der gekoppelten magnetischen 2D-Slide-Transitionen bzw. Fullscreen-Crossfades.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SlidePhase {
+    Idle,
+    Exit {
+        exit_dx: i8,
+        exit_dy: i8,
+        elapsed_s: f32,
+        after: ExitAfter,
+    },
+    Enter {
+        target: tty::CompassDir,
+        enter_dx: i8,
+        enter_dy: i8,
+        spring: NormalizedSlideSpring,
+    },
+    Switch {
+        target: tty::CompassDir,
+        enter_dx: i8,
+        enter_dy: i8,
+        spring: NormalizedSlideSpring,
+        from_geom_base: (i32, i32, usize, usize, usize),
+        prev_from_rect: (i32, i32, i32, i32),
+        prev_to_rect: (i32, i32, i32, i32),
+        close_after: Option<tty::CompassDir>,
+    },
+    Crossfade {
+        target: tty::CompassDir,
+        elapsed_s: f32,
+        duration_s: f32,
+        mode: CrossfadeMode,
+    },
+    LockPulse {
+        spring: NormalizedSlideSpring,
+    },
+}
 
 /// Kleiner Stack-Textpuffer für `no_std`-Formatierung ohne Heap.
 pub(crate) struct StackBuf<const N: usize> {
@@ -234,12 +319,21 @@ pub(crate) struct HudRuntimeState {
     pub(crate) panel_h: usize,
     pub(crate) panel_stride_px: usize,
     pub(crate) panel_corner_r: f32,
-    pub(crate) slide_spring: MagneticSpringDamper,
+    pub(crate) bezel_px: usize,
+    pub(crate) normal_panel_x: usize,
+    pub(crate) normal_panel_y_target: usize,
+    pub(crate) normal_panel_w: usize,
+    pub(crate) normal_panel_h: usize,
+    pub(crate) normal_panel_stride_px: usize,
+    pub(crate) normal_panel_corner_r: f32,
+    pub(crate) slide_phase: SlidePhase,
     pub(crate) sprite_overlay_buf: alloc::vec::Vec<u32>,
+    /// Lazy allozierter zweiter RAM-Puffer für nahtlose gekoppelte Slide-Wechsel.
+    pub(crate) sprite_prev_buf: alloc::vec::Vec<u32>,
     pub(crate) footer_band_buf: alloc::vec::Vec<u32>,
     pub(crate) panel_rendered_once: bool,
     pub(crate) refresh_in_place: bool,
-    pub(crate) prev_panel_vis: (usize, usize),
+    pub(crate) prev_panel_rect: (i32, i32, i32, i32),
     pub(crate) last_slide_tsc: u64,
     pub(crate) slide_max_y: i32,
     pub(crate) logged_slide_locked: bool,
@@ -255,16 +349,22 @@ pub(crate) struct HudRuntimeState {
     pub(crate) fps_window_start_ms: u64,
     pub(crate) measured_fps: u32,
     pub(crate) light_override: Option<(u8, u8)>,
-    pub(crate) fps_mode: graphics::shell_cmd::FpsPacingMode,
+    pub(crate) fps_mode: crate::shell::FpsPacingMode,
     pub(crate) last_breath_step: Option<u8>,
     pub(crate) last_rtc_sec: u64,
-    pub(crate) nvram_row_xy: (usize, usize),
+    pub(crate) boot_boxes_emitted: bool,
     pub(crate) console_band_y: usize,
     pub(crate) console_band_h: usize,
+    pub(crate) console_cols: usize,
+    pub(crate) console_visible_rows: usize,
     pub(crate) prompt_row_xy: (usize, usize),
     pub(crate) prompt_prefix_len: usize,
+    pub(crate) last_drawn_dir: Option<tty::CompassDir>,
+    pub(crate) last_drawn_fullscreen: bool,
     pub(crate) last_drawn_tty_gen: u64,
     pub(crate) last_drawn_ldisc_rev: u64,
+    pub(crate) last_drawn_vim_rev: u64,
+    pub(crate) rendered_dir: tty::CompassDir,
 }
 
 /// Zentraler, nach `mm::init()` auf dem SLUB/Buddy-Heap allozierter Laufzeitzustand.
@@ -321,6 +421,13 @@ pub(crate) struct KernelRuntimeState {
         feature = "target-a1502"
     ))]
     pub(crate) storage: drivers::storage::BlockSubsystem,
+    #[cfg(any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    ))]
+    pub(crate) vfs: crate::fs::VfsState,
     pub(crate) sched: crate::sched::CoopScheduler,
     pub(crate) usb_hid_task: Option<crate::sched::TaskHandle>,
     pub(crate) kbd_repeat_task: Option<crate::sched::TaskHandle>,
@@ -328,6 +435,8 @@ pub(crate) struct KernelRuntimeState {
     pub(crate) hud_footer_task: Option<crate::sched::TaskHandle>,
     pub(crate) rtc_solar_task: Option<crate::sched::TaskHandle>,
     pub(crate) input: alloc::boxed::Box<crate::input::InputSubsystem>,
+    pub(crate) sessions: tty::SessionManager,
+    pub(crate) com1_fallback_ldisc: tty::LineDiscipline,
     #[cfg(any(
         feature = "target-a1181",
         feature = "target-a1278",
@@ -552,6 +661,13 @@ pub(crate) fn alloc_kernel_runtime_state(
             feature = "target-a1502"
         ))]
         core::ptr::addr_of_mut!((*raw).storage).write(drivers::storage::BlockSubsystem::empty());
+        #[cfg(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        core::ptr::addr_of_mut!((*raw).vfs).write(crate::fs::VfsState::new());
         {
             let sched_ptr = core::ptr::addr_of_mut!((*raw).sched);
             sched_ptr.write_bytes(0, 1);
@@ -613,6 +729,13 @@ pub(crate) fn alloc_kernel_runtime_state(
             (*in_ptr).repeat.repeat_interval_ms = crate::input::DEFAULT_REPEAT_INTERVAL_MS;
             core::ptr::addr_of_mut!((*raw).input).write(alloc::boxed::Box::from_raw(in_ptr));
         }
+        tty::SessionManager::init_in_place(core::ptr::addr_of_mut!((*raw).sessions));
+        tty::LineDiscipline::init_in_place(core::ptr::addr_of_mut!((*raw).com1_fallback_ldisc));
+        {
+            let (north, _) = (*raw).sessions.ensure_session(tty::CompassDir::North, "/");
+            north.server.transfer_from(tty_srv);
+            (*raw).sessions.set_active_raw(Some(tty::CompassDir::North));
+        }
         #[cfg(any(
             feature = "target-a1181",
             feature = "target-a1278",
@@ -623,7 +746,11 @@ pub(crate) fn alloc_kernel_runtime_state(
             core::ptr::addr_of_mut!((*raw).hud),
             boot_info,
             gpu_probe_early,
-            tty_srv,
+            &mut (*raw)
+                .sessions
+                .get_mut(tty::CompassDir::North)
+                .expect("north session")
+                .server,
         );
         #[cfg(not(any(
             feature = "target-a1181",
@@ -710,10 +837,13 @@ unsafe fn init_hud_runtime_state(
         tty_srv.push_log_str(val_msg.as_str());
     }
 
-    let spring = MagneticSpringDamper::new(ph as f32, py_target as f32, scale);
+    let max_stride_px = ((fb_w.min(SPRITE_MAX_W) + 15) & !15).min(SPRITE_MAX_W);
+    let max_h = fb_h.min(SPRITE_MAX_H);
+    let bezel_px = (11.5 * scale) as usize;
+    let spring = NormalizedSlideSpring::new(scale);
     let atlas = unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS) };
     let sprite_pixels = if boot_info.has_framebuffer {
-        pstride_px * ph
+        max_stride_px * max_h
     } else {
         0
     };
@@ -733,12 +863,25 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).panel_h).write(ph);
         core::ptr::addr_of_mut!((*dst).panel_stride_px).write(pstride_px);
         core::ptr::addr_of_mut!((*dst).panel_corner_r).write(corner_r);
-        core::ptr::addr_of_mut!((*dst).slide_spring).write(spring);
+        core::ptr::addr_of_mut!((*dst).bezel_px).write(bezel_px);
+        core::ptr::addr_of_mut!((*dst).normal_panel_x).write(px);
+        core::ptr::addr_of_mut!((*dst).normal_panel_y_target).write(py_target);
+        core::ptr::addr_of_mut!((*dst).normal_panel_w).write(pw);
+        core::ptr::addr_of_mut!((*dst).normal_panel_h).write(ph);
+        core::ptr::addr_of_mut!((*dst).normal_panel_stride_px).write(pstride_px);
+        core::ptr::addr_of_mut!((*dst).normal_panel_corner_r).write(corner_r);
+        core::ptr::addr_of_mut!((*dst).slide_phase).write(SlidePhase::Enter {
+            target: tty::CompassDir::North,
+            enter_dx: 0,
+            enter_dy: -1,
+            spring,
+        });
         core::ptr::addr_of_mut!((*dst).sprite_overlay_buf).write(sprite_buf);
+        core::ptr::addr_of_mut!((*dst).sprite_prev_buf).write(alloc::vec::Vec::new());
         core::ptr::addr_of_mut!((*dst).footer_band_buf).write(footer_buf);
         core::ptr::addr_of_mut!((*dst).panel_rendered_once).write(false);
         core::ptr::addr_of_mut!((*dst).refresh_in_place).write(false);
-        core::ptr::addr_of_mut!((*dst).prev_panel_vis).write((0, 0));
+        core::ptr::addr_of_mut!((*dst).prev_panel_rect).write((0, 0, 0, 0));
         core::ptr::addr_of_mut!((*dst).last_slide_tsc).write(0);
         core::ptr::addr_of_mut!((*dst).slide_max_y).write(i32::MIN);
         core::ptr::addr_of_mut!((*dst).logged_slide_locked).write(false);
@@ -754,16 +897,22 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).fps_window_start_ms).write(0);
         core::ptr::addr_of_mut!((*dst).measured_fps).write(0);
         core::ptr::addr_of_mut!((*dst).light_override).write(None);
-        core::ptr::addr_of_mut!((*dst).fps_mode).write(graphics::shell_cmd::FpsPacingMode::Hz120);
+        core::ptr::addr_of_mut!((*dst).fps_mode).write(crate::shell::FpsPacingMode::Hz120);
         core::ptr::addr_of_mut!((*dst).last_breath_step).write(None);
         core::ptr::addr_of_mut!((*dst).last_rtc_sec).write(u64::MAX);
-        core::ptr::addr_of_mut!((*dst).nvram_row_xy).write((0, 0));
+        core::ptr::addr_of_mut!((*dst).boot_boxes_emitted).write(false);
         core::ptr::addr_of_mut!((*dst).console_band_y).write(0);
         core::ptr::addr_of_mut!((*dst).console_band_h).write(0);
+        core::ptr::addr_of_mut!((*dst).console_cols).write(0);
+        core::ptr::addr_of_mut!((*dst).console_visible_rows).write(0);
         core::ptr::addr_of_mut!((*dst).prompt_row_xy).write((0, 0));
         core::ptr::addr_of_mut!((*dst).prompt_prefix_len).write(0);
+        core::ptr::addr_of_mut!((*dst).last_drawn_dir).write(None);
+        core::ptr::addr_of_mut!((*dst).last_drawn_fullscreen).write(false);
         core::ptr::addr_of_mut!((*dst).last_drawn_tty_gen).write(0);
         core::ptr::addr_of_mut!((*dst).last_drawn_ldisc_rev).write(0);
+        core::ptr::addr_of_mut!((*dst).last_drawn_vim_rev).write(0);
+        core::ptr::addr_of_mut!((*dst).rendered_dir).write(tty::CompassDir::North);
     }
 }
 
@@ -894,6 +1043,16 @@ pub(crate) fn init_pci_and_usb(
         serial_write_str(line);
         tty_srv.push_log_str(line);
     });
+    crate::fs::automount::auto_mount_boot_esp(
+        &mut rt.vfs,
+        &mut rt.storage,
+        &mut rt.usb,
+        plat,
+        |line| {
+            serial_write_str(line);
+            tty_srv.push_log_str(line);
+        },
+    );
 
     let mut usb_msg = StackBuf::<192>::new();
     let _ = writeln!(

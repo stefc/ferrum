@@ -10,6 +10,8 @@ Enthält ausschließlich synthetische Testpartitionen (niemals echte Host-/Mac-V
 import argparse
 import os
 import struct
+import subprocess
+import tempfile
 import zlib
 
 GUID_EFI_SYSTEM = bytes.fromhex("28732ac11ff8d211ba4b00a0c93ec93b")
@@ -69,10 +71,36 @@ def build_gpt_image(path: str, block_size: int, size_mib: int, label_prefix: str
     b_off = backup_entry_lba * block_size
     img[b_off : b_off + entries_len] = entries
 
-    # Erkennbare Testdaten am Start von p3 ("FERRUM-TEST-BLK!")
-    magic = f"FERRUM-TEST-{label_prefix}-{block_size}B!".encode("ascii")
+    # Partition 3 (FERRUM-TEST) als echtes exFAT-Filesystem formatieren (512 B oder 4096 B / 4Kn).
+    p3_blocks = p3_end - p3_start + 1
+    p3_bytes = p3_blocks * block_size
     p3_off = p3_start * block_size
-    img[p3_off : p3_off + len(magic)] = magic
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".exfat", delete=False) as tf:
+            ex_path = tf.name
+            tf.truncate(p3_bytes)
+        subprocess.run(
+            [
+                "mkfs.exfat",
+                "-q",
+                "-s",
+                str(block_size),
+                "-L",
+                f"FERRUM-{label_prefix}"[:11],
+                ex_path,
+            ],
+            check=True,
+        )
+        with open(ex_path, "rb") as rf:
+            ex_data = rf.read()
+        img[p3_off : p3_off + len(ex_data)] = ex_data
+    except Exception:
+        # Fallback ohne exfatprogs: erkennbares Test-Muster belassen
+        magic = f"FERRUM-TEST-{label_prefix}-{block_size}B!".encode("ascii")
+        img[p3_off : p3_off + len(magic)] = magic
+    finally:
+        if "ex_path" in locals() and os.path.exists(ex_path):
+            os.unlink(ex_path)
 
     def write_hdr(my_lba: int, alt_lba: int, ent_lba: int):
         hdr = bytearray(92)

@@ -7,11 +7,13 @@ use ferrum_common::pixel::pack_rgb;
 use ferrum_common::FramebufferInfo;
 use ferrum_hal::framebuf::{blit_span_nt, flush_wc};
 use ferrum_hal::gpu::math::{clamp_f32, max_f32, sqrt_f32};
-use ferrum_hal::gpu::shaders::{cos_2pi_01, paper_grain_i32};
+use ferrum_hal::gpu::shaders::{
+    cos_2pi_01, panel_interior_row_span, render_polished_copper_footer_bar,
+};
 use ferrum_hal::gpu::LightingRig;
 
-use crate::graphics::atlas::{GlyphAtlas, CELL_H, CELL_W};
-use crate::tty::TtySessionState;
+use crate::graphics::atlas::GlyphAtlas;
+use crate::tty::{CompassDir, TtySessionState};
 
 /// Kompakter Stack-Textpuffer ohne Heap.
 struct FooterBuf<const N: usize> {
@@ -49,7 +51,6 @@ pub struct FooterTelemetry {
     pub uptime_ms: u64,
     /// Auf Vielfache von `5 ms` aufgerundete Bootdauer (unten links neben Uptime).
     pub boot_duration_5ms: u64,
-    pub tsc_mhz: u64,
     pub free_ram_mib: u64,
     pub heap_used_kib: u64,
     pub fps: u32,
@@ -65,6 +66,14 @@ pub struct FooterTelemetry {
     pub hda_playing: bool,
     pub com1_ready: bool,
     pub session_state: TtySessionState,
+    /// Aktive Kompass-Session (`North` = voller Telemetrie-Footer + Windrose, sonst nur Windrose).
+    pub active_dir: Option<CompassDir>,
+    /// Bitmaske belegter Session-Slots (Bit `dir.index()` = 1).
+    pub occupied_mask: u8,
+    /// Aktuelle Rahmenbreite in Pixeln (`11.5 * scale` normal, `0` fullscreen).
+    pub bezel_px: usize,
+    /// Äußerer Squircle-Eckenradius (`30 * scale` normal, `0.0` fullscreen).
+    pub corner_radius_px: f32,
 }
 
 /// Formatiert eine kompakte Koordinate (`53.6N,10.0E`) ohne Vorzeichen dank Hemisphären-Suffix.
@@ -133,6 +142,15 @@ fn draw_status_led(
             let mut bg_g = ((bg >> 8) & 0xFF) as f32 / 255.0;
             let mut bb = (bg & 0xFF) as f32 / 255.0;
 
+            // Dunkle Instrumentenfassung für kräftigen Kontrast auf Messing.
+            let dial_r = radius * 1.48;
+            if dist <= dial_r + 0.6 {
+                let d_cov = clamp_f32(dial_r + 0.6 - dist, 0.0, 1.0) * 0.88;
+                br = br * (1.0 - d_cov) + 0.09 * d_cov;
+                bg_g = bg_g * (1.0 - d_cov) + 0.07 * d_cov;
+                bb = bb * (1.0 - d_cov) + 0.04 * d_cov;
+            }
+
             if dist <= radius + 0.5 {
                 let cov = clamp_f32(radius + 0.5 - dist, 0.0, 1.0);
                 let hi = clamp_f32(1.0 - dist / max_f32(radius, 1.0), 0.0, 1.0);
@@ -191,6 +209,15 @@ fn draw_day_night_icon(
             let mut br = ((bg >> 16) & 0xFF) as f32 / 255.0;
             let mut bg_g = ((bg >> 8) & 0xFF) as f32 / 255.0;
             let mut bb = (bg & 0xFF) as f32 / 255.0;
+
+            // Dezente dunkle Instrumenten-Einlage, damit Sonne/Mond auf Messing leuchten.
+            let well_r = 8.4 * scale;
+            if dist <= well_r + 0.7 {
+                let w_cov = clamp_f32(well_r + 0.7 - dist, 0.0, 1.0) * 0.84;
+                br = br * (1.0 - w_cov) + 0.11 * w_cov;
+                bg_g = bg_g * (1.0 - w_cov) + 0.085 * w_cov;
+                bb = bb * (1.0 - w_cov) + 0.055 * w_cov;
+            }
 
             if is_day {
                 // Warme Sonne (#FFD466): Kernscheibe + 8 dezente Strahlen.
@@ -254,7 +281,7 @@ fn draw_day_night_icon(
 }
 
 /// Zeichnet ein scharfes, anti-aliased `µ`-Zeichen (Mikro-Präfix) direkt in die
-/// Footer-Zelle, da `GlyphAtlas` aktuell nur ASCII `0x20..=0x7E` enthält.
+/// Footer-Zelle passend zur aktiven Zellgröße (`Normal` vs. `Compact` im Fullscreen).
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_micro_symbol(
@@ -263,17 +290,21 @@ fn draw_micro_symbol(
     band_h: usize,
     cell_x: usize,
     cell_y: usize,
+    cell_w: usize,
+    cell_h: usize,
     fg_rgb: (u8, u8, u8),
-    scale: f32,
 ) {
+    let sx = cell_w as f32 / 12.0;
+    let sy = cell_h as f32 / 26.0;
+    let s_avg = (sx + sy) * 0.5;
     let f_x = cell_x as f32;
     let f_y = cell_y as f32;
-    let x_l = f_x + 2.4 * scale;
-    let x_r = f_x + 8.6 * scale;
-    let y_top = f_y + 9.2 * scale;
-    let y_base = f_y + 18.8 * scale;
-    let y_desc = f_y + 23.2 * scale;
-    let half_w = 0.85 * scale;
+    let x_l = f_x + 2.4 * sx;
+    let x_r = f_x + 8.6 * sx;
+    let y_top = f_y + 9.2 * sy;
+    let y_base = f_y + 18.8 * sy;
+    let y_desc = f_y + 23.2 * sy;
+    let half_w = 0.85 * s_avg;
 
     let seg_dist = |px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32| -> f32 {
         let vx = bx - ax;
@@ -291,8 +322,8 @@ fn draw_micro_symbol(
 
     let x0 = cell_x;
     let y0 = cell_y;
-    let x1 = (cell_x + CELL_W).min(stride_px);
-    let y1 = (cell_y + CELL_H).min(band_h);
+    let x1 = (cell_x + cell_w).min(stride_px);
+    let y1 = (cell_y + cell_h).min(band_h);
 
     for y in y0..y1 {
         let row = y * stride_px;
@@ -302,11 +333,10 @@ fn draw_micro_symbol(
                 break;
             }
             let px = x as f32 + 0.5;
-            // Linker Stamm mit Unterlänge + rechter Stamm + untere Rundung.
             let d_l = seg_dist(px, py, x_l, y_top, x_l, y_desc);
             let d_r = seg_dist(px, py, x_r, y_top, x_r, y_base);
-            let d_b = seg_dist(px, py, x_l + 0.6 * scale, y_base, x_r - 0.5 * scale, y_base);
-            let d_foot = seg_dist(px, py, x_r, y_base - 0.4 * scale, x_r + 1.1 * scale, y_base);
+            let d_b = seg_dist(px, py, x_l + 0.6 * sx, y_base, x_r - 0.5 * sx, y_base);
+            let d_foot = seg_dist(px, py, x_r, y_base - 0.4 * sy, x_r + 1.1 * sx, y_base);
             let d = d_l.min(d_r).min(d_b).min(d_foot);
             let cov = clamp_f32((half_w + 0.55) - d, 0.0, 1.0);
             if cov <= 0.01 {
@@ -322,51 +352,280 @@ fn draw_micro_symbol(
     }
 }
 
-/// Formatiert die kompakte Telemetrie-Zeile in `out` und liefert die Zeichen-Offsets
-/// `(mu_char_idx, icon_char_idx)` für das `µ`- und Sonne/Mond-Symbol.
+/// Zeichnet eine nautische, statisch leuchtende 8-Punkt-Kompassrose (kein Pulsieren!)
+/// mit 16er-Teilung, Nord-Markierung in Karmesinrot, zweifarbig facettierten Strahlen
+/// und kleinem Messing-Mittelzapfen auf dunklem Tiefsee-Zifferblatt.
 #[inline(never)]
-fn format_footer_line(tel: &FooterTelemetry, out: &mut FooterBuf<128>) -> (usize, usize) {
+#[allow(clippy::too_many_arguments)]
+fn draw_windrose(
+    buf: &mut [u32],
+    stride_px: usize,
+    band_h: usize,
+    cx: f32,
+    cy: f32,
+    active_dir: Option<CompassDir>,
+    occupied_mask: u8,
+    scale: f32,
+) {
+    let r_outer_rim = 13.8 * scale;
+    let r_dial = 12.1 * scale;
+    let r_tick_inner_maj = 9.9 * scale;
+    let r_tick_inner_min = 10.9 * scale;
+    let r_cardinal = 10.4 * scale;
+    let r_inter = 7.4 * scale;
+    let r_occ_dot = 11.1 * scale;
+    let pad = (15.5 * scale) as usize;
+    let x0 = max_f32(cx - pad as f32, 0.0) as usize;
+    let y0 = max_f32(cy - pad as f32, 0.0) as usize;
+    let x1 = ((cx + pad as f32 + 1.0) as usize).min(stride_px);
+    let y1 = ((cy + pad as f32 + 1.0) as usize).min(band_h);
+
+    let mut axes = [(0.0f32, 0.0f32, false, false, false); 8];
+    for dir in CompassDir::ALL {
+        let (dx, dy) = dir.vector();
+        let fx = dx as f32;
+        let fy = dy as f32;
+        let len = sqrt_f32(fx * fx + fy * fy);
+        let is_card = dx == 0 || dy == 0;
+        let occ = (occupied_mask & (1u8 << dir.index())) != 0;
+        let act = active_dir == Some(dir);
+        axes[dir.index()] = (fx / len, fy / len, is_card, occ, act);
+    }
+
+    let brass_rim = [0.82f32, 0.62, 0.28];
+    let brass_dark = [0.42f32, 0.28, 0.12];
+    let dial_bg = [0.047f32, 0.067, 0.106]; // tiefes Nachtmeer #0C111B
+    let tick_col = [0.64f32, 0.56, 0.40];
+    let north_red = [0.86f32, 0.28, 0.20]; // klassische rote Nord-Spitze
+    let act_lit = [1.00f32, 0.84, 0.46]; // statisches warmes Gold-Elfenbein
+    let act_shd = [0.64f32, 0.40, 0.14];
+    let occ_lit = [0.90f32, 0.80, 0.60];
+    let occ_shd = [0.46f32, 0.37, 0.22];
+    let idle_lit = [0.48f32, 0.53, 0.62];
+    let idle_shd = [0.22f32, 0.26, 0.32];
+    let pivot_r = 2.0 * scale;
+
+    for y in y0..y1 {
+        let row = y * stride_px;
+        let py = y as f32 + 0.5;
+        let dy_c = py - cy;
+        for x in x0..x1 {
+            if row + x >= buf.len() {
+                break;
+            }
+            let px = x as f32 + 0.5;
+            let dx_c = px - cx;
+            let dist_c = sqrt_f32(dx_c * dx_c + dy_c * dy_c);
+            if dist_c > r_outer_rim + 0.9 {
+                continue;
+            }
+
+            let bg = buf[row + x];
+            let mut br = ((bg >> 16) & 0xFF) as f32 / 255.0;
+            let mut bg_g = ((bg >> 8) & 0xFF) as f32 / 255.0;
+            let mut bb = (bg & 0xFF) as f32 / 255.0;
+
+            // 1. Gravierte äußere Kompass-Lünette (Kupfer/Gold-Ring) + Tiefsee-Zifferblatt.
+            if dist_c <= r_outer_rim + 0.6 {
+                let outer_cov = clamp_f32(r_outer_rim + 0.6 - dist_c, 0.0, 1.0);
+                let rim_t = clamp_f32(
+                    (dist_c - r_dial) / max_f32(r_outer_rim - r_dial, 0.5),
+                    0.0,
+                    1.0,
+                );
+                let bevel = 0.55 + 0.45 * (1.0 - (rim_t - 0.45).abs() * 2.0).clamp(0.0, 1.0);
+                let rr = brass_dark[0] + (brass_rim[0] - brass_dark[0]) * bevel;
+                let rg = brass_dark[1] + (brass_rim[1] - brass_dark[1]) * bevel;
+                let rb = brass_dark[2] + (brass_rim[2] - brass_dark[2]) * bevel;
+                br = br * (1.0 - outer_cov) + rr * outer_cov;
+                bg_g = bg_g * (1.0 - outer_cov) + rg * outer_cov;
+                bb = bb * (1.0 - outer_cov) + rb * outer_cov;
+            }
+            if dist_c <= r_dial + 0.5 {
+                let d_cov = clamp_f32(r_dial + 0.5 - dist_c, 0.0, 1.0);
+                br = br * (1.0 - d_cov) + dial_bg[0] * d_cov;
+                bg_g = bg_g * (1.0 - d_cov) + dial_bg[1] * d_cov;
+                bb = bb * (1.0 - d_cov) + dial_bg[2] * d_cov;
+            }
+
+            // 2. Feine 8- bzw. 16-Punkt-Gradskala entlang des inneren Rings.
+            if dist_c >= r_tick_inner_maj - 0.5 && dist_c <= r_dial + 0.3 {
+                let inv_d = 1.0 / max_f32(dist_c, 1.0);
+                let ux = dx_c * inv_d;
+                let uy = dy_c * inv_d;
+                for &(nx, ny, is_card, occ, act) in &axes {
+                    let along = dx_c * nx + dy_c * ny;
+                    let across = (dx_c * -ny + dy_c * nx).abs();
+                    let t_in = if is_card {
+                        r_tick_inner_maj
+                    } else {
+                        r_tick_inner_min
+                    };
+                    if along >= t_in && along <= r_dial && across <= 0.75 * scale {
+                        let cov = clamp_f32(0.75 * scale + 0.45 - across, 0.0, 1.0) * 0.80;
+                        let col = if act {
+                            act_lit
+                        } else if occ {
+                            occ_lit
+                        } else {
+                            tick_col
+                        };
+                        br = br * (1.0 - cov) + col[0] * cov;
+                        bg_g = bg_g * (1.0 - cov) + col[1] * cov;
+                        bb = bb * (1.0 - cov) + col[2] * cov;
+                    }
+                    // Belegte Neben-Sessions erhalten einen kleinen ruhigen Goldpunkt am Ring.
+                    if occ && !act {
+                        let ex = dx_c - nx * r_occ_dot;
+                        let ey = dy_c - ny * r_occ_dot;
+                        let ed = sqrt_f32(ex * ex + ey * ey);
+                        let ecov = clamp_f32(1.15 * scale + 0.4 - ed, 0.0, 1.0);
+                        if ecov > 0.01 {
+                            br = br * (1.0 - ecov) + occ_lit[0] * ecov;
+                            bg_g = bg_g * (1.0 - ecov) + occ_lit[1] * ecov;
+                            bb = bb * (1.0 - ecov) + occ_lit[2] * ecov;
+                        }
+                    }
+                }
+                // Klassischer kleiner karmesinroter Nord-Punkt auf 12 Uhr.
+                if uy < -0.92 && ux.abs() < 0.24 && dist_c >= r_dial - 1.9 * scale {
+                    let nx_d = dx_c.abs();
+                    let ny_d = (dy_c + r_dial - 0.6 * scale).abs();
+                    let d_n = sqrt_f32(nx_d * nx_d + ny_d * ny_d);
+                    let ncov = clamp_f32(1.25 * scale + 0.4 - d_n, 0.0, 1.0);
+                    if ncov > 0.01 {
+                        br = br * (1.0 - ncov) + north_red[0] * ncov;
+                        bg_g = bg_g * (1.0 - ncov) + north_red[1] * ncov;
+                        bb = bb * (1.0 - ncov) + north_red[2] * ncov;
+                    }
+                }
+            }
+
+            // 3. Facettierter 8-Zacken-Kompassstern (erst Interkardinal, dann Kardinal, zuletzt aktiv).
+            let mut draw_needle =
+                |nx: f32, ny: f32, len: f32, base_w: f32, lit: [f32; 3], shd: [f32; 3]| {
+                    let along = dx_c * nx + dy_c * ny;
+                    if along < -0.4 || along > len + 0.6 {
+                        return;
+                    }
+                    let t = clamp_f32(along / max_f32(len, 1.0), 0.0, 1.0);
+                    let half_w = base_w * (1.0 - t);
+                    let signed_across = dx_c * -ny + dy_c * nx;
+                    let across = signed_across.abs();
+                    let cov = clamp_f32(half_w + 0.55 - across, 0.0, 1.0);
+                    if cov > 0.01 {
+                        let col = if signed_across < 0.0 { lit } else { shd };
+                        br = br * (1.0 - cov) + col[0] * cov;
+                        bg_g = bg_g * (1.0 - cov) + col[1] * cov;
+                        bb = bb * (1.0 - cov) + col[2] * cov;
+                    }
+                };
+
+            // Erst Nebenzacken (NE, SE, SW, NW)
+            for &(nx, ny, is_card, occ, act) in &axes {
+                if !is_card && !act {
+                    let (lit, shd) = if occ {
+                        (occ_lit, occ_shd)
+                    } else {
+                        (idle_lit, idle_shd)
+                    };
+                    draw_needle(nx, ny, r_inter, 2.0 * scale, lit, shd);
+                }
+            }
+            // Dann Hauptzacken (N, E, S, W)
+            for (idx, &(nx, ny, is_card, occ, act)) in axes.iter().enumerate() {
+                if is_card && !act {
+                    let (lit, shd) = if idx == CompassDir::North.index() && occ {
+                        (north_red, [0.46, 0.14, 0.10])
+                    } else if occ {
+                        (occ_lit, occ_shd)
+                    } else {
+                        (idle_lit, idle_shd)
+                    };
+                    draw_needle(nx, ny, r_cardinal, 2.55 * scale, lit, shd);
+                }
+            }
+            // Zuletzt aktive Nadel (klar hervorgehoben, statisch ohne Pulsieren).
+            for &(nx, ny, is_card, _occ, act) in &axes {
+                if act {
+                    let len = if is_card {
+                        r_dial - 0.8 * scale
+                    } else {
+                        r_cardinal - 0.4 * scale
+                    };
+                    let bw = if is_card { 2.9 * scale } else { 2.55 * scale };
+                    draw_needle(nx, ny, len, bw, act_lit, act_shd);
+                }
+            }
+
+            // 4. Kleiner ruhiger Messing-Mittelzapfen (kein Pulsieren).
+            if dist_c <= pivot_r + 0.55 {
+                let pcov = clamp_f32(pivot_r + 0.55 - dist_c, 0.0, 1.0);
+                let col = if dist_c <= pivot_r * 0.55 {
+                    [0.95, 0.80, 0.48]
+                } else {
+                    brass_dark
+                };
+                br = br * (1.0 - pcov) + col[0] * pcov;
+                bg_g = bg_g * (1.0 - pcov) + col[1] * pcov;
+                bb = bb * (1.0 - pcov) + col[2] * pcov;
+            }
+
+            let ir = (br * 255.0 + 0.5) as u32;
+            let ig = (bg_g * 255.0 + 0.5) as u32;
+            let ib = (bb * 255.0 + 0.5) as u32;
+            buf[row + x] = (ir << 16) | (ig << 8) | ib;
+        }
+    }
+}
+
+/// Formatiert die kompakte Telemetrie-Zeile in fixer Breite (ohne GHz, ohne TTY0)
+/// und liefert die Zeichen-Offsets `(mu_char_idx, icon_char_idx)`.
+#[inline(never)]
+fn format_footer_line(
+    tel: &FooterTelemetry,
+    compact_sep: bool,
+    out: &mut FooterBuf<128>,
+) -> (usize, usize) {
     let total_s = tel.uptime_ms / 1000;
     let hh = (total_s / 3600) % 100;
     let mm = (total_s / 60) % 60;
     let ss = total_s % 60;
     let boot_ds = (tel.boot_duration_5ms + 50) / 100;
-    let tsc_ghz_t = (tel.tsc_mhz + 50) / 100;
     let mut geo_buf = FooterBuf::<24>::new();
     fmt_compact_geo(&mut geo_buf, tel.geo_coord);
+    let sep = if compact_sep { "|" } else { " | " };
 
     let _ = write!(
         out,
-        "{:02}:{:02}:{:02} {}.{}s {}.{}GHz | {}M H:{}K | {}fps {}",
+        "{:02}:{:02}:{:02} {:>2}.{}s{}{:>4}M H:{:>5}K{}{:>3}fps {:>4}",
         hh,
         mm,
         ss,
         boot_ds / 10,
         boot_ds % 10,
-        tsc_ghz_t / 10,
-        tsc_ghz_t % 10,
-        tel.free_ram_mib,
-        tel.heap_used_kib,
-        tel.fps.min(9999),
+        sep,
+        tel.free_ram_mib.min(99999),
+        tel.heap_used_kib.min(99999),
+        sep,
+        tel.fps.min(999),
         tel.frame_us.min(9999),
     );
     let mu_idx = out.len;
 
+    let wc_lbl = if tel.is_wc { "WC" } else { "UC" };
     if geo_buf.as_str().is_empty() {
         let _ = write!(
             out,
-            " s {} | {} {:02}:{:02} {} ",
-            if tel.is_wc { "WC" } else { "UC" },
-            tel.local_weekday,
-            tel.local_hour,
-            tel.local_min,
-            tel.tz_abbr,
+            " s {:<2}{}{} {:02}:{:02} {} ",
+            wc_lbl, sep, tel.local_weekday, tel.local_hour, tel.local_min, tel.tz_abbr,
         );
     } else {
         let _ = write!(
             out,
-            " s {} | {} {:02}:{:02} {} {} ",
-            if tel.is_wc { "WC" } else { "UC" },
+            " s {:<2}{}{} {:02}:{:02} {} {} ",
+            wc_lbl,
+            sep,
             tel.local_weekday,
             tel.local_hour,
             tel.local_min,
@@ -376,13 +635,143 @@ fn format_footer_line(tel: &FooterTelemetry, out: &mut FooterBuf<128>) -> (usize
     }
     let icon_idx = out.len;
 
-    let _ = write!(
-        out,
-        "   | HDA:{} {}",
-        if tel.hda_playing { "ON" } else { "0" },
-        if tel.com1_ready { "COM1" } else { "TTY0" }
-    );
+    if tel.hda_playing && tel.com1_ready {
+        let _ = write!(
+            out,
+            "   {}HDA:ON COM1",
+            if compact_sep { "|" } else { "| " }
+        );
+    } else if tel.hda_playing {
+        let _ = write!(out, "   {}HDA:ON", if compact_sep { "|" } else { "| " });
+    } else if tel.com1_ready {
+        let _ = write!(out, "   {}COM1", if compact_sep { "|" } else { "| " });
+    } else {
+        let _ = write!(out, "   ");
+    }
     (mu_idx, icon_idx)
+}
+
+/// Berechnet Geometrie und rendert den opaken polierten Kupfer-Footer in `band_buf`.
+/// Rückgabe: `(x_pad, band_y_rel, band_w, band_h)`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_footer_to_buf(
+    atlas: &GlyphAtlas,
+    panel_w: usize,
+    panel_h: usize,
+    tel: &FooterTelemetry,
+    light: &LightingRig,
+    t_now_s: f32,
+    scale: f32,
+    band_buf: &mut [u32],
+    max_width: usize,
+) -> (usize, usize, usize, usize) {
+    let bezel_px = tel.bezel_px;
+    let footer_h = (36.0 * scale) as usize;
+    let band_y_rel = panel_h.saturating_sub(bezel_px + footer_h);
+    let band_h = panel_h
+        .saturating_sub(bezel_px)
+        .saturating_sub(band_y_rel)
+        .min(if scale >= 1.5 { 72 } else { 40 });
+    let x_pad = if bezel_px == 0 { 0 } else { bezel_px };
+    let band_w = panel_w.saturating_sub(x_pad * 2).min(max_width);
+    if band_w == 0 || band_h == 0 || band_buf.len() < band_w * band_h {
+        return (0, 0, 0, 0);
+    }
+
+    // 1. Opaker polierter Kupfer-Hintergrund (wie im Header, ohne Trennlinie).
+    render_polished_copper_footer_bar(
+        band_buf,
+        band_w,
+        panel_w,
+        panel_h,
+        x_pad,
+        band_y_rel,
+        band_h,
+        tel.corner_radius_px,
+        bezel_px as f32,
+        light,
+        scale,
+    );
+
+    let cell_w = atlas.cell_w();
+    let cell_h = atlas.cell_h();
+    let pulse = 0.5 + 0.5 * cos_2pi_01(t_now_s * 0.85);
+    let text_y = band_h.saturating_sub(cell_h) / 2;
+    let ink_rgb = (0xFF, 0xF0, 0xD8);
+    let is_system_footer = matches!(tel.active_dir, Some(CompassDir::North) | None);
+
+    // Windrose immer unten rechts in der Ecke – nautisch, ohne Pulsieren, ohne Beschriftung.
+    let right_margin = (12.0 * scale) as usize;
+    let rose_r_px = (14.0 * scale) as usize;
+    let rose_cx = band_w.saturating_sub(right_margin + rose_r_px) as f32;
+    let windrose_reserve = (right_margin + rose_r_px * 2 + (10.0 * scale) as usize).min(band_w);
+
+    if is_system_footer {
+        // 2a. Pulsierende Session-Status-LED links.
+        draw_status_led(
+            band_buf,
+            band_w,
+            band_h,
+            16.0 * scale,
+            band_h as f32 * 0.5,
+            4.5 * scale,
+            led_color(tel.session_state),
+            pulse,
+        );
+
+        // 2b. Kompakte, fixbreitige Telemetrie-Zeile (warmes Elfenbein auf Kupfer).
+        let text_x = (32.0 * scale) as usize;
+        let max_chars = band_w.saturating_sub(text_x + windrose_reserve) / cell_w;
+        let compact_sep = max_chars < 94;
+        let mut line = FooterBuf::<128>::new();
+        let (mu_idx, icon_idx) = format_footer_line(tel, compact_sep, &mut line);
+        let shown = if line.as_str().len() > max_chars {
+            &line.as_str()[..max_chars]
+        } else {
+            line.as_str()
+        };
+        atlas.draw_text(
+            band_buf, band_w, band_w, band_h, shown, text_x, text_y, ink_rgb, false, light, scale,
+        );
+        if mu_idx < max_chars {
+            draw_micro_symbol(
+                band_buf,
+                band_w,
+                band_h,
+                text_x + mu_idx * cell_w,
+                text_y,
+                cell_w,
+                cell_h,
+                ink_rgb,
+            );
+        }
+        if icon_idx + 2 <= max_chars {
+            let icon_cx = (text_x + icon_idx * cell_w) as f32 + (cell_w as f32 * 1.15);
+            draw_day_night_icon(
+                band_buf,
+                band_w,
+                band_h,
+                icon_cx,
+                band_h as f32 * 0.5,
+                tel.is_day,
+                scale,
+            );
+        }
+    }
+
+    draw_windrose(
+        band_buf,
+        band_w,
+        band_h,
+        rose_cx,
+        band_h as f32 * 0.5,
+        tel.active_dir,
+        tel.occupied_mask,
+        scale,
+    );
+
+    (x_pad, band_y_rel, band_w, band_h)
 }
 
 /// Rendert den Live-Telemetrie-Footer in einen kompakten RAM-Streifen und streamt
@@ -409,114 +798,56 @@ pub unsafe fn render_telemetry_footer(
     if fb.base == 0 {
         return;
     }
-    let bezel_px = (11.5 * scale) as usize;
-    let div_h = if scale >= 1.5 { 3usize } else { 2usize };
-    let footer_div_y = panel_h.saturating_sub(bezel_px + (36.0 * scale) as usize);
-    let band_y_rel = footer_div_y + div_h;
-    let band_h = panel_h
-        .saturating_sub(bezel_px)
-        .saturating_sub(band_y_rel)
-        .min(68);
-    let x_pad = bezel_px + 2;
-    let band_w = panel_w.saturating_sub(x_pad * 2).min(row_scratch.len());
-    if band_w == 0 || band_h == 0 || band_buf.len() < band_w * band_h {
+    let (x_pad, band_y_rel, band_w, band_h) = render_footer_to_buf(
+        atlas,
+        panel_w,
+        panel_h,
+        tel,
+        light,
+        t_now_s,
+        scale,
+        band_buf,
+        row_scratch.len(),
+    );
+    if band_w == 0 || band_h == 0 {
         return;
     }
 
-    // 1. Sauberer Obsidian-Papierglas-Grund im Footer-Streifen (RAM, 0 f32).
-    for y in 0..band_h {
-        let row = y * band_w;
-        let gy = band_y_rel + y;
-        for x in 0..band_w {
-            let grain = (paper_grain_i32(x, gy) * 3) / 5;
-            let r = (9 + grain).clamp(0, 255) as u32;
-            let g = (12 + grain).clamp(0, 255) as u32;
-            let b = (18 + grain).clamp(0, 255) as u32;
-            band_buf[row + x] = (r << 16) | (g << 8) | b;
-        }
-    }
-
-    // 2. Pulsierende Session-Status-LED `●`.
-    let pulse = 0.5 + 0.5 * cos_2pi_01(t_now_s * 0.85);
-    let led_cx = 16.0 * scale;
-    let led_cy = band_h as f32 * 0.5;
-    let led_r = 4.5 * scale;
-    draw_status_led(
-        band_buf,
-        band_w,
-        band_h,
-        led_cx,
-        led_cy,
-        led_r,
-        led_color(tel.session_state),
-        pulse,
-    );
-
-    // 3. Kompakte Telemetrie-Zeile (~15 pt, genau passend in die Footer-Leiste).
-    let mut line = FooterBuf::<128>::new();
-    let (mu_idx, icon_idx) = format_footer_line(tel, &mut line);
-    let text_x = (32.0 * scale) as usize;
-    let text_y = band_h.saturating_sub(CELL_H) / 2;
-    let max_chars = band_w.saturating_sub(text_x) / CELL_W;
-    let shown = if line.as_str().len() > max_chars {
-        &line.as_str()[..max_chars]
-    } else {
-        line.as_str()
-    };
-    atlas.draw_text(
-        band_buf,
-        band_w,
-        band_w,
-        band_h,
-        shown,
-        text_x,
-        text_y,
-        (0xB8, 0xC4, 0xD4),
-        false,
-        light,
-        scale,
-    );
-    // `µ`-Symbol exakt in die 1-Zeichen-Lücke vor `s` setzen.
-    if mu_idx < max_chars {
-        draw_micro_symbol(
-            band_buf,
-            band_w,
-            band_h,
-            text_x + mu_idx * CELL_W,
-            text_y,
-            (0xB8, 0xC4, 0xD4),
-            scale,
-        );
-    }
-    // Sonnen- oder Mondsichel-Symbol direkt in die 3-Zeichen-Lücke nach `Mon HH:MM `.
-    let icon_cx = (text_x + icon_idx * CELL_W) as f32 + (CELL_W as f32 * 1.15);
-    draw_day_night_icon(
-        band_buf,
-        band_w,
-        band_h,
-        icon_cx,
-        band_h as f32 * 0.5,
-        tel.is_day,
-        scale,
-    );
-
-    // 4. Einmalig zeilenweise per `blit_span_nt` in den GOP-Framebuffer streamen.
+    // Zeilenweise per `blit_span_nt` innerhalb der abgerundeten Panel-Innenkante streamen.
     let fb_ptr = fb.base as *mut u32;
-    let dst_x0 = panel_x + x_pad;
     let dst_y0 = panel_y + band_y_rel;
     let is_bgr = fb.format == ferrum_common::PixelFormat::Bgr;
+    let clip_corners = tel.bezel_px > 0 && tel.corner_radius_px > 0.5;
     for y in 0..band_h {
         let sy = dst_y0 + y;
         if sy >= fb.height as usize {
             break;
         }
-        let src_row = y * band_w;
+        let (ix0, ix1) = if clip_corners {
+            panel_interior_row_span(
+                band_y_rel + y,
+                panel_w,
+                panel_h,
+                tel.corner_radius_px,
+                tel.bezel_px as f32,
+            )
+        } else {
+            (x_pad, x_pad + band_w)
+        };
+        let lx0 = ix0.saturating_sub(x_pad).min(band_w);
+        let lx1 = ix1.saturating_sub(x_pad).min(band_w);
+        let copy_w = lx1.saturating_sub(lx0);
+        if copy_w == 0 {
+            continue;
+        }
+        let src_row = y * band_w + lx0;
+        let dst_x0 = panel_x + x_pad + lx0;
         unsafe {
             let dst = fb_ptr.add(sy * (fb.stride as usize) + dst_x0);
             if is_bgr {
-                blit_span_nt(dst, band_buf.as_ptr().add(src_row), band_w);
+                blit_span_nt(dst, band_buf.as_ptr().add(src_row), copy_w);
             } else {
-                for x in 0..band_w {
+                for x in 0..copy_w {
                     let p = band_buf[src_row + x];
                     row_scratch[x] = pack_rgb(
                         fb,
@@ -525,7 +856,7 @@ pub unsafe fn render_telemetry_footer(
                         (p & 0xFF) as u8,
                     );
                 }
-                blit_span_nt(dst, row_scratch.as_ptr(), band_w);
+                blit_span_nt(dst, row_scratch.as_ptr(), copy_w);
             }
         }
     }

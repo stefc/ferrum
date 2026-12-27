@@ -11,7 +11,7 @@ set -euo pipefail
 #
 # Optionen:
 #   -o, --output <pfad>      Ausgabe-Image (Standard: target/ferrumos-multi.img)
-#   -a, --asset <name>       Release-Asset-Name (Standard: ferrumos-a1278.img)
+#   -a, --asset <name>       Release-Asset-Name (Standard: ferrumos.img, Fallback: ferrumos-a1278.img)
 #   -c, --cache-dir <pfad>   Cache-Verzeichnis für heruntergeladene Releases
 #                            (Standard: target/release-cache)
 #   --from-dir <pfad>        Lokales Verzeichnis statt GitHub Releases nutzen
@@ -27,7 +27,9 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
 
 OUT_IMG="${REPO_ROOT}/target/ferrumos-multi.img"
-ASSET_NAME="ferrumos-a1278.img"
+ASSET_NAME="ferrumos.img"
+LEGACY_ASSET_NAME="ferrumos-a1278.img"
+CUSTOM_ASSET=0
 CACHE_DIR="${REPO_ROOT}/target/release-cache"
 FROM_DIR=""
 INCLUDE_PRERELEASE=1
@@ -46,6 +48,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -a|--asset)
       ASSET_NAME="${2:-}"
+      CUSTOM_ASSET=1
       shift 2
       ;;
     -c|--cache-dir)
@@ -121,12 +124,15 @@ if [[ -n "${FROM_DIR}" ]]; then
   mapfile -t FOUND_PATHS < <(
     {
       find "${FROM_DIR}" -mindepth 2 -maxdepth 2 -type f -name "${ASSET_NAME}" 2>/dev/null
+      if [[ "${CUSTOM_ASSET}" -eq 0 && "${LEGACY_ASSET_NAME}" != "${ASSET_NAME}" ]]; then
+        find "${FROM_DIR}" -mindepth 2 -maxdepth 2 -type f -name "${LEGACY_ASSET_NAME}" 2>/dev/null
+      fi
       find "${FROM_DIR}" -mindepth 1 -maxdepth 1 -type f -name '*.img' 2>/dev/null
     } | sort -V
   )
   for p in "${FOUND_PATHS[@]}"; do
     base="$(basename "${p}")"
-    if [[ "${base}" == "${ASSET_NAME}" ]]; then
+    if [[ "${base}" == "${ASSET_NAME}" || ( "${CUSTOM_ASSET}" -eq 0 && "${base}" == "${LEGACY_ASSET_NAME}" ) ]]; then
       tag="$(basename "$(dirname "${p}")")"
     else
       tag="${base%.img}"
@@ -153,19 +159,35 @@ else
   echo "Gefundene Releases (${#ALL_TAGS[@]}): ${ALL_TAGS[*]}"
   for tag in "${ALL_TAGS[@]}"; do
     dest_dir="${CACHE_DIR}/${tag}"
-    dest_img="${dest_dir}/${ASSET_NAME}"
-    if [[ -f "${dest_img}" ]]; then
-      echo "  [Cache] ${tag}: ${dest_img}"
-      RELEASE_TAGS+=("${tag}")
-      RELEASE_IMGS+=("${dest_img}")
-      continue
+    candidates=("${ASSET_NAME}")
+    if [[ "${CUSTOM_ASSET}" -eq 0 && "${LEGACY_ASSET_NAME}" != "${ASSET_NAME}" ]]; then
+      candidates+=("${LEGACY_ASSET_NAME}")
     fi
-    mkdir -p "${dest_dir}"
-    echo "  [Download] ${tag}: ${ASSET_NAME} ..."
-    if gh release download "${tag}" --pattern "${ASSET_NAME}" --dir "${dest_dir}" --clobber >/dev/null 2>&1 && \
-       [[ -f "${dest_img}" ]]; then
+
+    found_img=""
+    for cand in "${candidates[@]}"; do
+      if [[ -f "${dest_dir}/${cand}" ]]; then
+        found_img="${dest_dir}/${cand}"
+        echo "  [Cache] ${tag}: ${found_img}"
+        break
+      fi
+    done
+
+    if [[ -z "${found_img}" ]]; then
+      mkdir -p "${dest_dir}"
+      for cand in "${candidates[@]}"; do
+        echo "  [Download] ${tag}: ${cand} ..."
+        if gh release download "${tag}" --pattern "${cand}" --dir "${dest_dir}" --clobber >/dev/null 2>&1 && \
+           [[ -f "${dest_dir}/${cand}" ]]; then
+          found_img="${dest_dir}/${cand}"
+          break
+        fi
+      done
+    fi
+
+    if [[ -n "${found_img}" ]]; then
       RELEASE_TAGS+=("${tag}")
-      RELEASE_IMGS+=("${dest_img}")
+      RELEASE_IMGS+=("${found_img}")
     else
       echo "  [Übersprungen] ${tag}: Asset '${ASSET_NAME}' nicht im Release vorhanden." >&2
       rmdir "${dest_dir}" 2>/dev/null || true

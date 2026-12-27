@@ -16,10 +16,10 @@ use crate::block::{
 use crate::nvme::prp::build_prp_for_pages;
 use crate::nvme::queue::{NvmeCqEntry, NvmeQueueState, NvmeSqEntry, NVME_QUEUE_DEPTH};
 use crate::nvme::regs::{
-    decode_cap_dstrd, decode_cap_mpsmin, decode_cap_timeout_ms, decode_mdts_max_bytes,
-    doorbell_cq_head_offset, doorbell_sq_tail_offset, CC_EN, CC_IOCQES_16B, CC_IOSQES_64B,
-    CSTS_CFS, CSTS_RDY, MAX_NVME_BOUNCE_BYTES, NVME_ACQ, NVME_AQA, NVME_ASQ, NVME_CAP, NVME_CC,
-    NVME_CSTS,
+    build_cc_shn_normal, decode_cap_dstrd, decode_cap_mpsmin, decode_cap_timeout_ms,
+    decode_mdts_max_bytes, doorbell_cq_head_offset, doorbell_sq_tail_offset,
+    is_csts_shutdown_complete, CC_EN, CC_IOCQES_16B, CC_IOSQES_64B, CSTS_CFS, CSTS_RDY,
+    MAX_NVME_BOUNCE_BYTES, NVME_ACQ, NVME_AQA, NVME_ASQ, NVME_CAP, NVME_CC, NVME_CSTS,
 };
 
 /// Admin-Opcodes.
@@ -513,6 +513,27 @@ impl BlockDevice for NvmeNamespaceDrive {
 
     fn first_error(&self) -> Option<FirstStorageError> {
         self.first_err
+    }
+}
+
+impl NvmeNamespaceDrive {
+    /// Führt vor `ACPI S5`/`reboot` einen `NVM FLUSH` sowie die reguläre NVMe-`CC.SHN`-Benachrichtigung
+    /// (`Normal Shutdown`) mit gebundenem Timeout (`<= 500 ms`, non-fatal) aus.
+    pub fn shutdown_notify(&mut self, plat: &mut dyn HalPlatform) {
+        let _ = self.flush(plat);
+        let cc = unsafe { mmio_r32(self.bar0 + NVME_CC) };
+        unsafe {
+            mmio_w32(self.bar0 + NVME_CC, build_cc_shn_normal(cc));
+        }
+        let mut waited_us = 0u64;
+        while waited_us < 500_000 {
+            let csts = unsafe { mmio_r32(self.bar0 + NVME_CSTS) };
+            if is_csts_shutdown_complete(csts) {
+                break;
+            }
+            plat.stall_us(1_000);
+            waited_us += 1_000;
+        }
     }
 }
 

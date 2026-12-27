@@ -13,12 +13,28 @@ pub const NVME_ACQ: u64 = 0x30; // 64-Bit
 
 /// `CC`-Bits.
 pub const CC_EN: u32 = 1 << 0;
+pub const CC_SHN_MASK: u32 = 0x3 << 14;
+pub const CC_SHN_NORMAL: u32 = 0x1 << 14;
 pub const CC_IOSQES_64B: u32 = 6 << 16; // 2^6 = 64 Bytes
 pub const CC_IOCQES_16B: u32 = 4 << 20; // 2^4 = 16 Bytes
 
 /// `CSTS`-Bits.
 pub const CSTS_RDY: u32 = 1 << 0;
 pub const CSTS_CFS: u32 = 1 << 1;
+pub const CSTS_SHST_MASK: u32 = 0x3 << 2;
+pub const CSTS_SHST_COMPLETE: u32 = 0x2 << 2;
+
+/// Setzt `CC.SHN = 01b` (Normal Shutdown Notification) unter Erhalt aller übrigen Bits.
+#[inline]
+pub const fn build_cc_shn_normal(cc: u32) -> u32 {
+    (cc & !CC_SHN_MASK) | CC_SHN_NORMAL
+}
+
+/// Prüft, ob `CSTS.SHST == 10b` (Shutdown processing complete) gemeldet wird.
+#[inline]
+pub const fn is_csts_shutdown_complete(csts: u32) -> bool {
+    (csts & CSTS_SHST_MASK) == CSTS_SHST_COMPLETE
+}
 
 /// Maximale interne Transfergröße pro Kommando (`64 KiB` Bounce-Fenster).
 pub const MAX_NVME_BOUNCE_BYTES: usize = 64 * 1024;
@@ -96,5 +112,16 @@ mod tests {
         assert_eq!(decode_mdts_max_bytes(0, 12), 64 * 1024);
         assert_eq!(decode_mdts_max_bytes(3, 12), 32 * 1024);
         assert_eq!(decode_mdts_max_bytes(8, 12), 64 * 1024);
+    }
+
+    #[test]
+    fn nvme_cc_shutdown_notification_builder() {
+        let base = CC_EN | CC_IOSQES_64B | CC_IOCQES_16B;
+        let shn = build_cc_shn_normal(base | CC_SHN_MASK);
+        assert_eq!(shn & CC_SHN_MASK, CC_SHN_NORMAL);
+        assert_eq!(shn & !CC_SHN_MASK, base);
+        assert!(!is_csts_shutdown_complete(CSTS_RDY));
+        assert!(!is_csts_shutdown_complete(CSTS_RDY | (1 << 2)));
+        assert!(is_csts_shutdown_complete(CSTS_RDY | CSTS_SHST_COMPLETE));
     }
 }

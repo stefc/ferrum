@@ -20,7 +20,8 @@ Vor dem Start des Releases auf `dev` sicherstellen:
 1. **Milestone-Abschluss vollständig:** Der Skill `ferrum-milestone-closeout` ist durchlaufen
    (`docs/milestone-<N>-abschlussbericht.md` vorhanden, `docs/roadmap.md` aktualisiert, alle Gates
    `make check`, `make test`, `make clippy`, `make image-release` inkl. `scripts/check-stack-sizes.py`
-   und Core-2-Duo-ISA-Check grün).
+   und Core-2-Duo-ISA-Check grün) **und** der GitHub-Actions-`CI`-Lauf auf `dev` ist für den
+   aktuellen Stand nachweislich grün (`success`).
 2. **Sauberer Git-Stand:** `git status` auf `dev` prüfen – keine uncommitteten Release-Dateien,
    keine Build-Artefakte oder lokalen Benutzerpfade. Falls parallele lokale Änderungen im Working Tree
    liegen, niemals blind `git add -A` verwenden, sondern ausschließlich gezielt stagen (`git add <pfade>`).
@@ -67,17 +68,21 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
 
 1. **Tag & Release-Metadaten prüfen:**
    ```bash
-   git fetch --tags origin
+   git fetch origin tag vX.Y.Z
    gh release view vX.Y.Z --json tagName,targetCommitish,assets
    ```
+   *(Hinweis: kein `git fetch --tags origin`, da das historische lokale `v0.1.0`-Tag abweichen kann und den Exit-Code `1` auslöst.)*
    Sicherstellen, dass Tag `vX.Y.Z` auf den gemergten `main`-Commit zeigt und alle erwarteten Assets
    (Image/Archive, Checksums) vorhanden sind.
 2. **Signierte Artefakte & Checksums prüfen:**
    - Release-Assets in ein temporäres Verzeichnis `/tmp/ferrum-rel-verify` laden
      (`gh release download vX.Y.Z --dir /tmp/ferrum-rel-verify`).
-   - Falls `SHA256SUMS` vorhanden: `sha256sum -c SHA256SUMS` ausführen.
-   - Sicherstellen, dass die gepackten Kernel im Release-Image bzw. ESP-Archiv das `FRLZ4K\0\x02`-Header-Format
-     (Ed25519-signiert) tragen und gegen `config/kernel-signing.pub` verifizierbar sind.
+   - Checksums prüfen: `sha256sum -c SHA256SUMS.txt`.
+   - Die gepackten Kernel ohne `sudo`/Loop-Mount direkt per `mcopy` (Partition-Offset `1048576`)
+     extrahieren und auf das `FRLZ4K\0\x02`-Header-Format (Ed25519-signiert) prüfen:
+     ```bash
+     mcopy -i ferrumos.img@@1048576 ::/EFI/BOOT/kernel.a1181 ::/EFI/BOOT/kernel.a1278 ::/EFI/BOOT/kernel.a1425 ::/EFI/BOOT/kernel.a1502 .
+     ```
    - Temporäres Verzeichnis `/tmp/ferrum-rel-verify` anschließend wieder entfernen.
 
 ## 4. QEMU-Screenshot erzeugen & strukturierte Release-Notes pflegen
@@ -141,7 +146,8 @@ Zurück auf Branch `dev`:
    - Aktuellen Farbstand per HSL (`magick <img.png> -alpha off -colorspace HSL -format "H=%[fx:round(mean.r*360)]°\n" info:`)
      gegen den Vorgänger-Release und `assets/icons.webp` prüfen, damit der Farbton garantiert **vorwärts**
      in der Palette wandert (Referenzwerte: `v0.4` = `04` Azur `203°`, `v0.5` = `05` Türkis `188°`,
-     `v0.6` = `06` Mintgrün `168°`, `v0.7` = `07` Smaragdgrün `152°`).
+     `v0.6` = `06` Mintgrün `168°`, `v0.7` = `07` Smaragdgrün `152°`, `v0.8` = `08` Grün `136°`,
+     `v0.9` = `09` `120°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
    - Farbton unter Erhalt des Alpha-Kanals zuerst auf eine Vorschau-Datei verschieben
      (`magick assets/ferrum.png -modulate 100,100,<hue_faktor> /tmp/ferrum-next.png`), visuell + per HSL
      gegen Vorgänger und `assets/icons.webp` prüfen und erst dann nach `assets/ferrum.png` übernehmen.
