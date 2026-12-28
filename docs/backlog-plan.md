@@ -60,7 +60,8 @@ aktiver Apple-EFI-/VT-d-Audio-DMA-Puffer auf `A1502`).
 **Noch offen:**
 - [ ] **Sicheres Reclaimen von `EfiBootServices*` & `EfiLoader*`:** Nach Abschluss der eigenen Treiber-/Audio- und IOMMU-Initialisierung diese
   Regionen gezielt dem `BuddyAllocator` zuführen (mit expliziter Exclusion laufender DMA-/Handoff-Puffer, insbesondere auf `A1502`/VT-d).
-- [x] **Kernel-Stack auf `16 KiB` verkleinern (`.bss`- & Stack-Disziplin):** In M6 (`v0.6.0`) in [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld)
+- [x] **Kernel-Stack auf `16 KiB` verkleinern (`.bss`- & Stack-Disziplin):** In M6 (`v0.6.0`) in
+  [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld)
   auf **`16 KiB`** (`16.384 B` hinter `4-KiB`-Guard-Page) reduziert; große Strukturen (`KernelRuntimeState`, `HudRuntimeState`, `UsbBusInventory`,
   `PciDeviceInfo`) auf den Heap ausgelagert und `scripts/check-stack-sizes.py` eingeführt (`.bss` ≈ `344 KiB`). *Follow-up:* `kernel_main` weiter
   von `5,1–6,3 KiB` auf `<= 1.536 B` drücken.
@@ -102,7 +103,8 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ## 7. Tastatur-Layouts, NVRAM-Persistenz & Hardware-Shortcuts (Folgepunkte aus M7)
 
-**Bereits umgesetzt (M7 / `v0.7.0` auf `dev`):** Nicht-blockierende USB-HID-Boot-Keyboards über `xHCI`/`EHCI` (inkl. Split-Interrupt `S/C-mask`)/`OHCI`
+**Bereits umgesetzt (M7 / `v0.7.0` auf `dev`):** Nicht-blockierende USB-HID-Boot-Keyboards über `xHCI`/`EHCI` (inkl. Split-Interrupt
+`S/C-mask`)/`OHCI`
 ([`crates/hal-usb/src/hid.rs`](../crates/hal-usb/src/hid.rs)), `InputEventQueue<128>`, Software-Typematic (`400 ms` / `33 ms`), `DeIso`, `MacDeIso`
 (`0x35`/`0x64`-Swap + `Option`-Ebene) sowie ein erstes `UsAnsi`-Basis-Mapping in
 [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs) (`kbd layout auto|de|mac-de|us`).
@@ -110,8 +112,10 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 **Noch offen:**
 - [ ] **Vollständiger US-Tastatur-Support (`UsAnsi` / `MacUsAnsi`) & Live-Toggle `US <-> DE` per `Cmd + Space`:**
   - Ausbau des bisherigen `UsAnsi`-Basis-Mappings in [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs) um `MacUsAnsi` und
-    `LayoutPolicy::AutoUs` (analog zu `AutoDe` → `MacDeIso` bei `VID == 0x05AC`, sonst `DeIso`), sodass Mac-spezifische Navigation (`Cmd + Left/Right` →
-    `Home`/`End` in `map_special_key`, aktuell noch auf `MacDeIso` beschränkt) auch auf US-MacBooks ohne den deutschen `0x35`/`0x64`-ISO-Tausch greift.
+    `LayoutPolicy::AutoUs` (analog zu `AutoDe` → `MacDeIso` bei `VID == 0x05AC`, sonst `DeIso`), sodass Mac-spezifische Navigation (`Cmd + Left/Right`
+    →
+    `Home`/`End` in `map_special_key`, aktuell noch auf `MacDeIso` beschränkt) auch auf US-MacBooks ohne den deutschen `0x35`/`0x64`-ISO-Tausch
+    greift.
   - Globaler Layout-Umschalter **`Cmd + Space`** (`Modifiers::gui()` + Usage `0x2C` bei `KeyAction::Press`, ignoriert `Repeat`, ohne aktives
     `Ctrl`/`Alt`) in [`crates/kernel/src/input/mod.rs`](../crates/kernel/src/input/mod.rs) /
     [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs): schaltet direkt zwischen `DE` (`AutoDe`) und `US` (`AutoUs`) um, ohne ein
@@ -127,7 +131,8 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
     `a4197816-64ad-4d16-b3aa-c177894e8021` eine **fünfte unabhängige `1-Byte`-EFI-Variable** (z. B. `KeyboardLayout`, Attr `0x7`, Default
     `0x00 = Auto`) ergänzt (`2 Bits` physische Matrix `Auto/ANSI/ISO/JIS` + `6 Bits` Layout-ID `0..=63`). Beinhaltet `>= 1 s` Write-Debounce bei
     `Cmd + Space`-Wechseln, Clean-Shutdown-Flush, Erweiterung von [`crates/hal-nvram`](../crates/hal-nvram) sowie Handoff in `ferrum-common`
-    (`FERRUM_BOOT_ABI_VERSION`-Bump inkl. Read-Only-Preload in `BOOTIA32.EFI`). Optional prüfen: Read-Only-Erststart-Fallback auf Apples NVRAM-Variable
+    (`FERRUM_BOOT_ABI_VERSION`-Bump inkl. Read-Only-Preload in `BOOTIA32.EFI`). Optional prüfen: Read-Only-Erststart-Fallback auf Apples
+    NVRAM-Variable
     `prev-lang:kbd` (GUID `7C436110-AB2A-4BBB-A880-FE41995C9F82`), falls `KeyboardLayout` noch nicht existiert.
   - **Historische Tastaturlayout-Recherche (Ausgangsbasis für die `6-Bit`-ID-Tabelle der Spec):**
     - *Drei physische Apple-Tastenmatrizen:* **ANSI** (`101/102` Tasten, flache `Return`-Taste, z. B. `05AC:0252`/`0272`), **ISO** (`102/103` Tasten,
@@ -145,16 +150,19 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
     - *USB-HID `bCountryCode` (`0..=35`, HID 1.11 §6.2.1):* Vollständige Referenz inkl. historischer Codes (`34` Yugoslavia, `31`/`35` Turkish-Q/F)
       und Abgleich mit Apples `Code 13`-Sammelbelegung.
     - *Historische Layout-Umbrüche & Ergonomie-Layouts:* Italienisch *QZERTY* (Classic-Mac-/Schreibmaschinen-Layout) vs. modernes *Italiano PRO*
-      (QWERTY), Polnisch *Typewriter* (QWERTZ) vs. *Polish Pro* (QWERTY), klassisches Apple-AZERTY (`!` auf `8`, `@ #` oben links) vs. PC-AZERTY/AFNOR,
+      (QWERTY), Polnisch *Typewriter* (QWERTZ) vs. *Polish Pro* (QWERTY), klassisches Apple-AZERTY (`!` auf `8`, `@ #` oben links) vs.
+      PC-AZERTY/AFNOR,
       Apple-DE (`@` auf `Option+L`) vs. PC-DE (`AltGr+Q`), sowie *U.S. International*, *Dvorak* (inkl. Mac-Klassiker *Dvorak – QWERTY ⌘*), *Colemak*
       und *NEO 2*.
 - [ ] **Komfort-Umlaute, `ß` & `€` auf US-Tastaturen (`Right Fn` + `a/o/u/e`, Ultra-Fast-`ss` → `ß`, `"A` → `Ä`):**
-  - Alle Zielglyphen (`ä ö ü Ä Ö Ü ß €`) liegen im 106-Glyphen-`GlyphAtlas` ([`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs))
+  - Alle Zielglyphen (`ä ö ü Ä Ö Ü ß €`) liegen im 106-Glyphen-`GlyphAtlas`
+    ([`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs))
     bereits gebacken vor; im US-Layout (`UsAnsi` / `MacUsAnsi`) werden drei schnelle Eingabewege ergänzt:
   - **1. `Rechte Fn-Taste` + `a`/`o`/`u` → `ä`/`ö`/`ü` (mit `Shift`/`CapsLock` → `Ä`/`Ö`/`Ü`) & `+ e` → `€` (optional `+ s` → `ß`):** Durchreichen des
     in [`crates/hal-usb/src/hid.rs`](../crates/hal-usb/src/hid.rs) bereits erfassten `apple_fn`-Bits (`raw[8] & 0x01`) in `HidKeyTransition` und
     `Modifiers` sowie Unterstützung des rechten Modifiers (`Right Option / Right Alt` `0xE6` bzw. Application/Compose `0x65`), da MacBooks
-    (`A1181`..`A1502`) ihre physische `fn`-Taste unten **links** besitzen und externe PC-US-Tastaturen eine rechte `Fn`-Taste meist nur keyboard-intern
+    (`A1181`..`A1502`) ihre physische `fn`-Taste unten **links** besitzen und externe PC-US-Tastaturen eine rechte `Fn`-Taste meist nur
+    keyboard-intern
     auswerten, während rechts neben der Leertaste konsistent `Right Alt/Option` (`0xE6`) sendet.
   - **2. Sehr schnelles doppeltes `s` (`ss`) → `ß` (`sz`):** Zeitgesteuerter Double-Tap-Automat auf Basis des `1000-Hz`-Timers (`now_ms`), der
     ausschließlich bei zwei echten unmodifizierten `KeyAction::Press`-Anschlägen auf `'s'` (`Usage 0x16`, niemals bei Software-Typematic
@@ -180,7 +188,8 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
     [`arch::power::poweroff(&rt.acpi)`](../crates/kernel/src/arch/power.rs) (`SLP_TYPa | SLP_EN` auf `PM1a_CNT`/`PM1b_CNT` inkl. QEMU-Fallback)
     ausführen.
 - [ ] **`Fn + F1` / `Fn + F2` regeln die Helligkeit des internen Bildschirms mit NVRAM-Persistenz (`DisplayBrightness`, `NVRAM_SPEC.md` `v1.1`):**
-  - **Tastenverarbeitung (vor `LineDiscipline`):** Apple-`Fn` (`apple_fn`-Bit `raw[8] & 0x01` aus [`crates/hal-usb/src/hid.rs`](../crates/hal-usb/src/hid.rs))
+  - **Tastenverarbeitung (vor `LineDiscipline`):** Apple-`Fn` (`apple_fn`-Bit `raw[8] & 0x01` aus
+    [`crates/hal-usb/src/hid.rs`](../crates/hal-usb/src/hid.rs))
     + `F1` (Usage `0x3A`, dunkler) bzw. `F2` (Usage `0x3B`, heller) in [`crates/kernel/src/input/mod.rs`](../crates/kernel/src/input/mod.rs) /
     [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) abfangen; optional `Shift`/`Option` für feinere Stufen.
   - **Hardware-Backlight-Pfad (modellspezifisch feature-gegatet je `kernel.<modell>`):**
@@ -191,7 +200,8 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
       `backlight [0..255]`).
   - **NVRAM-Persistenz gemäß [`docs/NVRAM_SPEC.md` §6](NVRAM_SPEC.md) (`v1.1`, `6 B` gesamt):** Neue `1-Byte`-Variable **`DisplayBrightness`**
     (Vendor-GUID `a4197816-64ad-4d16-b3aa-c177894e8021`, Attr `0x00000007`, Default `0x80`, normalisiert `0..=255`). Änderungen sofort im RAM und
-    auf der Backlight-Hardware anwenden; NVRAM-Write gedebounced (`>= 1 s` Ruhezeit nach der letzten Änderung, niemals pro `KeyAction::Repeat`-Schritt)
+    auf der Backlight-Hardware anwenden; NVRAM-Write gedebounced (`>= 1 s` Ruhezeit nach der letzten Änderung, niemals pro
+    `KeyAction::Repeat`-Schritt)
     sowie Flush bei sauberem Shutdown. Beim Boot sicheren Mindestwert (`BRIGHTNESS_MIN_BOOT = 0x10`) erzwingen, damit ein auf `0x00` abgedunkeltes
     Panel nach Neustart lesbar bleibt. Beinhaltet Erweiterung von [`crates/hal-nvram`](../crates/hal-nvram) sowie (bei Preload im Bootloader)
     `FERRUM_BOOT_ABI_VERSION`-Bump inkl. Read-Only-Preload in `BOOTIA32.EFI`.
@@ -305,18 +315,22 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 - [ ] **`[PERF-01]` Überlappte USB- & Storage-Bring-up-State-Machine (`-300..800 ms` Bootzeit, Aufwand `M`):**
   Aktuell warten `xHCI`, `EHCI`, `OHCI` und interne Apple-Hub-Kaskaden in [`crates/hal-usb`](../crates/hal-usb) und
   [`crates/kernel/src/drivers/usb.rs`](../crates/kernel/src/drivers/usb.rs) alle elektrischen Fristen (`100 ms` Hub-Power-Good, `10–50 ms`
-  Port-Reset + `10 ms` Recovery) streng seriell nacheinander ab, bevor [`crates/kernel/src/drivers/storage.rs`](../crates/kernel/src/drivers/storage.rs)
+  Port-Reset + `10 ms` Recovery) streng seriell nacheinander ab, bevor
+  [`crates/kernel/src/drivers/storage.rs`](../crates/kernel/src/drivers/storage.rs)
   startet. *Ziel:* Nicht-blockierende Bring-up-State-Machine, die Port-Power und Port-Resets über unabhängige Controller/Ports gleichzeitig anstößt
   (unter Wahrung der `xHCI -> EHCI -> OHCI`-Companion-Übergabe auf `A1181` und strikter Serialisierung ausschließlich während `ADDRESS_DEVICE` auf
   USB-Adresse `0`) und zeitlich mit dem `AHCI`-/NVMe-Controller-Enable & `IDENTIFY` überlappt.
-- [ ] **`[PERF-02]` Bedarfsgesteuertes `<MODELL>-hardware.txt` & frühes GOP-Write-Combining vor `ExitBootServices()` (`-400..1.000 ms`, Aufwand `S–M`):**
+- [ ] **`[PERF-02]` Bedarfsgesteuertes `<MODELL>-hardware.txt` & frühes GOP-Write-Combining vor `ExitBootServices()` (`-400..1.000 ms`, Aufwand
+  `S–M`):**
   Vor `ExitBootServices()` bremsen das bei jedem Start neu auf den FAT32-USB-Stick geschriebene Hardware-Inventar
   ([`crates/boot/src/hw_dump.rs`](../crates/boot/src/hw_dump.rs)) sowie das unter Apple-EFI als `MTRR = UC` gemappte GOP-VRAM (auf Retina `A1425`:
   `1.525 ms` `splash_init_ms`, `A1502`: `1.061 ms`, vgl. [`docs/audio-benchmarks.md`](audio-benchmarks.md)). *Ziel:* `<MODELL>-hardware.txt` nur noch
-  schreiben, wenn die Datei fehlt, ein Versionswechsel vorliegt oder beim Booten eine Diagnose-Taste gedrückt wird; zusätzlich prüfen, ob `Write-Combining`
+  schreiben, wenn die Datei fehlt, ein Versionswechsel vorliegt oder beim Booten eine Diagnose-Taste gedrückt wird; zusätzlich prüfen, ob
+  `Write-Combining`
   für den GOP-Framebuffer bereits sicher im UEFI-Bootloader ([`crates/boot/src/main.rs`](../crates/boot/src/main.rs)) aktiviert bzw. der
   Vor-`PAT-WC`-Zeichenaufwand auf Retina reduziert werden kann.
-- [ ] **`[PERF-03]` Asymmetrischer Media-Core auf Kern 1 (`AMP light`: Video, Audio & HUD-Vorbacken, `-50..150 ms` + feste `120 fps`, Aufwand `M–L`):**
+- [ ] **`[PERF-03]` Asymmetrischer Media-Core auf Kern 1 (`AMP light`: Video, Audio & HUD-Vorbacken, `-50..150 ms` + feste `120 fps`, Aufwand
+  `M–L`):**
   Start eines zweiten CPU-Kerns (`AP1` laut ACPI-MADT) über ein `16→64-Bit`-Trampolin in `ZoneDma32` (`< 1 MiB`) und `INIT-SIPI-SIPI` in
   [`crates/kernel/src/arch/apic.rs`](../crates/kernel/src/arch/apic.rs) (das `10-ms`-INIT-Fenster kostenneutral mit der `10-ms`-HPET-Kalibrierung
   überlappen). *Ziel:* Eigener `16-KiB`-Stack + Guard-Page + GDT/TSS sowie zwingend identisches Per-Core-Setup für `IA32_PAT` (`PAT-WC`) und
@@ -333,7 +347,8 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   `FAT32`- und `exFAT`-Instanzen samt warmem `SectorCache` und `Up-Case Table` und mountet beide Partitionen direkt danach über Einzel-Sektor-USB-BOT
   ein zweites Mal. Zusätzlich addiert [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) durch serielles `FADE_OUT_DURATION_MS`
   (`250 ms`), anschließendes synchrones `GlyphAtlas`-Backen und `~500 ms` Slide-In rund `800–950 ms` vor der Bootzeit-Messung. *Ziel:* Geprobtes
-  `MountedVolume` direkt in `VfsState` übernehmen, `12`-Sektor-`exFAT`-BootChecksum am Stück lesen, `GlyphAtlas`/Panel vorab backen und Splash-Fade-Out
+  `MountedVolume` direkt in `VfsState` übernehmen, `12`-Sektor-`exFAT`-BootChecksum am Stück lesen, `GlyphAtlas`/Panel vorab backen und
+  Splash-Fade-Out
   mit dem Nord-Panel-Slide-In überlappen (`kernel_ready_ms` + `ui_settled_ms`, ergänzt `[PERF-02]`/`[PERF-03]`, Detailplan:
   [`docs/planning/M10.md`](planning/M10.md)).
 
@@ -397,7 +412,8 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   Schreib-/Löschoperationen und Tests in einer Datei; auch `shell/diag_cmds.rs`, `tty/ldisc.rs` und `graphics/atlas.rs` nähern sich bzw. liegen
   über `1.000 LOC`. *Ziel:* Strukturierter Split in kleine Teilmodule ohne Stack-Budget-Regression (`<= 2.048 B`).
 - [ ] **`[TD-13]` Permanenter Zweit-Sprite-Puffer `sprite_prev_buf` (`~3,9 MiB` / `~15,6 MiB` Retina) & Plan-Drift:**
-  [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs) alloziert beim ersten Session-Wechsel dauerhaft einen zweiten Vollbild-Sprite-Puffer
+  [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs) alloziert beim ersten Session-Wechsel dauerhaft einen zweiten
+  Vollbild-Sprite-Puffer
   für lückenlose gekoppelte Slides und Fullscreen-Crossfades (`~15,6 MiB` auf `2560×1600`-Retina), während
   [`docs/tty-sessions-plan.md`](tty-sessions-plan.md) noch ein Ein-Puffer-Konzept beschreibt. *Ziel:* Retina-Speicher-/Frame-Zeit-Messung auf
   `A1425`/`A1502`, optionale Freigabe nach Animationsende bzw. Band-Buffer-Reduktion sowie Doku-Abgleich.
@@ -476,3 +492,22 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   Lower-Half-Page-Table-Reclaim (schützt Higher-Half `256..511` und refcounted RO-Frames), explizites `KEEP(*(.note.ferrum.*))` sowie ein
   Streaming-Helper `verify_strict_with` in [`crates/common/src/ed25519.rs`](../crates/common/src/ed25519.rs) ohne feste Chunk-Obergrenze. Ergänzt
   Backlog §10; Detailplan in [`docs/planning/M10.md`](planning/M10.md).
+
+---
+
+## 16. Release-Sicherheit & Wechselseitige Boot-Verifikation (`[TD-20]`)
+
+- [ ] **`[TD-20]` Wechselseitige Ed25519-Bootloader-Signatur im PE/COFF-Header (`DataDirectory[4]` + `.fsig`) & Kernel-Gegenprüfung
+  (`REQUIRE_SIGNED=1`):**
+  Aktuell prüft [`crates/boot/src/main.rs`](../crates/boot/src/main.rs) im Release-Build (`require-signed-kernel`) zwar die `FRLZ4K v2`-Signatur des
+  Kernels, umgekehrt akzeptiert [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs) aber noch jeden aufrufenden Bootloader ohne Gegenprüfung
+  (etwa ein veraltetes `System/Library/CoreServices/boot.efi` oder ein manipuliertes `BOOTX64.EFI`/`BOOTIA32.EFI`). Ein neues Skript
+  `scripts/sign-efi.py` verankert die Ed25519-Signatur dual im PE/COFF-Image — als gemappte Read-Only-Section `.fsig` (`FRPESIG v1`) für die sofortige
+  de-relozierte In-Memory-Prüfung vor `mm::reclaim_boot_code_memory` (Phase A) sowie als `WIN_CERTIFICATE` in `OptionalHeader.DataDirectory[4]` für
+  die Volldatei-Gegenprüfung über `/boot/efi` (Phase B, `BootInfo`-ABI `v8`). In der Entwicklungsphase und regulären CI (`REQUIRE_SIGNED=0`) bleibt
+  weiterhin alles komplett unsigniert ohne Bootzeit-Overhead, während `REQUIRE_SIGNED=1` in
+  [`.github/workflows/release.yml`](../.github/workflows/release.yml) beide Richtungen (`require-signed-kernel` + `require-signed-bootloader`)
+  gleichzeitig aktiviert. Nutzt `ed25519::verify_strict_with` aus `[TD-19]` und ergänzt die `ELF64`-Note-Signatur aus §10; vollständiger Detailplan in
+  [`docs/bootloader-signing-plan.md`](bootloader-signing-plan.md) (Visualisierung:
+  [`assets/bootloader-pe-signing-sequence.png`](../assets/bootloader-pe-signing-sequence.png), GitHub-Ticket:
+  [#10](https://github.com/stefc/ferrum/issues/10)).
