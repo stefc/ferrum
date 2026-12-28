@@ -97,6 +97,16 @@ impl HalPlatform for KernelHalPlatform {
         crate::mm::free_pages(phys, pages);
     }
 
+    #[inline]
+    fn phys_to_virt(&self, phys: u64) -> usize {
+        crate::mm::phys_to_virt(phys)
+    }
+
+    fn free_dma_buffer(&mut self, cpu_addr: u64, dma_addr: u64, pages: usize) {
+        let phys = if dma_addr != 0 { dma_addr } else { cpu_addr };
+        self.free_pages(phys, pages);
+    }
+
     fn read_tsc(&self) -> u64 {
         read_tsc()
     }

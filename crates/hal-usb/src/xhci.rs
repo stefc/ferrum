@@ -378,9 +378,11 @@ struct IntrPipeState {
     dci: u8,
     max_packet: u16,
     ring_cpu: u64,
+    ring_dma: u64,
     ring_enqueue: usize,
     ring_cycle: bool,
     buf_cpu: u64,
+    buf_dma: u64,
     event_ready: bool,
     completed_cc: u8,
     completed_residual: u32,
@@ -394,25 +396,27 @@ impl IntrPipeState {
             dci: 0,
             max_packet: 0,
             ring_cpu: 0,
+            ring_dma: 0,
             ring_enqueue: 0,
             ring_cycle: true,
             buf_cpu: 0,
+            buf_dma: 0,
             event_ready: false,
             completed_cc: 0,
             completed_residual: 0,
         }
     }
 
-    fn push_normal(&mut self, buf_cpu: u64, max_packet: u16) {
+    fn push_normal(&mut self, buf_dma: u64, max_packet: u16) {
         let mut ring = TrbRing {
             cpu_base: self.ring_cpu,
-            dma_base: self.ring_cpu,
+            dma_base: self.ring_dma,
             capacity: INTR_RING_TRBS,
             enqueue: self.ring_enqueue,
             cycle: self.ring_cycle,
         };
         let _ = ring.push(Trb {
-            param: buf_cpu,
+            param: buf_dma,
             status: max_packet as u32,
             control: (TRB_TYPE_NORMAL << 10) | TRB_ISP | TRB_IOC,
         });
@@ -428,10 +432,13 @@ struct SlotState {
     slot_id: u8,
     dev_ctx_cpu: u64,
     input_ctx_cpu: u64,
+    input_ctx_dma: u64,
     ep0_ring_cpu: u64,
+    ep0_ring_dma: u64,
     ep0_enqueue: usize,
     ep0_cycle: bool,
     data_cpu: u64,
+    data_dma: u64,
 }
 
 impl SlotState {
@@ -442,17 +449,20 @@ impl SlotState {
             slot_id: 0,
             dev_ctx_cpu: 0,
             input_ctx_cpu: 0,
+            input_ctx_dma: 0,
             ep0_ring_cpu: 0,
+            ep0_ring_dma: 0,
             ep0_enqueue: 0,
             ep0_cycle: true,
             data_cpu: 0,
+            data_dma: 0,
         }
     }
 
     fn push_ep0(&mut self, trb: Trb) {
         let mut ring = TrbRing {
             cpu_base: self.ep0_ring_cpu,
-            dma_base: self.ep0_ring_cpu,
+            dma_base: self.ep0_ring_dma,
             capacity: EP0_RING_TRBS,
             enqueue: self.ep0_enqueue,
             cycle: self.ep0_cycle,
@@ -471,6 +481,7 @@ struct XhciBulkEpRing {
     #[allow(dead_code)]
     max_packet: u16,
     ring_cpu: u64,
+    ring_dma: u64,
     enqueue: usize,
     cycle: bool,
 }
@@ -483,7 +494,8 @@ struct XhciBulkPairState {
     slot_id: u8,
     route: UsbRouteInfo,
     speed: UsbSpeed,
-    dma_page: u64,
+    dma_cpu: u64,
+    dma_phys: u64,
     ep_out: XhciBulkEpRing,
     ep_in: XhciBulkEpRing,
 }
@@ -497,12 +509,14 @@ impl XhciBulkPairState {
             slot_id: 0,
             route: UsbRouteInfo::from_root_port(0),
             speed: UsbSpeed::High,
-            dma_page: 0,
+            dma_cpu: 0,
+            dma_phys: 0,
             ep_out: XhciBulkEpRing {
                 ep_num: 0,
                 dci: 0,
                 max_packet: 0,
                 ring_cpu: 0,
+                ring_dma: 0,
                 enqueue: 0,
                 cycle: true,
             },
@@ -511,6 +525,7 @@ impl XhciBulkPairState {
                 dci: 0,
                 max_packet: 0,
                 ring_cpu: 0,
+                ring_dma: 0,
                 enqueue: 0,
                 cycle: true,
             },
@@ -534,10 +549,12 @@ pub struct XhciController {
     dcbaa_cpu: u64,
     cmd_ring: TrbRing,
     evt_ring_cpu: u64,
+    evt_ring_dma: u64,
     evt_dequeue: usize,
     evt_cycle: bool,
     slots: [SlotState; MAX_TRACKED_SLOTS],
     intr_page_cpu: u64,
+    intr_page_dma: u64,
     intr_pipes: [IntrPipeState; MAX_INTERRUPT_PIPES_PER_HC],
     #[cfg(feature = "storage")]
     bulk_pairs: [XhciBulkPairState; crate::MAX_BULK_PAIRS_PER_HC],
@@ -679,61 +696,71 @@ impl XhciController {
         }
 
         // 3. DMA-Seite für DCBAA (0x000), Command-Ring (0x400), Event-Ring (0x800), ERST (0xC00).
-        let core_cpu = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
-        unsafe { core::ptr::write_bytes(core_cpu as usize as *mut u8, 0, 4096) };
+        let core_alloc = plat.alloc_dma_region(1).ok_or(UsbError::DmaAllocFailed)?;
+        let core_cpu = core_alloc.cpu_virt as u64;
+        let core_dma = core_alloc.dma_phys;
+        unsafe { core::ptr::write_bytes(core_alloc.cpu_virt as *mut u8, 0, 4096) };
 
         let dcbaa_cpu = core_cpu;
+        let dcbaa_dma = core_dma;
         let cmd_ring_cpu = core_cpu + 0x400;
+        let cmd_ring_dma = core_dma + 0x400;
         let evt_ring_cpu = core_cpu + 0x800;
+        let evt_ring_dma = core_dma + 0x800;
         let erst_cpu = core_cpu + 0xC00;
+        let erst_dma = core_dma + 0xC00;
 
         // 4. Scratchpad-Buffers (Pflicht für echte Intel-xHCI 8086:1E31 / 8086:9CB1!).
-        let mut sp_array_cpu = 0u64;
+        let mut sp_array_alloc: Option<ferrum_common::DmaAllocation> = None;
         let mut sp_allocated = 0usize;
-        let cleanup_dma = |plat: &mut dyn HalPlatform, core: u64, sp_arr: u64, sp_cnt: usize| {
-            if sp_arr != 0 {
-                let arr_ptr = sp_arr as usize as *const u64;
+        let cleanup_dma = |plat: &mut dyn HalPlatform,
+                           core: ferrum_common::DmaAllocation,
+                           sp_arr: Option<ferrum_common::DmaAllocation>,
+                           sp_cnt: usize| {
+            if let Some(arr) = sp_arr {
+                let arr_ptr = arr.cpu_virt as *const u64;
                 for i in 0..sp_cnt {
-                    let page = unsafe { core::ptr::read_volatile(arr_ptr.add(i)) };
-                    if page != 0 {
-                        plat.free_pages(page, 1);
+                    let page_dma = unsafe { core::ptr::read_volatile(arr_ptr.add(i)) };
+                    if page_dma != 0 {
+                        let page_cpu = plat.phys_to_virt(page_dma) as u64;
+                        plat.free_dma_buffer(page_cpu, page_dma, 1);
                     }
                 }
-                plat.free_pages(sp_arr, 1);
+                plat.free_dma_region(arr);
             }
-            plat.free_pages(core, 1);
+            plat.free_dma_region(core);
         };
 
         if scratchpad_count > 0 {
-            let Some(arr) = plat.alloc_dma_pages(1) else {
-                cleanup_dma(plat, core_cpu, 0, 0);
+            let Some(arr) = plat.alloc_dma_region(1) else {
+                cleanup_dma(plat, core_alloc, None, 0);
                 return Err(UsbError::DmaAllocFailed);
             };
-            sp_array_cpu = arr;
-            unsafe { core::ptr::write_bytes(sp_array_cpu as usize as *mut u8, 0, 4096) };
-            let sp_array = sp_array_cpu as usize as *mut u64;
+            sp_array_alloc = Some(arr);
+            unsafe { core::ptr::write_bytes(arr.cpu_virt as *mut u8, 0, 4096) };
+            let sp_array = arr.cpu_virt as *mut u64;
             for i in 0..scratchpad_count {
-                let Some(page) = plat.alloc_dma_pages(1) else {
-                    cleanup_dma(plat, core_cpu, sp_array_cpu, sp_allocated);
+                let Some(page) = plat.alloc_dma_region(1) else {
+                    cleanup_dma(plat, core_alloc, sp_array_alloc, sp_allocated);
                     return Err(UsbError::DmaAllocFailed);
                 };
                 unsafe {
-                    core::ptr::write_bytes(page as usize as *mut u8, 0, 4096);
-                    core::ptr::write_volatile(sp_array.add(i), page);
+                    core::ptr::write_bytes(page.cpu_virt as *mut u8, 0, 4096);
+                    core::ptr::write_volatile(sp_array.add(i), page.dma_phys);
                 }
                 sp_allocated += 1;
             }
             unsafe {
-                core::ptr::write_volatile(dcbaa_cpu as usize as *mut u64, sp_array_cpu);
-                cache_flush_range(sp_array_cpu, scratchpad_count * 8);
+                core::ptr::write_volatile(dcbaa_cpu as usize as *mut u64, arr.dma_phys);
+                cache_flush_range(arr.cpu_virt as u64, scratchpad_count * 8);
             }
         }
 
-        let cmd_ring = unsafe { TrbRing::new(cmd_ring_cpu, cmd_ring_cpu, CMD_RING_TRBS) };
+        let cmd_ring = unsafe { TrbRing::new(cmd_ring_cpu, cmd_ring_dma, CMD_RING_TRBS) };
         let erst = erst_cpu as usize as *mut ErstEntry;
         unsafe {
             *erst = ErstEntry {
-                ring_seg_base: evt_ring_cpu,
+                ring_seg_base: evt_ring_dma,
                 ring_seg_size: EVT_RING_TRBS as u32,
                 reserved: 0,
             };
@@ -744,11 +771,11 @@ impl XhciController {
         let active_slots = max_slots.min(MAX_TRACKED_SLOTS) as u32;
         unsafe {
             mmio_write32(op_base + OP_CONFIG, active_slots);
-            mmio_write64(op_base + OP_DCBAAP, dcbaa_cpu);
+            mmio_write64(op_base + OP_DCBAAP, dcbaa_dma);
             mmio_write64(op_base + OP_CRCR, cmd_ring.dma_base() | 1);
             mmio_write32(ir0_base + IR_ERSTSZ, 1);
-            mmio_write64(ir0_base + IR_ERDP, evt_ring_cpu);
-            mmio_write64(ir0_base + IR_ERSTBA, erst_cpu);
+            mmio_write64(ir0_base + IR_ERDP, evt_ring_dma);
+            mmio_write64(ir0_base + IR_ERSTBA, erst_dma);
             mmio_write32(ir0_base + IR_IMAN, 0x3);
             mmio_write32(op_base + OP_USBCMD, CMD_RS | CMD_INTE);
         }
@@ -762,7 +789,7 @@ impl XhciController {
             plat.stall_us(1_000);
         }
         if !started {
-            cleanup_dma(plat, core_cpu, sp_array_cpu, sp_allocated);
+            cleanup_dma(plat, core_alloc, sp_array_alloc, sp_allocated);
             return Err(UsbError::ControllerHalted);
         }
 
@@ -807,9 +834,11 @@ impl XhciController {
             core::ptr::addr_of_mut!((*dst).dcbaa_cpu).write(dcbaa_cpu);
             core::ptr::addr_of_mut!((*dst).cmd_ring).write(cmd_ring);
             core::ptr::addr_of_mut!((*dst).evt_ring_cpu).write(evt_ring_cpu);
+            core::ptr::addr_of_mut!((*dst).evt_ring_dma).write(evt_ring_dma);
             core::ptr::addr_of_mut!((*dst).evt_dequeue).write(0);
             core::ptr::addr_of_mut!((*dst).evt_cycle).write(true);
             core::ptr::addr_of_mut!((*dst).intr_page_cpu).write(0);
+            core::ptr::addr_of_mut!((*dst).intr_page_dma).write(0);
             #[cfg(feature = "storage")]
             for b in &mut *core::ptr::addr_of_mut!((*dst).bulk_pairs) {
                 *b = XhciBulkPairState::empty();
@@ -890,7 +919,7 @@ impl XhciController {
             self.record_intr_event(ev);
         }
         if drained {
-            let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
+            let erdp = self.evt_ring_dma + (self.evt_dequeue * 16) as u64;
             unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
         }
         drained
@@ -912,7 +941,7 @@ impl XhciController {
                     self.evt_dequeue = 0;
                     self.evt_cycle = !self.evt_cycle;
                 }
-                let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
+                let erdp = self.evt_ring_dma + (self.evt_dequeue * 16) as u64;
                 unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
                 if ev.trb_type() == TRB_TYPE_TRANSFER_EVENT && ev.endpoint_id() >= 3 {
                     self.record_intr_event(ev);
@@ -1077,21 +1106,28 @@ impl UsbHostController for XhciController {
 
         // 2. 1× 4-KiB-Seite für Device Context (0x000), Input Context (0x800) +
         //    1× 4-KiB-Seite für EP0-Ring (0x000) und Data-Bounce (0x400).
-        let ctx_page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
-        let ring_page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
+        let ctx_alloc = plat.alloc_dma_region(1).ok_or(UsbError::DmaAllocFailed)?;
+        let Some(ring_alloc) = plat.alloc_dma_region(1) else {
+            plat.free_dma_region(ctx_alloc);
+            return Err(UsbError::DmaAllocFailed);
+        };
         unsafe {
-            core::ptr::write_bytes(ctx_page as usize as *mut u8, 0, 4096);
-            core::ptr::write_bytes(ring_page as usize as *mut u8, 0, 4096);
+            core::ptr::write_bytes(ctx_alloc.cpu_virt as *mut u8, 0, 4096);
+            core::ptr::write_bytes(ring_alloc.cpu_virt as *mut u8, 0, 4096);
         }
-        let dev_ctx_cpu = ctx_page;
-        let input_ctx_cpu = ctx_page + 0x800;
-        let ep0_ring_cpu = ring_page;
-        let data_cpu = ring_page + 0x400;
+        let dev_ctx_cpu = ctx_alloc.cpu_virt as u64;
+        let dev_ctx_dma = ctx_alloc.dma_phys;
+        let input_ctx_cpu = dev_ctx_cpu + 0x800;
+        let input_ctx_dma = dev_ctx_dma + 0x800;
+        let ep0_ring_cpu = ring_alloc.cpu_virt as u64;
+        let ep0_ring_dma = ring_alloc.dma_phys;
+        let data_cpu = ep0_ring_cpu + 0x400;
+        let data_dma = ep0_ring_dma + 0x400;
 
         unsafe {
-            let _ = TrbRing::new(ep0_ring_cpu, ep0_ring_cpu, EP0_RING_TRBS);
+            let _ = TrbRing::new(ep0_ring_cpu, ep0_ring_dma, EP0_RING_TRBS);
             let dcbaa_entry = (self.dcbaa_cpu as usize as *mut u64).add(slot_id as usize);
-            core::ptr::write_volatile(dcbaa_entry, dev_ctx_cpu);
+            core::ptr::write_volatile(dcbaa_entry, dev_ctx_dma);
             cache_flush_range(dcbaa_entry as usize as u64, 8);
         }
 
@@ -1120,14 +1156,14 @@ impl UsbHostController for XhciController {
                 (3 << 1) | (4 << 3) | ((max_packet0 as u32) << 16),
             );
             let tr_deq_ptr = ep0_ctx.add(2) as *mut u64;
-            core::ptr::write_volatile(tr_deq_ptr, ep0_ring_cpu | 1);
+            core::ptr::write_volatile(tr_deq_ptr, ep0_ring_dma | 1);
             core::ptr::write_volatile(ep0_ctx.add(4), 8);
             cache_flush_range(input_ctx_cpu, cs * 3);
         }
 
         // 3. Address Device Command (BSR = 0).
         let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_cpu,
+            param: input_ctx_dma,
             status: 0,
             control: (TRB_TYPE_ADDRESS_DEVICE << 10) | ((slot_id as u32) << 24),
         });
@@ -1142,10 +1178,13 @@ impl UsbHostController for XhciController {
             slot_id,
             dev_ctx_cpu,
             input_ctx_cpu,
+            input_ctx_dma,
             ep0_ring_cpu,
+            ep0_ring_dma,
             ep0_enqueue: 0,
             ep0_cycle: true,
             data_cpu,
+            data_dma,
         };
         Ok(Some(slot_id))
     }
@@ -1163,6 +1202,7 @@ impl UsbHostController for XhciController {
         let cs = self.ctx_size;
         let dev_ctx_cpu = self.slots[idx].dev_ctx_cpu;
         let input_ctx_cpu = self.slots[idx].input_ctx_cpu;
+        let input_ctx_dma = self.slots[idx].input_ctx_dma;
         let slot_id = self.slots[idx].slot_id;
         unsafe {
             core::ptr::write_bytes(input_ctx_cpu as usize as *mut u8, 0, cs * 3);
@@ -1187,7 +1227,7 @@ impl UsbHostController for XhciController {
         }
 
         let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_cpu,
+            param: input_ctx_dma,
             status: 0,
             control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
         });
@@ -1210,6 +1250,7 @@ impl UsbHostController for XhciController {
         };
         let cs = self.ctx_size;
         let input_ctx_cpu = self.slots[idx].input_ctx_cpu;
+        let input_ctx_dma = self.slots[idx].input_ctx_dma;
         let slot_id = self.slots[idx].slot_id;
         unsafe {
             core::ptr::write_bytes(input_ctx_cpu as usize as *mut u8, 0, cs * 3);
@@ -1224,7 +1265,7 @@ impl UsbHostController for XhciController {
         }
 
         let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_cpu,
+            param: input_ctx_dma,
             status: 0,
             control: (TRB_TYPE_EVALUATE_CONTEXT << 10) | ((slot_id as u32) << 24),
         });
@@ -1253,6 +1294,7 @@ impl UsbHostController for XhciController {
             return Err(UsbError::BufferTooSmall);
         }
         let data_cpu = self.slots[idx].data_cpu;
+        let data_dma = self.slots[idx].data_dma;
         let slot_id = self.slots[idx].slot_id;
 
         if xfer_len > 0 && !direction_in {
@@ -1285,7 +1327,7 @@ impl UsbHostController for XhciController {
         if xfer_len > 0 {
             let dir_bit = if direction_in { TRB_DIR_IN } else { 0 };
             self.slots[idx].push_ep0(Trb {
-                param: data_cpu,
+                param: data_dma,
                 status: xfer_len as u32,
                 control: (TRB_TYPE_DATA_STAGE << 10) | dir_bit,
             });
@@ -1346,26 +1388,30 @@ impl UsbHostController for XhciController {
 
         // Lazy-Allokation einer 4-KiB-ZoneDma32-Seite für bis zu 4 Interrupt-Pipes.
         if self.intr_page_cpu == 0 {
-            let page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
-            unsafe { core::ptr::write_bytes(page as usize as *mut u8, 0, 4096) };
-            self.intr_page_cpu = page;
+            let alloc = plat.alloc_dma_region(1).ok_or(UsbError::DmaAllocFailed)?;
+            unsafe { core::ptr::write_bytes(alloc.cpu_virt as *mut u8, 0, 4096) };
+            self.intr_page_cpu = alloc.cpu_virt as u64;
+            self.intr_page_dma = alloc.dma_phys;
         }
 
         let ring_cpu = self.intr_page_cpu + (pipe_idx * INTR_PIPE_STRIDE) as u64;
+        let ring_dma = self.intr_page_dma + (pipe_idx * INTR_PIPE_STRIDE) as u64;
         let buf_cpu = ring_cpu + INTR_BUF_OFFSET as u64;
+        let buf_dma = ring_dma + INTR_BUF_OFFSET as u64;
         let max_pkt = cfg.max_packet_size.min(MAX_INTR_PACKET_SIZE);
         let dci = cfg.ep_num * 2 + 1;
         let interval = compute_xhci_ep_interval(cfg.speed, cfg.interval_raw);
 
         unsafe {
             core::ptr::write_bytes(ring_cpu as usize as *mut u8, 0, INTR_PIPE_STRIDE);
-            let _ = TrbRing::new(ring_cpu, ring_cpu, INTR_RING_TRBS);
+            let _ = TrbRing::new(ring_cpu, ring_dma, INTR_RING_TRBS);
         }
 
         let cs = self.ctx_size;
         let slot_id = self.slots[slot_idx].slot_id;
         let dev_ctx_cpu = self.slots[slot_idx].dev_ctx_cpu;
         let input_ctx_cpu = self.slots[slot_idx].input_ctx_cpu;
+        let input_ctx_dma = self.slots[slot_idx].input_ctx_dma;
         let ctx_bytes = ((dci as usize + 2) * cs).min(0x800);
 
         unsafe {
@@ -1398,13 +1444,13 @@ impl UsbHostController for XhciController {
                 (3 << 1) | (7 << 3) | ((max_pkt as u32) << 16),
             );
             let tr_deq_ptr = ep_ctx.add(2) as *mut u64;
-            core::ptr::write_volatile(tr_deq_ptr, ring_cpu | 1);
+            core::ptr::write_volatile(tr_deq_ptr, ring_dma | 1);
             core::ptr::write_volatile(ep_ctx.add(4), build_interrupt_ep_ctx_dw4(max_pkt));
             cache_flush_range(input_ctx_cpu, ctx_bytes);
         }
 
         let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_cpu,
+            param: input_ctx_dma,
             status: 0,
             control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
         });
@@ -1420,14 +1466,16 @@ impl UsbHostController for XhciController {
             dci,
             max_packet: max_pkt,
             ring_cpu,
+            ring_dma,
             ring_enqueue: 0,
             ring_cycle: true,
             buf_cpu,
+            buf_dma,
             event_ready: false,
             completed_cc: 0,
             completed_residual: 0,
         };
-        pipe.push_normal(buf_cpu, max_pkt);
+        pipe.push_normal(buf_dma, max_pkt);
         self.intr_pipes[pipe_idx] = pipe;
         self.ring_doorbell(slot_id, dci as u32);
         Ok(UsbPipeHandle(pipe_idx as u8))
@@ -1453,6 +1501,7 @@ impl UsbHostController for XhciController {
         let residual = self.intr_pipes[idx].completed_residual;
         let max_pkt = self.intr_pipes[idx].max_packet;
         let buf_cpu = self.intr_pipes[idx].buf_cpu;
+        let buf_dma = self.intr_pipes[idx].buf_dma;
         let slot_id = self.intr_pipes[idx].slot_id;
         let dci = self.intr_pipes[idx].dci;
         self.intr_pipes[idx].event_ready = false;
@@ -1472,7 +1521,7 @@ impl UsbHostController for XhciController {
                         );
                     }
                 }
-                self.intr_pipes[idx].push_normal(buf_cpu, max_pkt);
+                self.intr_pipes[idx].push_normal(buf_dma, max_pkt);
                 self.ring_doorbell(slot_id, dci as u32);
                 Ok(Some(actual))
             }
@@ -1514,12 +1563,14 @@ impl UsbHostController for XhciController {
             .position(|b| !b.active)
             .ok_or(UsbError::NoSlots)?;
 
-        let dma_page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
-        unsafe { core::ptr::write_bytes(dma_page as usize as *mut u8, 0, 4096) };
-        let out_ring_cpu = dma_page;
-        let in_ring_cpu = dma_page + 0x400;
-        let _ = unsafe { TrbRing::new(out_ring_cpu, out_ring_cpu, BULK_RING_TRBS) };
-        let _ = unsafe { TrbRing::new(in_ring_cpu, in_ring_cpu, BULK_RING_TRBS) };
+        let dma_alloc = plat.alloc_dma_region(1).ok_or(UsbError::DmaAllocFailed)?;
+        unsafe { core::ptr::write_bytes(dma_alloc.cpu_virt as *mut u8, 0, 4096) };
+        let out_ring_cpu = dma_alloc.cpu_virt as u64;
+        let out_ring_dma = dma_alloc.dma_phys;
+        let in_ring_cpu = out_ring_cpu + 0x400;
+        let in_ring_dma = out_ring_dma + 0x400;
+        let _ = unsafe { TrbRing::new(out_ring_cpu, out_ring_dma, BULK_RING_TRBS) };
+        let _ = unsafe { TrbRing::new(in_ring_cpu, in_ring_dma, BULK_RING_TRBS) };
 
         let out_dci = cfg.out_ep_num * 2;
         let in_dci = cfg.in_ep_num * 2 + 1;
@@ -1527,6 +1578,7 @@ impl UsbHostController for XhciController {
         let slot_id = self.slots[slot_idx].slot_id;
         let dev_ctx_cpu = self.slots[slot_idx].dev_ctx_cpu;
         let input_ctx_cpu = self.slots[slot_idx].input_ctx_cpu;
+        let input_ctx_dma = self.slots[slot_idx].input_ctx_dma;
         let max_dci = out_dci.max(in_dci);
         let ctx_bytes = ((max_dci as usize + 2) * cs).min(0x800);
 
@@ -1559,7 +1611,7 @@ impl UsbHostController for XhciController {
                     | ((cfg.out_max_burst as u32 & 0xFF) << 8)
                     | ((cfg.out_max_packet as u32) << 16),
             );
-            core::ptr::write_volatile(out_ctx.add(2) as *mut u64, out_ring_cpu | 1);
+            core::ptr::write_volatile(out_ctx.add(2) as *mut u64, out_ring_dma | 1);
             core::ptr::write_volatile(out_ctx.add(4), cfg.out_max_packet as u32);
 
             // Bulk IN (EP Type = 6)
@@ -1571,21 +1623,21 @@ impl UsbHostController for XhciController {
                     | ((cfg.in_max_burst as u32 & 0xFF) << 8)
                     | ((cfg.in_max_packet as u32) << 16),
             );
-            core::ptr::write_volatile(in_ctx.add(2) as *mut u64, in_ring_cpu | 1);
+            core::ptr::write_volatile(in_ctx.add(2) as *mut u64, in_ring_dma | 1);
             core::ptr::write_volatile(in_ctx.add(4), cfg.in_max_packet as u32);
 
             cache_flush_range(input_ctx_cpu, ctx_bytes);
         }
 
         let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_cpu,
+            param: input_ctx_dma,
             status: 0,
             control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
         });
         self.ring_doorbell(0, 0);
         let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
         if ev.completion_code() != CC_SUCCESS {
-            plat.free_pages(dma_page, 1);
+            plat.free_dma_region(dma_alloc);
             return Err(UsbError::TransactionError);
         }
 
@@ -1595,12 +1647,14 @@ impl UsbHostController for XhciController {
             slot_id,
             route: cfg.route,
             speed: cfg.speed,
-            dma_page,
+            dma_cpu: dma_alloc.cpu_virt as u64,
+            dma_phys: dma_alloc.dma_phys,
             ep_out: XhciBulkEpRing {
                 ep_num: cfg.out_ep_num,
                 dci: out_dci,
                 max_packet: cfg.out_max_packet,
                 ring_cpu: out_ring_cpu,
+                ring_dma: out_ring_dma,
                 enqueue: 0,
                 cycle: true,
             },
@@ -1609,6 +1663,7 @@ impl UsbHostController for XhciController {
                 dci: in_dci,
                 max_packet: cfg.in_max_packet,
                 ring_cpu: in_ring_cpu,
+                ring_dma: in_ring_dma,
                 enqueue: 0,
                 cycle: true,
             },
@@ -1633,8 +1688,9 @@ impl UsbHostController for XhciController {
         if len == 0 {
             return Ok(0);
         }
+        let buf_cpu = plat.phys_to_virt(buf_phys) as u64;
         if !direction_in {
-            unsafe { cache_flush_range(buf_phys, len) };
+            unsafe { cache_flush_range(buf_cpu, len) };
         }
         let slot_id = self.bulk_pairs[idx].slot_id;
         let dci = {
@@ -1645,7 +1701,7 @@ impl UsbHostController for XhciController {
             };
             let mut ring = TrbRing {
                 cpu_base: ep.ring_cpu,
-                dma_base: ep.ring_cpu,
+                dma_base: ep.ring_dma,
                 capacity: BULK_RING_TRBS,
                 enqueue: ep.enqueue,
                 cycle: ep.cycle,
@@ -1688,7 +1744,7 @@ impl UsbHostController for XhciController {
                     self.evt_dequeue = 0;
                     self.evt_cycle = !self.evt_cycle;
                 }
-                let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
+                let erdp = self.evt_ring_dma + (self.evt_dequeue * 16) as u64;
                 unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
                 if ev.trb_type() == TRB_TYPE_TRANSFER_EVENT {
                     if ev.slot_id() == slot_id && ev.endpoint_id() == dci {
@@ -1698,7 +1754,7 @@ impl UsbHostController for XhciController {
                             CC_SUCCESS | CC_SHORT_PACKET => {
                                 let got = len.saturating_sub(residual);
                                 if direction_in && got > 0 {
-                                    unsafe { cache_flush_range(buf_phys, got) };
+                                    unsafe { cache_flush_range(buf_cpu, got) };
                                 }
                                 Ok(got)
                             }
@@ -1733,13 +1789,13 @@ impl UsbHostController for XhciController {
         let dev_addr = self.bulk_pairs[idx].dev_addr;
         let route = self.bulk_pairs[idx].route;
         let speed = self.bulk_pairs[idx].speed;
-        let (ep_num, dci, ring_cpu, enqueue, cycle) = {
+        let (ep_num, dci, ring_dma, enqueue, cycle) = {
             let ep = if direction_in {
                 &self.bulk_pairs[idx].ep_in
             } else {
                 &self.bulk_pairs[idx].ep_out
             };
-            (ep.ep_num, ep.dci, ep.ring_cpu, ep.enqueue, ep.cycle)
+            (ep.ep_num, ep.dci, ep.ring_dma, ep.enqueue, ep.cycle)
         };
 
         let _ = self.cmd_ring.push(Trb {
@@ -1765,7 +1821,7 @@ impl UsbHostController for XhciController {
             plat,
         );
 
-        let deq_ptr = ring_cpu + (enqueue * 16) as u64;
+        let deq_ptr = ring_dma + (enqueue * 16) as u64;
         let _ = self.cmd_ring.push(Trb {
             param: deq_ptr | if cycle { 1 } else { 0 },
             status: 0,
@@ -1782,9 +1838,10 @@ impl UsbHostController for XhciController {
     fn close_bulk_pair(&mut self, pair: crate::UsbBulkPairHandle, plat: &mut dyn HalPlatform) {
         let idx = pair.0 as usize;
         if idx < crate::MAX_BULK_PAIRS_PER_HC && self.bulk_pairs[idx].active {
-            let page = self.bulk_pairs[idx].dma_page;
-            if page != 0 {
-                plat.free_pages(page, 1);
+            let cpu = self.bulk_pairs[idx].dma_cpu;
+            let dma = self.bulk_pairs[idx].dma_phys;
+            if dma != 0 {
+                plat.free_dma_buffer(cpu, dma, 1);
             }
             self.bulk_pairs[idx] = XhciBulkPairState::empty();
         }
@@ -1795,7 +1852,7 @@ impl UsbHostController for XhciController {
         let drained = self.drain_events_nonblocking();
         let sts = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
         if drained || (sts & STS_EINT) != 0 {
-            let erdp = self.evt_ring_cpu + (self.evt_dequeue * 16) as u64;
+            let erdp = self.evt_ring_dma + (self.evt_dequeue * 16) as u64;
             unsafe {
                 mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3));
                 if (sts & STS_EINT) != 0 {
@@ -1951,5 +2008,16 @@ mod tests {
         assert_eq!(backing[3].control & TRB_CYCLE, 1);
         assert_eq!(backing[0].param, 4);
         assert_eq!(backing[0].control & TRB_CYCLE, 0);
+    }
+
+    #[test]
+    fn trb_ring_link_trb_uses_dma_phys_when_cpu_virt_differs() {
+        let mut backing = [Trb::default(); 4];
+        let cpu_base = backing.as_mut_ptr() as usize as u64;
+        let fake_dma_base = 0x5000_0000u64;
+        let ring = unsafe { TrbRing::new(cpu_base, fake_dma_base, 4) };
+        assert_eq!(ring.dma_base(), fake_dma_base);
+        assert_eq!(backing[3].trb_type(), TRB_TYPE_LINK);
+        assert_eq!(backing[3].param, fake_dma_base);
     }
 }

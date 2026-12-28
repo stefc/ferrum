@@ -81,7 +81,9 @@ impl NvmeCqEntry {
 #[derive(Debug, Clone, Copy)]
 pub struct NvmeQueueState {
     pub qid: u16,
+    pub sq_cpu: usize,
     pub sq_phys: u64,
+    pub cq_cpu: usize,
     pub cq_phys: u64,
     pub depth: usize,
     pub sq_tail: usize,
@@ -91,10 +93,19 @@ pub struct NvmeQueueState {
 }
 
 impl NvmeQueueState {
-    pub const fn new(qid: u16, sq_phys: u64, cq_phys: u64, depth: usize) -> Self {
+    pub const fn new(
+        qid: u16,
+        sq_cpu: usize,
+        sq_phys: u64,
+        cq_cpu: usize,
+        cq_phys: u64,
+        depth: usize,
+    ) -> Self {
         Self {
             qid,
+            sq_cpu,
             sq_phys,
+            cq_cpu,
             cq_phys,
             depth,
             sq_tail: 0,
@@ -136,7 +147,7 @@ mod tests {
 
     #[test]
     fn toggles_expected_cq_phase_bit_exactly_on_ring_wrap() {
-        let mut q = NvmeQueueState::new(1, 0x1000, 0x2000, NVME_QUEUE_DEPTH);
+        let mut q = NvmeQueueState::new(1, 0x1000, 0x1000, 0x2000, 0x2000, NVME_QUEUE_DEPTH);
         assert!(q.cq_expected_phase);
         for _ in 0..(NVME_QUEUE_DEPTH - 1) {
             q.advance_cq_head();

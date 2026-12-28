@@ -377,6 +377,41 @@ pub(crate) struct HudRuntimeState {
     )),
     allow(dead_code)
 )]
+/// Wrapper um [`EfiRuntimeNvramBackend`], der jeden `GetVariable`-/`SetVariable`-Aufruf
+/// mit [`crate::mm::EfiRuntimeCallGuard`] (`IrqSpinLock` + `KERNEL_EFI_PML4`-`CR3`-Guard) absichert.
+pub(crate) struct GuardedEfiNvramBackend(EfiRuntimeNvramBackend);
+
+impl GuardedEfiNvramBackend {
+    pub(crate) const fn new(get_variable_addr: u64, set_variable_addr: u64) -> Self {
+        Self(EfiRuntimeNvramBackend::new(
+            get_variable_addr,
+            set_variable_addr,
+        ))
+    }
+}
+
+impl ferrum_hal::nvram::NvramReadBackend for GuardedEfiNvramBackend {
+    fn get_var(
+        &self,
+        name_utf16: *const u16,
+        buf: &mut [u8],
+    ) -> Result<usize, ferrum_hal::nvram::NvramEfiError> {
+        let _guard = crate::mm::EfiRuntimeCallGuard::enter();
+        self.0.get_var(name_utf16, buf)
+    }
+}
+
+impl ferrum_hal::nvram::NvramWriteBackend for GuardedEfiNvramBackend {
+    fn set_var(
+        &mut self,
+        name_utf16: *const u16,
+        data: &[u8],
+    ) -> Result<(), ferrum_hal::nvram::NvramEfiError> {
+        let _guard = crate::mm::EfiRuntimeCallGuard::enter();
+        self.0.set_var(name_utf16, data)
+    }
+}
+
 pub(crate) struct KernelRuntimeState {
     pub(crate) anim_state: ferrum_common::BootAnimState,
     pub(crate) tsc_hz: u64,
@@ -395,7 +430,7 @@ pub(crate) struct KernelRuntimeState {
     pub(crate) fallback_ms: u64,
     pub(crate) acpi_info: arch::acpi::AcpiInfo,
     pub(crate) reclaimed_acpi_pages: u64,
-    pub(crate) nvram_store: NvramKernelStore<EfiRuntimeNvramBackend>,
+    pub(crate) nvram_store: NvramKernelStore<GuardedEfiNvramBackend>,
     pub(crate) geo_info: ferrum_hal::nvram::GeoReadResult,
     pub(crate) solar_cache: SolarRamCache,
     pub(crate) rtc_now: ferrum_hal::clock::UtcDateTime,
@@ -589,7 +624,7 @@ pub(crate) fn alloc_kernel_runtime_state(
 
     let acpi_info = arch::acpi::info();
     let nvram_store = NvramKernelStore::new(
-        EfiRuntimeNvramBackend::new(boot_info.get_variable_addr, boot_info.set_variable_addr),
+        GuardedEfiNvramBackend::new(boot_info.get_variable_addr, boot_info.set_variable_addr),
         boot_info.nvram,
     );
     let geo_info = if boot_info.nvram.geo_preloaded != 0 {
@@ -598,7 +633,8 @@ pub(crate) fn alloc_kernel_runtime_state(
             boot_info.nvram.geo_raw,
         )
     } else {
-        NvramReader::new(EfiGetVariableReader::new(boot_info.get_variable_addr)).read_geo_position()
+        NvramReader::new(GuardedEfiNvramBackend::new(boot_info.get_variable_addr, 0))
+            .read_geo_position()
     };
     let mut solar_cache = SolarRamCache::new();
     let rtc_now = CmosRtc.read_utc();

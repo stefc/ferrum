@@ -55,6 +55,21 @@ pub trait FrameSink {
     fn flush(&mut self);
 }
 
+/// Typisiertes DMA-Allokationspaar aus CPU-virtueller und Geräte-physischer Adresse.
+///
+/// Trennt in Vorbereitung auf die Higher-Half-Migration (M11) und aktives VT-d (`A1502`)
+/// strikt den CPU-Adressraum (`cpu_virt`) von der Hardware-/Bus-Master-Adresse (`dma_phys`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaAllocation {
+    /// Im aktuellen CPU-Adressraum les-/schreibbare virtuelle Adresse.
+    pub cpu_virt: usize,
+    /// Für Hardware-Register/Deskriptoren (`BDL`, `QH`, `qTD`, `TRB`, `PRDT`, `SQ/CQ`) nutzbare Adresse.
+    pub dma_phys: u64,
+    /// Größe der Allokation in 4-KiB-Seiten.
+    pub pages: usize,
+}
+
 /// Plattform-Abstraktion für den Hardware Abstraction Layer (`ferrum-hal`).
 ///
 /// Ermöglicht denselben Treibercode im UEFI-Bootloader (`UefiHalPlatform`)
@@ -72,20 +87,50 @@ pub trait HalPlatform {
     /// Gibt zuvor allozierte 4-KiB-Seiten wieder frei.
     fn free_pages(&mut self, phys: u64, pages: usize);
 
+    /// Übersetzt eine physische RAM-Adresse in die zugreifbare virtuelle CPU-Adresse.
+    ///
+    /// In M10 (`KERNEL_PHYS_OFFSET = 0`) identisch mit `phys as usize`; in M11 liefert
+    /// der Kernel hier `PHYS_MAP_OFFSET + phys` zurück.
+    #[inline]
+    fn phys_to_virt(&self, phys: u64) -> usize {
+        phys as usize
+    }
+
+    /// Übersetzt eine physische MMIO-BAR-Adresse in die zugreifbare virtuelle CPU-Adresse.
+    #[inline]
+    fn mmio_virt(&self, phys: u64) -> usize {
+        self.phys_to_virt(phys)
+    }
+
     /// Optionaler PCI-Geräte-Kontext für IOMMU-/Bus-Master-konformes DMA-Mapping
     /// (z. B. über UEFI `EFI_PCI_IO_PROTOCOL`).
     fn set_dma_device(&mut self, _seg: u16, _bus: u8, _dev: u8, _func: u8) {}
 
     /// Alloziert einen DMA-Puffer und liefert `(cpu_addr, device_dma_addr)`.
-    /// Standardmäßig wird auf `alloc_dma_pages` mit identischer Adresse zurückgefallen.
+    /// Standardmäßig wird auf `alloc_dma_pages` + [`HalPlatform::phys_to_virt`] zurückgefallen.
     fn alloc_dma_buffer(&mut self, pages: usize) -> Option<(u64, u64)> {
         let phys = self.alloc_dma_pages(pages)?;
-        Some((phys, phys))
+        Some((self.phys_to_virt(phys) as u64, phys))
+    }
+
+    /// Alloziert eine typisierte [`DmaAllocation`] mit getrennten `cpu_virt` und `dma_phys`.
+    fn alloc_dma_region(&mut self, pages: usize) -> Option<DmaAllocation> {
+        let (cpu_addr, dma_phys) = self.alloc_dma_buffer(pages)?;
+        Some(DmaAllocation {
+            cpu_virt: cpu_addr as usize,
+            dma_phys,
+            pages,
+        })
     }
 
     /// Gibt einen über [`HalPlatform::alloc_dma_buffer`] bezogenen Puffer frei.
     fn free_dma_buffer(&mut self, cpu_addr: u64, _dma_addr: u64, pages: usize) {
         self.free_pages(cpu_addr, pages);
+    }
+
+    /// Gibt eine über [`HalPlatform::alloc_dma_region`] bezogene Region frei.
+    fn free_dma_region(&mut self, alloc: DmaAllocation) {
+        self.free_dma_buffer(alloc.cpu_virt as u64, alloc.dma_phys, alloc.pages);
     }
 
     /// Gibt `true` zurück, wenn die letzte DMA-Allokation über ein explizites

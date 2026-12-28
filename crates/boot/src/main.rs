@@ -728,9 +728,10 @@ unsafe fn try_load_and_jump_kernel(
             );
             return "kernel alloc failed";
         };
-        addr.wrapping_sub(summary.load_start)
+        addr.wrapping_sub(summary.phys_load_start)
     } else {
-        if unsafe { allocate_pages_at(st.boot_services, summary.load_start, load_pages) }.is_none()
+        if unsafe { allocate_pages_at(st.boot_services, summary.phys_load_start, load_pages) }
+            .is_none()
         {
             if !st.boot_services.is_null() {
                 unsafe {
@@ -740,7 +741,7 @@ unsafe fn try_load_and_jump_kernel(
             let _ = writeln!(
                 boot_log,
                 "kernel: AllocateAddress @ 0x{:X} ({} Seiten) fehlgeschlagen",
-                summary.load_start, load_pages
+                summary.phys_load_start, load_pages
             );
             return "kernel fixed alloc failed";
         }
@@ -783,9 +784,9 @@ unsafe fn try_load_and_jump_kernel(
                 crc32,
                 decomp_us,
                 loaded.load_segments,
-                loaded.load_start,
-                loaded.load_end,
-                loaded.entry_addr
+                loaded.phys_load_start,
+                loaded.phys_load_end,
+                loaded.entry_vaddr
             );
         } else {
             let _ = writeln!(
@@ -797,9 +798,9 @@ unsafe fn try_load_and_jump_kernel(
                 crc32,
                 decomp_us,
                 loaded.load_segments,
-                loaded.load_start,
-                loaded.load_end,
-                loaded.entry_addr
+                loaded.phys_load_start,
+                loaded.phys_load_end,
+                loaded.entry_vaddr
             );
         }
     } else {
@@ -809,9 +810,9 @@ unsafe fn try_load_and_jump_kernel(
             kname,
             elf_len,
             loaded.load_segments,
-            loaded.load_start,
-            loaded.load_end,
-            loaded.entry_addr
+            loaded.phys_load_start,
+            loaded.phys_load_end,
+            loaded.entry_vaddr
         );
     }
     let _ = unsafe {
@@ -860,7 +861,7 @@ unsafe fn try_load_and_jump_kernel(
         return "long-mode pagetable alloc failed";
     };
     #[cfg(target_arch = "x86")]
-    if loaded.entry_addr > u32::MAX as u64 || bi_addr > u32::MAX as u64 {
+    if loaded.phys_load_end > u32::MAX as u64 || bi_addr > u32::MAX as u64 {
         return "64-bit handoff address above 4 GiB";
     }
 
@@ -892,8 +893,8 @@ unsafe fn try_load_and_jump_kernel(
             _pad_mmap: 0,
             rsdp_addr,
             smbios_addr,
-            kernel_load_start: loaded.load_start,
-            kernel_load_end: loaded.load_end,
+            kernel_load_start: loaded.phys_load_start,
+            kernel_load_end: loaded.phys_load_end,
             runtime_services_addr,
             get_variable_addr,
             set_variable_addr,
@@ -926,7 +927,7 @@ unsafe fn try_load_and_jump_kernel(
             #[cfg(target_arch = "x86_64")]
             {
                 let entry: unsafe extern "sysv64" fn(*const BootInfo) -> ! =
-                    unsafe { core::mem::transmute(loaded.entry_addr as usize) };
+                    unsafe { core::mem::transmute(loaded.entry_vaddr as usize) };
                 unsafe { entry(boot_info_ptr as *const BootInfo) };
             }
             #[cfg(target_arch = "x86")]
@@ -934,7 +935,7 @@ unsafe fn try_load_and_jump_kernel(
                 unsafe {
                     trampoline32::enter_long_mode_and_jump(
                         lm_tables,
-                        loaded.entry_addr as u32,
+                        loaded.entry_vaddr,
                         boot_info_ptr as u32,
                     );
                 }

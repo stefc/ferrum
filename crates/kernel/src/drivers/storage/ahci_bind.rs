@@ -51,7 +51,10 @@ pub(super) fn init_ahci_disks(
         if !crate::mm::map_mmio_uc(abar, abar_len) {
             continue;
         }
-        match unsafe { ferrum_hal::storage::ahci::probe_and_init_ports(abar, plat, pump_audio) } {
+        let abar_virt = plat.mmio_virt(abar) as u64;
+        match unsafe {
+            ferrum_hal::storage::ahci::probe_and_init_ports(abar_virt, plat, pump_audio)
+        } {
             Ok(mut res) => {
                 sub.atapi_skipped = sub.atapi_skipped.saturating_add(res.atapi_skipped);
                 for slot in res.disks.iter_mut().take(res.disk_count) {

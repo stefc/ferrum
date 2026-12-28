@@ -325,6 +325,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
         if !crate::mm::map_mmio_uc(bar0, bar0_len) {
             continue;
         }
+        let bar0_virt = plat.mmio_virt(bar0) as u64;
 
         let active = match dev.prog_if {
             #[cfg(any(
@@ -347,7 +348,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
                         pci.write_u32(dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0xD8, cur | mask);
                     }
                 }
-                unsafe { init_xhci_boxed(bar0, bar0_len, plat) }
+                unsafe { init_xhci_boxed(bar0_virt, bar0_len, plat) }
             }
             #[cfg(any(
                 feature = "target-a1181",
@@ -356,7 +357,8 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
             ))]
             PROGIF_EHCI => {
                 // EECP/USBLEGSUP BIOS-to-OS-Handoff VOR dem Reset (zwingend auf Intel Panther Point & MCP79!).
-                let hccparams = unsafe { core::ptr::read_volatile((bar0 + 0x08) as *const u32) };
+                let hccparams =
+                    unsafe { core::ptr::read_volatile((bar0_virt + 0x08) as *const u32) };
                 let eecp = ((hccparams >> 8) & 0xFF) as u8;
                 let (legsup_after, pci_cmd_after) = {
                     let mut pci = pci_bus.lock();
@@ -371,7 +373,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
                     let cmd = pci_read_u16(&*pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func, 0x04);
                     (ls, cmd)
                 };
-                unsafe { EhciController::init(bar0, plat) }
+                unsafe { EhciController::init(bar0_virt, plat) }
                     .ok()
                     .map(|mut ehci| {
                         ehci.set_boot_diag(legsup_after, pci_cmd_after);
@@ -379,7 +381,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
                     })
             }
             #[cfg(feature = "target-a1181")]
-            PROGIF_OHCI => unsafe { OhciController::init(bar0, plat) }
+            PROGIF_OHCI => unsafe { OhciController::init(bar0_virt, plat) }
                 .ok()
                 .map(ActiveUsbController::Ohci),
             _ => None,
