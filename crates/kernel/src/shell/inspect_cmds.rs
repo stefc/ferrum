@@ -569,19 +569,34 @@ pub fn format_battery_report(snap: &SmcSnapshot, out: &mut String) {
         );
         return;
     }
+    let charge = snap
+        .charge_pct
+        .map_or(String::from("n/a"), |v| alloc::format!("{}%", v));
+    let health = snap
+        .health_pct
+        .map_or(String::from("n/a"), |v| alloc::format!("{}%", v));
+    let cycles = snap
+        .cycles
+        .map_or(String::from("n/a"), |v| alloc::format!("{}", v));
+    let volt = snap
+        .voltage_mv
+        .map_or(String::from("n/a"), |v| alloc::format!("{}mV", v));
+    let curr = snap
+        .current_ma
+        .map_or(String::from("n/a"), |v| alloc::format!("{}mA", v));
+    let rem = match (snap.remaining_mah, snap.full_charge_mah) {
+        (Some(r), Some(f)) => alloc::format!("{}/{}mAh", r, f),
+        (Some(r), None) => alloc::format!("{}/n/a mAh", r),
+        (None, Some(f)) => alloc::format!("n/a/{}mAh", f),
+        (None, None) => String::from("n/a"),
+    };
+    let design = snap
+        .design_cap_mah
+        .map_or(String::from("n/a"), |v| alloc::format!("{}mAh", v));
     let _ = writeln!(
         out,
-        "[BAT] charge={}% health={}% ac={} charging={} cycles={} V={}mV I={}mA rem={}/{}mAh (design={}mAh)",
-        snap.charge_pct.unwrap_or(0),
-        snap.health_pct.unwrap_or(0),
-        snap.ac_online,
-        snap.charging,
-        snap.cycles.unwrap_or(0),
-        snap.voltage_mv.unwrap_or(0),
-        snap.current_ma.unwrap_or(0),
-        snap.remaining_mah.unwrap_or(0),
-        snap.full_charge_mah.unwrap_or(0),
-        snap.design_cap_mah.unwrap_or(0),
+        "[BAT] charge={} health={} ac={} charging={} cycles={} V={} I={} rem={} (design={})",
+        charge, health, snap.ac_online, snap.charging, cycles, volt, curr, rem, design,
     );
 }
 
@@ -602,14 +617,18 @@ pub fn format_smc_report(snap: &SmcSnapshot, out: &mut String) {
             let tc0d = snap.cpu_die_temp_c_x10.map_or(String::from("n/a"), |t| {
                 alloc::format!("{}.{} C", t / 10, (t % 10).abs())
             });
+            let fan0 = snap
+                .fan0_rpm
+                .map_or(String::from("n/a"), |r| alloc::format!("{} RPM", r));
             let _ = writeln!(
                 out,
-                "[SMC] read-only OK | TC0P={} TC0D={} Fan0={} RPM AC={} BAT={} (fail=0x{:X})",
+                "[SMC] read-only OK | TC0P={} TC0D={} Fan0={} AC={} BAT={} (ok=0x{:X} fail=0x{:X})",
                 tc0p,
                 tc0d,
-                snap.fan0_rpm.unwrap_or(0),
+                fan0,
                 snap.ac_online,
                 snap.battery_present,
+                snap.succeeded_keys_mask,
                 snap.failed_keys_mask,
             );
         }

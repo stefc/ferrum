@@ -2,9 +2,10 @@
 //!
 //! Sicherheitsvertrag:
 //! - Sendet **ausschließlich** `SMC_CMD_READ_KEY` (`0x10`) — niemals `0x11` (`Write Key`)!
-//! - Wartet nach `0x10` und jedem Key-Byte sauber auf `SMC_STATUS_CMD_ACCEPTED` (`0x04`) und
-//!   leert vorab alte Ausgabebytes (`OBF`), damit auch der langsamere Renesas-H8S/2117-SMC im
-//!   `A1181` (`MacBook5,2`) stabil antwortet (`16 ms` Timeout, `500 µs` Reject-Grace).
+//! - Wartet vor und nach jedem Key sauber auf SMC-IDLE (`OBF=0 && IBF=0 && BUSY=0`), nutzt
+//!   `16 µs`-LPC-Settle-Pacing zwischen `outb`/`inb`-Schritten (analog `APPLESMC_MIN_WAIT`),
+//!   prüft `SMC_STATUS_CMD_ACCEPTED` (`0x04`) nach `0x10` und jedem Key-Byte und sperrt Keys,
+//!   die einmal erfolgreich geantwortet haben, niemals dauerhaft (`succeeded_keys_mask`).
 //! - Liefert Port `0x304` `0xFF` (z. B. QEMU/OVMF ohne Apple-SMC) oder antwortet kein
 //!   einziger Basis-Key, wird der SMC dauerhaft als [`SmcPresent::No`] markiert (`0 µs` Folgekosten).
 
@@ -65,6 +66,12 @@ pub struct SmcSnapshot {
     pub raw_bsin: Option<u8>,
     /// Anzahl durchgeführter Polls (verhindert voreiliges Blacklisting bei erstem Timeout).
     pub poll_count: u8,
+    /// Einmal erkannte `B0*`-Endianness (`Some(true)` = Big-Endian, `Some(false)` = Little-Endian).
+    pub b0_big_endian: Option<bool>,
+    /// Bitmaske bereits einmal erfolgreich gelesener SMC-Keys (werden niemals geblacklistet).
+    pub succeeded_keys_mask: u32,
+    /// Bitmaske einmalig abgelehnter Keys (erst beim 2. Reject dauerhaft in `failed_keys_mask`).
+    pub reject_seen_mask: u32,
     /// Bitmaske nicht unterstützter SMC-Keys dieses MacBook-Modells (`1` = dauerhaft überspringen).
     pub failed_keys_mask: u32,
 }
@@ -100,6 +107,9 @@ impl SmcSnapshot {
             raw_acin: None,
             raw_bsin: None,
             poll_count: 0,
+            b0_big_endian: None,
+            succeeded_keys_mask: 0,
+            reject_seen_mask: 0,
             failed_keys_mask: 0,
         }
     }
@@ -159,50 +169,128 @@ impl SmcPortIo for X86SmcPorts {
     }
 }
 
-fn wait_ibf_clear<P: SmcPortIo>(io: &mut P, timeout_ticks: u64) -> bool {
+/// Kurze TSC-basierte Wartezeit in Mikrosekunden (entlastet den langsamen H8S/2117-LPC-Bus).
+#[inline]
+fn tsc_delay_us<P: SmcPortIo>(io: &P, tsc_hz: u64, us: u64) {
+    if tsc_hz == 0 || us == 0 {
+        return;
+    }
+    let ticks = ((tsc_hz as u128 * us as u128) / 1_000_000).max(1) as u64;
     let start = io.read_tsc();
-    for _ in 0..512_000 {
+    while io.read_tsc().wrapping_sub(start) < ticks {
+        core::hint::spin_loop();
+    }
+}
+
+/// Wartet, bis der Apple-SMC sauber im IDLE-Zustand (`OBF=0, IBF=0, BUSY=0`) ist, und leert
+/// eventuell noch anstehende Ausgabebytes. Verhindert, dass ein Folge-Key das noch aktive
+/// `CMD_ACCEPTED (0x04)` des Vorgänger-Keys als Bestätigung seines eigenen `0x10` fehlinterpretiert.
+fn wait_smc_idle<P: SmcPortIo>(io: &mut P, tsc_hz: u64, max_us: u64) -> bool {
+    let start = io.read_tsc();
+    let timeout_ticks = if tsc_hz > 0 {
+        ((tsc_hz as u128 * max_us as u128) / 1_000_000) as u64
+    } else {
+        0
+    };
+    for iter in 0..256usize {
         let st = io.inb(SMC_PORT_CMD);
         if st == 0xFF {
             return false;
         }
-        if (st & SMC_STATUS_IBF) == 0 {
+        if (st & SMC_STATUS_DATA_READY) != 0 {
+            let _ = io.inb(SMC_PORT_DATA);
+            tsc_delay_us(io, tsc_hz, 16);
+            continue;
+        }
+        if (st & (SMC_STATUS_IBF | SMC_STATUS_CMD_ACCEPTED)) == 0 {
+            tsc_delay_us(io, tsc_hz, 20);
             return true;
         }
         if timeout_ticks > 0 && io.read_tsc().wrapping_sub(start) >= timeout_ticks {
-            return false;
+            break;
         }
-        core::hint::spin_loop();
+        if tsc_hz == 0 && iter >= 64 {
+            break;
+        }
+        tsc_delay_us(io, tsc_hz, 16);
+    }
+    io.inb(SMC_PORT_CMD) != 0xFF
+}
+
+/// Sendet ein SMC-Kommando (`0x10`) an `0x304` und wartet mit `16 µs`-Pacing auf `IBF=0 && BUSY=1`
+/// (inkl. einmaligem Re-Send, falls der SMC beim ersten Versuch noch im Epilog war).
+fn send_smc_cmd<P: SmcPortIo>(io: &mut P, cmd: u8, tsc_hz: u64, timeout_ticks: u64) -> bool {
+    let retry_ticks = if tsc_hz > 0 { tsc_hz / 2_000 } else { 0 };
+    for attempt in 0..2u8 {
+        io.outb(SMC_PORT_CMD, cmd);
+        tsc_delay_us(io, tsc_hz, 16);
+        let start = io.read_tsc();
+        for iter in 0..4_096usize {
+            let st = io.inb(SMC_PORT_CMD);
+            if st == 0xFF {
+                return false;
+            }
+            if (st & (SMC_STATUS_IBF | SMC_STATUS_CMD_ACCEPTED)) == SMC_STATUS_CMD_ACCEPTED {
+                return true;
+            }
+            let elapsed = io.read_tsc().wrapping_sub(start);
+            if attempt == 0
+                && (st & (SMC_STATUS_DATA_READY | SMC_STATUS_IBF | SMC_STATUS_CMD_ACCEPTED)) == 0
+                && ((retry_ticks > 0 && elapsed >= retry_ticks) || (retry_ticks == 0 && iter >= 32))
+            {
+                break;
+            }
+            if timeout_ticks > 0 && elapsed >= timeout_ticks {
+                return false;
+            }
+            tsc_delay_us(io, tsc_hz, 16);
+        }
     }
     false
 }
 
-/// Wartet nach `SMC_CMD_READ_KEY (0x10)` bzw. Key-Bytes auf `IBF == 0` und `CMD_ACCEPTED (0x04) == 1`.
-fn wait_cmd_accepted<P: SmcPortIo>(io: &mut P, timeout_ticks: u64) -> bool {
+/// Sendet ein Key-Byte an `0x300` und wartet mit `16 µs`-Pacing auf `IBF=0 && BUSY=1`.
+fn send_smc_data<P: SmcPortIo>(
+    io: &mut P,
+    byte: u8,
+    tsc_hz: u64,
+    timeout_ticks: u64,
+    reject_grace_ticks: u64,
+) -> SmcReadStatus {
+    io.outb(SMC_PORT_DATA, byte);
+    tsc_delay_us(io, tsc_hz, 16);
     let start = io.read_tsc();
-    for _ in 0..512_000 {
+    for iter in 0..4_096usize {
         let st = io.inb(SMC_PORT_CMD);
         if st == 0xFF {
-            return false;
+            return SmcReadStatus::Timeout;
         }
         if (st & (SMC_STATUS_IBF | SMC_STATUS_CMD_ACCEPTED)) == SMC_STATUS_CMD_ACCEPTED {
-            return true;
+            return SmcReadStatus::Ok;
         }
-        if timeout_ticks > 0 && io.read_tsc().wrapping_sub(start) >= timeout_ticks {
-            return false;
+        let elapsed = io.read_tsc().wrapping_sub(start);
+        if iter >= 32
+            && (reject_grace_ticks == 0 || elapsed >= reject_grace_ticks)
+            && (st & (SMC_STATUS_CMD_ACCEPTED | SMC_STATUS_IBF)) == 0
+        {
+            return SmcReadStatus::Rejected;
         }
-        core::hint::spin_loop();
+        if timeout_ticks > 0 && elapsed >= timeout_ticks {
+            return SmcReadStatus::Timeout;
+        }
+        tsc_delay_us(io, tsc_hz, 16);
     }
-    false
+    SmcReadStatus::Timeout
 }
 
 fn wait_obf_ready_status<P: SmcPortIo>(
     io: &mut P,
+    tsc_hz: u64,
     timeout_ticks: u64,
     reject_grace_ticks: u64,
 ) -> SmcReadStatus {
     let start = io.read_tsc();
-    for iter in 0..512_000usize {
+    for iter in 0..4_096usize {
         let st = io.inb(SMC_PORT_CMD);
         if st == 0xFF {
             return SmcReadStatus::Timeout;
@@ -223,7 +311,7 @@ fn wait_obf_ready_status<P: SmcPortIo>(
         if timeout_ticks > 0 && elapsed >= timeout_ticks {
             return SmcReadStatus::Timeout;
         }
-        core::hint::spin_loop();
+        tsc_delay_us(io, tsc_hz, 16);
     }
     SmcReadStatus::Timeout
 }
@@ -237,43 +325,44 @@ fn read_smc_key_status<P: SmcPortIo>(
     if io.inb(SMC_PORT_CMD) == 0xFF {
         return SmcReadStatus::Timeout;
     }
-    // Etwaige liegengebliebene Ausgabebytes aus einem früheren abgebrochenen Read leeren.
-    for _ in 0..8 {
-        let st = io.inb(SMC_PORT_CMD);
-        if st == 0xFF {
-            return SmcReadStatus::Timeout;
-        }
-        if (st & SMC_STATUS_DATA_READY) != 0 {
-            let _ = io.inb(SMC_PORT_DATA);
-        } else {
-            break;
-        }
+    // Vor jedem Key auf sauberen IDLE-Zustand (`OBF=0, IBF=0, BUSY=0`) warten!
+    if !wait_smc_idle(io, tsc_hz, 2_000) {
+        return SmcReadStatus::Timeout;
     }
 
     // 16-ms-Timeout pro Schritt (kompatibel mit H8S/2117-SMBus-Reads auf A1181) + 500-µs-Reject-Grace.
     let timeout_ticks = if tsc_hz > 0 { tsc_hz / 62 } else { 0 };
     let reject_grace_ticks = if tsc_hz > 0 { tsc_hz / 2_000 } else { 0 };
 
-    if !wait_ibf_clear(io, timeout_ticks) {
-        return SmcReadStatus::Timeout;
-    }
-    io.outb(SMC_PORT_CMD, SMC_CMD_READ_KEY);
-    if !wait_cmd_accepted(io, timeout_ticks) {
+    if !send_smc_cmd(io, SMC_CMD_READ_KEY, tsc_hz, timeout_ticks) {
+        let _ = wait_smc_idle(io, tsc_hz, 2_000);
         return SmcReadStatus::Timeout;
     }
     for b in key {
-        io.outb(SMC_PORT_DATA, b);
-        if !wait_cmd_accepted(io, timeout_ticks) {
-            return SmcReadStatus::Timeout;
+        match send_smc_data(io, b, tsc_hz, timeout_ticks, reject_grace_ticks) {
+            SmcReadStatus::Ok => {}
+            err => {
+                let _ = wait_smc_idle(io, tsc_hz, 2_000);
+                return err;
+            }
         }
     }
     io.outb(SMC_PORT_DATA, out.len() as u8);
+    tsc_delay_us(io, tsc_hz, 16);
     for slot in out.iter_mut() {
-        match wait_obf_ready_status(io, timeout_ticks, reject_grace_ticks) {
-            SmcReadStatus::Ok => *slot = io.inb(SMC_PORT_DATA),
-            err => return err,
+        match wait_obf_ready_status(io, tsc_hz, timeout_ticks, reject_grace_ticks) {
+            SmcReadStatus::Ok => {
+                *slot = io.inb(SMC_PORT_DATA);
+                tsc_delay_us(io, tsc_hz, 16);
+            }
+            err => {
+                let _ = wait_smc_idle(io, tsc_hz, 2_000);
+                return err;
+            }
         }
     }
+    // Nach dem letzten Datenbyte auf IDLE (`0x00`) warten, damit der Folge-Key sauber startet.
+    let _ = wait_smc_idle(io, tsc_hz, 2_000);
     SmcReadStatus::Ok
 }
 
@@ -395,7 +484,9 @@ pub fn poll_smc_snapshot<P: SmcPortIo>(
     let mut snap = *prev;
     let poll_num = prev.poll_count.saturating_add(1);
     snap.poll_count = poll_num;
-    let mut failed_mask = prev.failed_keys_mask;
+    let mut succeeded_mask = prev.succeeded_keys_mask;
+    let mut reject_seen = prev.reject_seen_mask;
+    let mut failed_mask = prev.failed_keys_mask & !succeeded_mask;
     let mut b1 = [0u8; 1];
     let mut b2 = [0u8; 2];
 
@@ -405,14 +496,25 @@ pub fn poll_smc_snapshot<P: SmcPortIo>(
             return false;
         }
         match read_smc_key_status(io, key, buf, tsc_hz) {
-            SmcReadStatus::Ok => true,
+            SmcReadStatus::Ok => {
+                succeeded_mask |= mask_bit;
+                reject_seen &= !mask_bit;
+                true
+            }
             SmcReadStatus::Rejected => {
-                failed_mask |= mask_bit;
+                // Einmal erfolgreich gelesene Keys niemals sperren; ansonsten erst beim 2. Reject!
+                if (succeeded_mask & mask_bit) == 0 {
+                    if (reject_seen & mask_bit) != 0 {
+                        failed_mask |= mask_bit;
+                    } else {
+                        reject_seen |= mask_bit;
+                    }
+                }
                 false
             }
             SmcReadStatus::Timeout => {
-                // Erst ab dem 3. Poll dauerhaft sperren (schützt gegen einmaligen H8S-Wakeup-Jitter).
-                if poll_num >= 3 {
+                // Einmal erfolgreich gelesene Keys niemals sperren; sonst erst ab Poll 3.
+                if (succeeded_mask & mask_bit) == 0 && poll_num >= 3 {
                     failed_mask |= mask_bit;
                 }
                 false
@@ -487,14 +589,18 @@ pub fn poll_smc_snapshot<P: SmcPortIo>(
 
     // Direkter Plausibilitäts-Probe auf `B0AV`/`B0FC`, falls alle Flag-Keys fehlen/0 lieferten.
     let mut b0av_raw: Option<[u8; 2]> = None;
-    let mut b0_be = false;
+    let mut b0_be = snap.b0_big_endian.unwrap_or(false);
 
     if try_key(11, *b"B0AV", &mut b2) {
         b0av_raw = Some(b2);
         let le_v = u16::from_le_bytes(b2);
         let be_v = u16::from_be_bytes(b2);
-        if !(5_000..=20_000).contains(&le_v) && (5_000..=20_000).contains(&be_v) {
+        if (5_000..=20_000).contains(&le_v) && !(5_000..=20_000).contains(&be_v) {
+            b0_be = false;
+            snap.b0_big_endian = Some(false);
+        } else if !(5_000..=20_000).contains(&le_v) && (5_000..=20_000).contains(&be_v) {
             b0_be = true;
+            snap.b0_big_endian = Some(true);
         }
         let mv = decode_u16_b0(b2, b0_be);
         if mv > 0 {
@@ -504,11 +610,15 @@ pub fn poll_smc_snapshot<P: SmcPortIo>(
     }
 
     if (bat_present || b0av_raw.is_none()) && try_key(8, *b"B0FC", &mut b2) {
-        if b0av_raw.is_none() {
+        if snap.b0_big_endian.is_none() {
             let le_fc = u16::from_le_bytes(b2);
             let be_fc = u16::from_be_bytes(b2);
-            if !(500..=15_000).contains(&le_fc) && (500..=15_000).contains(&be_fc) {
+            if (500..=15_000).contains(&le_fc) && !(500..=15_000).contains(&be_fc) {
+                b0_be = false;
+                snap.b0_big_endian = Some(false);
+            } else if !(500..=15_000).contains(&le_fc) && (500..=15_000).contains(&be_fc) {
                 b0_be = true;
+                snap.b0_big_endian = Some(true);
             }
         }
         let fc = decode_u16_b0(b2, b0_be);
@@ -552,7 +662,9 @@ pub fn poll_smc_snapshot<P: SmcPortIo>(
             }
         }
     }
-    snap.failed_keys_mask = failed_mask;
+    snap.succeeded_keys_mask = succeeded_mask;
+    snap.reject_seen_mask = reject_seen;
+    snap.failed_keys_mask = failed_mask & !succeeded_mask;
     snap.intel_dts_temp_c = read_intel_dts_temp_c();
     *prev = snap;
     snap
@@ -623,6 +735,11 @@ mod tests {
 
     struct ScriptedSmcPorts {
         profile: MockProfile,
+        /// Simuliert die echte H8S/2117-Epilog-Phase: nach dem letzten Datenbyte bleibt
+        /// `BUSY (0x04)` noch `epilogue_busy_polls` Status-Reads aktiv, bis IDLE (`0x00`) eintritt.
+        /// Ein verfrühtes `0x10` während `epilogue_busy_polls > 0` triggert einen Protokollfehler!
+        epilogue_busy_polls: u8,
+        cmd_active: bool,
         last_cmd: u8,
         key_buf: [u8; 4],
         key_idx: usize,
@@ -638,6 +755,8 @@ mod tests {
         fn new(profile: MockProfile) -> Self {
             Self {
                 profile,
+                epilogue_busy_polls: 0,
+                cmd_active: false,
                 last_cmd: 0,
                 key_buf: [0; 4],
                 key_idx: 0,
@@ -658,12 +777,22 @@ mod tests {
                     0x00
                 } else if self.resp_pos < self.resp_len {
                     SMC_STATUS_CMD_ACCEPTED | SMC_STATUS_DATA_READY
-                } else {
+                } else if self.epilogue_busy_polls > 0 {
+                    self.epilogue_busy_polls -= 1;
                     SMC_STATUS_CMD_ACCEPTED
+                } else if self.cmd_active {
+                    SMC_STATUS_CMD_ACCEPTED
+                } else {
+                    0x00
                 }
             } else if self.resp_pos < self.resp_len {
                 let b = self.resp_queue[self.resp_pos];
                 self.resp_pos += 1;
+                if self.resp_pos == self.resp_len {
+                    self.cmd_active = false;
+                    // H8S/2117 hält `0x04` nach dem letzten Byte noch kurz aktiv!
+                    self.epilogue_busy_polls = 3;
+                }
                 b
             } else {
                 0
@@ -672,13 +801,21 @@ mod tests {
 
         fn outb(&mut self, port: u16, val: u8) {
             if port == SMC_PORT_CMD {
+                // Verfrühtes `0x10` während H8S-Epilog korrumpiert den Vorgang wie auf echtem A1181!
+                if self.epilogue_busy_polls > 0 {
+                    self.reject_active = true;
+                    self.cmd_active = false;
+                    self.epilogue_busy_polls = 0;
+                    return;
+                }
                 self.last_cmd = val;
+                self.cmd_active = true;
                 self.key_idx = 0;
                 self.expecting_len = false;
                 self.resp_len = 0;
                 self.resp_pos = 0;
                 self.reject_active = false;
-            } else if self.last_cmd == SMC_CMD_READ_KEY {
+            } else if self.last_cmd == SMC_CMD_READ_KEY && self.cmd_active {
                 if self.key_idx < 4 {
                     self.key_buf[self.key_idx] = val;
                     self.key_idx += 1;
@@ -696,6 +833,7 @@ mod tests {
                         }
                         (MockProfile::A1502OnAc, b"TC0D" | b"BNum" | b"BSIn") => {
                             self.reject_active = true;
+                            self.cmd_active = false;
                         }
                         (MockProfile::A1502OnAc, b"BBIN" | b"ACIN") => {
                             self.resp_queue[0] = 1;
@@ -707,6 +845,7 @@ mod tests {
                         }
                         (MockProfile::A1181OnBattery, b"BATP" | b"BBIN" | b"BSIn") => {
                             self.reject_active = true;
+                            self.cmd_active = false;
                         }
                         (MockProfile::A1181OnBattery, b"ACIN") => {
                             self.resp_queue[0] = 0;
@@ -736,8 +875,21 @@ mod tests {
                             self.resp_queue = (-1_250i16).to_be_bytes();
                             self.resp_len = 2;
                         }
+                        (MockProfile::A1181OnBattery, b"B0CT") => {
+                            self.resp_queue = 20u16.to_be_bytes();
+                            self.resp_len = 2;
+                        }
+                        (MockProfile::A1181OnBattery, b"TC0D") => {
+                            self.resp_queue = [48, 51]; // ~48.2 C
+                            self.resp_len = 2;
+                        }
+                        (MockProfile::A1181OnBattery, b"F0Ac") => {
+                            self.resp_queue = (2_000u16 << 2).to_be_bytes();
+                            self.resp_len = 2;
+                        }
                         (MockProfile::A1181OnBattery, _) => {
                             self.reject_active = true;
+                            self.cmd_active = false;
                         }
                     }
                 }
@@ -760,15 +912,24 @@ mod tests {
             "BBIN=1 muss Batterie auch dann erkennen, wenn BATP=0 (Netzteilbetrieb) liefert"
         );
         assert!(first.ac_online);
-        assert_ne!(first.failed_keys_mask & (1 << 4), 0);
+        // Beim 1. Reject wird `reject_seen_mask` gesetzt, noch nicht dauerhaft gesperrt.
+        assert_ne!(first.reject_seen_mask & (1 << 4), 0);
+        assert_eq!(first.failed_keys_mask & (1 << 4), 0);
         assert!(io.queried_keys.contains(b"BATP"));
         assert!(io.queried_keys.contains(b"BBIN"));
         assert!(io.queried_keys.contains(b"TC0D"));
 
-        // Zweiter Poll darf abgelehnte Keys (`TC0D`) nicht erneut abfragen!
+        // Beim 2. Poll wird `TC0D` erneut abgelehnt -> jetzt dauerhaft in `failed_keys_mask`.
         io.queried_keys.clear();
         let second = poll_smc_snapshot(&mut snap, &mut io, 0);
         assert!(second.battery_present);
+        assert!(io.queried_keys.contains(b"TC0D"));
+        assert_ne!(second.failed_keys_mask & (1 << 4), 0);
+
+        // Ab dem 3. Poll wird dauerhaft abgelehntes `TC0D` nicht erneut abgefragt!
+        io.queried_keys.clear();
+        let third = poll_smc_snapshot(&mut snap, &mut io, 0);
+        assert!(third.battery_present);
         assert!(!io.queried_keys.contains(b"TC0D"));
         assert!(io.queried_keys.contains(b"BBIN"));
     }
@@ -777,6 +938,10 @@ mod tests {
     fn smc_detects_a1181_battery_on_dc_and_auto_detects_b0_endianness() {
         let mut snap = SmcSnapshot::empty();
         let mut io = ScriptedSmcPorts::new(MockProfile::A1181OnBattery);
+        // 3 Polls hintereinander mit echtem H8S/2117-Epilog-Busy: kein einziger erfolgreicher Key
+        // darf durch Back-to-Back-Kollision verloren gehen oder geblacklistet werden!
+        let _ = poll_smc_snapshot(&mut snap, &mut io, 0);
+        let _ = poll_smc_snapshot(&mut snap, &mut io, 0);
         let res = poll_smc_snapshot(&mut snap, &mut io, 0);
         assert_eq!(res.present, SmcPresent::Yes);
         assert!(res.battery_present);
@@ -785,9 +950,15 @@ mod tests {
         assert_eq!(res.voltage_mv, Some(11_400));
         assert_eq!(res.remaining_mah, Some(3_600));
         assert_eq!(res.full_charge_mah, Some(4_500));
+        assert_eq!(res.design_cap_mah, Some(5_000));
+        assert_eq!(res.cycles, Some(20));
+        assert_eq!(res.fan0_rpm, Some(2_000));
         assert_eq!(res.charge_pct, Some(80));
         assert_eq!(res.health_pct, Some(90));
         assert_eq!(res.current_ma, Some(-1_250));
+        // Erfolgreiche Keys (`TC0D`, `F0Ac`, `B0AC`, `B0RM`, `B0FC`, `B0DC`, `B0CT`, `B0AV`)
+        // dürfen niemals in `failed_keys_mask` landen!
+        assert_eq!(res.failed_keys_mask & res.succeeded_keys_mask, 0);
         assert_eq!(decode_brsc_pct([0x00, 76]), Some(76));
         assert_eq!(decode_brsc_pct([76, 0x00]), Some(76));
         assert_eq!(decode_brsc_pct([76, 0x80]), Some(76));
