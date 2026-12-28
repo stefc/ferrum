@@ -26,6 +26,7 @@ pub mod pixel;
 #[cfg(feature = "splash")]
 pub mod splash;
 pub mod synth;
+pub mod uabi;
 pub mod uelf;
 
 include!(concat!(env!("OUT_DIR"), "/kernel_signing_pubkey.rs"));

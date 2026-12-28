@@ -71,16 +71,24 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "umount",
     "uptime",
     "usb",
+    "utils",
     "version",
     "watch",
     "write",
     "xxd",
 ];
 
-/// Prüft rein im RAM (`0` Disk-I/O), ob das erste Befehlswort ein bekannter Shell-Befehl ist.
+/// Prüft rein im RAM (`0` Disk-I/O), ob das erste Befehlswort ein bekannter Ring-0- oder
+/// per `__discover` registrierter Ring-3-Befehl ist.
 pub fn is_known_command(word: &str) -> bool {
     if word.is_empty() {
         return false;
+    }
+    if crate::shell::registry::COMMAND_REGISTRY
+        .lock()
+        .has_command(word)
+    {
+        return true;
     }
     KNOWN_COMMANDS.binary_search(&word).is_ok()
 }
@@ -140,17 +148,23 @@ pub fn token_at_cursor(line: &str, cursor_byte: usize) -> (usize, usize, bool) {
     (start, cur, is_first)
 }
 
-/// Vervollständigt Befehle rein im RAM (und dient als Baustein für die Pfad-Completion).
+/// Vervollständigt Befehle rein im RAM (Ring-0-Builtins + dynamisch per `__discover`
+/// registrierte Ring-3-Utilities).
 pub fn complete_command_word(
     prefix: &str,
     start_byte: usize,
     end_byte: usize,
 ) -> CompletionOutcome {
-    let matches: Vec<String> = KNOWN_COMMANDS
+    let mut matches: Vec<String> = KNOWN_COMMANDS
         .iter()
         .filter(|c| c.starts_with(prefix))
         .map(|c| String::from(*c))
         .collect();
+    crate::shell::registry::COMMAND_REGISTRY
+        .lock()
+        .collect_matching_names(prefix, &mut matches);
+    matches.sort_unstable();
+    matches.dedup();
     finalize_matches(matches, prefix, start_byte, end_byte, true)
 }
 
@@ -213,11 +227,21 @@ pub fn complete_line(
 
     let first_cmd = line.split_whitespace().next().unwrap_or("");
     if first_cmd == "run" {
-        let applets = ["date", "faulttest", "mem"];
-        let matches: Vec<String> = applets
-            .iter()
+        let mut candidates: Vec<String> = crate::shell::registry::COMMAND_REGISTRY
+            .lock()
+            .utilities_snapshot()
+            .into_iter()
+            .map(|u| u.name)
+            .collect();
+        for legacy in ["date", "faulttest", "mem"] {
+            if !candidates.iter().any(|c| c == legacy) {
+                candidates.push(String::from(legacy));
+            }
+        }
+        candidates.sort_unstable();
+        let matches: Vec<String> = candidates
+            .into_iter()
             .filter(|a| a.starts_with(token))
-            .map(|a| String::from(*a))
             .collect();
         return finalize_matches(matches, token, start_byte, end_byte, true);
     }
@@ -230,7 +254,31 @@ pub fn complete_line(
             .collect();
         return finalize_matches(matches, token, start_byte, end_byte, true);
     }
-    let wants_dev = matches!(first_cmd, "gpt" | "blk" | "mount");
+
+    // Dynamische Subcommand-/Device-/Pfad-Hints aus `COMMAND_REGISTRY` (per `__discover` gemeldet).
+    let reg_hint = crate::shell::registry::COMMAND_REGISTRY
+        .lock()
+        .lookup(first_cmd);
+    if let Some(ref reg_cmd) = reg_hint {
+        if reg_cmd.completion_kind == ferrum_common::uabi::CompletionKind::Subcommands
+            && !reg_cmd.subcommands.is_empty()
+        {
+            let matches: Vec<String> = reg_cmd
+                .subcommands
+                .split('|')
+                .filter(|s| !s.is_empty() && s.starts_with(token))
+                .map(String::from)
+                .collect();
+            if !matches.is_empty() {
+                return finalize_matches(matches, token, start_byte, end_byte, true);
+            }
+        }
+    }
+
+    let wants_dev = matches!(first_cmd, "gpt" | "blk" | "mount")
+        || reg_hint
+            .as_ref()
+            .is_some_and(|c| c.completion_kind == ferrum_common::uabi::CompletionKind::BlockDevice);
     let wants_path = matches!(
         first_cmd,
         "cd" | "ls"
@@ -246,7 +294,9 @@ pub fn complete_line(
             | "umount"
             | "xxd"
             | "elfinfo"
-    );
+    ) || reg_hint
+        .as_ref()
+        .is_some_and(|c| c.completion_kind == ferrum_common::uabi::CompletionKind::VfsPath);
 
     if wants_dev && !(first_cmd == "mount" && token.starts_with('/')) {
         let mut names = Vec::new();

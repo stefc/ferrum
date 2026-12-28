@@ -183,6 +183,7 @@ fn dispatch_sys_call(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> Sy
                 kind,
                 rights,
                 packed.op_code,
+                words,
                 client_pml4,
                 &leases[..packed.lease_count as usize],
             );

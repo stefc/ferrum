@@ -172,6 +172,59 @@ pub fn read_lease_into_kernel_buf<B: FrameBackend>(
     Ok(to_read)
 }
 
+/// Schreibt `src` `SMAP`-sicher aus Ring 0 direkt in einen `LEASE_WRITE`-Bereich des Clients
+/// (verwendet von `OP_EXEC_GET_ARGS`, `SysInfoReadOnly`, `VfsGateway`, `KbdGateway`, `HudGateway`).
+pub fn write_lease_from_kernel_buf<B: FrameBackend>(
+    client_pml4: u64,
+    lease: &LeaseDesc,
+    offset: u32,
+    src: &[u8],
+    max_phys_bits: u8,
+    backend: &B,
+) -> Result<usize, Errno> {
+    if (lease.flags & LEASE_WRITE) == 0 {
+        return Err(Errno::LeaseBounds);
+    }
+    let avail = lease.len.saturating_sub(offset) as usize;
+    let to_write = avail.min(src.len());
+    if to_write == 0 {
+        return Ok(0);
+    }
+    let client_start = lease
+        .user_vaddr
+        .checked_add(offset as u64)
+        .ok_or(Errno::LeaseBounds)?;
+    let client_end = client_start
+        .checked_add(to_write as u64)
+        .ok_or(Errno::LeaseBounds)?;
+    if client_start >= USER_CANONICAL_LIMIT || client_end > USER_CANONICAL_LIMIT {
+        return Err(Errno::LeaseBounds);
+    }
+    validate_user_range(
+        client_pml4,
+        client_start,
+        to_write as u64,
+        true,
+        max_phys_bits,
+        backend,
+    )?;
+
+    let mut done = 0usize;
+    while done < to_write {
+        let va = client_start + done as u64;
+        let off = (va & 0xFFF) as usize;
+        let chunk = (4096 - off).min(to_write - done);
+        let walk =
+            walk_user_pte(client_pml4, va, max_phys_bits, backend).ok_or(Errno::LeaseBounds)?;
+        let dst_ptr = (backend.phys_to_virt(walk.phys_page) + off) as *mut u8;
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.as_ptr().add(done), dst_ptr, chunk);
+        }
+        done += chunk;
+    }
+    Ok(to_write)
+}
+
 fn validate_user_range<B: FrameBackend>(
     pml4_phys: u64,
     start: u64,
@@ -459,6 +512,48 @@ mod tests {
                 0x0050_0000,
                 8,
                 false,
+                max_pa,
+                &backend,
+            ),
+            Err(Errno::LeaseBounds)
+        );
+
+        // 5. Kernel -> Client SMAP-sicheres `write_lease_from_kernel_buf` über Seitengrenze (>= 4 GiB) + RO-PTE-Schutz.
+        let write_lease = LeaseDesc {
+            user_vaddr: 0x0041_0000 + 4080,
+            len: 48,
+            flags: LEASE_WRITE,
+        };
+        let payload = [0x5Au8; 48];
+        let written =
+            write_lease_from_kernel_buf(client_pml4, &write_lease, 0, &payload, max_pa, &backend)
+                .expect("cross-page kernel->user write_lease");
+        assert_eq!(written, 48);
+        let mut back = [0u8; 48];
+        let read_back_lease = LeaseDesc {
+            user_vaddr: 0x0041_0000 + 4080,
+            len: 48,
+            flags: LEASE_READ,
+        };
+        let got_n = read_lease_into_kernel_buf(
+            client_pml4,
+            &read_back_lease,
+            0,
+            &mut back,
+            max_pa,
+            &backend,
+        )
+        .expect("read back written lease");
+        assert_eq!(got_n, 48);
+        assert_eq!(back, payload);
+
+        // RO-PTE muss bei `write_lease_from_kernel_buf` strikt mit `LeaseBounds` abgewiesen werden!
+        assert_eq!(
+            write_lease_from_kernel_buf(
+                client_pml4,
+                &ro_pte_lease,
+                0,
+                &payload[..16],
                 max_pa,
                 &backend,
             ),

@@ -6,8 +6,18 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use ferrum_common::uabi::{
+    CAP_BIT_BENCH, CAP_BIT_CLOCK_PAGE, CAP_BIT_DISCOVERY, CAP_BIT_HUD_CTRL, CAP_BIT_HUD_RO,
+    CAP_BIT_KBD_CTRL, CAP_BIT_KBD_RO, CAP_BIT_MEM_RO, CAP_BIT_POWER_CTRL, CAP_BIT_SYSINFO_RO,
+    CAP_BIT_TTY_CTRL, CAP_BIT_TTY_OUT, CAP_BIT_VFS_ADMIN, CAP_BIT_VFS_CHDIR, CAP_BIT_VFS_RO,
+    CAP_BIT_VFS_RW, CAP_CLOCK_PAGE, CAP_DISCOVERY, CAP_HUD, CAP_KBD, CAP_MEM_RO, CAP_POWER,
+    CAP_SESSION_CTRL, CAP_STDIO, CAP_SYSINFO, CAP_VFS, CAP_VFS_ADMIN, CAP_VFS_CHDIR,
+    DISCOVER_APPLET_NAME,
+};
+
 use crate::ipc::services::{
-    IpcTraceEvent, IpcTraceKind, IPC_TRACE_ENABLED, IPC_TRACE_RING, USER_TTY_CAPTURE,
+    IpcTraceEvent, IpcTraceKind, PendingShellAction, ACTIVE_DISCOVERY_STATE, ACTIVE_EXEC_STATE,
+    IPC_TRACE_ENABLED, IPC_TRACE_RING, USER_TTY_CAPTURE,
 };
 use crate::proc::elf_cache::{lookup_verified_elf, ElfObjectId, KernelFrameBackend};
 #[cfg(any(
@@ -18,11 +28,12 @@ use crate::proc::elf_cache::{lookup_verified_elf, ElfObjectId, KernelFrameBacken
 ))]
 use crate::proc::elf_cache::{verify_and_cache_elf, ElfCacheError};
 use crate::proc::handle::{
-    HandleEntry, KernelPageKind, KernelServiceKind, ProcessId, RIGHT_CALL, RIGHT_DELEGATE,
-    RIGHT_EXEC, RIGHT_PULSE, RIGHT_READ, RIGHT_WRITE,
+    HandleEntry, HandleTable, KernelPageKind, KernelServiceKind, ProcessId, RIGHT_CALL,
+    RIGHT_DELEGATE, RIGHT_EXEC, RIGHT_PULSE, RIGHT_READ, RIGHT_WRITE,
 };
 use crate::proc::sched_proc::{run_process_sync, Ring3RunOutcome, PROCESS_TABLE};
 use crate::proc::table::{ProcessSummary, SpawnRequest};
+use crate::shell::registry::{RegisteredCommand, RegisteredUtility, COMMAND_REGISTRY};
 
 /// Standardpfad des signierten Multi-Entry-Ring-3-Binaries auf der Boot-ESP.
 pub const COREUTILS_ESP_PATH: &str = "/boot/efi/EFI/FERRUM/coreutils.elf";
@@ -261,24 +272,161 @@ pub fn format_ipctrace_ring(
     }
 }
 
-/// Spawnt ein `coreutils.elf`-Applet mit minimalen Capabilities (`No Ambient Authority`),
-/// führt es synchron in Ring 3 aus und gibt `(Ring3RunOutcome, erfasste TTY-Ausgabe, Dauer in Ticks)` zurück.
+/// Installiert strikt minimale Capabilities in `handles` allein anhand der kryptografisch
+/// signierten `CAP_BIT_*`-Bitmaske (`No Ambient Authority`, feste Slots aus `uabi.rs`).
+pub fn install_caps_from_mask(handles: &mut HandleTable, caps_mask: u32) {
+    if (caps_mask & CAP_BIT_TTY_OUT) != 0 {
+        let _ = handles.insert_at(
+            CAP_STDIO,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::TtyWriteOnly,
+                rights: RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_MEM_RO) != 0 {
+        let mut r = RIGHT_CALL | RIGHT_READ;
+        if (caps_mask & CAP_BIT_BENCH) != 0 {
+            r |= RIGHT_WRITE;
+        }
+        let _ = handles.insert_at(
+            CAP_MEM_RO,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::HeapStatsReadOnly,
+                rights: r,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_CLOCK_PAGE) != 0 {
+        let _ = handles.insert_at(
+            CAP_CLOCK_PAGE,
+            HandleEntry::ReadOnlyKernelPage {
+                kind: KernelPageKind::ClockPage,
+                rights: RIGHT_READ,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_SYSINFO_RO) != 0 {
+        let _ = handles.insert_at(
+            CAP_SYSINFO,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::SysInfoReadOnly,
+                rights: RIGHT_CALL | RIGHT_READ,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_TTY_CTRL) != 0 {
+        let _ = handles.insert_at(
+            CAP_SESSION_CTRL,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::SessionControl,
+                rights: RIGHT_CALL | RIGHT_WRITE,
+            },
+        );
+    }
+    if (caps_mask & (CAP_BIT_VFS_RO | CAP_BIT_VFS_RW)) != 0 {
+        let mut r = RIGHT_CALL | RIGHT_READ;
+        if (caps_mask & CAP_BIT_VFS_RW) != 0 {
+            r |= RIGHT_WRITE;
+        }
+        let _ = handles.insert_at(
+            CAP_VFS,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::VfsGateway,
+                rights: r,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_VFS_CHDIR) != 0 {
+        let _ = handles.insert_at(
+            CAP_VFS_CHDIR,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::VfsChdir,
+                rights: RIGHT_CALL | RIGHT_WRITE,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_VFS_ADMIN) != 0 {
+        let _ = handles.insert_at(
+            CAP_VFS_ADMIN,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::VfsAdmin,
+                rights: RIGHT_CALL | RIGHT_WRITE,
+            },
+        );
+    }
+    if (caps_mask & (CAP_BIT_KBD_RO | CAP_BIT_KBD_CTRL)) != 0 {
+        let mut r = RIGHT_CALL | RIGHT_READ;
+        if (caps_mask & CAP_BIT_KBD_CTRL) != 0 {
+            r |= RIGHT_WRITE;
+        }
+        let _ = handles.insert_at(
+            CAP_KBD,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::KbdGateway,
+                rights: r,
+            },
+        );
+    }
+    if (caps_mask & (CAP_BIT_HUD_RO | CAP_BIT_HUD_CTRL)) != 0 {
+        let mut r = RIGHT_CALL | RIGHT_READ;
+        if (caps_mask & CAP_BIT_HUD_CTRL) != 0 {
+            r |= RIGHT_WRITE;
+        }
+        let _ = handles.insert_at(
+            CAP_HUD,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::HudGateway,
+                rights: r,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_POWER_CTRL) != 0 {
+        let _ = handles.insert_at(
+            CAP_POWER,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::PowerControl,
+                rights: RIGHT_CALL | RIGHT_WRITE,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_DISCOVERY) != 0 {
+        let _ = handles.insert_at(
+            CAP_DISCOVERY,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::DiscoveryRegister,
+                rights: RIGHT_CALL | RIGHT_WRITE,
+            },
+        );
+    }
+}
+
+/// Führt ein einzelnes Applet eines verifizierten Utility-ELFs synchron in Ring 3 aus
+/// und liefert `(Ring3RunOutcome, erfasste TTY-Ausgabe, PendingShellAction, Dauer in Ticks)`.
 #[inline(never)]
-pub fn run_coreutils_applet(
-    applet_name: &str,
+#[allow(clippy::too_many_arguments)]
+pub fn run_elf_applet_with_args(
+    elf_id: ElfObjectId,
+    applet_idx: u16,
+    caps_mask: u32,
+    verb: &str,
+    args: &str,
+    cwd: &str,
+    capture_only: bool,
     echo_serial: bool,
-) -> Result<(Ring3RunOutcome, String, u64), &'static str> {
-    let elf_id = coreutils_elf_id().ok_or("coreutils.elf nicht verifiziert/geladen")?;
+) -> Result<(Ring3RunOutcome, String, PendingShellAction, u64), &'static str> {
     let elf_obj = lookup_verified_elf(elf_id).ok_or("VerifiedElf nicht im Cache")?;
-    let (applet_idx, _entry) = elf_obj
-        .find_applet_by_name(applet_name)
-        .ok_or("unbekanntes Applet (erlaubt: mem, date, faulttest)")?;
+    if (applet_idx as usize) >= elf_obj.applets.len() {
+        return Err("Applet-Index ausserhalb APP1");
+    }
 
     let t0 = crate::platform::read_tsc();
+    ACTIVE_EXEC_STATE.lock().set(verb, args, cwd);
     {
         let mut cap = USER_TTY_CAPTURE.lock();
         cap.clear();
         cap.set_echo_serial(echo_serial);
+        cap.set_capture_only(capture_only);
     }
 
     let pid = {
@@ -288,7 +436,7 @@ pub fn run_coreutils_applet(
             .spawn(
                 SpawnRequest {
                     elf: elf_obj,
-                    applet_idx: applet_idx as u16,
+                    applet_idx,
                     base_priority: 5,
                     stack_pages_override: None,
                     supervisor: None,
@@ -296,40 +444,13 @@ pub fn run_coreutils_applet(
                 },
                 &mut backend,
             )
-            .map_err(|e| e.as_str())?;
+            .map_err(|e| {
+                ACTIVE_EXEC_STATE.lock().clear();
+                e.as_str()
+            })?;
 
-        // Strikt minimale Capabilities pro Applet (`No Ambient Authority`!):
-        // Slot 0 = TtyWriteOnly (alle Applets)
-        // Slot 1 = HeapStatsReadOnly (NUR `mem`) bzw. ReadOnlyKernelPage(ClockPage) (NUR `date`)
         if let Some(p) = tbl.get_mut(pid) {
-            let _ = p.handles.insert_at(
-                0,
-                HandleEntry::KernelService {
-                    kind: KernelServiceKind::TtyWriteOnly,
-                    rights: RIGHT_CALL | RIGHT_WRITE,
-                },
-            );
-            match applet_name {
-                "mem" => {
-                    let _ = p.handles.insert_at(
-                        1,
-                        HandleEntry::KernelService {
-                            kind: KernelServiceKind::HeapStatsReadOnly,
-                            rights: RIGHT_CALL | RIGHT_READ,
-                        },
-                    );
-                }
-                "date" => {
-                    let _ = p.handles.insert_at(
-                        1,
-                        HandleEntry::ReadOnlyKernelPage {
-                            kind: KernelPageKind::ClockPage,
-                            rights: RIGHT_READ,
-                        },
-                    );
-                }
-                _ => {}
-            }
+            install_caps_from_mask(&mut p.handles, caps_mask);
         }
         pid
     };
@@ -348,7 +469,14 @@ pub fn run_coreutils_applet(
     let captured = {
         let mut cap = USER_TTY_CAPTURE.lock();
         cap.set_echo_serial(true);
+        cap.set_capture_only(false);
         cap.take_string()
+    };
+    let pending_action = {
+        let mut st = ACTIVE_EXEC_STATE.lock();
+        let act = st.take_action();
+        st.clear();
+        act
     };
 
     match outcome {
@@ -368,7 +496,131 @@ pub fn run_coreutils_applet(
         Ring3RunOutcome::NotRunnable => {}
     }
 
+    Ok((outcome, captured, pending_action, dt))
+}
+
+/// Führt das isolierte `__discover`-Applet eines verifizierten Utility-ELFs aus
+/// (exklusiv mit `CAP_DISCOVERY`, 0 weitere Rechte) und registriert alle gemeldeten Befehle.
+#[inline(never)]
+pub fn discover_utility_elf(
+    elf_id: ElfObjectId,
+    utility_name: &str,
+    esp_path: &str,
+    file_bytes: usize,
+) -> Result<(usize, usize), &'static str> {
+    let elf_obj = lookup_verified_elf(elf_id).ok_or("VerifiedElf nicht im Cache")?;
+    let applet_count = elf_obj.applets.len();
+    let key_id = elf_obj.key_id;
+    let discover_idx = elf_obj
+        .find_applet_by_name(DISCOVER_APPLET_NAME)
+        .map(|(i, _)| i as u16);
+
+    COMMAND_REGISTRY
+        .lock()
+        .register_utility(RegisteredUtility {
+            elf_id,
+            name: String::from(utility_name),
+            esp_path: String::from(esp_path),
+            file_bytes,
+            applet_count,
+            command_count: 0,
+            key_id,
+        })?;
+
+    let Some(disc_idx) = discover_idx else {
+        return Ok((0, 0));
+    };
+
+    ACTIVE_DISCOVERY_STATE.lock().begin(elf_id, utility_name);
+    let run_res = run_elf_applet_with_args(
+        elf_id,
+        disc_idx,
+        CAP_BIT_DISCOVERY,
+        DISCOVER_APPLET_NAME,
+        "",
+        "/",
+        true,
+        false,
+    );
+    let (registered, rejected) = ACTIVE_DISCOVERY_STATE.lock().finish();
+    COMMAND_REGISTRY
+        .lock()
+        .set_utility_command_count(elf_id, registered);
+
+    match run_res {
+        Ok((Ring3RunOutcome::Exited(0), _, _, _)) => Ok((registered, rejected)),
+        Ok((Ring3RunOutcome::Exited(_), _, _, _)) => Err("__discover exited non-zero"),
+        Ok((Ring3RunOutcome::Faulted(_), _, _, _)) => Err("__discover faulted in ring 3"),
+        Ok((Ring3RunOutcome::NotRunnable, _, _, _)) => Err("__discover not runnable"),
+        Err(e) => Err(e),
+    }
+}
+
+/// Spawnt ein `coreutils.elf`-Applet anhand seines Namens mit den signierten `APP1`-Capabilities.
+#[inline(never)]
+pub fn run_coreutils_applet(
+    applet_name: &str,
+    echo_serial: bool,
+) -> Result<(Ring3RunOutcome, String, u64), &'static str> {
+    let elf_id = coreutils_elf_id().ok_or("coreutils.elf nicht verifiziert/geladen")?;
+    let elf_obj = lookup_verified_elf(elf_id).ok_or("VerifiedElf nicht im Cache")?;
+    let (applet_idx, entry) = elf_obj
+        .find_applet_by_name(applet_name)
+        .ok_or("unbekanntes Applet in coreutils.elf")?;
+    let caps = entry.required_caps & !CAP_BIT_DISCOVERY;
+    let (outcome, captured, _act, dt) = run_elf_applet_with_args(
+        elf_id,
+        applet_idx as u16,
+        caps,
+        applet_name,
+        "",
+        "/",
+        !echo_serial,
+        echo_serial,
+    )?;
     Ok((outcome, captured, dt))
+}
+
+/// Formatiert die `utils`-Übersicht aller per `__discover` registrierten Ring-3-Utilities.
+pub fn format_utils_table(
+    utils: &[RegisteredUtility],
+    cmds: &[RegisteredCommand],
+    out: &mut String,
+) {
+    let _ = writeln!(
+        out,
+        "[UTILS] {} Ring-3 Utility-ELFs ({} per __discover registrierte Befehle):",
+        utils.len(),
+        cmds.len()
+    );
+    if utils.is_empty() {
+        let _ = writeln!(
+            out,
+            "        (keine signierten Utilities unter /boot/efi/EFI/FERRUM/ geladen)"
+        );
+        return;
+    }
+    for u in utils {
+        let _ = writeln!(
+            out,
+            "  {:<10} elf#{:<2} key={} {:>6} B  applets={:<2} cmds={:<2}  {}",
+            u.name, u.elf_id.0, u.key_id, u.file_bytes, u.applet_count, u.command_count, u.esp_path
+        );
+        let mut line = String::new();
+        for c in cmds.iter().filter(|c| c.elf_id == u.elf_id) {
+            if !line.is_empty() && line.len() + c.name.len() + 2 > 86 {
+                let _ = writeln!(out, "             {}", line);
+                line.clear();
+            }
+            if !line.is_empty() {
+                line.push_str(", ");
+            }
+            line.push_str(&c.name);
+        }
+        if !line.is_empty() {
+            let _ = writeln!(out, "             {}", line);
+        }
+    }
 }
 
 /// Lädt `/boot/efi/EFI/FERRUM/coreutils.elf` einmalig beim Boot, prüft die Ed25519-Signatur
@@ -471,6 +723,7 @@ pub fn boot_load_and_selftest_coreutils<F: FnMut(&str)>(
     };
     let verify_us = ticks_to_us(crate::platform::read_tsc().wrapping_sub(t0), tsc_hz);
     COREUTILS_ELF_ID.store(elf_id.0, Ordering::Release);
+    let _ = discover_utility_elf(elf_id, "coreutils", COREUTILS_ESP_PATH, buf.len());
 
     let applet_cnt = lookup_verified_elf(elf_id)
         .map(|o| o.applets.len())
@@ -538,10 +791,19 @@ fn ticks_to_ns(ticks: u64, tsc_hz: u64) -> u64 {
     }
 }
 
-/// Führt die M11-Shell-Befehle (`run`, `ps`, `capls`, `ipctrace`, `ipcbench`) aus.
+/// Führt die M11-Shell-Befehle (`utils`, `run`, `ps`, `capls`, `ipctrace`, `ipcbench`) aus.
 /// Ausgelagert als `#[inline(never)]`, um das Stack-Frame von `execute_command` schlank zu halten.
 #[inline(never)]
 pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> bool {
+    if cmd == "utils" {
+        let (utils, cmds) = {
+            let reg = COMMAND_REGISTRY.lock();
+            (reg.utilities_snapshot(), reg.commands_snapshot())
+        };
+        format_utils_table(&utils, &cmds, out);
+        return true;
+    }
+
     if cmd == "ps" {
         let tbl = PROCESS_TABLE.lock();
         let summaries = tbl.snapshot_summaries();
@@ -615,12 +877,61 @@ pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> boo
     }
 
     if cmd == "run" || cmd.starts_with("run ") {
-        let applet = cmd.strip_prefix("run").unwrap_or("").trim();
-        if applet.is_empty() {
-            let _ = writeln!(out, "[RUN] usage: run <mem|date|faulttest>");
+        let rest = cmd.strip_prefix("run").unwrap_or("").trim();
+        if rest.is_empty() {
+            let _ = writeln!(out, "[RUN] usage: run <cmd|util applet> [args...]");
             return true;
         }
-        match run_coreutils_applet(applet, false) {
+        let mut parts = rest.splitn(3, char::is_whitespace);
+        let tok0 = parts.next().unwrap_or("").trim();
+        let tok1 = parts.next().map(str::trim).unwrap_or("");
+        let tok2 = parts.next().map(str::trim).unwrap_or("");
+
+        // 1. Prüfen, ob tok0 ein registriertes Utility (`run <util> <applet> [args]`) ist.
+        let run_res = if let Some(util) = COMMAND_REGISTRY.lock().lookup_utility(tok0) {
+            if tok1.is_empty() {
+                Err("usage: run <utility> <applet> [args...]")
+            } else if let Some(elf_obj) = lookup_verified_elf(util.elf_id) {
+                if let Some((idx, entry)) = elf_obj.find_applet_by_name(tok1) {
+                    let caps = entry.required_caps & !CAP_BIT_DISCOVERY;
+                    run_elf_applet_with_args(
+                        util.elf_id,
+                        idx as u16,
+                        caps,
+                        tok1,
+                        tok2,
+                        "/",
+                        true,
+                        false,
+                    )
+                    .map(|(o, c, _, dt)| (o, c, dt))
+                } else {
+                    Err("unbekanntes Applet im Utility")
+                }
+            } else {
+                Err("Utility-ELF nicht im Cache")
+            }
+        } else if let Some(reg_cmd) = COMMAND_REGISTRY.lock().lookup(tok0) {
+            // 2. Registrierter Ring-3-Befehl (`run <cmd> [args...]`)
+            let args_tail = rest.strip_prefix(tok0).unwrap_or("").trim();
+            run_elf_applet_with_args(
+                reg_cmd.elf_id,
+                reg_cmd.applet_idx,
+                reg_cmd.effective_caps,
+                tok0,
+                args_tail,
+                "/",
+                true,
+                false,
+            )
+            .map(|(o, c, _, dt)| (o, c, dt))
+        } else {
+            // 3. Abwärtskompatibles Legacy-Applet aus `coreutils.elf` (`run mem|date|faulttest`)
+            run_coreutils_applet(tok0, false)
+        };
+
+        let label = if tok1.is_empty() { tok0 } else { tok1 };
+        match run_res {
             Ok((Ring3RunOutcome::Exited(code), captured, ticks)) => {
                 if !captured.is_empty() {
                     out.push_str(&captured);
@@ -631,7 +942,7 @@ pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> boo
                 let _ = writeln!(
                     out,
                     "[PROC] '{}' exited with code={} ({} us)",
-                    applet,
+                    label,
                     code,
                     ticks_to_us(ticks, tsc_hz)
                 );
@@ -646,7 +957,7 @@ pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> boo
                 let _ = writeln!(
                     out,
                     "[PROC] '{}' isolated Ring-3 fault: vec={} err=0x{:X} cr2=0x{:X} rip=0x{:X} ({} us, 0 kernel impact)",
-                    applet,
+                    label,
                     fi.vector,
                     fi.error_code,
                     fi.cr2,
@@ -655,10 +966,10 @@ pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> boo
                 );
             }
             Ok((Ring3RunOutcome::NotRunnable, _, _)) => {
-                let _ = writeln!(out, "[PROC] '{}' nicht ausfuehrbar", applet);
+                let _ = writeln!(out, "[PROC] '{}' nicht ausfuehrbar", label);
             }
             Err(e) => {
-                let _ = writeln!(out, "[PROC] run '{}': {}", applet, e);
+                let _ = writeln!(out, "[PROC] run '{}': {}", rest, e);
             }
         }
         return true;
@@ -829,10 +1140,27 @@ mod tests {
         let mut cap_out = String::new();
         format_capls_entries(ProcessId::new(0, 3), &caps, &mut cap_out);
         assert!(cap_out.contains("[CAPLS] PID 0:3 (2 Capabilities)"));
-        assert!(cap_out.contains("TtyWriteOnly"));
+        assert!(cap_out.contains("TtySession"));
         assert!(cap_out.contains("C--W--"));
         assert!(cap_out.contains("ClockPage"));
         assert!(cap_out.contains("--R---"));
+
+        // 3b. `install_caps_from_mask` prüft striktes No Ambient Authority!
+        let mut htbl = HandleTable::new();
+        install_caps_from_mask(&mut htbl, CAP_BIT_TTY_OUT | CAP_BIT_VFS_RO);
+        assert!(htbl.get(CAP_STDIO).is_some());
+        assert!(htbl.get(CAP_VFS).is_some());
+        assert_eq!(htbl.get(CAP_VFS).unwrap().rights(), RIGHT_CALL | RIGHT_READ);
+        assert!(htbl.get(CAP_VFS_CHDIR).is_none());
+        assert!(htbl.get(CAP_VFS_ADMIN).is_none());
+        assert!(htbl.get(CAP_POWER).is_none());
+        assert!(htbl.get(CAP_DISCOVERY).is_none());
+
+        let mut disc_tbl = HandleTable::new();
+        install_caps_from_mask(&mut disc_tbl, CAP_BIT_DISCOVERY);
+        assert_eq!(disc_tbl.used_count(), 1);
+        assert!(disc_tbl.get(CAP_DISCOVERY).is_some());
+        assert!(disc_tbl.get(CAP_STDIO).is_none());
 
         // 4. `ipctrace`-Formatierung prüfen.
         let mut events = [None; crate::ipc::services::IPC_TRACE_CAP];

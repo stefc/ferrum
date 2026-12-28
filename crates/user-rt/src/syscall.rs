@@ -12,14 +12,12 @@ pub const SYS_SPAWN: u64 = 7;
 pub const SYS_MEM_MAP: u64 = 8;
 pub const SYS_ELF_VERIFY: u64 = 9;
 
-/// Konventionelle Capability-Slots für `coreutils.elf`-Applets (No Ambient Authority).
-pub const CAP_TTY_OUT: u32 = 0;
-pub const CAP_MEM_RO: u32 = 1;
-pub const CAP_CLOCK_PAGE: u32 = 1;
-
-/// Op-Codes der `Phase-A`-`KernelService`-Gateways.
-pub const OP_QUERY_HEAP_STATS: u16 = 0x0001;
-pub const OP_TTY_WRITE: u16 = 0x0001;
+/// Konventionelle Capability-Slots für FerrumOS Ring-3-Utilities (No Ambient Authority).
+pub use ferrum_common::uabi::{
+    CAP_CLOCK_PAGE, CAP_DISCOVERY, CAP_HUD, CAP_KBD, CAP_MEM_RO, CAP_POWER, CAP_SESSION_CTRL,
+    CAP_STDIO, CAP_SYSINFO, CAP_TTY_OUT, CAP_VFS, CAP_VFS_ADMIN, CAP_VFS_CHDIR, OP_DISCOVER_BATCH,
+    OP_EXEC_GET_ARGS, OP_QUERY_HEAP_STATS, OP_TTY_WRITE,
+};
 
 /// Lease-Flags (`LEASE_READ` = `&[u8]`, `LEASE_WRITE` = `&mut [u8]`).
 pub const LEASE_READ: u32 = 1 << 0;

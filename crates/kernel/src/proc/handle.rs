@@ -110,21 +110,49 @@ impl ProcessId {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MemObjectId(pub u32);
 
-/// Schmale Ring-0-`KernelService`-Gateways in Microkernel-`Phase A` (M11).
+/// Schmale Ring-0-`KernelService`-Gateways („Pseudo-Inboxes“) in Microkernel-`Phase A` (M11).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelServiceKind {
-    /// Read-Only-Speicher-Snapshot (`OP_QUERY_HEAP_STATS`, `32-B`-Register-Reply).
+    /// Read-Only-Speicher-Snapshot (`OP_QUERY_HEAP_STATS`, `OP_QUERY_MEM_DETAIL`, `OP_QUERY_SLUB_DETAIL`;
+    /// mit `RIGHT_WRITE` zusätzlich `OP_RUN_HEAP_BENCH`).
     HeapStatsReadOnly = 1,
-    /// Write-Only-TTY-Ausgabe (`LEASE_READ`, max. `4 KiB` in `TTY_LOG_INBOX` + `COM1`).
+    /// Standard-Session-I/O (`OP_TTY_WRITE` via `LEASE_READ` & `OP_EXEC_GET_ARGS` via `LEASE_WRITE`).
     TtyWriteOnly = 2,
+    /// Exklusiv für `__discover`: meldet `CommandDescriptor`-Batches an `COMMAND_REGISTRY`.
+    DiscoveryRegister = 3,
+    /// Read-Only-System-Snapshots für `coreutils.elf` (`version`, `help`, `sys`, `acpi`, `bootchart`, …).
+    SysInfoReadOnly = 4,
+    /// Session-Steuerung (`OP_TTY_CLEAR`, exklusiv für `clear`).
+    SessionControl = 5,
+    /// Dateisystem-Gateway (`RIGHT_READ` = `ro`, `RIGHT_WRITE` = `rw` unter `WriteProtectPolicy`).
+    VfsGateway = 6,
+    /// Exklusiv für `cd`: prüft Zielverzeichnis und aktualisiert Session-`cwd`.
+    VfsChdir = 7,
+    /// Exklusiv für `mount` / `umount`.
+    VfsAdmin = 8,
+    /// Tastatur-Gateway (`RIGHT_READ` = Status/Events, `RIGHT_WRITE` = Layout/Repeat-Rate).
+    KbdGateway = 9,
+    /// HUD-/Display-Gateway (`RIGHT_READ` = Status/Gen7-Test, `RIGHT_WRITE` = FPS/Slide/Light/Refresh).
+    HudGateway = 10,
+    /// Exklusiv für `reboot`, `poweroff`, `shutdown`.
+    PowerControl = 11,
 }
 
 impl KernelServiceKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::HeapStatsReadOnly => "HeapStatsRO",
-            Self::TtyWriteOnly => "TtyWriteOnly",
+            Self::TtyWriteOnly => "TtySession",
+            Self::DiscoveryRegister => "DiscoveryReg",
+            Self::SysInfoReadOnly => "SysInfoRO",
+            Self::SessionControl => "SessionCtrl",
+            Self::VfsGateway => "VfsGateway",
+            Self::VfsChdir => "VfsChdir",
+            Self::VfsAdmin => "VfsAdmin",
+            Self::KbdGateway => "KbdGateway",
+            Self::HudGateway => "HudGateway",
+            Self::PowerControl => "PowerCtrl",
         }
     }
 }
