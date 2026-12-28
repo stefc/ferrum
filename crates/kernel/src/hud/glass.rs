@@ -361,9 +361,11 @@ pub(crate) fn build_footer_telemetry(
     uptime_ms: u64,
     hda_playing: bool,
 ) -> crate::graphics::footer::FooterTelemetry {
-    let live_mm = crate::mm::kpi_snapshot();
-    let free_ram_mib = crate::mm::buddy::BuddyStats::pages_to_mib(live_mm.buddy.free_pages());
-    let heap_used_kib = (live_mm.slub.allocated_bytes as u64).div_ceil(1024);
+    // Leichtgewichtiger Live-Snapshot ohne 48-KiB-Stack-Sentinel-Scan im 10-Hz-Footer-Pfad.
+    let buddy_free = crate::mm::BUDDY_ALLOC.lock().stats().free_pages();
+    let slub_bytes = crate::mm::slub::SLUB_ALLOC.lock().stats().allocated_bytes;
+    let free_ram_mib = crate::mm::buddy::BuddyStats::pages_to_mib(buddy_free);
+    let heap_used_kib = (slub_bytes as u64).div_ceil(1024);
     let light =
         crate::runtime::select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
     let session_state = rt
@@ -379,7 +381,7 @@ pub(crate) fn build_footer_telemetry(
         heap_used_kib,
         fps: rt.hud.measured_fps,
         frame_us: rt.hud.last_frame_us,
-        is_wc: rt.fb_is_wc || live_mm.paging.fb_pat_wc_active,
+        is_wc: rt.fb_is_wc,
         local_weekday: rt.local_now.local.weekday_short(),
         local_hour: rt.local_now.local.hour,
         local_min: rt.local_now.local.minute,
@@ -425,12 +427,7 @@ pub(crate) fn stamp_footer_into_sprite(
     scale: f32,
     hda_playing: bool,
 ) {
-    let irq_ms = crate::arch::irq::timer_ticks_ms();
-    let uptime_ms = if irq_ms > 0 {
-        rt.boot_irq_offset_ms.saturating_add(irq_ms)
-    } else {
-        rt.fallback_ms
-    };
+    let uptime_ms = rt.monotonic_ms(crate::platform::read_tsc());
     let tel = build_footer_telemetry(rt, dir, uptime_ms, hda_playing);
     let max_w = rt.hud.panel_w.min(2560);
     let (x_pad, band_y_rel, band_w, band_h) = crate::graphics::footer::render_footer_to_buf(
@@ -444,6 +441,31 @@ pub(crate) fn stamp_footer_into_sprite(
         &mut rt.hud.footer_band_buf,
         max_w,
     );
+    sync_footer_band_into_sprite(rt, x_pad, band_y_rel, band_w, band_h);
+}
+
+/// Spiegelt den bereits in `rt.hud.footer_band_buf` gerenderten Footer-Streifen synchron in
+/// `rt.hud.sprite_overlay_buf`, damit `tick_background_through_sprite` bei durchlaufenden
+/// Hintergrund-Funken/Swirls niemals veraltete Boot-Pixel (`0fps 0 µs` / `1fps`) über
+/// vierstellige Live-`WC`-Werte im Footer blittet!
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
+))]
+#[inline(never)]
+pub(crate) fn sync_footer_band_into_sprite(
+    rt: &mut crate::runtime::KernelRuntimeState,
+    x_pad: usize,
+    band_y_rel: usize,
+    band_w: usize,
+    band_h: usize,
+) {
     if band_w == 0 || band_h == 0 {
         return;
     }

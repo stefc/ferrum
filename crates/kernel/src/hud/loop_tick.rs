@@ -115,17 +115,15 @@ fn step_footer_10hz(
     let fb_h = fb.height as usize;
     let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };
 
-    let irq_ms = arch::irq::timer_ticks_ms();
-    let uptime_ms = if irq_ms > 0 {
-        rt.boot_irq_offset_ms.saturating_add(irq_ms)
-    } else {
-        rt.anim_state.elapsed_ms(now_tsc).unwrap_or(rt.fallback_ms)
-    };
+    // Monotone `RDTSC`-Zeitbasis bevorzugen, damit FPS-Fenster und 10-Hz-Footer selbst bei
+    // Timer-Jitter oder fehlendem 1000-Hz-LAPIC-IRQ exakt takten.
+    let uptime_ms = rt.monotonic_ms(now_tsc);
     let hud = &mut rt.hud;
-    hud.fps_frame_count = hud.fps_frame_count.saturating_add(1);
     if hud.fps_window_start_ms == 0 {
         hud.fps_window_start_ms = uptime_ms;
+        hud.fps_frame_count = 0;
     } else {
+        hud.fps_frame_count = hud.fps_frame_count.saturating_add(1);
         let dt_fps_ms = uptime_ms.saturating_sub(hud.fps_window_start_ms);
         if dt_fps_ms >= 1_000 || (hud.measured_fps == 0 && dt_fps_ms >= 250) {
             hud.measured_fps =
@@ -162,7 +160,7 @@ fn step_footer_10hz(
     rt.hud.usable_ram_mib = tel.free_ram_mib;
     let atlas = dispatch::active_atlas(rt.sessions.is_fullscreen());
     let band_buf: &mut [u32] = &mut rt.hud.footer_band_buf;
-    unsafe {
+    let (x_pad, band_y_rel, band_w, band_h) = unsafe {
         graphics::footer::render_telemetry_footer(
             atlas,
             fb,
@@ -176,8 +174,11 @@ fn step_footer_10hz(
             scale,
             band_buf,
             row_scratch,
-        );
-    }
+        )
+    };
+    // Synchron in `sprite_overlay_buf` spiegeln, damit `tick_background_through_sprite`
+    // auf den folgenden 120-Hz-Frames niemals alte Footer-Pixel in vierstellige WC-Werte blittet!
+    glass::sync_footer_band_into_sprite(rt, x_pad, band_y_rel, band_w, band_h);
     if rt.hud.footer_logged_count == 0
         || (rt.hud.footer_logged_count == 1 && rt.hud.cursor_frames >= 100)
     {
@@ -268,7 +269,7 @@ fn step_settled_hud_and_shell(
     now_tsc: u64,
 ) {
     let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
-    let now_ms = arch::irq::timer_ticks_ms();
+    let now_ms = rt.monotonic_ms(now_tsc);
 
     drain_service_log_inbox(rt);
 
@@ -278,7 +279,7 @@ fn step_settled_hud_and_shell(
         }
     }
 
-    let mut footer_due = false;
+    let mut footer_sched_handle = None;
     let mut rtc_solar_due = false;
     while let Some((handle, job)) = rt.sched.next_ready(now_ms) {
         let t0 = read_tsc();
@@ -317,24 +318,11 @@ fn step_settled_hud_and_shell(
                 }
             }
             crate::sched::KernelJob::HudFooter10Hz => {
-                footer_due = true;
-                if let Some(dir) = rt.sessions.active_dir() {
-                    if rt.hud.panel_rendered_once
-                        && matches!(
-                            rt.hud.slide_phase,
-                            SlidePhase::Idle | SlidePhase::LockPulse { .. }
-                        )
-                    {
-                        step_footer_10hz(
-                            boot_info,
-                            rt,
-                            dir,
-                            row_scratch,
-                            read_tsc(),
-                            audio_ctx.is_some(),
-                        );
-                    }
-                }
+                // Niemals VOR `tick_background_through_sprite` rendern — sonst überschreibt der
+                // Hintergrund-Sprite-Blit im selben Frame den frischen Footer und bremst den
+                // regulären End-of-Frame-Footer über `last_footer_ms` aus!
+                footer_sched_handle = Some(handle);
+                continue;
             }
             crate::sched::KernelJob::RtcSolar1Hz => {
                 rtc_solar_due = true;
@@ -359,7 +347,7 @@ fn step_settled_hud_and_shell(
         rt.sched
             .record_duration(handle, read_tsc().wrapping_sub(t0), rt.tsc_hz);
     }
-    let _ = (footer_due, rtc_solar_due);
+    let _ = rtc_solar_due;
 
     dispatch::poll_shell_and_commands(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, now_ms);
 
@@ -463,14 +451,12 @@ fn step_settled_hud_and_shell(
         let rem = rt.hud.hotplug_pulse_until_ms.saturating_sub(now_ms) as f32 / 800.0;
         glass::render_lock_pulse_rim(boot_info, rt, row_scratch, rem.clamp(0.0, 1.0));
     }
-    step_footer_10hz(
-        boot_info,
-        rt,
-        dir,
-        row_scratch,
-        now_tsc,
-        audio_ctx.is_some(),
-    );
+    let ftr_t0 = read_tsc();
+    step_footer_10hz(boot_info, rt, dir, row_scratch, ftr_t0, audio_ctx.is_some());
+    if let Some(fh) = footer_sched_handle {
+        rt.sched
+            .record_duration(fh, read_tsc().wrapping_sub(ftr_t0), rt.tsc_hz);
+    }
 }
 
 /// Führt einen Phase-C-Frame aus (Panel-Render, 2D-Slide-Transition oder eingerastetes HUD).
@@ -506,7 +492,7 @@ fn step_phase_c_frame(
 
     if !matches!(rt.hud.slide_phase, SlidePhase::Idle) {
         let row_scratch = unsafe { &mut *core::ptr::addr_of_mut!(ROW_SCRATCH_BUF) };
-        let now_ms = arch::irq::timer_ticks_ms();
+        let now_ms = rt.monotonic_ms(now_tsc);
         if matches!(rt.hud.slide_phase, SlidePhase::LockPulse { .. }) {
             step_settled_hud_and_shell(boot_info, rt, renderer, fb_sink, audio_ctx, plat, now_tsc);
             if matches!(rt.hud.slide_phase, SlidePhase::LockPulse { .. }) {
@@ -665,8 +651,20 @@ fn pace_frame(
             if rem >= (1u64 << 63) {
                 break;
             }
-            if !audio_active && arch::interrupts_enabled() && rem > hlt_thresh_ticks {
+            let hlt_ok = !audio_active
+                && !rt.hlt_timer_unreliable
+                && arch::interrupts_enabled()
+                && arch::irq::timer_ticks_ms() >= 32
+                && rem > hlt_thresh_ticks;
+            if hlt_ok {
+                let hlt_t0 = read_tsc();
                 arch::halt_until_next_irq();
+                // Schläft `hlt` länger als 25 ms (z. B. x2APIC ohne 1000-Hz-IRQ oder im C-State
+                // gestoppter LAPIC-Timer), dauerhaft auf `RDTSC`-Spin-Pacing umschalten (`120 fps`
+                // statt `1 fps`-Einbruch nach Ende des Boot-Sounds auf `A1502`!).
+                if read_tsc().wrapping_sub(hlt_t0) > (tsc_hz / 40).max(1) {
+                    rt.hlt_timer_unreliable = true;
+                }
             } else {
                 core::hint::spin_loop();
             }

@@ -325,6 +325,18 @@ fn run_pre_mm_steps(
         .record(services::BootStage::MemoryPatWc, read_tsc());
     log_mm_init_report(&mm_report, tty_srv);
 
+    // Eigene Zwischenstufe vor ACPI/APIC/AP1-Bring-up, damit Hardware-Stalls ohne `COM1`
+    // eindeutig zwischen `mm::init()` (7) und `ACPI/APIC/SMP` (7b) unterscheidbar sind.
+    report_boot_step(
+        "7b. ACPI, APIC/SMP & runtime state (M5/M10)",
+        "Starting APIC timer, AP1 core & runtime heap...",
+        0.66,
+        timing,
+        &mut anim_state,
+        &mut early_renderer,
+        fb_sink,
+    );
+
     PreMmResult {
         anim_state,
         fb_pat_wc_active: mm_report.kpi.paging.fb_pat_wc_active,
@@ -599,8 +611,19 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         .lock()
         .record(services::BootStage::KernelReady, read_tsc());
 
-    // Exklusive Framebuffer-Besitzübergabe von AP1 zurück an BSP vor HUD-Start.
-    media_worker::wait_handover_to_bsp();
+    // Exklusive Framebuffer- & GLYPH_ATLAS-Besitzübergabe von AP1 zurück an BSP vor HUD-Start.
+    media_worker::wait_handover_to_bsp_with_pump(tsc_hz, || {
+        #[cfg(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))]
+        if let Some((ref mut ao, sp)) = audio_ctx {
+            let song = unsafe { &mut *sp };
+            ao.pump(song, &plat);
+        }
+    });
 
     // ---- Bootstep 9 (M3/M4): Forge Glass Console & Echtzeit-Übergang ----
     report_boxed_step(

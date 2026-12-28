@@ -1087,10 +1087,8 @@ pub unsafe fn read_efi_time(runtime_services: *mut RuntimeServices) -> Option<Ef
     }
 }
 
-/// Schreibt eine Log-Datei auf das Boot-Volume (`loaded_image.device_handle`).
-///
-/// Schreibt ausschließlich auf das Volume, von dem `ferrum-boot.efi` gestartet wurde
-/// (z. B. QEMU-Image oder FerrumOS-USB-Stick).
+/// Schreibt eine Log-Datei auf das Boot-Volume (`loaded_image.device_handle`)
+/// und ersetzt eine bereits vorhandene Datei gleichen Namens.
 ///
 /// # Safety
 /// `image_handle`, `boot_services` müssen vor `ExitBootServices` gültig sein und
@@ -1100,6 +1098,28 @@ pub unsafe fn write_boot_log(
     boot_services: *mut BootServices,
     filename_utf16: *const u16,
     content: &[u8],
+) -> BootLogStatus {
+    unsafe { write_boot_log_opts(image_handle, boot_services, filename_utf16, content, true) }
+}
+
+/// Schreibt eine Log-Datei auf das Boot-Volume (`loaded_image.device_handle`).
+///
+/// Bei `overwrite_existing == false` (eindeutig zeitgestempelte `*-boot.log`-Dateien)
+/// entfällt der vorgeschaltete `Open(READ|WRITE)`+`Delete`-Suchlauf über das gesamte
+/// FAT32-Root-Verzeichnis. Zudem wird vor `Close()` kein redundantes `Flush()` mehr
+/// aufgerufen: `EFI_FILE_PROTOCOL.Close()` flusht laut UEFI-Spezifikation §13.5 alle
+/// Daten- und FAT-Metadaten bereits einmalig und vermeidet den 70-s-Doppel-Flush-Hänger
+/// auf Apple EFI `0x0001000A` (`MacBook5,2` / Nvidia MCP79 USB-2.0).
+///
+/// # Safety
+/// `image_handle`, `boot_services` müssen vor `ExitBootServices` gültig sein und
+/// `filename_utf16` muss nullterminiertes UTF-16 sein.
+pub unsafe fn write_boot_log_opts(
+    image_handle: Handle,
+    boot_services: *mut BootServices,
+    filename_utf16: *const u16,
+    content: &[u8],
+    overwrite_existing: bool,
 ) -> BootLogStatus {
     let Some(bs) = (unsafe { boot_services.as_ref() }) else {
         return BootLogStatus::Unavailable;
@@ -1140,13 +1160,14 @@ pub unsafe fn write_boot_log(
     let root_ref = unsafe { &mut *root };
 
     let mut file: *mut FileProtocol = core::ptr::null_mut();
-    if (root_ref.open)(
-        root_ref,
-        &mut file,
-        filename_utf16,
-        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE,
-        0,
-    ) == EFI_SUCCESS
+    if overwrite_existing
+        && (root_ref.open)(
+            root_ref,
+            &mut file,
+            filename_utf16,
+            EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE,
+            0,
+        ) == EFI_SUCCESS
         && !file.is_null()
     {
         // Vorhandene Datei löschen, damit kürzere Überschreibungen (z. B. `hardware.txt`)
@@ -1170,7 +1191,6 @@ pub unsafe fn write_boot_log(
     let file_ref = unsafe { &mut *file };
     let mut write_len = content.len();
     let w_status = (file_ref.write)(file_ref, &mut write_len, content.as_ptr() as *const c_void);
-    let _ = (file_ref.flush)(file_ref);
     let _ = (file_ref.close)(file_ref);
     let _ = (root_ref.close)(root_ref);
 

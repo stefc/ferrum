@@ -430,6 +430,7 @@ pub(crate) struct KernelRuntimeState {
     pub(crate) boot_duration_5ms: u64,
     pub(crate) next_deadline_tsc: u64,
     pub(crate) fallback_ms: u64,
+    pub(crate) hlt_timer_unreliable: bool,
     pub(crate) acpi_info: arch::acpi::AcpiInfo,
     pub(crate) reclaimed_acpi_pages: u64,
     pub(crate) nvram_store: NvramKernelStore<GuardedEfiNvramBackend>,
@@ -482,6 +483,26 @@ pub(crate) struct KernelRuntimeState {
         feature = "target-a1502"
     ))]
     pub(crate) hud: HudRuntimeState,
+}
+
+impl KernelRuntimeState {
+    /// Einheitliche monotone Millisekunden-Zeitbasis (`RDTSC` bevorzugt, danach `LAPIC`-IRQ-Zähler).
+    ///
+    /// Bleibt selbst auf Firmware mit aktivem `x2APIC` oder im `hlt` gestopptem `LAPIC`-Timer
+    /// (`A1502`/`A1708`) garantiert streng monoton für `CoopScheduler`, Input-Repeat und Footer.
+    #[inline]
+    pub(crate) fn monotonic_ms(&self, now_tsc: u64) -> u64 {
+        if let Some(ms) = self.anim_state.elapsed_ms(now_tsc) {
+            ms
+        } else {
+            let irq_ms = arch::irq::timer_ticks_ms();
+            if irq_ms > 0 {
+                self.boot_irq_offset_ms.saturating_add(irq_ms)
+            } else {
+                self.fallback_ms
+            }
+        }
+    }
 }
 
 /// Loggt den `mm::init()`-Bericht außerhalb von `kernel_main` (kapselt `StackBuf::<256>` lokal).
@@ -713,7 +734,10 @@ pub(crate) fn alloc_kernel_runtime_state(
             let sched_ptr = core::ptr::addr_of_mut!((*raw).sched);
             sched_ptr.write_bytes(0, 1);
             (*sched_ptr).reset();
-            let now_ms = arch::irq::timer_ticks_ms();
+            let now_ms = (*raw)
+                .anim_state
+                .elapsed_ms(crate::platform::read_tsc())
+                .unwrap_or_else(arch::irq::timer_ticks_ms);
             let hid_h = (*sched_ptr).spawn_periodic(
                 "usb-hid-poll",
                 crate::sched::KernelJob::UsbHidPoll,
@@ -1097,6 +1121,7 @@ pub(crate) fn init_pci_and_usb(
         serial_write_str(line);
         tty_srv.push_log_str(line);
     });
+    pump_audio();
     crate::fs::automount::auto_mount_boot_esp(
         &mut rt.vfs,
         &mut rt.storage,
@@ -1107,6 +1132,7 @@ pub(crate) fn init_pci_and_usb(
             tty_srv.push_log_str(line);
         },
     );
+    pump_audio();
     crate::services::BOOT_STAGE_TIMELINE.lock().record(
         crate::services::BootStage::AutoMount,
         crate::platform::read_tsc(),

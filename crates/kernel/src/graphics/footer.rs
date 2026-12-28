@@ -761,7 +761,7 @@ fn format_footer_line(
 
     let _ = write!(
         out,
-        "{:02}:{:02}:{:02} {:>2}.{}s{}{:>4}M H:{:>5}K{}{:>3}fps {:>4}",
+        "{:02}:{:02}:{:02} {:>2}.{}s{}{:>5}M H:{:>5}K{}{:>3}fps {:>4}",
         hh,
         mm,
         ss,
@@ -967,9 +967,9 @@ pub unsafe fn render_telemetry_footer(
     scale: f32,
     band_buf: &mut [u32],
     row_scratch: &mut [u32],
-) {
+) -> (usize, usize, usize, usize) {
     if fb.base == 0 {
-        return;
+        return (0, 0, 0, 0);
     }
     let (x_pad, band_y_rel, band_w, band_h) = render_footer_to_buf(
         atlas,
@@ -983,7 +983,7 @@ pub unsafe fn render_telemetry_footer(
         row_scratch.len(),
     );
     if band_w == 0 || band_h == 0 {
-        return;
+        return (0, 0, 0, 0);
     }
 
     // Zeilenweise per `blit_span_nt` innerhalb der abgerundeten Panel-Innenkante streamen.
@@ -1034,6 +1034,7 @@ pub unsafe fn render_telemetry_footer(
         }
     }
     flush_wc();
+    (x_pad, band_y_rel, band_w, band_h)
 }
 
 #[cfg(test)]

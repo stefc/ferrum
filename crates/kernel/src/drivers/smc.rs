@@ -16,6 +16,7 @@ pub const SMC_CMD_READ_KEY: u8 = 0x10;
 /// Status-Flags in Port `0x304`.
 const SMC_STATUS_DATA_READY: u8 = 0x01;
 const SMC_STATUS_IBF: u8 = 0x02;
+const SMC_STATUS_CMD_ACCEPTED: u8 = 0x04;
 
 /// Vorhandensein des Apple-SMC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,8 @@ pub struct SmcSnapshot {
     pub voltage_mv: Option<u16>,
     pub current_ma: Option<i16>,
     pub intel_dts_temp_c: Option<i16>,
+    /// Bitmaske nicht unterstützter SMC-Keys dieses MacBook-Modells (`1` = dauerhaft überspringen, `0 µs`).
+    pub failed_keys_mask: u16,
 }
 
 impl Default for SmcSnapshot {
@@ -71,6 +74,7 @@ impl SmcSnapshot {
             voltage_mv: None,
             current_ma: None,
             intel_dts_temp_c: None,
+            failed_keys_mask: 0,
         }
     }
 }
@@ -131,7 +135,7 @@ impl SmcPortIo for X86SmcPorts {
 
 fn wait_ibf_clear<P: SmcPortIo>(io: &mut P, timeout_ticks: u64) -> bool {
     let start = io.read_tsc();
-    for _ in 0..50_000 {
+    for _ in 0..4_000 {
         let st = io.inb(SMC_PORT_CMD);
         if st == 0xFF {
             return false;
@@ -149,13 +153,18 @@ fn wait_ibf_clear<P: SmcPortIo>(io: &mut P, timeout_ticks: u64) -> bool {
 
 fn wait_obf_ready<P: SmcPortIo>(io: &mut P, timeout_ticks: u64) -> bool {
     let start = io.read_tsc();
-    for _ in 0..50_000 {
+    for iter in 0..4_000usize {
         let st = io.inb(SMC_PORT_CMD);
         if st == 0xFF {
             return false;
         }
         if (st & SMC_STATUS_DATA_READY) != 0 {
             return true;
+        }
+        // Bricht der Apple-SMC einen unbekannten Key ab (`CMD_ACCEPTED == 0` und `IBF == 0`),
+        // nicht bis zum vollen Timeout spinnen (verhindert Multi-ms-Frame-Spikes im HUD!).
+        if iter >= 16 && (st & (SMC_STATUS_CMD_ACCEPTED | SMC_STATUS_IBF)) == 0 {
+            return false;
         }
         if timeout_ticks > 0 && io.read_tsc().wrapping_sub(start) >= timeout_ticks {
             return false;
@@ -171,7 +180,8 @@ pub fn read_smc_key<P: SmcPortIo>(io: &mut P, key: [u8; 4], out: &mut [u8], tsc_
     if io.inb(SMC_PORT_CMD) == 0xFF {
         return false;
     }
-    let timeout_ticks = if tsc_hz > 0 { tsc_hz / 500 } else { 0 }; // max. 2 ms
+    // Kurzes 250-µs-Fenster pro Schritt (echter Apple-SMC antwortet in ~10–60 µs).
+    let timeout_ticks = if tsc_hz > 0 { tsc_hz / 4_000 } else { 0 };
     if !wait_ibf_clear(io, timeout_ticks) {
         return false;
     }
@@ -268,53 +278,77 @@ pub fn poll_smc_snapshot<P: SmcPortIo>(
         return *prev;
     }
 
-    let mut snap = SmcSnapshot::empty();
+    let mut snap = *prev;
+    let mut failed_mask = prev.failed_keys_mask;
     let mut b1 = [0u8; 1];
     let mut b2 = [0u8; 2];
 
-    if !read_smc_key(io, *b"BATP", &mut b1, tsc_hz) {
+    let mut try_key = |bit: u8, key: [u8; 4], buf: &mut [u8]| -> bool {
+        let mask_bit = 1u16 << bit;
+        if (failed_mask & mask_bit) != 0 {
+            return false;
+        }
+        if read_smc_key(io, key, buf, tsc_hz) {
+            true
+        } else {
+            failed_mask |= mask_bit;
+            false
+        }
+    };
+
+    // Batterie-Präsenz: `BATP` oder Fallback `BBIN` (z. B. neuere Broadwell-MacBooks `A1502`).
+    let has_bat_key = if try_key(0, *b"BATP", &mut b1) || try_key(1, *b"BBIN", &mut b1) {
+        snap.battery_present = b1[0] != 0;
+        true
+    } else {
+        false
+    };
+
+    let has_ac_key = if try_key(2, *b"ACIN", &mut b1) {
+        snap.ac_online = b1[0] != 0;
+        true
+    } else {
+        false
+    };
+
+    if prev.present == SmcPresent::Unknown && !has_bat_key && !has_ac_key {
         prev.present = SmcPresent::No;
         prev.battery_present = false;
         prev.ac_online = true;
+        prev.failed_keys_mask = failed_mask;
         prev.intel_dts_temp_c = read_intel_dts_temp_c();
         return *prev;
     }
     snap.present = SmcPresent::Yes;
-    snap.battery_present = b1[0] != 0;
 
-    if read_smc_key(io, *b"ACIN", &mut b1, tsc_hz) {
-        snap.ac_online = b1[0] != 0;
-    } else {
-        snap.ac_online = true;
-    }
-    if read_smc_key(io, *b"TC0P", &mut b2, tsc_hz) {
+    if try_key(3, *b"TC0P", &mut b2) {
         snap.cpu_temp_c_x10 = Some(decode_sp78_x10(b2));
     }
-    if read_smc_key(io, *b"TC0D", &mut b2, tsc_hz) {
+    if try_key(4, *b"TC0D", &mut b2) {
         snap.cpu_die_temp_c_x10 = Some(decode_sp78_x10(b2));
     }
-    if read_smc_key(io, *b"F0Ac", &mut b2, tsc_hz) {
+    if try_key(5, *b"F0Ac", &mut b2) {
         snap.fan0_rpm = Some(decode_fpe2_rpm(b2));
     }
     if snap.battery_present {
-        if read_smc_key(io, *b"B0AC", &mut b2, tsc_hz) {
+        if try_key(6, *b"B0AC", &mut b2) {
             let cur = i16::from_le_bytes(b2);
             snap.current_ma = Some(cur);
             snap.charging = cur > 0 && snap.ac_online;
         }
-        if read_smc_key(io, *b"B0RM", &mut b2, tsc_hz) {
+        if try_key(7, *b"B0RM", &mut b2) {
             snap.remaining_mah = Some(u16::from_le_bytes(b2));
         }
-        if read_smc_key(io, *b"B0FC", &mut b2, tsc_hz) {
+        if try_key(8, *b"B0FC", &mut b2) {
             snap.full_charge_mah = Some(u16::from_le_bytes(b2));
         }
-        if read_smc_key(io, *b"B0DC", &mut b2, tsc_hz) {
+        if try_key(9, *b"B0DC", &mut b2) {
             snap.design_cap_mah = Some(u16::from_le_bytes(b2));
         }
-        if read_smc_key(io, *b"B0CT", &mut b2, tsc_hz) {
+        if try_key(10, *b"B0CT", &mut b2) {
             snap.cycles = Some(u16::from_le_bytes(b2));
         }
-        if read_smc_key(io, *b"B0AV", &mut b2, tsc_hz) {
+        if try_key(11, *b"B0AV", &mut b2) {
             snap.voltage_mv = Some(u16::from_le_bytes(b2));
         }
         if let (Some(rm), Some(fc)) = (snap.remaining_mah, snap.full_charge_mah) {
@@ -328,6 +362,7 @@ pub fn poll_smc_snapshot<P: SmcPortIo>(
             }
         }
     }
+    snap.failed_keys_mask = failed_mask;
     snap.intel_dts_temp_c = read_intel_dts_temp_c();
     *prev = snap;
     snap
@@ -386,5 +421,120 @@ mod tests {
         // Festkomma-Dekodierung prüfen (52.5 C -> 525, 2400 RPM).
         assert_eq!(decode_sp78_x10([52, 128]), 525);
         assert_eq!(decode_fpe2_rpm([0x25, 0x80]), 2400);
+    }
+
+    struct ScriptedSmcPorts {
+        last_cmd: u8,
+        key_buf: [u8; 4],
+        key_idx: usize,
+        expecting_len: bool,
+        resp_queue: [u8; 2],
+        resp_len: usize,
+        resp_pos: usize,
+        reject_active: bool,
+        queried_keys: alloc::vec::Vec<[u8; 4]>,
+    }
+
+    impl ScriptedSmcPorts {
+        fn new() -> Self {
+            Self {
+                last_cmd: 0,
+                key_buf: [0; 4],
+                key_idx: 0,
+                expecting_len: false,
+                resp_queue: [0; 2],
+                resp_len: 0,
+                resp_pos: 0,
+                reject_active: false,
+                queried_keys: alloc::vec::Vec::new(),
+            }
+        }
+    }
+
+    impl SmcPortIo for ScriptedSmcPorts {
+        fn inb(&mut self, port: u16) -> u8 {
+            if port == SMC_PORT_CMD {
+                if self.reject_active {
+                    // Unbekannter Key: CMD_ACCEPTED=0, IBF=0, DATA_READY=0 -> schneller Abbruch!
+                    0x00
+                } else if self.resp_pos < self.resp_len {
+                    SMC_STATUS_CMD_ACCEPTED | SMC_STATUS_DATA_READY
+                } else {
+                    SMC_STATUS_CMD_ACCEPTED
+                }
+            } else if self.resp_pos < self.resp_len {
+                let b = self.resp_queue[self.resp_pos];
+                self.resp_pos += 1;
+                b
+            } else {
+                0
+            }
+        }
+
+        fn outb(&mut self, port: u16, val: u8) {
+            if port == SMC_PORT_CMD {
+                self.last_cmd = val;
+                self.key_idx = 0;
+                self.expecting_len = false;
+                self.resp_len = 0;
+                self.resp_pos = 0;
+                self.reject_active = false;
+            } else if self.last_cmd == SMC_CMD_READ_KEY {
+                if self.key_idx < 4 {
+                    self.key_buf[self.key_idx] = val;
+                    self.key_idx += 1;
+                    if self.key_idx == 4 {
+                        self.expecting_len = true;
+                    }
+                } else if self.expecting_len {
+                    self.expecting_len = false;
+                    self.queried_keys.push(self.key_buf);
+                    match &self.key_buf {
+                        // Simuliert A1502: BATP fehlt, BBIN=1, ACIN=1, TC0D fehlt.
+                        b"BATP" | b"TC0D" => {
+                            self.reject_active = true;
+                        }
+                        b"BBIN" | b"ACIN" => {
+                            self.resp_queue[0] = 1;
+                            self.resp_len = 1;
+                        }
+                        _ => {
+                            self.resp_queue = [10, 0];
+                            self.resp_len = (val as usize).min(2);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn read_tsc(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn smc_failed_keys_mask_caches_unsupported_keys_and_uses_bbin_fallback() {
+        let mut snap = SmcSnapshot::empty();
+        let mut io = ScriptedSmcPorts::new();
+        let first = poll_smc_snapshot(&mut snap, &mut io, 3_000_000_000);
+        assert_eq!(first.present, SmcPresent::Yes);
+        assert!(
+            first.battery_present,
+            "BBIN muss als Batterie-Fallback greifen"
+        );
+        assert!(first.ac_online);
+        // Bit 0 (`BATP`) und Bit 4 (`TC0D`) müssen als fehlgeschlagen markiert sein.
+        assert_ne!(first.failed_keys_mask & (1 << 0), 0);
+        assert_ne!(first.failed_keys_mask & (1 << 4), 0);
+        assert!(io.queried_keys.contains(b"BATP"));
+        assert!(io.queried_keys.contains(b"TC0D"));
+
+        // Zweiter Poll darf fehlgeschlagene Keys (`BATP`, `TC0D`) nicht erneut abfragen!
+        io.queried_keys.clear();
+        let second = poll_smc_snapshot(&mut snap, &mut io, 3_000_000_000);
+        assert!(second.battery_present);
+        assert!(!io.queried_keys.contains(b"BATP"));
+        assert!(!io.queried_keys.contains(b"TC0D"));
+        assert!(io.queried_keys.contains(b"BBIN"));
     }
 }

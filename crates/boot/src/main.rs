@@ -52,9 +52,9 @@ use uefi::{
     allocate_pages_any, allocate_pages_at, color, ensure_graphics_console, ensure_text_console,
     find_acpi_rsdp, find_smbios_table, get_memory_map_raw, locate_gop, poll_boot_key,
     query_memory_stats, query_variable_info, read_boot_file_to_pages, read_efi_time,
-    runtime_get_variable_addr, stall_us, write_boot_log, BootKeyEvent, BootLogStatus, Console,
-    ConsoleControlResult, GopFramebuffer, Handle, QueryVarInfoResult, Status, SystemTable,
-    EFI_SUCCESS,
+    runtime_get_variable_addr, stall_us, write_boot_log, write_boot_log_opts, BootKeyEvent,
+    BootLogStatus, Console, ConsoleControlResult, GopFramebuffer, Handle, QueryVarInfoResult,
+    Status, SystemTable, EFI_SUCCESS,
 };
 
 /// Kleiner Stack-Textpuffer für `no_std`-Formatierung ohne Heap.
@@ -815,12 +815,18 @@ unsafe fn try_load_and_jump_kernel(
             loaded.entry_vaddr
         );
     }
+    // Eindeutige RTC-Zeitstempel-Logs (`!= *-00000000-*`) direkt per `CREATE` ohne
+    // vorherigen `Open(READ|WRITE)`-LFN-Root-Scan anlegen (`A1181` Apple-EFI-1.10-Fix).
+    let is_fallback_zero_ts = log_name_utf16
+        .windows(10)
+        .any(|w| w == [45, 48, 48, 48, 48, 48, 48, 48, 48, 45]); // "-00000000-"
     let _ = unsafe {
-        write_boot_log(
+        write_boot_log_opts(
             image_handle,
             st.boot_services,
             log_name_utf16.as_ptr(),
             boot_log.as_bytes(),
+            is_fallback_zero_ts,
         )
     };
 
@@ -834,6 +840,15 @@ unsafe fn try_load_and_jump_kernel(
     let Some(mmap_addr) = (unsafe { allocate_pages_any(st.boot_services, mmap_pages) }) else {
         return "mmap alloc failed";
     };
+
+    // Vor dem Handoff-Snapshot alle 4×500-ms-Ringpuffer-Blöcke (2,0 s Vorlauf) voll nachfüttern,
+    // damit auch beim schnellen Single-Pass-Splash (< 300 ms auf A1502) kein Underrun vor Step 8
+    // auftritt — und danach `player.pump()` NICHT mehr ohne Update von `BootInfo.audio` aufrufen!
+    if let Some(ref mut player) = bg_audio {
+        for _ in 0..4 {
+            player.pump();
+        }
+    }
 
     let audio_state = bg_audio
         .as_ref()
@@ -903,10 +918,6 @@ unsafe fn try_load_and_jump_kernel(
             boot_mode,
             reserved: [0; 4],
         });
-    }
-
-    if let Some(ref mut player) = bg_audio {
-        player.pump();
     }
 
     // Interrupts sperren und strikte Retry-Schleife für GetMemoryMap -> ExitBootServices.

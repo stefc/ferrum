@@ -201,14 +201,45 @@ impl Default for MediaCoreChannel {
 /// Globale `MediaCoreChannel`-Instanz zwischen `BSP` und `AP1`.
 pub static MEDIA_CHANNEL: MediaCoreChannel = MediaCoreChannel::new();
 
-/// Wartet auf `BSP`-Seite kurz auf `AP1`-Handover-Bestätigung (mit Single-Core-Fallback).
+/// Wartet auf `BSP`-Seite (unter Nachfüttern des Audio-Streams via `on_wait`), bis `AP1`
+/// ein laufendes `GLYPH_ATLAS`-Prebake beendet und den exklusiven Framebuffer-Handover
+/// quittiert hat (verhindert Data-Races auf `GLYPH_ATLAS` bei schnellem Retina-Boot).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-pub fn wait_handover_to_bsp() {
+pub fn wait_handover_to_bsp_with_pump(tsc_hz: u64, mut on_wait: impl FnMut()) {
     if !MEDIA_CHANNEL.is_ap1_online() {
         return;
     }
+    let max_wait_ticks = if tsc_hz > 0 {
+        tsc_hz / 2 // max. 500 ms für Retina-Atlas-Prebake auf AP1
+    } else {
+        500_000_000
+    };
+    let pump_step_ticks = if tsc_hz > 0 {
+        (tsc_hz / 200).max(100_000) // alle ~5 ms Audio nachfüttern
+    } else {
+        2_000_000
+    };
+
+    // 1. Falls AP1 gerade noch `GLYPH_ATLAS` backt, auf `PrebakeDone` warten (kein Doppel-Bake!).
+    let t0 = crate::platform::read_tsc();
+    let mut last_pump = t0;
+    while MEDIA_CHANNEL.phase() == MediaPhase::BootSplashAndPrebake {
+        let now = crate::platform::read_tsc();
+        if now.wrapping_sub(t0) >= max_wait_ticks {
+            break;
+        }
+        if now.wrapping_sub(last_pump) >= pump_step_ticks {
+            last_pump = now;
+            on_wait();
+        }
+        core::hint::spin_loop();
+    }
+
+    // 2. Handover anfordern und Quittung von AP1 abwarten.
     MEDIA_CHANNEL.request_handover_to_hud();
-    for _ in 0..500_000 {
+    let t1 = crate::platform::read_tsc();
+    let ack_limit = (max_wait_ticks / 10).max(5_000_000);
+    while crate::platform::read_tsc().wrapping_sub(t1) < ack_limit {
         let p = MEDIA_CHANNEL.phase();
         if matches!(
             p,
@@ -262,13 +293,16 @@ pub fn ap1_main_loop() -> ! {
             continue;
         }
 
-        // Im `HudIdleOrAudio`-Zustand ohne aktive Aufgabe stromsparend auf Pause/IPI warten.
+        // Nach erfolgtem Handover in echten `hlt`-Tiefschlaf wechseln (0% CPU-/SMT-Last!).
         if matches!(
             MEDIA_CHANNEL.phase(),
             MediaPhase::HandoverAck | MediaPhase::HudIdleOrAudio
         ) {
-            unsafe {
-                core::arch::asm!("pause", options(nomem, nostack, preserves_flags));
+            MEDIA_CHANNEL.enter_hud_idle();
+            loop {
+                unsafe {
+                    core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags));
+                }
             }
         } else {
             core::hint::spin_loop();

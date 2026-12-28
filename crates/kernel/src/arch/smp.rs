@@ -50,8 +50,17 @@ pub const fn is_trampoline_cr3_valid(cr3: u64) -> bool {
 }
 
 /// Liefert die erste aktivierte, vom `BSP` verschiedene Local-APIC-ID aus der `MADT`.
+///
+/// Bevorzugt auf Dual-Core-MacBooks mit Hyper-Threading (`A1278`/`A1425`/`A1502`) einen
+/// eigenständigen physischen Kern (`(apic_id ^ bsp_apic_id) >= 2`), bevor auf den
+/// SMT-Sibling desselben Kerns zurückgefallen wird.
 pub fn find_second_cpu_apic_id(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
     let n = acpi.cpu_count.min(acpi.cpus.len());
+    for cpu in &acpi.cpus[..n] {
+        if cpu.enabled && cpu.apic_id != bsp_apic_id && (cpu.apic_id ^ bsp_apic_id) >= 2 {
+            return Some(cpu.apic_id);
+        }
+    }
     for cpu in &acpi.cpus[..n] {
         if cpu.enabled && cpu.apic_id != bsp_apic_id {
             return Some(cpu.apic_id);
