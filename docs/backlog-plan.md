@@ -507,7 +507,7 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 16. Release-Sicherheit & Wechselseitige Boot-Verifikation (`[TD-20]`)
+## 16. Release-Sicherheit & Wechselseitige Boot-Verifikation (`[TD-20]`..`[TD-21]`)
 
 - [ ] **`[TD-20]` Wechselseitige Ed25519-Bootloader-Signatur im PE/COFF-Header (`DataDirectory[4]` + `.fsig`) & Kernel-Gegenprüfung
   (`REQUIRE_SIGNED=1`):**
@@ -523,3 +523,18 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   [`docs/bootloader-signing-plan.md`](bootloader-signing-plan.md) (Visualisierung:
   [`assets/bootloader-pe-signing-sequence.png`](../assets/bootloader-pe-signing-sequence.png), GitHub-Ticket:
   [#10](https://github.com/stefc/ferrum/issues/10)).
+- [ ] **`[TD-21]` Wechselseitige Release-SemVer-Prüfung (`PE/COFF .fver` ↔ `ELF64 PT_NOTE`) & dreiteilige Version unter dem Volume-Icon:**
+  Bislang betten [`crates/boot/src/main.rs`](../crates/boot/src/main.rs) und [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs) den
+  Versionsstring `FERRUM_VERSION` (`<major>.<minor>.<git_height>+<hash>`) nur für Textausgaben ein, ohne wechselseitig zu prüfen, dass Bootloader und
+  Kernel aus exakt demselben Release-Build stammen, und `.disk_label` unter dem Apple-EFI-Volume-Icon nutzt hartcodierte Strings (bzw. verliert in
+  [`.github/workflows/release.yml`](../.github/workflows/release.yml) den Namen `ϜerrumΩΣ`). *Ziel:* Ein `#![forbid(unsafe_code)]`-Modul
+  `crates/common/src/version_check.rs` verankert einen 64-Byte-`FerrumVersionRecord` statisch im PE/COFF-Image (`OptionalHeader`
+  `/version:<major>.<minor>` + gemappte Read-Only-Section `.fver`) sowie als echte `@note`-Sektion `.note.ferrum.version` (`PT_NOTE` `"FVER"`
+  innerhalb von `R+NX`-`.rodata`) im `ELF64`-Kernel. Im Release-Profil (`cfg!(not(debug_assertions))`) verweigert `ferrum-boot` vor
+  `ExitBootServices()` den Aufruf eines Kernels mit abweichender `PT_NOTE`-SemVer, während `ferrum-kernel` über `BootInfo`-ABI `v8`
+  (`bootloader_image_base`/`size`, gegen `EfiLoaderCode` geprüft) den PE-Header seines Aufrufers im RAM gegenprüft und bei Konflikt mit lila Krabbe
+  (`BOOT VERSION MISMATCH`) anhält. Zusätzlich leitet `scripts/version-info.py` den vorderen dreiteiligen SemVer-Teil (`<major>.<minor>.<git_height>`)
+  automatisch für `.disk_label` / `.disk_label_2x` (`ϜerrumΩΣ <major>.<minor>.<git_height>`) unter dem Volume-Icon ab (ergänzt `[TD-20]`; Detailplan:
+  [`docs/version-check-plan.md`](version-check-plan.md), Visualisierung:
+  [`assets/bootloader-kernel-version-sequence.png`](../assets/bootloader-kernel-version-sequence.png), GitHub-Ticket:
+  [#13](https://github.com/stefc/ferrum/issues/13)).
