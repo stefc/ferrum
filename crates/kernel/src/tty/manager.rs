@@ -183,6 +183,14 @@ impl TtySession {
     }
 }
 
+/// Aktiver `watch [ms] <cmd>`-Hintergrundjob einer Session (`[UX-08]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchJob {
+    pub command: String,
+    pub interval_ms: u64,
+    pub next_due_ms: u64,
+}
+
 /// Zentraler Verwalter aller 8 lazy-allozierten TTY-Sessions samt Focus-Historie, Fullscreen- & Vim-Zustand.
 pub struct SessionManager {
     slots: [Option<Box<TtySession>>; MAX_SESSIONS],
@@ -192,6 +200,11 @@ pub struct SessionManager {
     pub vim_mode: WindowCmdMode,
     vim_status: Option<(String, bool)>,
     vim_rev: u64,
+    pub vsplit_peer: Option<CompassDir>,
+    pub last_search: Option<String>,
+    yank_register: String,
+    pub watch_job: Option<(CompassDir, WatchJob)>,
+    pub last_rprompt: Option<String>,
 }
 
 impl Default for SessionManager {
@@ -211,6 +224,11 @@ impl SessionManager {
             vim_mode: WindowCmdMode::Prompt,
             vim_status: None,
             vim_rev: 0,
+            vsplit_peer: None,
+            last_search: None,
+            yank_register: String::new(),
+            watch_job: None,
+            last_rprompt: None,
         }
     }
 
@@ -231,7 +249,27 @@ impl SessionManager {
             core::ptr::addr_of_mut!((*dst).vim_mode).write(WindowCmdMode::Prompt);
             core::ptr::addr_of_mut!((*dst).vim_status).write(None);
             core::ptr::addr_of_mut!((*dst).vim_rev).write(0);
+            core::ptr::addr_of_mut!((*dst).vsplit_peer).write(None);
+            core::ptr::addr_of_mut!((*dst).last_search).write(None);
+            core::ptr::addr_of_mut!((*dst).yank_register).write(String::new());
+            core::ptr::addr_of_mut!((*dst).watch_job).write(None);
+            core::ptr::addr_of_mut!((*dst).last_rprompt).write(None);
         }
+    }
+
+    /// Speichert bis zu `2048 B` im globalen Cross-Session-Yank-Register (`[UX-05]`).
+    pub fn set_yank(&mut self, text: &str) {
+        let mut cut = text.len().min(2048);
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        self.yank_register.clear();
+        self.yank_register.push_str(&text[..cut]);
+    }
+
+    #[inline]
+    pub fn yank(&self) -> &str {
+        self.yank_register.as_str()
     }
 
     fn remove_from_history(&mut self, dir: CompassDir) {

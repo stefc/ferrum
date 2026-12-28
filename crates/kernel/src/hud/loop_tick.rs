@@ -359,6 +359,33 @@ fn step_settled_hud_and_shell(
 
     dispatch::poll_shell_and_commands(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, now_ms);
 
+    // Aktiven `watch [ms] <cmd>`-Dashboard-Job nicht-blockierend aktualisieren (`[UX-08]`).
+    if let Some((wdir, ref job)) = rt.sessions.watch_job {
+        if now_ms >= job.next_due_ms {
+            let cmd_copy = job.command.clone();
+            let iv = job.interval_ms.max(50);
+            if let Some((_, ref mut jmut)) = rt.sessions.watch_job {
+                jmut.next_due_ms = now_ms.saturating_add(iv);
+            }
+            if let Some(ws) = rt.sessions.get_mut(wdir) {
+                ws.server.clear_scrollback();
+                ws.server.push_log_str("\x1b]7501;state=working\x07");
+            }
+            dispatch::dispatch_shell_line(
+                boot_info,
+                rt,
+                audio_ctx,
+                plat,
+                dispatch::ShellDispatchArgs {
+                    now_tsc,
+                    now_ms,
+                    dir: wdir,
+                    line_str: &cmd_copy,
+                },
+            );
+        }
+    }
+
     if !matches!(
         rt.hud.slide_phase,
         SlidePhase::Idle | SlidePhase::LockPulse { .. }

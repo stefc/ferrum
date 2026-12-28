@@ -10,7 +10,6 @@ use alloc::vec::Vec;
 
 /// Alle gültigen Shell-Basisbefehle (genutzt für Live-Syntax-Färbung & `Tab`-Completion).
 pub const KNOWN_COMMANDS: &[&str] = &[
-    "/exit",
     "acpi",
     "audio",
     "blk",
@@ -59,6 +58,8 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "umount",
     "uptime",
     "usb",
+    "version",
+    "watch",
     "write",
 ];
 
@@ -255,16 +256,15 @@ mod tests {
 
     #[test]
     fn completes_commands_and_computes_lcp() {
-        assert!(is_known_command("/exit"));
         assert!(is_known_command("cat"));
         assert!(is_known_command("lsblk"));
         assert!(!is_known_command("notacmd"));
         assert_eq!(
-            complete_command_word("/e", 0, 2),
+            complete_command_word("ver", 0, 3),
             CompletionOutcome::Replace {
                 start_byte: 0,
-                end_byte: 2,
-                replacement: String::from("/exit "),
+                end_byte: 3,
+                replacement: String::from("version "),
             }
         );
 
@@ -296,6 +296,21 @@ mod tests {
                 start_byte: 0,
                 end_byte: 8,
                 replacement: String::from("/boot/efi/"),
+            }
+        );
+    }
+
+    #[test]
+    fn slash_exit_is_removed_and_version_is_completed() {
+        assert!(!is_known_command("/exit"));
+        assert!(is_known_command("version"));
+        assert!(is_known_command("watch"));
+        assert_eq!(
+            complete_command_word("ver", 0, 3),
+            CompletionOutcome::Replace {
+                start_byte: 0,
+                end_byte: 3,
+                replacement: String::from("version "),
             }
         );
     }

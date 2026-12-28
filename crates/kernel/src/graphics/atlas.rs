@@ -98,6 +98,25 @@ impl AtlasMetrics {
         gutter_px: GUTTER_PX,
     };
 
+    /// Wählt die lesbaren Atlas-Metriken: auf Non-Retina (`height < 1200`) bleibt auch im
+    /// Fullscreen der größere Normalschnitt erhalten (Backlog §14).
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[inline]
+    pub const fn for_mode(fullscreen: bool, is_retina: bool) -> Self {
+        if fullscreen && is_retina {
+            Self::COMPACT
+        } else {
+            Self::NORMAL
+        }
+    }
+
+    /// Auf Non-Retina (`height < 1200`) werden Bold-Glyphen flach/konturscharf ohne
+    /// 3D-Impasto-Glanzlicht gebacken (Backlog §14).
+    #[inline]
+    pub const fn use_flat_bold(is_retina: bool) -> bool {
+        !is_retina
+    }
+
     /// Kompakter Fullscreen-Atlas (`-2 pt`: `10×22 px` Non-Retina / `20×44 px` Retina).
     #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
     pub const COMPACT: Self = Self {
@@ -629,20 +648,21 @@ impl GlyphAtlas {
                     }
                 }
 
-                // 3. In den 2-Kanal-RG8Unorm-Atlas übernehmen.
+                // 3. In den 2-Kanal-RG8Unorm-Atlas übernehmen (Flat-Bold bei Non-Retina `scale < 1.5`).
+                let flat_bold = AtlasMetrics::use_flat_bold(scale >= 1.5);
                 for ly in 0..slot_h {
                     let a_row = (sy0 + ly) * m.atlas_w + sx0;
                     let s_row = ly * slot_w;
                     for lx in 0..slot_w {
                         let alpha = cov_tmp[s_row + lx];
-                        let height = if bold && alpha > 0 {
+                        let height = if bold && !flat_bold && alpha > 0 {
                             let d_in =
                                 (dist_tmp[s_row + lx] as f32) + (alpha as f32 / 255.0) * 0.45;
                             let t = clamp_f32(d_in / bevel_w_px, 0.0, 1.0);
                             let h_prof = sqrt_f32(t) * (0.94 + 0.06 * t);
                             (h_prof * 255.0 + 0.5).min(255.0) as u8
                         } else {
-                            0u8 // Regular bleibt strikt flach!
+                            0u8 // Regular und Non-Retina-Bold bleiben strikt flach!
                         };
                         self.data[a_row + lx] = [alpha, height];
                     }
@@ -994,5 +1014,18 @@ mod tests {
             assert!(buf[mid_y * m.cell_w + m.cell_w - 1] != 0);
             assert!(buf[(m.cell_h - 1) * m.cell_w + mid_x] != 0);
         }
+    }
+
+    #[test]
+    fn non_retina_fullscreen_keeps_readable_cell_metrics_and_flat_bold() {
+        // Non-Retina (1280x800, is_retina = false): Fullscreen behält NORMAL & Flat-Bold!
+        assert_eq!(AtlasMetrics::for_mode(true, false), AtlasMetrics::NORMAL);
+        assert_eq!(AtlasMetrics::for_mode(false, false), AtlasMetrics::NORMAL);
+        assert!(AtlasMetrics::use_flat_bold(false));
+
+        // Retina (2560x1600, is_retina = true): Fullscreen nutzt COMPACT & 3D-Impasto-Bold.
+        assert_eq!(AtlasMetrics::for_mode(true, true), AtlasMetrics::COMPACT);
+        assert_eq!(AtlasMetrics::for_mode(false, true), AtlasMetrics::NORMAL);
+        assert!(!AtlasMetrics::use_flat_bold(true));
     }
 }

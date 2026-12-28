@@ -129,6 +129,8 @@ pub(crate) struct ShellDispatchArgs<'a> {
     pub line_str: &'a str,
 }
 
+/// Wählt den aktiven Atlas (`GLYPH_ATLAS_FS` nur auf Retina-Displays `height >= 1200`,
+/// damit Non-Retina `1280×800` den größeren, klar lesbaren Normalschnitt behält!).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -137,7 +139,8 @@ pub(crate) struct ShellDispatchArgs<'a> {
 ))]
 #[inline]
 pub(crate) fn active_atlas(fullscreen: bool) -> &'static graphics::atlas::GlyphAtlas {
-    if fullscreen {
+    let use_compact = fullscreen && cfg!(any(feature = "target-a1425", feature = "target-a1502"));
+    if use_compact {
         unsafe { &*core::ptr::addr_of!(GLYPH_ATLAS_FS) }
     } else {
         unsafe { &*core::ptr::addr_of!(GLYPH_ATLAS) }
@@ -156,7 +159,8 @@ pub(crate) fn ensure_active_atlas_baked<F: FnMut()>(
     scale: f32,
     on_slice: F,
 ) -> &'static graphics::atlas::GlyphAtlas {
-    let atlas = if fullscreen {
+    let use_compact = fullscreen && scale >= 1.5;
+    let atlas = if use_compact {
         unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS_FS) }
     } else {
         unsafe { &mut *core::ptr::addr_of_mut!(GLYPH_ATLAS) }
@@ -353,13 +357,21 @@ fn build_vim_row_line(
     let mut ansi = alloc::string::String::with_capacity(96);
     let mut cursor_col = None;
     match vim_mode {
-        tty::WindowCmdMode::Normal => {
-            ansi.push_str("\x1b[1;33;40m [NORMAL] \x1b[0m\x1b[90m : Befehl  i/Esc Eingabe\x1b[0m");
+        tty::WindowCmdMode::Normal { .. } => {
+            ansi.push_str(
+                "\x1b[1;33;40m [NORMAL] \x1b[0m\x1b[90m j/k gg/G /suche n/N yy/p :Befehl i Prompt\x1b[0m",
+            );
         }
         tty::WindowCmdMode::Command(buf) => {
             let max_buf = max_cols.saturating_sub(2);
             let shown: alloc::string::String = buf.chars().take(max_buf).collect();
             let _ = write!(ansi, "\x1b[1;38;5;222m:\x1b[97m{}\x1b[0m", shown);
+            cursor_col = Some(1 + shown.chars().count());
+        }
+        tty::WindowCmdMode::Search(buf) => {
+            let max_buf = max_cols.saturating_sub(2);
+            let shown: alloc::string::String = buf.chars().take(max_buf).collect();
+            let _ = write!(ansi, "\x1b[1;33m/\x1b[97m{}\x1b[0m", shown);
             cursor_col = Some(1 + shown.chars().count());
         }
         tty::WindowCmdMode::Prompt => {
@@ -415,24 +427,86 @@ pub(crate) fn draw_console_viewport(
             return;
         };
         let tty_srv = &sess.server;
-        let rows = tty_srv.collect_visual_rows(scroll_cap, geom.max_cols);
+        let active_search = rt.sessions.last_search.as_deref();
+        let draw_pane = |spr: &mut [u32],
+                         pane_srv: &tty::TtySessionServer,
+                         pane_geom: geometry::HudViewportGeometry,
+                         search_pat: Option<&str>| {
+            let rows = pane_srv.collect_visual_rows(scroll_cap, pane_geom.max_cols);
+            for (row_idx, (line, start_char)) in rows.iter().enumerate() {
+                let y = pane_geom.console_y0 + row_idx * cell_h;
+                let matched = search_pat
+                    .is_some_and(|pat| tty::vim_cmd::smartcase_contains(line.as_str(), pat));
+                if matched {
+                    let mut hi_s = alloc::string::String::with_capacity(line.as_str().len() + 16);
+                    let _ = write!(hi_s, "\x1b[30;43m{}\x1b[0m", line.as_str());
+                    let hl_opt = {
+                        let mut tmp = tty::TtySessionServer::new();
+                        tmp.push_log_str(&hi_s);
+                        let x = tmp.iter_window_styled_lines(1).next().cloned();
+                        x
+                    };
+                    if let Some(hl) = hl_opt {
+                        atlas.draw_tty_line_slice(
+                            spr,
+                            rt.hud.panel_stride_px,
+                            rt.hud.panel_w,
+                            rt.hud.panel_h,
+                            &hl,
+                            *start_char,
+                            pane_geom.max_cols,
+                            pane_geom.body_x,
+                            y,
+                            light,
+                            scale,
+                        );
+                        continue;
+                    }
+                }
+                atlas.draw_tty_line_slice(
+                    spr,
+                    rt.hud.panel_stride_px,
+                    rt.hud.panel_w,
+                    rt.hud.panel_h,
+                    line,
+                    *start_char,
+                    pane_geom.max_cols,
+                    pane_geom.body_x,
+                    y,
+                    light,
+                    scale,
+                );
+            }
+            rows.len()
+        };
+
         let spr: &mut [u32] = &mut rt.hud.sprite_overlay_buf;
-        for (row_idx, (line, start_char)) in rows.iter().enumerate() {
-            let y = geom.console_y0 + row_idx * cell_h;
-            atlas.draw_tty_line_slice(
-                spr,
-                rt.hud.panel_stride_px,
-                rt.hud.panel_w,
-                rt.hud.panel_h,
-                line,
-                *start_char,
-                geom.max_cols,
-                geom.body_x,
-                y,
-                light,
-                scale,
-            );
-        }
+        let row_cnt = if let Some(peer_dir) = rt.sessions.vsplit_peer.filter(|_| fullscreen) {
+            let (left_g, right_g, div_x) = geometry::compute_vsplit_panes(geom, cell_w);
+            let lc = draw_pane(spr, tty_srv, left_g, active_search);
+            for r in 0..geom.visible_rows {
+                let y = geom.console_y0 + r * cell_h;
+                atlas.draw_text(
+                    spr,
+                    rt.hud.panel_stride_px,
+                    rt.hud.panel_w,
+                    rt.hud.panel_h,
+                    "│",
+                    div_x,
+                    y,
+                    (208, 128, 72),
+                    false,
+                    light,
+                    scale,
+                );
+            }
+            if let Some(peer_sess) = rt.sessions.get(peer_dir) {
+                let _ = draw_pane(spr, &peer_sess.server, right_g, None);
+            }
+            lc
+        } else {
+            draw_pane(spr, tty_srv, geom, active_search)
+        };
         if tty_srv.scroll_offset() > 0 {
             let mut badge_s = alloc::string::String::with_capacity(28);
             let _ = write!(
@@ -464,7 +538,7 @@ pub(crate) fn draw_console_viewport(
         let pr = if tty_srv.scroll_offset() > 0 {
             scroll_cap
         } else {
-            rows.len().min(scroll_cap)
+            row_cnt.min(scroll_cap)
         };
         (
             tty_srv.generation,
@@ -497,13 +571,38 @@ pub(crate) fn draw_console_viewport(
         light,
         scale,
     );
+    if let Some(ref rp) = rt.sessions.last_rprompt {
+        let rlen = rp.chars().count();
+        if rlen + cursor_col + 2 < geom.max_cols {
+            let rx = geom.body_x + geom.max_cols.saturating_sub(rlen) * cell_w;
+            atlas.draw_text(
+                &mut rt.hud.sprite_overlay_buf,
+                rt.hud.panel_stride_px,
+                rt.hud.panel_w,
+                rt.hud.panel_h,
+                rp.as_str(),
+                rx,
+                prompt_y,
+                (148, 152, 164),
+                false,
+                light,
+                scale,
+            );
+        }
+    }
 
     let mut cur_xy = (geom.body_x + cursor_col * cell_w, prompt_y);
-    if reserve_cmd_row {
+    let rev_prompt = rt
+        .sessions
+        .get(dir)
+        .and_then(|s| s.server.ldisc.rev_search_prompt())
+        .map(|(q, _)| alloc::format!("(bck-i-search)`{q}`:"));
+    if reserve_cmd_row || rev_prompt.is_some() {
         let cmd_y = geom.console_y0 + geom.visible_rows.saturating_sub(1) * cell_h;
+        let rev_status = rev_prompt.as_deref().map(|s| (s, false));
         if let Some((vim_line, vim_cur_col)) = build_vim_row_line(
             &rt.sessions.vim_mode,
-            rt.sessions.vim_status(),
+            rev_status.or_else(|| rt.sessions.vim_status()),
             geom.max_cols,
         ) {
             atlas.draw_tty_line_slice(
@@ -1076,6 +1175,104 @@ pub(crate) fn redraw_console_band_in_place(
     }
 }
 
+/// Richtet einen nicht-blockierenden `watch [ms] <cmd>`-Job für `dir` ein (`[UX-08]`).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn start_watch_job(rt: &mut KernelRuntimeState, dir: tty::CompassDir, rest: &str, now_ms: u64) {
+    let mut parts = rest.split_whitespace();
+    let (interval_ms, cmd_str) = match parts.next() {
+        Some(tok) if tok.bytes().all(|b| b.is_ascii_digit()) => {
+            let ms = tok.parse::<u64>().unwrap_or(250).max(50);
+            let tail = rest.trim_start_matches(tok).trim();
+            (ms, tail)
+        }
+        _ => (250u64, rest.trim()),
+    };
+    if !cmd_str.is_empty() {
+        rt.sessions.watch_job = Some((
+            dir,
+            crate::tty::manager::WatchJob {
+                command: alloc::string::String::from(cmd_str),
+                interval_ms,
+                next_due_ms: now_ms,
+            },
+        ));
+        if let Some(sess) = rt.sessions.get_mut(dir) {
+            sess.server.push_log_str("\x1b]7501;state=working\x07");
+            let mut m = StackBuf::<96>::new();
+            let _ = writeln!(
+                m,
+                "[WATCH] {}ms: '{}' (Ctrl+C/q zum Beenden)",
+                interval_ms, cmd_str
+            );
+            sess.server.push_log_str(m.as_str());
+        }
+    }
+    serial_write_str("ferrum> ");
+}
+
+/// Wendet Streaming-Pipeline-Filter und optionale `>`/`>>`-Umleitung auf `/mnt/data` an.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn apply_pipe_and_redirect(
+    rt: &mut KernelRuntimeState,
+    plat: &mut KernelHalPlatform,
+    dir: tty::CompassDir,
+    captured_buf: &str,
+    parsed_pipe: &crate::shell::pipe::ParsedPipeline,
+) -> i32 {
+    let filtered = crate::shell::pipe::apply_pipeline_stages(captured_buf, &parsed_pipe.stages);
+    if let Some(ref redir) = parsed_pipe.redirect {
+        let mut payload = alloc::vec::Vec::new();
+        let canonical = crate::fs::path::resolve_canonical_path(rt.vfs.cwd(), &redir.path);
+        if redir.append {
+            let mut existing = alloc::vec![0u8; 64 * 1024];
+            if let Ok(n) = rt.vfs.read_file_range(
+                &canonical,
+                0,
+                &mut existing,
+                &mut rt.storage,
+                &mut rt.usb,
+                plat,
+            ) {
+                payload.extend_from_slice(&existing[..n]);
+            }
+        }
+        payload.extend_from_slice(filtered.as_bytes());
+        if canonical == "/boot/efi" || canonical.starts_with("/boot/efi/") {
+            if let Some(sess) = rt.sessions.get_mut(dir) {
+                sess.server
+                    .push_log_str("[PIPE-ERR] /boot/efi is read-only (FAT32)\n");
+            }
+            return 1;
+        }
+        if let Err(e) = rt
+            .vfs
+            .write_file(&canonical, &payload, &mut rt.storage, &mut rt.usb, plat)
+        {
+            if let Some(sess) = rt.sessions.get_mut(dir) {
+                let mut m = StackBuf::<112>::new();
+                let _ = writeln!(m, "[PIPE-ERR] {}: {}", canonical, e.as_str());
+                sess.server.push_log_str(m.as_str());
+            }
+            return 1;
+        }
+    } else if let Some(sess) = rt.sessions.get_mut(dir) {
+        sess.server.push_log_str(&filtered);
+    }
+    0
+}
+
 /// Führt eine abgeschlossene Shell-Befehlszeile für Session `dir` aus.
 #[cfg(any(
     feature = "target-a1181",
@@ -1087,15 +1284,33 @@ pub(crate) fn redraw_console_band_in_place(
 pub(crate) fn dispatch_shell_line(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    _audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
     plat: &mut KernelHalPlatform,
     args: ShellDispatchArgs<'_>,
 ) {
     let dir = args.dir;
+    let parsed_pipe = crate::shell::pipe::parse_pipeline(args.line_str);
+    let trimmed_base = parsed_pipe.base_cmd.trim();
+
+    // `watch [ms] <cmd>` (Default 250 ms, Min 50 ms) setzt OSC 7501 `working` (`[UX-08]`).
+    if let Some(rest) = trimmed_base.strip_prefix("watch ") {
+        start_watch_job(rt, dir, rest, args.now_ms);
+        return;
+    }
+
+    let t0_cmd = crate::platform::read_tsc();
+    let use_capture = !parsed_pipe.stages.is_empty() || parsed_pipe.redirect.is_some();
+    let mut captured_buf = alloc::string::String::new();
     let act = {
         let Some(sess) = rt.sessions.get_mut(dir) else {
             return;
         };
+        let mut sink_srv = if use_capture {
+            Some(tty::TtySessionServer::new())
+        } else {
+            None
+        };
+        let target_srv = sink_srv.as_mut().unwrap_or(&mut sess.server);
         let mut ctx = crate::shell::ShellContext {
             boot_info,
             gpu_info: &rt.hud.gpu_info,
@@ -1124,10 +1339,29 @@ pub(crate) fn dispatch_shell_line(
             sched: &rt.sched,
             input_sys: &mut rt.input,
             now_ms: args.now_ms,
-            tty_srv: &mut sess.server,
+            tty_srv: target_srv,
         };
-        crate::shell::execute_command(args.line_str, &mut ctx, serial_write_str)
+        let res = crate::shell::execute_command(trimmed_base, &mut ctx, serial_write_str);
+        if let Some(cap) = sink_srv {
+            for line in cap.iter_recent_lines(512) {
+                captured_buf.push_str(line);
+                captured_buf.push('\n');
+            }
+        }
+        res
     };
+    let elapsed_cyc = crate::platform::read_tsc().wrapping_sub(t0_cmd);
+    let exit_code = if use_capture {
+        apply_pipe_and_redirect(rt, plat, dir, &captured_buf, &parsed_pipe)
+    } else {
+        0
+    };
+
+    rt.sessions.last_rprompt = Some(crate::shell::pipe::format_rprompt(
+        exit_code,
+        elapsed_cyc,
+        rt.tsc_hz,
+    ));
     rt.sessions.sync_cwd_from_vfs(rt.vfs.cwd());
 
     match act {
@@ -1184,9 +1418,6 @@ pub(crate) fn dispatch_shell_line(
             rt.hud.refresh_in_place = true;
             rt.hud.panel_rendered_once = false;
         }
-        crate::shell::ShellAction::CloseSession => {
-            transition::trigger_close_active(boot_info, rt, audio_ctx, plat, args.now_tsc);
-        }
         crate::shell::ShellAction::Reboot => {
             rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
             drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
@@ -1223,6 +1454,55 @@ pub(crate) fn execute_vim_cmd(
     match cmd {
         tty::VimCmd::Noop => {
             rt.sessions.clear_vim_status();
+        }
+        tty::VimCmd::VSplit(peer) => {
+            rt.sessions.clear_vim_status();
+            let inherit = alloc::string::String::from(rt.sessions.active_cwd());
+            let _ = rt.sessions.ensure_session(peer, &inherit);
+            rt.sessions.vsplit_peer = Some(peer);
+            if !rt.sessions.is_fullscreen() {
+                transition::toggle_fullscreen_mode(boot_info, rt, row_scratch);
+            }
+            let mut msg = StackBuf::<64>::new();
+            let _ = write!(msg, "[VSPLIT] peer={}", peer.label());
+            rt.sessions
+                .set_vim_status(alloc::string::String::from(msg.as_str()), false);
+        }
+        tty::VimCmd::VClose => {
+            rt.sessions.vsplit_peer = None;
+            rt.sessions.clear_vim_status();
+        }
+        tty::VimCmd::YankOut => {
+            if let Some(y) = rt
+                .sessions
+                .active_session()
+                .and_then(|s| s.server.last_non_empty_line())
+            {
+                let len = y.len();
+                rt.sessions.set_yank(&y);
+                rt.sessions
+                    .set_vim_status(alloc::format!("[YANK] {} B copied", len), false);
+            }
+        }
+        tty::VimCmd::Search(pat) => {
+            if !pat.is_empty() {
+                rt.sessions.last_search = Some(pat.clone());
+                let scroll_cap = rt.hud.console_visible_rows.saturating_sub(2).max(1);
+                let found = rt.sessions.active_session_mut().and_then(|s| {
+                    let off =
+                        s.server
+                            .find_scrollback_match(&pat, s.server.scroll_offset(), true)?;
+                    s.server.scroll_to_offset(off, scroll_cap);
+                    Some(off)
+                });
+                if let Some(off) = found {
+                    rt.sessions
+                        .set_vim_status(alloc::format!("/{pat} [-{off}L]"), false);
+                } else {
+                    rt.sessions
+                        .set_vim_status(alloc::format!("[SEARCH] not found: {pat}"), true);
+                }
+            }
         }
         tty::VimCmd::Quit => {
             rt.sessions.clear_vim_status();
@@ -1332,6 +1612,33 @@ pub(crate) fn poll_shell_and_commands(
             continue;
         };
 
+        // Aktiver `watch`-Job kann per Ctrl+C oder `q` sofort beendet werden (`[UX-08]`).
+        if rt.sessions.watch_job.is_some()
+            && matches!(
+                ev.decoded,
+                crate::input::DecodedKey::Control(0x03) | crate::input::DecodedKey::Unicode('q')
+            )
+        {
+            if let Some((wdir, _)) = rt.sessions.watch_job.take() {
+                if let Some(ws) = rt.sessions.get_mut(wdir) {
+                    ws.server
+                        .push_log_str("\x1b]7501;state=idle\x07[WATCH] stopped\n");
+                }
+            }
+            continue;
+        }
+
+        // Ctrl+Y fügt das globale Cross-Session-Yank-Register direkt in den Prompt ein (`[UX-05]`).
+        if matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Prompt)
+            && ev.decoded == crate::input::DecodedKey::Control(0x19)
+        {
+            let text = alloc::string::String::from(rt.sessions.yank());
+            if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                sess.server.ldisc.paste_str(&text);
+            }
+            continue;
+        }
+
         if !matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Command(_)) {
             let page_step = scroll_cap.saturating_sub(1).max(1);
             let scrolled = match ev.decoded {
@@ -1373,6 +1680,78 @@ pub(crate) fn poll_shell_and_commands(
             tty::VimKeyOutcome::Passthrough => {}
             tty::VimKeyOutcome::Consumed => continue,
             tty::VimKeyOutcome::ModeChanged => {
+                rt.sessions.bump_vim_rev();
+                continue;
+            }
+            tty::VimKeyOutcome::ScrollLines(delta) => {
+                if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                    if delta > 0 {
+                        sess.server.scroll_up(delta as usize, scroll_cap);
+                    } else {
+                        sess.server.scroll_down((-delta) as usize);
+                    }
+                }
+                continue;
+            }
+            tty::VimKeyOutcome::ScrollHalfPage(up) => {
+                let half = (scroll_cap / 2).max(1);
+                if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                    if up {
+                        sess.server.scroll_up(half, scroll_cap);
+                    } else {
+                        sess.server.scroll_down(half);
+                    }
+                }
+                continue;
+            }
+            tty::VimKeyOutcome::ScrollTop => {
+                if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                    sess.server.scroll_to_offset(usize::MAX, scroll_cap);
+                }
+                continue;
+            }
+            tty::VimKeyOutcome::ScrollBottom => {
+                if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                    sess.server.reset_scroll();
+                }
+                continue;
+            }
+            tty::VimKeyOutcome::SearchNext(older) => {
+                if let Some(pat) = rt.sessions.last_search.clone() {
+                    let found = rt.sessions.get_mut(active_dir).and_then(|s| {
+                        let off = s.server.find_scrollback_match(
+                            &pat,
+                            s.server.scroll_offset(),
+                            older,
+                        )?;
+                        s.server.scroll_to_offset(off, scroll_cap);
+                        Some(off)
+                    });
+                    if let Some(off) = found {
+                        rt.sessions
+                            .set_vim_status(alloc::format!("/{pat} [-{off}L]"), false);
+                    }
+                }
+                continue;
+            }
+            tty::VimKeyOutcome::YankLine => {
+                if let Some(y) = rt
+                    .sessions
+                    .get(active_dir)
+                    .and_then(|s| s.server.last_non_empty_line())
+                {
+                    let len = y.len();
+                    rt.sessions.set_yank(&y);
+                    rt.sessions
+                        .set_vim_status(alloc::format!("[YANK] {} B", len), false);
+                }
+                continue;
+            }
+            tty::VimKeyOutcome::PasteYank => {
+                let text = alloc::string::String::from(rt.sessions.yank());
+                if let Some(sess) = rt.sessions.get_mut(active_dir) {
+                    sess.server.ldisc.paste_str(&text);
+                }
                 rt.sessions.bump_vim_rev();
                 continue;
             }
@@ -1492,6 +1871,9 @@ pub(crate) fn poll_shell_and_commands(
                 }
                 tty::VimKeyOutcome::Execute(cmd) => {
                     execute_vim_cmd(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, cmd);
+                }
+                _ => {
+                    rt.sessions.bump_vim_rev();
                 }
             }
             continue;

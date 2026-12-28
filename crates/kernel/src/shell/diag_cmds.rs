@@ -72,8 +72,6 @@ pub enum ShellAction {
     RefreshPanel,
     /// Führt einen Live-Rescan der USB-Root-Ports aus und aktualisiert die HUD-Card.
     RescanUsb,
-    /// Schließt die aktive TTY-Session endgültig und gibt ihren Heap-Speicher frei (`/exit`).
-    CloseSession,
     /// Synchronisiert VFS & Storage (`FLUSH` + `NVMe CC.SHN`) und startet neu.
     Reboot,
     /// Synchronisiert VFS & Storage (`FLUSH` + `NVMe CC.SHN`) und schaltet per ACPI S5 aus.
@@ -225,8 +223,26 @@ pub fn execute_command<F: FnMut(&str)>(
         "help" => {
             emit_msg(
                 tty_srv,
-                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | bootchart | dmesg [--save [pfad]] | sched | audio | tty | history | clear (Ctrl+L) | /exit (Cmd+Q)\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | PgUp/PgDn (Fn+Up/Down) | Esc + : (q, fs, n..nw, hide, ls, clear, reboot)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | version | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | bootchart | dmesg [--save [pfad]] | watch [ms] <cmd> | sched | audio | tty | history | clear (Ctrl+L)\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mPipe:\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> /mnt/data/<file>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events | Ctrl+R (History)\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | Cmd+Q (Close) | PgUp/PgDn (Fn+Up/Down) | Esc (j/k/gg/G /pat n/N yy/p) | Esc+: (q, fs, vs <dir>, only, yank, n..nw)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
+            ShellAction::None
+        }
+        "version" => {
+            let profile = match boot_info.target {
+                ferrum_common::HardwareTarget::A1181 => "kernel.a1181 (Core2 SSE2/SSSE3)",
+                ferrum_common::HardwareTarget::A1278 => "kernel.a1278 (Ivy AVX 1.0)",
+                ferrum_common::HardwareTarget::A1425 => "kernel.a1425 (Ivy AVX 1.0 Retina)",
+                ferrum_common::HardwareTarget::A1502 => "kernel.a1502 (Broadwell AVX2/FMA3)",
+                _ => "kernel.generic",
+            };
+            let _ = writeln!(
+                out,
+                "FerrumOS v{} | {} | BootInfo ABI v{}",
+                ferrum_common::FERRUM_VERSION,
+                profile,
+                ferrum_common::FERRUM_BOOT_ABI_VERSION
+            );
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "bootchart" => {
@@ -241,10 +257,6 @@ pub fn execute_command<F: FnMut(&str)>(
             }
             emit_msg(tty_srv, out.as_str());
             ShellAction::None
-        }
-        "/exit" => {
-            emit_msg(tty_srv, "[TTY] Closing session...\n");
-            ShellAction::CloseSession
         }
         "sched" | "tasks" => {
             let _ = writeln!(
