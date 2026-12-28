@@ -161,6 +161,13 @@ impl ExFatVolume {
         Ok(vol)
     }
 
+    /// Schaltet das Read-Only-Flag einer bereits gemounteten Instanz um (z. B. nach
+    /// `WriteProtectPolicy`-Prüfung im Auto-Mount ohne erneutes Lesen von Boot/Up-Case).
+    #[inline]
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
     fn root_stream(&self) -> DirStream {
         DirStream {
             first_cluster: self.boot.root_cluster,

@@ -179,9 +179,48 @@ fn sanitize_ep0_max_packet(speed: UsbSpeed, raw: u16) -> u16 {
     }
 }
 
+/// Wächter für USB-Adresse-`0`-Exklusivität auf klassischen Bussen (`EHCI`/`OHCI`):
+/// maximal ein frisch aktivierter Port darf gleichzeitig unadressiert auf Adresse `0`
+/// antworten (`[PERF-01]`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DefaultAddressZeroGuard {
+    active_port: Option<u8>,
+}
+
+impl DefaultAddressZeroGuard {
+    pub const fn new() -> Self {
+        Self { active_port: None }
+    }
+
+    /// Reserviert Default-Adresse `0` exklusiv für `port`.
+    pub fn acquire(&mut self, port: u8) -> bool {
+        if self.active_port.is_some() {
+            return false;
+        }
+        self.active_port = Some(port);
+        true
+    }
+
+    /// Gibt Default-Adresse `0` nach erfolgreichem `SET_ADDRESS` (oder Fehler) wieder frei.
+    pub fn release(&mut self, port: u8) {
+        if self.active_port == Some(port) {
+            self.active_port = None;
+        }
+    }
+
+    #[inline]
+    pub fn is_busy(&self) -> bool {
+        self.active_port.is_some()
+    }
+}
+
 /// Enumeriert alle verbundenen Root-Ports eines Host-Controllers sowie dahinter
 /// liegende USB-Hubs bis [`MAX_HUB_DEPTH`] **strikt iterativ per Breitensuche (BFS)**
 /// direkt in `inv` (konstanter Stack-Frame ohne Rekursion).
+///
+/// Bei `supports_parallel_port_reset()` (`xHCI`) werden verbundene Root-Ports vorab
+/// gemeinsam in den Reset geschickt; auf klassischen Controllern (`EHCI`/`OHCI`)
+/// schützt [`DefaultAddressZeroGuard`] strikt vor überlappenden Adresse-`0`-Zuständen.
 pub fn enumerate_root_ports_into(
     hc: &mut dyn UsbHostController,
     next_addr: &mut u8,
@@ -189,9 +228,12 @@ pub fn enumerate_root_ports_into(
     inv: &mut UsbBusInventory,
 ) {
     inv.reset(hc.kind());
-    let ports = hc.port_count();
+    let ports = hc.port_count().min(32);
+    let parallel_reset = hc.supports_parallel_port_reset();
+    let mut reset_started = [false; 32];
+    let mut connected_mask = 0u32;
 
-    // 1. Alle verbundenen Root-Ports (Depth 0).
+    // 0. Alle verbundenen Root-Ports erfassen; auf xHCI Resets parallel anstoßen.
     for port in 1..=ports {
         let status = hc.port_status(port);
         if status.owner_companion {
@@ -201,14 +243,54 @@ pub fn enumerate_root_ports_into(
         if !status.connected {
             continue;
         }
+        connected_mask |= 1u32 << (port - 1);
+        if parallel_reset {
+            if let Ok(true) = hc.begin_port_reset(port, plat) {
+                reset_started[(port - 1) as usize] = true;
+            }
+        }
+    }
+
+    // Kurze gemeinsame Reset-Überlappungsphase (50 ms USB-Spec-Mindestdauer).
+    if parallel_reset && reset_started.iter().any(|&s| s) {
+        plat.stall_us(50_000);
+    }
+
+    let mut addr0_guard = DefaultAddressZeroGuard::new();
+
+    // 1. Alle verbundenen Root-Ports (Depth 0).
+    for port in 1..=ports {
+        if (connected_mask & (1u32 << (port - 1))) == 0 {
+            continue;
+        }
 
         let desired_addr = (*next_addr).clamp(1, 127);
         let mut first_err: Option<(UsbError, &'static str)> = None;
         let mut last_err = UsbError::Timeout;
         let mut enumerated = None;
+        let started_async = reset_started[(port - 1) as usize];
 
-        for _attempt in 0..2 {
-            match enumerate_single_port_diag(hc, port, desired_addr, plat) {
+        for attempt in 0..2 {
+            let acquired = if parallel_reset {
+                true
+            } else {
+                addr0_guard.acquire(port)
+            };
+            if !acquired {
+                last_err = UsbError::TransactionError;
+                break;
+            }
+            let res = enumerate_single_port_diag(
+                hc,
+                port,
+                desired_addr,
+                started_async && attempt == 0,
+                plat,
+            );
+            if !parallel_reset {
+                addr0_guard.release(port);
+            }
+            match res {
                 Ok(dev) => {
                     enumerated = Some(dev);
                     break;
@@ -220,7 +302,7 @@ pub fn enumerate_root_ports_into(
                 }
                 Err((err, step)) => {
                     // First-Error-Freeze: Niemals die Primärursache aus Versuch 0 durch einen
-                    // Folgefehler (z. B. Port-Reset auf bereits angehaltenem Controller) verdecken!
+                    // Folgefehler verdecken!
                     if first_err.is_none() {
                         first_err = Some((err, step));
                     }
@@ -333,15 +415,79 @@ pub fn enumerate_root_ports(
     inv
 }
 
+/// Lädt Hersteller- und Produkt-String-Deskriptoren bedarfsgesteuert nach (`[PERF-01]`,
+/// z. B. für `lsusb` bei Nicht-HID/Nicht-Storage-Geräten).
+pub fn fetch_device_strings_lazy(
+    hc: &mut dyn UsbHostController,
+    dev: &mut UsbDeviceSummary,
+    i_manufacturer: u8,
+    i_product: u8,
+    plat: &mut dyn HalPlatform,
+) {
+    if i_manufacturer == 0 && i_product == 0 {
+        return;
+    }
+    let mut lang_buf = [0u8; 16];
+    let langid = hc
+        .control_transfer_routed(
+            dev.route,
+            dev.address,
+            dev.speed,
+            dev.max_packet0,
+            SetupPacket::get_string_descriptor(0, 0, lang_buf.len() as u16),
+            &mut lang_buf,
+            true,
+            plat,
+        )
+        .ok()
+        .and_then(|n| parse_first_langid(&lang_buf[..n]))
+        .unwrap_or(LANGID_EN_US);
+
+    if i_manufacturer != 0 && dev.manufacturer_len == 0 {
+        let mut str_buf = [0u8; 66];
+        if let Ok(n) = hc.control_transfer_routed(
+            dev.route,
+            dev.address,
+            dev.speed,
+            dev.max_packet0,
+            SetupPacket::get_string_descriptor(i_manufacturer, langid, str_buf.len() as u16),
+            &mut str_buf,
+            true,
+            plat,
+        ) {
+            dev.manufacturer_len = decode_usb_string_ascii(&str_buf[..n], &mut dev.manufacturer);
+        }
+    }
+    if i_product != 0 && dev.product_len == 0 {
+        let mut str_buf = [0u8; 66];
+        if let Ok(n) = hc.control_transfer_routed(
+            dev.route,
+            dev.address,
+            dev.speed,
+            dev.max_packet0,
+            SetupPacket::get_string_descriptor(i_product, langid, str_buf.len() as u16),
+            &mut str_buf,
+            true,
+            plat,
+        ) {
+            dev.product_len = decode_usb_string_ascii(&str_buf[..n], &mut dev.product);
+        }
+    }
+}
+
 fn enumerate_single_port_diag(
     hc: &mut dyn UsbHostController,
     port: u8,
     desired_addr: u8,
+    reset_already_started: bool,
     plat: &mut dyn HalPlatform,
 ) -> Result<UsbDeviceSummary, (UsbError, &'static str)> {
-    let speed = hc
-        .reset_and_enable_port(port, plat)
-        .map_err(|e| (e, "rst"))?;
+    let speed = if reset_already_started {
+        hc.complete_port_reset(port, plat)
+    } else {
+        hc.reset_and_enable_port(port, plat)
+    }
+    .map_err(|e| (e, "rst"))?;
     let route = UsbRouteInfo::from_root_port(port);
     enumerate_device_at_route(hc, route, speed, desired_addr, plat).map_err(|e| (e, "ep0"))
 }
@@ -470,8 +616,21 @@ fn enumerate_device_at_route(
         }
     }
 
-    // 6. Optionale String-Deskriptoren (LANGID, Hersteller, Produkt) lesen.
-    if dev_desc.i_manufacturer != 0 || dev_desc.i_product != 0 {
+    // 6. Optionale String-Deskriptoren (Lazy-Fetch-Optimierung `[PERF-01]`):
+    // Beim Boot nur für HID- und Massenspeicher-Geräte sofort abfragen; Hubs/sonstige Klassen
+    // können bei Bedarf über `fetch_device_strings_lazy` (z. B. `lsusb`) nachgeladen werden.
+    let fetch_strings_now = matches!(
+        summary.iface_class,
+        InterfaceClass::HidKeyboard | InterfaceClass::MassStorageBot
+    ) || summary.interfaces[..summary.interface_count as usize]
+        .iter()
+        .any(|i| {
+            matches!(
+                i.class_kind,
+                InterfaceClass::HidKeyboard | InterfaceClass::MassStorageBot
+            )
+        });
+    if fetch_strings_now && (dev_desc.i_manufacturer != 0 || dev_desc.i_product != 0) {
         let mut lang_buf = [0u8; 16];
         let langid = hc
             .control_transfer_routed(
@@ -783,11 +942,15 @@ mod tests {
         assert_eq!(inv.failed_ports, 0);
         assert_eq!(next_addr, 3);
 
-        let d0 = inv.as_slice()[0];
+        let mut d0 = inv.as_slice()[0];
         assert_eq!(d0.port, 1);
         assert_eq!(d0.address, 1);
         assert_eq!(d0.vendor_id, 0x8087);
         assert_eq!(d0.iface_class, InterfaceClass::Hub);
+        // Lazy-USB-Strings (`[PERF-01]`): Hubs überspringen UTF-16-Strings beim Boot...
+        assert_eq!(d0.manufacturer_str(), "");
+        // ...und laden sie bedarfsgesteuert (z. B. für `lsusb`) nach.
+        fetch_device_strings_lazy(&mut hc, &mut d0, 1, 2, &mut plat);
         assert_eq!(d0.manufacturer_str(), "Apple");
 
         let d1 = inv.as_slice()[1];
@@ -1141,5 +1304,133 @@ mod tests {
         assert_eq!(inv.failed_ports, 1);
         assert_eq!(inv.last_fail_step, "ep0");
         assert_eq!(inv.last_fail_err, Some(UsbError::ControllerHalted));
+    }
+
+    #[test]
+    fn parallel_port_reset_never_overlaps_default_address_zero_on_ehci() {
+        // Multi-Port-Mock-EHCI: zählt exakt, wie viele Ports gleichzeitig im `Enabled`-Zustand
+        // ohne vergebenes `SET_ADDRESS` auf Default-Adresse `0` stehen.
+        struct Addr0TrackingEhci {
+            addr0_mask: u8,
+            max_concurrent_addr0: u32,
+            dev_desc_calls: u32,
+        }
+        impl UsbHostController for Addr0TrackingEhci {
+            fn kind(&self) -> UsbControllerKind {
+                UsbControllerKind::Ehci
+            }
+            fn port_count(&self) -> u8 {
+                3
+            }
+            fn port_status(&self, _port: u8) -> UsbPortStatus {
+                UsbPortStatus {
+                    connected: true,
+                    powered: true,
+                    ..UsbPortStatus::default()
+                }
+            }
+            fn reset_and_enable_port(
+                &mut self,
+                port: u8,
+                _plat: &mut dyn HalPlatform,
+            ) -> Result<UsbSpeed, UsbError> {
+                self.addr0_mask |= 1u8 << (port - 1);
+                let active = self.addr0_mask.count_ones();
+                self.max_concurrent_addr0 = self.max_concurrent_addr0.max(active);
+                assert!(
+                    active <= 1,
+                    "USB-Adresse-0-Kollision: mask={:#b}",
+                    self.addr0_mask
+                );
+                Ok(UsbSpeed::High)
+            }
+            fn control_transfer(
+                &mut self,
+                port: u8,
+                dev_addr: u8,
+                _speed: UsbSpeed,
+                _max_packet0: u16,
+                setup: SetupPacket,
+                data: &mut [u8],
+                _direction_in: bool,
+                _plat: &mut dyn HalPlatform,
+            ) -> Result<usize, UsbError> {
+                // SET_ADDRESS = bRequest 5, bmRequestType 0x00
+                if setup.b_request == 0x05 && dev_addr == 0 {
+                    self.addr0_mask &= !(1u8 << (port - 1));
+                    return Ok(0);
+                }
+                // GET_DESCRIPTOR(Device)
+                if setup.b_request == 0x06 && (setup.w_value >> 8) as u8 == DESC_DEVICE {
+                    self.dev_desc_calls += 1;
+                    let dev: [u8; 18] = [
+                        18,
+                        DESC_DEVICE,
+                        0x00,
+                        0x02,
+                        0x00,
+                        0x00,
+                        0x00,
+                        64,
+                        0x34,
+                        0x12,
+                        port,
+                        0x00,
+                        0x00,
+                        0x01,
+                        0,
+                        0,
+                        0,
+                        1,
+                    ];
+                    let n = data.len().min(dev.len());
+                    data[..n].copy_from_slice(&dev[..n]);
+                    return Ok(n);
+                }
+                // GET_DESCRIPTOR(Config)
+                if setup.b_request == 0x06 && (setup.w_value >> 8) as u8 == DESC_CONFIGURATION {
+                    let cfg: [u8; 18] = [
+                        9,
+                        DESC_CONFIGURATION,
+                        18,
+                        0,
+                        1,
+                        1,
+                        0,
+                        0x80,
+                        50,
+                        9,
+                        DESC_INTERFACE,
+                        0,
+                        0,
+                        1,
+                        0x03,
+                        0x01,
+                        0x01,
+                        0,
+                    ];
+                    let n = data.len().min(cfg.len());
+                    data[..n].copy_from_slice(&cfg[..n]);
+                    return Ok(n);
+                }
+                Ok(0)
+            }
+            fn ack_interrupts(&mut self) -> u32 {
+                0
+            }
+        }
+
+        let mut plat = DummyPlat;
+        let mut hc = Addr0TrackingEhci {
+            addr0_mask: 0,
+            max_concurrent_addr0: 0,
+            dev_desc_calls: 0,
+        };
+        assert!(!hc.supports_parallel_port_reset());
+        let mut next_addr = 1u8;
+        let inv = enumerate_root_ports(&mut hc, &mut next_addr, &mut plat);
+        assert_eq!(inv.count, 3);
+        assert_eq!(hc.max_concurrent_addr0, 1);
+        assert_eq!(hc.addr0_mask, 0);
     }
 }

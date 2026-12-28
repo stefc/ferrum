@@ -161,6 +161,23 @@ impl MountedVolume {
         }
     }
 
+    /// Aktualisiert das Read-Only-Flag für beschreibbare Dateisysteme (`exFAT`).
+    /// `FAT32` bleibt strikt Read-Only (`Option A`).
+    pub fn set_read_only(&mut self, read_only: bool) {
+        match self {
+            #[cfg(feature = "fat32")]
+            Self::Fat32(_) => {
+                let _ = read_only;
+            }
+            #[cfg(feature = "exfat")]
+            Self::ExFat(v) => v.set_read_only(read_only),
+            #[cfg(not(any(feature = "fat32", feature = "exfat")))]
+            _ => {
+                let _ = read_only;
+            }
+        }
+    }
+
     pub fn stats(&mut self, io: &mut dyn PartitionIo) -> Result<FsVolumeStats, FsError> {
         match self {
             #[cfg(feature = "fat32")]

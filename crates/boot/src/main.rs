@@ -969,7 +969,6 @@ unsafe fn run_gop_bootscreen(
     let bb_pages = bb_bytes.div_ceil(4096);
 
     let bb_addr = unsafe { allocate_pages_any(st.boot_services, bb_pages) }?;
-    let prev_addr = unsafe { allocate_pages_any(st.boot_services, bb_pages) }?;
     let hero_pixels = BootScreenRenderer::hero_scratch_pixels(width, height);
     let hero_pages = hero_pixels.checked_mul(4)?.div_ceil(4096);
     let hero_addr = unsafe { allocate_pages_any(st.boot_services, hero_pages) }?;
@@ -977,11 +976,9 @@ unsafe fn run_gop_bootscreen(
     let logo_pages = logo_pixels.checked_mul(4)?.div_ceil(4096);
     let gear_addr = unsafe { allocate_pages_any(st.boot_services, logo_pages) }?;
     let crab_addr = unsafe { allocate_pages_any(st.boot_services, logo_pages) }?;
-    // SAFETY: Alle fünf Puffer wurden exklusiv mit passender Größe alloziert.
+    // SAFETY: Alle vier Puffer wurden exklusiv mit passender Größe alloziert (`prev_buffer` entfällt!).
     let backbuffer =
         unsafe { core::slice::from_raw_parts_mut(bb_addr as usize as *mut u32, pixels) };
-    let prev_buffer =
-        unsafe { core::slice::from_raw_parts_mut(prev_addr as usize as *mut u32, pixels) };
     let hero_scratch =
         unsafe { core::slice::from_raw_parts_mut(hero_addr as usize as *mut u32, hero_pixels) };
     let logo_gear =
@@ -1018,9 +1015,8 @@ unsafe fn run_gop_bootscreen(
     let mut polled_key = BootKeyEvent::None;
     let polled_key_ptr: *mut BootKeyEvent = &mut polled_key;
     let mut fb_sink = unsafe { LinearFramebuffer::from_info(gop.info) }?;
-    let mut renderer = BootScreenRenderer::init_layered(
+    let mut renderer = BootScreenRenderer::init_fast_single_pass(
         backbuffer,
-        prev_buffer,
         hero_scratch,
         logo_gear,
         logo_crab,
@@ -1052,39 +1048,20 @@ unsafe fn run_gop_bootscreen(
                     *polled_key_ptr = k;
                 }
             }
-            stall_us(st.boot_services, 3_000);
-        },
-        || unsafe {
-            if let Some(ref mut player) = *bg_audio_ptr {
-                player.pump();
-            }
-            if *polled_key_ptr == BootKeyEvent::None {
-                let k = poll_boot_key(st.con_in);
-                if k != BootKeyEvent::None {
-                    *polled_key_ptr = k;
-                }
-            }
         },
     );
 
-    // `prev_buffer` wird nur während `init_layered` benötigt -> sofort wieder freigeben
-    // (gibt auf Retina-Displays `2560×1600×4` ≈ `16,38 MiB` RAM frei).
-    unsafe {
-        if !st.boot_services.is_null() {
-            let _ = ((*st.boot_services).free_pages)(prev_addr, bb_pages);
-        }
-    }
     let splash_init_ms = if tsc_hz > 0 {
         ((read_tsc().wrapping_sub(splash_init_t0) as u128 * 1_000) / tsc_hz as u128) as u64
     } else {
         0
     };
-    let prev_freed_kib = (bb_pages.saturating_mul(4096)) / 1024;
+    let prev_saved_kib = (bb_pages.saturating_mul(4096)) / 1024;
     let _ = writeln!(boot_log, "--- Grafik-Perf ---");
     let _ = writeln!(
         boot_log,
-        "splash_init_ms: {} ms (prev_buffer {} KiB freigegeben)",
-        splash_init_ms, prev_freed_kib
+        "splash_init_ms: {} ms (single-pass WB-RAM, {} KiB prev_buffer eingespart)",
+        splash_init_ms, prev_saved_kib
     );
 
     // Shared State (`#[repr(C)]`) für nahtlose Übergabe über `ExitBootServices()` (M3).
@@ -1111,7 +1088,7 @@ unsafe fn run_gop_bootscreen(
             BootKeyEvent::FaultBp => BootMode::FaultTestBp,
             BootKeyEvent::FaultPanic => BootMode::FaultTestPanic,
             BootKeyEvent::FaultPf => BootMode::FaultTestPf,
-            BootKeyEvent::Esc | BootKeyEvent::None => final_boot_mode,
+            BootKeyEvent::Esc | BootKeyEvent::RefreshHwDump | BootKeyEvent::None => final_boot_mode,
         };
     }
 
@@ -1813,27 +1790,34 @@ pub unsafe extern "efiapi" fn efi_main(
         player.pump();
     }
     let hw_prefix = model_log_prefix(smbios.as_ref());
-    let hw_status = unsafe {
-        hw_dump::write_hardware_inventory(
-            image_handle,
-            st,
+    let force_hw_dump = boot_key == BootKeyEvent::RefreshHwDump;
+    let hw_cached = !force_hw_dump
+        && unsafe { hw_dump::check_existing_hw_inventory_version(image_handle, st, hw_prefix) };
+    if hw_cached {
+        let _ = writeln!(boot_log, "hw_dump: cached (skip)");
+    } else {
+        let hw_status = unsafe {
+            hw_dump::write_hardware_inventory(
+                image_handle,
+                st,
+                hw_prefix,
+                target,
+                smbios.as_ref(),
+                &cpu,
+                gop.as_ref(),
+                tsc_hz,
+            )
+        };
+        let _ = writeln!(
+            boot_log,
+            "{}-hardware.txt: {}",
             hw_prefix,
-            target,
-            smbios.as_ref(),
-            &cpu,
-            gop.as_ref(),
-            tsc_hz,
-        )
-    };
-    let _ = writeln!(
-        boot_log,
-        "{}-hardware.txt: {}",
-        hw_prefix,
-        match hw_status {
-            BootLogStatus::Written => "ok",
-            _ => "n/a",
-        }
-    );
+            match hw_status {
+                BootLogStatus::Written => "ok",
+                _ => "n/a",
+            }
+        );
+    }
     if let Some(ref mut player) = bg_audio {
         player.pump();
     }
@@ -1922,7 +1906,7 @@ pub unsafe extern "efiapi" fn efi_main(
         BootKeyEvent::FaultBp => BootMode::FaultTestBp,
         BootKeyEvent::FaultPanic => BootMode::FaultTestPanic,
         BootKeyEvent::FaultPf => BootMode::FaultTestPf,
-        BootKeyEvent::None => BootMode::Graphics,
+        BootKeyEvent::None | BootKeyEvent::RefreshHwDump => BootMode::Graphics,
     };
 
     if let Some(fb) = gop {

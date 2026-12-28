@@ -847,6 +847,7 @@ pub const SCAN_DELETE: u16 = 0x0008;
 /// UEFI-Scancode für die `F8`-Taste (`SCAN_F8` → Fault-Test `#BP` blau).
 pub const SCAN_F8: u16 = 0x0012;
 /// UEFI-Scancode für die `F9`-Taste (`SCAN_F9` → Fault-Test `panic!` gelb).
+pub const SCAN_F2: u16 = 0x000C;
 pub const SCAN_F9: u16 = 0x0013;
 
 /// Vom nicht-blockierenden UEFI-Key-Polling erkannte Boot-Steuertasten.
@@ -854,6 +855,7 @@ pub const SCAN_F9: u16 = 0x0013;
 pub enum BootKeyEvent {
     None,
     Esc,
+    RefreshHwDump,
     FaultBp,
     FaultPanic,
     FaultPf,
@@ -875,6 +877,8 @@ pub unsafe fn poll_boot_key(con_in: *mut SimpleTextInputProtocol) -> BootKeyEven
         }
         if key.scan_code == SCAN_ESC || key.unicode_char == 0x001B {
             event = BootKeyEvent::Esc;
+        } else if key.scan_code == SCAN_F2 {
+            event = BootKeyEvent::RefreshHwDump;
         } else if key.scan_code == SCAN_F8 {
             event = BootKeyEvent::FaultBp;
         } else if key.scan_code == SCAN_F9 {
@@ -1174,6 +1178,73 @@ pub unsafe fn write_boot_log(
         BootLogStatus::Written
     } else {
         BootLogStatus::WriteFailed(w_status)
+    }
+}
+
+/// Liest rein lesend die ersten Bytes einer Datei vom Boot-Volume (`loaded_image.device_handle`).
+///
+/// # Safety
+/// `image_handle` und `boot_services` müssen vor `ExitBootServices` gültig sein;
+/// `filename_utf16` muss nullterminiertes UTF-16 sein.
+pub unsafe fn read_boot_file_prefix(
+    image_handle: Handle,
+    boot_services: *mut BootServices,
+    filename_utf16: *const u16,
+    out: &mut [u8],
+) -> Option<usize> {
+    let bs = unsafe { boot_services.as_ref() }?;
+    if image_handle.is_null()
+        || filename_utf16.is_null()
+        || out.is_empty()
+        || (bs.hdr.header_size as usize) < core::mem::size_of::<BootServices>()
+    {
+        return None;
+    }
+
+    let mut li_ptr: *mut c_void = core::ptr::null_mut();
+    if (bs.handle_protocol)(image_handle, &LOADED_IMAGE_PROTOCOL_GUID, &mut li_ptr) != EFI_SUCCESS
+        || li_ptr.is_null()
+    {
+        return None;
+    }
+    let li = unsafe { &*(li_ptr as *const LoadedImageProtocol) };
+    if li.device_handle.is_null() {
+        return None;
+    }
+
+    let mut fs_ptr: *mut c_void = core::ptr::null_mut();
+    if (bs.handle_protocol)(
+        li.device_handle,
+        &SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+        &mut fs_ptr,
+    ) != EFI_SUCCESS
+        || fs_ptr.is_null()
+    {
+        return None;
+    }
+    let fs = unsafe { &mut *(fs_ptr as *mut SimpleFileSystemProtocol) };
+
+    let mut root: *mut FileProtocol = core::ptr::null_mut();
+    if (fs.open_volume)(fs, &mut root) != EFI_SUCCESS || root.is_null() {
+        return None;
+    }
+    let root_ref = unsafe { &mut *root };
+
+    let mut file: *mut FileProtocol = core::ptr::null_mut();
+    let open_st = (root_ref.open)(root_ref, &mut file, filename_utf16, EFI_FILE_MODE_READ, 0);
+    if open_st != EFI_SUCCESS || file.is_null() {
+        let _ = (root_ref.close)(root_ref);
+        return None;
+    }
+    let file_ref = unsafe { &mut *file };
+    let mut read_len = out.len();
+    let r_st = (file_ref.read)(file_ref, &mut read_len, out.as_mut_ptr() as *mut c_void);
+    let _ = (file_ref.close)(file_ref);
+    let _ = (root_ref.close)(root_ref);
+    if r_st == EFI_SUCCESS && read_len > 0 {
+        Some(read_len.min(out.len()))
+    } else {
+        None
     }
 }
 

@@ -15,7 +15,6 @@ use crate::mm::sync::IrqSpinLock;
 /// Definierte Messpunkte entlang des Boot-Pfads (in chronologischer Reihenfolge).
 #[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum BootStage {
     /// Einstieg in `kernel_main` nach `ExitBootServices()`.
     KernelEntry = 0,
@@ -44,7 +43,6 @@ pub enum BootStage {
 impl BootStage {
     pub const COUNT: usize = 11;
 
-    #[allow(dead_code)]
     pub const fn all() -> [Self; Self::COUNT] {
         [
             Self::KernelEntry,
@@ -61,7 +59,6 @@ impl BootStage {
         ]
     }
 
-    #[allow(dead_code)]
     pub const fn label(self) -> &'static str {
         match self {
             Self::KernelEntry => "Kernel-Entry",

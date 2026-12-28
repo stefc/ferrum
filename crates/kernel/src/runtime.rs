@@ -1026,6 +1026,10 @@ pub(crate) fn init_pci_and_usb(
     rt.pci_used_ecam = used_ecam;
     *rt.pci_bus.lock() = ecam_bus;
     rt.dmar_live_tes_mask = arch::acpi::probe_dmar_live_tes(&rt.acpi_info.dmar);
+    crate::services::BOOT_STAGE_TIMELINE.lock().record(
+        crate::services::BootStage::PciScan,
+        crate::platform::read_tsc(),
+    );
 
     let mut pci_msg = StackBuf::<192>::new();
     let _ = writeln!(
@@ -1068,12 +1072,20 @@ pub(crate) fn init_pci_and_usb(
         plat,
         &mut pump_audio,
     );
+    crate::services::BOOT_STAGE_TIMELINE.lock().record(
+        crate::services::BootStage::UsbEnum,
+        crate::platform::read_tsc(),
+    );
     rt.storage = drivers::storage::init_all(
         &rt.pci_devs,
         &rt.pci_bus,
         &mut rt.usb,
         plat,
         &mut pump_audio,
+    );
+    crate::services::BOOT_STAGE_TIMELINE.lock().record(
+        crate::services::BootStage::Storage,
+        crate::platform::read_tsc(),
     );
     drivers::storage::emit_boot_summary(&rt.storage, |line| {
         serial_write_str(line);
@@ -1088,6 +1100,10 @@ pub(crate) fn init_pci_and_usb(
             serial_write_str(line);
             tty_srv.push_log_str(line);
         },
+    );
+    crate::services::BOOT_STAGE_TIMELINE.lock().record(
+        crate::services::BootStage::AutoMount,
+        crate::platform::read_tsc(),
     );
 
     let mut usb_msg = StackBuf::<192>::new();

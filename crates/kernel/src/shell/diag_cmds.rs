@@ -225,8 +225,21 @@ pub fn execute_command<F: FnMut(&str)>(
         "help" => {
             emit_msg(
                 tty_srv,
-                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | sched | audio | tty | history | clear (Ctrl+L) | /exit (Cmd+Q)\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | PgUp/PgDn (Fn+Up/Down) | Esc + : (q, fs, n..nw, hide, ls, clear, reboot)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | bootchart | dmesg [--save [pfad]] | sched | audio | tty | history | clear (Ctrl+L) | /exit (Cmd+Q)\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | PgUp/PgDn (Fn+Up/Down) | Esc + : (q, fs, n..nw, hide, ls, clear, reboot)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
+            ShellAction::None
+        }
+        "bootchart" => {
+            let tl = *crate::services::BOOT_STAGE_TIMELINE.lock();
+            crate::shell::bootchart::format_bootchart(&tl, &mut out);
+            emit_msg(tty_srv, out.as_str());
+            ShellAction::None
+        }
+        "dmesg" => {
+            for line in tty_srv.iter_recent_lines(512) {
+                let _ = writeln!(out, "{}", line);
+            }
+            emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
         "/exit" => {
@@ -1300,6 +1313,55 @@ pub fn execute_command<F: FnMut(&str)>(
                         return ShellAction::None;
                     }
                 }
+            }
+            if let Some(arg) = cmd.strip_prefix("dmesg --save") {
+                let target_path = if arg.trim().is_empty() {
+                    "/mnt/data/dmesg.log"
+                } else {
+                    arg.trim()
+                };
+                let mut log_buf = String::new();
+                for line in tty_srv.iter_recent_lines(512) {
+                    let _ = writeln!(log_buf, "{}", line);
+                }
+                #[cfg(any(
+                    feature = "target-a1181",
+                    feature = "target-a1278",
+                    feature = "target-a1425",
+                    feature = "target-a1502"
+                ))]
+                match crate::shell::bootchart::save_dmesg_to_vfs(
+                    target_path,
+                    log_buf.as_bytes(),
+                    vfs,
+                    storage,
+                    usb_sub,
+                    *plat,
+                ) {
+                    Ok(bytes) => {
+                        let _ = writeln!(out, "[DMESG] saved {} B -> {}", bytes, target_path);
+                    }
+                    Err(e) => {
+                        let _ = writeln!(
+                            out,
+                            "[DMESG-ERR] save '{}' rejected: {}",
+                            target_path,
+                            e.as_str()
+                        );
+                    }
+                }
+                #[cfg(not(any(
+                    feature = "target-a1181",
+                    feature = "target-a1278",
+                    feature = "target-a1425",
+                    feature = "target-a1502"
+                )))]
+                {
+                    let _ = (target_path, log_buf);
+                    let _ = writeln!(out, "[DMESG] disabled in featureless build");
+                }
+                emit_msg(tty_srv, out.as_str());
+                return ShellAction::None;
             }
             if let Some(arg) = cmd.strip_prefix("light time ") {
                 if let Some((h, m)) = parse_hh_mm(arg.trim()) {

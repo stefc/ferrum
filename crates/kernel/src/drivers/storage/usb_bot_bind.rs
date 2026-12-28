@@ -331,13 +331,14 @@ pub(super) fn init_usb_bot_disks(
             }
 
             let tur_cdb = cdb_test_unit_ready();
+            const TUR_BACKOFF_US: [u64; 6] = [2_000, 5_000, 15_000, 15_000, 15_000, 15_000];
             let mut ready = false;
-            for _ in 0..6 {
+            for &delay_us in &TUR_BACKOFF_US {
                 if usb_bot_scsi_cmd(&mut handle, usb, &tur_cdb, 0, true, plat).is_ok() {
                     ready = true;
                     break;
                 }
-                plat.stall_us(25_000);
+                plat.stall_us(delay_us);
                 pump_audio();
             }
 

@@ -675,6 +675,24 @@ pub(crate) fn run_main_loop(
                         "Entering live KPI terminal...",
                     );
                 }
+                // Überlappte End-Choreografie (`[PERF-05]`): Nord-Panel direkt während des
+                // Splash-Fade-Outs im RAM vorbacken und ab 40% Fade-Out parallel einschieben!
+                #[cfg(any(
+                    feature = "target-a1181",
+                    feature = "target-a1278",
+                    feature = "target-a1425",
+                    feature = "target-a1502"
+                ))]
+                if t_fade >= 0.40 {
+                    step_phase_c_frame(
+                        boot_info,
+                        rt,
+                        (r, &mut fb_sink),
+                        &mut audio_ctx,
+                        &mut plat,
+                        (now_tsc, fade_elapsed_ms),
+                    );
+                }
             } else {
                 if !rt.logged_ambient_start {
                     rt.logged_ambient_start = true;
