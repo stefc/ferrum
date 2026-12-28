@@ -1523,15 +1523,12 @@ pub unsafe extern "efiapi" fn efi_main(
         HardwareTarget::A1278 | HardwareTarget::A1425 | HardwareTarget::A1181
     );
 
-    // Einmaliges Read-Only-Lesen von `BootConfig` und `ChimeVolume`.
-    // Auf 32-Bit-EFI zusätzlich die 3 Rohbytes von `GeoPosition` vor `ExitBootServices`
-    // einlesen (im 64-Bit-Kernel sind 32-Bit-RuntimeServices nicht direkt aufrufbar).
+    // Einmaliges Read-Only-Lesen von `BootConfig`, `ChimeVolume` sowie der 3 Rohbytes von
+    // `GeoPosition` vor `ExitBootServices()` (ohne `h3o`, vermeidet frühe Runtime-NVRAM-Aufrufe).
     let get_var_addr = unsafe { runtime_get_variable_addr(st.runtime_services) };
     let nvram_reader = NvramReader::new(EfiGetVariableReader::new(get_var_addr));
-    #[cfg_attr(not(target_pointer_width = "32"), allow(unused_mut))]
     let mut nvram_handoff = nvram_reader.read_boot_settings();
-    #[cfg(target_pointer_width = "32")]
-    nvram_reader.preload_geo_raw_ia32(&mut nvram_handoff);
+    nvram_reader.preload_geo_raw(&mut nvram_handoff);
 
     let expected_duration_ms =
         decode_boot_time_ms(nvram_handoff.boot_config).unwrap_or(DEFAULT_FIRST_BOOT_EST_MS);

@@ -429,7 +429,7 @@ fn init_acpi_and_runtime(
         let mut rmsg = StackBuf::<128>::new();
         let _ = writeln!(
             rmsg,
-            "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode/BootServicesCode)",
+            "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode; BootServicesCode reserved)",
             reclaimed_code_pages,
             reclaimed_code_pages.saturating_mul(4)
         );

@@ -1108,8 +1108,9 @@ unsafe fn build_and_activate_paging(
             let reg = PhysRegion::new(phys_start, phys_end);
             let virt_start = phys_start.wrapping_add(phys_off);
             match mem_type {
-                // In der Direct Physical Map wird Firmware-Code niemals ausgeführt: strikt R+NX.
-                5 => {
+                // In der Direct Physical Map wird Firmware-Code (`EfiBootServicesCode` Typ 3 &
+                // `EfiRuntimeServicesCode` Typ 5) niemals ausgeführt oder überschrieben: strikt R+NX.
+                reclaim::UEFI_TYPE_BOOT_SERVICES_CODE | 5 => {
                     builder.map_range_at(virt_start, reg, PTE_PRESENT | PTE_NX, CacheMode::Wb)?;
                 }
                 // MMIO & MMIO-PortSpace: Strong Uncacheable (UC) + NX.
@@ -1277,18 +1278,21 @@ unsafe fn build_and_activate_paging(
             CacheMode::Wb,
         )?;
 
-        // Apple-EFI-1.10-Quirk (A1278/A1425/A1502/A1181): `EFI_RUNTIME_SERVICES::{GetVariable,
-        // SetVariable}` dereferenzieren nach `ExitBootServices()` auch Daten in Regionen, die
-        // die Firmware als `EfiBootServicesData` (Typ 4), `EfiLoaderData` (Typ 2) oder
-        // `EfiACPIReclaimMemory` (Typ 9) gemeldet hat (z. B. A1278 `CR2 = 0x8AAF3020` aus
-        // `RIP = 0x08EE7109`). Deshalb mappt `KERNEL_EFI_PML4` (nur unter `cli` im
-        // `EfiRuntimeCallGuard` aktiv; `KERNEL_MASTER_PML4` bleibt Lower-Half-leer!) im
+        // Apple-EFI-1.10-Quirk (A1181/A1278/A1425/A1502): `EFI_RUNTIME_SERVICES::{GetVariable,
+        // SetVariable}` greifen nach `ExitBootServices()` nicht nur auf Daten in
+        // `EfiBootServicesData` (Typ 4), `EfiLoaderData` (Typ 2) und `EfiACPIReclaimMemory`
+        // (Typ 9) zu (z. B. A1278 `CR2 = 0x8AAF3020`), sondern führen insbesondere nach Start
+        // über den grafischen Apple-Startup-Manager (`Alt`) auch Runtime-Hooks in
+        // `EfiBootServicesCode` (Typ 3, permanent reserviert!) aus (z. B. A1181
+        // `RIP = 0xBD575A3A`, `Err = 0x11`). Deshalb mappt `KERNEL_EFI_PML4` (nur unter `cli`
+        // im `EfiRuntimeCallGuard` aktiv; `KERNEL_MASTER_PML4` bleibt Lower-Half-leer!) im
         // 2-Pass-Verfahren sämtliche UEFI-Memory-Map-Regionen 1:1 (Pass 1: Daten/MMIO `NX`,
-        // Pass 2: `EfiRuntimeServicesCode` Typ 5 strikt `R+X` → garantiert `rwx_pages == 0`).
+        // Pass 2: `EfiBootServicesCode` Typ 3 & `EfiRuntimeServicesCode` Typ 5 strikt `R+X`
+        // → garantiert `rwx_pages == 0`).
         for i in 0..desc_count {
             let ptr = (map_base + i * desc_size) as *const u8;
             let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
-            if mem_type == 5 {
+            if mem_type == reclaim::UEFI_TYPE_BOOT_SERVICES_CODE || mem_type == 5 {
                 continue;
             }
             let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
@@ -1322,12 +1326,13 @@ unsafe fn build_and_activate_paging(
                 }
             }
         }
-        // Pass 2: `EfiRuntimeServicesCode` (Typ 5) explizit als strikt `R+X` (ohne `W`, ohne `NX`)
-        // drüberlegen, damit kein überlappender Deskriptor Runtime-Code auf `NX` oder `RWX` setzt.
+        // Pass 2: `EfiBootServicesCode` (Typ 3) & `EfiRuntimeServicesCode` (Typ 5) explizit als
+        // strikt `R+X` (ohne `W`, ohne `NX`) drüberlegen, damit kein überlappender 2-MiB-Deskriptor
+        // Firmware-Code auf `NX` (`Err 0x11`) oder `RWX` setzt.
         for i in 0..desc_count {
             let ptr = (map_base + i * desc_size) as *const u8;
             let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
-            if mem_type != 5 {
+            if mem_type != reclaim::UEFI_TYPE_BOOT_SERVICES_CODE && mem_type != 5 {
                 continue;
             }
             let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };

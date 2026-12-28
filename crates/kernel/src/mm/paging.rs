@@ -1307,8 +1307,12 @@ mod tests {
         efi.copy_upper_half_from(master_pml4);
 
         // Lower-Half Identity für EfiBootServicesData (Apple-EFI-1.10-Quirk, z. B. A1278 0x8AAF_3020),
-        // EfiRuntimeServicesData (Typ 6 = RW+NX), EfiRuntimeServicesCode (Typ 5 = R+X, Pass 2) & AP1 0x8000.
+        // EfiRuntimeServicesData (Typ 6 = RW+NX), überlappende 2-MiB-Region mit eingebettetem
+        // EfiBootServicesCode (Typ 3 = R+X, z. B. A1181 0xBD57_5A3A), EfiRuntimeServicesCode
+        // (Typ 5 = R+X, Pass 2) & AP1 0x8000.
         let bs_data_phys = 0x8AAF_3000u64;
+        let bs_code_2m_base = 0xBD40_0000u64;
+        let bs_code_phys = 0xBD57_5000u64;
         let rt_code_phys = 0x08EE_7000u64;
         let rt_data_phys = 0x7E20_0000u64;
         efi.map_range(
@@ -1318,8 +1322,21 @@ mod tests {
         )
         .unwrap();
         efi.map_range(
+            PhysRegion::from_start_len(bs_code_2m_base, HUGE_PAGE_2M),
+            PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+            CacheMode::Wb,
+        )
+        .unwrap();
+        efi.map_range(
             PhysRegion::from_start_len(rt_data_phys, 0x10_000),
             PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+            CacheMode::Wb,
+        )
+        .unwrap();
+        // Pass 2: Typ 3 & Typ 5 splitten ggf. 2-MiB-RW+NX-Seiten sauber auf striktes R+X (0 RWX!).
+        efi.map_range(
+            PhysRegion::from_start_len(bs_code_phys, 0x4000),
+            PTE_PRESENT,
             CacheMode::Wb,
         )
         .unwrap();
@@ -1338,9 +1355,15 @@ mod tests {
             assert_eq!(efi.pml4_entry(idx), master_ro.pml4_entry(idx));
         }
 
-        // EfiRuntimeServicesCode ist strikt R+X, BootServicesData & RuntimeData RW+NX, Null unmapped.
+        // EfiRuntimeServicesCode & EfiBootServicesCode strikt R+X, Nachbarseiten RW+NX, Null unmapped.
         let (rc_pte, _) = efi.lookup(rt_code_phys).unwrap();
         assert_eq!(rc_pte & (PTE_WRITABLE | PTE_NX), 0);
+        let (bc_pte, bc_2m) = efi.lookup(0xBD57_5A3A).unwrap();
+        assert!(!bc_2m);
+        assert_eq!(bc_pte & (PTE_WRITABLE | PTE_NX), 0);
+        let (adj_pte, _) = efi.lookup(0xBD57_4000).unwrap();
+        assert_ne!(adj_pte & PTE_WRITABLE, 0);
+        assert_ne!(adj_pte & PTE_NX, 0);
         let (bs_pte, _) = efi.lookup(bs_data_phys + 0x20).unwrap();
         assert_ne!(bs_pte & PTE_WRITABLE, 0);
         assert_ne!(bs_pte & PTE_NX, 0);
