@@ -13,7 +13,9 @@ description: >-
 
 Standard-Runbook für Cleanroom-Recherchen, Architektur-/Feature-Entwürfe, Backlog-Erfassung
 und die Ablage wechselseitig verlinkter GitHub-Tickets im isolierten Git-Worktree
-`.worktrees/research` (Gegenstück zum `implement`-Skill).
+`.worktrees/research` (Gegenstück zum `implement`-Skill). Wird auch standardmäßig ausgeführt,
+sobald der Nutzer einen per `/plan` entworfenen Einzel-Feature- oder Architektur-Plan freigibt,
+sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
 
 ## 1. Worktree-Isolation (`.worktrees/research`)
 
@@ -39,10 +41,11 @@ und die Ablage wechselseitig verlinkter GitHub-Tickets im isolierten Git-Worktre
 1. **Code-IST- & Invarianten-Audit:**
    - Prüfe den aktuellen Codebestand (auf `dev` bzw. `<wt>`), `AGENTS.md`, `docs/roadmap.md` und
      `docs/backlog-plan.md` (höchste vergebene `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Nummer).
-   - Wahre das **Cleanroom-Prinzip** (`MIT OR Apache-2.0`: keine Inspektion fremder Host-Binaries
-     oder GPL-Quellen) sowie alle FerrumOS-Invarianten (`#![no_std]`, `16-KiB`-Kernel-Stack mit
-     `<= 2.048 B`/Fn, `alloc_zeroed`-Niche-Sicherheit, Core-2-Duo-ISA-Reinheit auf `A1181`,
-     ASCII `FerrumOS` auf `COM1`/`con_out` vs. `ϜerrumΩΣ` im GOP-Renderer).
+   - Wahre das **Cleanroom-Prinzip** (`MIT OR Apache-2.0`: für öffentlich dokumentierte UNIX-/CLI-Optionen
+     bei Bedarf nach öffentlichen Manpages / POSIX-Spezifikationen im Internet via `search_web` suchen —
+     niemals lokale Host-Binaries per `--help`/`strings`/Disassembly oder GPL-Quellen inspizieren) sowie alle
+     FerrumOS-Invarianten (`#![no_std]`, `16-KiB`-Kernel-Stack mit `<= 2.048 B`/Fn, `alloc_zeroed`-Niche-Sicherheit,
+     Core-2-Duo-ISA-Reinheit auf `A1181`, ASCII `FerrumOS` auf `COM1`/`con_out` vs. `ϜerrumΩΣ` im GOP-Renderer).
 2. **Detailplan unter `<wt>/docs/<slug>-plan.md` ablegen:**
    - Sprache: **Deutsch**; **keine** lokalen Benutzerpfade (`file://` oder `/home/...`), sondern
      ausschließlich relative Repo-Links (`../crates/...`, `backlog-plan.md`).
@@ -52,6 +55,20 @@ und die Ablage wechselseitig verlinkter GitHub-Tickets im isolierten Git-Worktre
      ```
    - Gehört eine Skizze als PNG zur Planung, lege sie unter `<wt>/assets/<slug>.png` ab und binde
      sie im Detailplan relativ (`../assets/<slug>.png`) ein.
+   - **Monochrome Blueprint-/Sequenzdiagramm-Skizzen (`assets/<slug>.png`):**
+     - Stil: Monochromes technisches Diagramm auf hellem Punktraster-Papier (`#f7f7f5` + Punktraster,
+       schraffierte Schattenboxen, Phasen-Klammern links, zwei schraffierte Zusammenfassungs-Karten unten;
+       Referenz: `assets/bootloader-pe-signing-sequence.png`).
+     - Ist der `image-generator`-Subagent nicht verfügbar (z. B. `HTTP 503`) oder exakte technische
+       Beschriftung gefordert, generiere ein SVG in `scratch/` und rendere es deterministisch via
+       `rsvg-convert` nach `<wt>/assets/<slug>.png`:
+       - Nutze `JetBrains Mono` als Hauptschrift, rendere das altgriechische Digamma `Ϝ` (`U+03DC`,
+         fehlt in JetBrains Mono!) jedoch explizit über
+         `<tspan font-family="DejaVu Sans Mono, DejaVu Sans, monospace" font-weight="700">Ϝ</tspan>`.
+       - Hinterlege Pfeil- und Self-Arrow-Texte auf gestrichelten Lifelines mit einem deckenden
+         Papier-Rechteck (`fill="#f7f7f5" fill-opacity="0.93"`).
+       - Prüfe das fertig gerenderte PNG vor `git add` **immer** visuell per `read_file` auf
+         Randabstände, Kasten-Überläufe und korrekte Sonderzeichen.
 
 ## 3. Backlog-Eintrag in `docs/backlog-plan.md` (`<= 4` Sätze)
 
