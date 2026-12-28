@@ -10,13 +10,22 @@ KERNEL_IVY_TARGET := targets/x86_64-unknown-none-ivy.json
 KERNEL_IVY_NAME   := x86_64-unknown-none-ivy
 KERNEL_BDW_TARGET := targets/x86_64-unknown-none-broadwell.json
 KERNEL_BDW_NAME   := x86_64-unknown-none-broadwell
+USER_SSE2_TARGET  := targets/x86_64-unknown-none-user-sse2.json
+USER_SSE2_NAME    := x86_64-unknown-none-user-sse2
 BUILD_STD         := -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem
+USER_BUILD_STD    := -Z json-target-spec -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem
 PROFILE           ?= debug
 REQUIRE_SIGNED    ?= 0
 CARGO_FLAGS       := $(if $(filter release,$(PROFILE)),--release,)
 BOOT_FEATURES     := $(if $(filter 1,$(REQUIRE_SIGNED)),--features require-signed-kernel,)
 ESP_DIR           := target/esp
 KERNELS_DIR       := target/kernels
+COREUTILS_DIR     := target/coreutils
+COREUTILS_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/coreutils
+COREUTILS_SIGNED  := $(COREUTILS_DIR)/coreutils.elf
+DEV_USER_KEY_PFX  := target/dev-keys/user-signing
+USER_SIGN_KEY     := $(if $(FERRUM_SIGNING_KEY),$(FERRUM_SIGNING_KEY),$(DEV_USER_KEY_PFX).key)
+USER_SIGN_PUB_ENV := $(if $(FERRUM_SIGNING_KEY),,FERRUM_USER_ELF_PUBKEY=$(CURDIR)/$(DEV_USER_KEY_PFX).pub)
 EFI_BIN           := target/$(UEFI_TARGET_NAME)/$(PROFILE)/ferrum-boot.efi
 EFI_NAMED         := target/ferrumOs.efi64
 EFI_DEST          := $(ESP_DIR)/EFI/BOOT/BOOTX64.EFI
@@ -25,7 +34,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release kernels kernels-release stack-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
+.PHONY: help build release user-signing-key coreutils coreutils-release kernels kernels-release stack-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -55,16 +64,33 @@ build:
 release:
 	$(MAKE) PROFILE=release REQUIRE_SIGNED=$(REQUIRE_SIGNED) build
 
-kernels:
+user-signing-key:
+	@if [ -z "$(FERRUM_SIGNING_KEY)" ]; then \
+		python3 scripts/gen-dev-signing-key.py --ensure $(DEV_USER_KEY_PFX); \
+	fi
+
+coreutils: user-signing-key
+	mkdir -p $(COREUTILS_DIR)
+	cargo build -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(COREUTILS_RAW) -o $(COREUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--applet mem=applet_mem:0x03:4 \
+		--applet date=applet_date:0x05:4 \
+		--applet faulttest=applet_faulttest:0x01:4
+
+coreutils-release:
+	$(MAKE) PROFILE=release coreutils
+
+kernels: user-signing-key
 	mkdir -p $(KERNELS_DIR)
 	rm -f $(KERNELS_DIR)/*-kernel.img
-	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 $(CARGO_FLAGS)
+	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_CORE2_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1181
-	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 $(CARGO_FLAGS)
+	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1278
-	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
+	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1425
-	cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 $(CARGO_FLAGS)
+	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1502
 
 stack-check:
@@ -74,25 +100,27 @@ kernels-release:
 	$(MAKE) PROFILE=release kernels
 	$(MAKE) stack-check
 
-esp: build kernels
-	mkdir -p $(ESP_DIR)/EFI/BOOT
+esp: build kernels coreutils
+	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
 	cp $(EFI32_NAMED) $(EFI32_DEST)
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
+	cp $(COREUTILS_SIGNED) $(ESP_DIR)/EFI/FERRUM/coreutils.elf
 
-esp-release: release kernels-release
-	mkdir -p $(ESP_DIR)/EFI/BOOT
+esp-release: release kernels-release coreutils-release
+	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
 	cp $(EFI32_NAMED) $(EFI32_DEST)
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
+	cp $(COREUTILS_SIGNED) $(ESP_DIR)/EFI/FERRUM/coreutils.elf
 
-image: build kernels
-	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED)
+image: build kernels coreutils
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(COREUTILS_SIGNED)
 
-image-release: release kernels-release
-	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED)
+image-release: release kernels-release coreutils-release
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(COREUTILS_SIGNED)
 
 run: esp-release
 	./scripts/run-qemu.sh $(ESP_DIR)
@@ -104,7 +132,7 @@ test-qemu-smoke: image-release
 	python3 scripts/smoke-test-qemu.py --image $(IMG_OUT)
 
 test:
-	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf
+	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
 	cargo test -p ferrum-boot --lib
 	cargo test -p ferrum-common --features splash
 	cargo test -p ferrum-hal-nvram --no-default-features
@@ -139,7 +167,7 @@ test:
 
 check:
 	cargo fmt --all -- --check
-	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf
+	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
 	cargo check -p ferrum-common --features splash
 	cargo check -p ferrum-hal-nvram --no-default-features
 	cargo check -p ferrum-hal-nvram --no-default-features --features "write,geo"
@@ -171,12 +199,13 @@ check:
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502
 	cargo check -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD)
 	cargo check -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD)
+	cargo check -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 
 fmt:
 	cargo fmt --all
 
 clippy:
-	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -- -D warnings
+	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -- -D warnings
 	cargo clippy -p ferrum-common --features splash -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features --features "write,geo" -- -D warnings
@@ -211,6 +240,7 @@ clippy:
 	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
+	cargo clippy -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 
 clean:
 	cargo clean

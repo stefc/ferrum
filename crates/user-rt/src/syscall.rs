@@ -1,0 +1,314 @@
+//! Dünne `x86_64`-`SYSCALL`-Wrapper (`syscall0..syscall6`) & ABI-Konstanten für Ring 3.
+
+/// Syscall-Nummern gemäß `docs/PROCESS_IPC_SPEC.md` §7.4.
+pub const SYS_EXIT: u64 = 0;
+pub const SYS_YIELD: u64 = 1;
+pub const SYS_CALL: u64 = 2;
+pub const SYS_RECV: u64 = 3;
+pub const SYS_REPLY: u64 = 4;
+pub const SYS_PULSE: u64 = 5;
+pub const SYS_LEASE_IO: u64 = 6;
+pub const SYS_SPAWN: u64 = 7;
+pub const SYS_MEM_MAP: u64 = 8;
+pub const SYS_ELF_VERIFY: u64 = 9;
+
+/// Konventionelle Capability-Slots für `coreutils.elf`-Applets (No Ambient Authority).
+pub const CAP_TTY_OUT: u32 = 0;
+pub const CAP_MEM_RO: u32 = 1;
+pub const CAP_CLOCK_PAGE: u32 = 1;
+
+/// Op-Codes der `Phase-A`-`KernelService`-Gateways.
+pub const OP_QUERY_HEAP_STATS: u16 = 0x0001;
+pub const OP_TTY_WRITE: u16 = 0x0001;
+
+/// Lease-Flags (`LEASE_READ` = `&[u8]`, `LEASE_WRITE` = `&mut [u8]`).
+pub const LEASE_READ: u32 = 1 << 0;
+pub const LEASE_WRITE: u32 = 1 << 1;
+
+/// Hubris Memory Lease Deskriptor (`16 B`, ABI-identisch zum Kernel).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeaseDesc {
+    pub user_vaddr: u64,
+    pub len: u32,
+    pub flags: u32,
+}
+
+/// Vollständige Register-Antwort eines `sys_call` (`RAX` + bis zu `40 B` Payload).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallReply {
+    pub status: i64,
+    pub words: [u64; 5],
+}
+
+/// Packt `(target_handle, op_code, lease_count, flags)` in das `RDI`-Register für `sys_call`.
+#[inline]
+pub const fn pack_call_arg(target_handle: u32, op_code: u16, lease_count: u8, flags: u8) -> u64 {
+    (target_handle as u64)
+        | ((op_code as u64) << 32)
+        | ((lease_count as u64) << 48)
+        | ((flags as u64) << 56)
+}
+
+/// Führt einen `SYSCALL` mit 0 Argumenten aus.
+///
+/// # Safety
+/// Der Aufrufer muss sicherstellen, dass Syscall-Nummer und ABI-Konvention zum Kernel passen.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(always)]
+pub unsafe fn syscall0(nr: u64) -> i64 {
+    let ret: i64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") nr => ret,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack)
+        );
+    }
+    ret
+}
+
+/// Host-Stub für [`syscall0`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub unsafe fn syscall0(_nr: u64) -> i64 {
+    -3
+}
+
+/// Führt einen `SYSCALL` mit 1 Argument aus.
+///
+/// # Safety
+/// Syscall-Nummer und Argument `a0` müssen dem FerrumOS-Syscall-ABI entsprechen.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(always)]
+pub unsafe fn syscall1(nr: u64, a0: u64) -> i64 {
+    let ret: i64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") nr => ret,
+            in("rdi") a0,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack)
+        );
+    }
+    ret
+}
+
+/// Host-Stub für [`syscall1`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub unsafe fn syscall1(_nr: u64, _a0: u64) -> i64 {
+    -3
+}
+
+/// Führt einen `SYSCALL` mit 2 Argumenten aus.
+///
+/// # Safety
+/// Syscall-Nummer und Argumente `a0..a1` müssen dem FerrumOS-Syscall-ABI entsprechen.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(always)]
+pub unsafe fn syscall2(nr: u64, a0: u64, a1: u64) -> i64 {
+    let ret: i64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") nr => ret,
+            in("rdi") a0,
+            in("rsi") a1,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack)
+        );
+    }
+    ret
+}
+
+/// Host-Stub für [`syscall2`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub unsafe fn syscall2(_nr: u64, _a0: u64, _a1: u64) -> i64 {
+    -3
+}
+
+/// Führt einen `SYSCALL` mit 3 Argumenten aus.
+///
+/// # Safety
+/// Syscall-Nummer und Argumente `a0..a2` müssen dem FerrumOS-Syscall-ABI entsprechen.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(always)]
+pub unsafe fn syscall3(nr: u64, a0: u64, a1: u64, a2: u64) -> i64 {
+    let ret: i64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") nr => ret,
+            in("rdi") a0,
+            in("rsi") a1,
+            in("rdx") a2,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack)
+        );
+    }
+    ret
+}
+
+/// Host-Stub für [`syscall3`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub unsafe fn syscall3(_nr: u64, _a0: u64, _a1: u64, _a2: u64) -> i64 {
+    -3
+}
+
+/// Führt einen `SYSCALL` mit 6 Argumenten aus und liefert Status + `40 B` Register-Antwort.
+///
+/// # Safety
+/// Alle Register-Argumente (inkl. etwaiger Zeiger in `a5`) müssen gültig sein.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(always)]
+pub unsafe fn syscall6_reply(
+    nr: u64,
+    a0: u64,
+    mut a1: u64,
+    mut a2: u64,
+    mut a3: u64,
+    mut a4: u64,
+    mut a5: u64,
+) -> CallReply {
+    let status: i64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") nr => status,
+            in("rdi") a0,
+            inout("rsi") a1,
+            inout("rdx") a2,
+            inout("r10") a3,
+            inout("r8") a4,
+            inout("r9") a5,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack)
+        );
+    }
+    CallReply {
+        status,
+        words: [a1, a2, a3, a4, a5],
+    }
+}
+
+/// Host-Stub für [`syscall6_reply`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+pub unsafe fn syscall6_reply(
+    _nr: u64,
+    _a0: u64,
+    _a1: u64,
+    _a2: u64,
+    _a3: u64,
+    _a4: u64,
+    _a5: u64,
+) -> CallReply {
+    CallReply {
+        status: -3,
+        words: [0; 5],
+    }
+}
+
+/// Beendet den aktuellen Ring-3-Prozess (`code == 0` -> `Parked`-Pool).
+#[inline]
+pub fn sys_exit(code: i64) -> ! {
+    unsafe {
+        let _ = syscall1(SYS_EXIT, code as u64);
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Gibt den Rest der laufenden Zeitscheibe freiwillig ab.
+#[inline]
+pub fn sys_yield() {
+    unsafe {
+        let _ = syscall0(SYS_YIELD);
+    }
+}
+
+/// Synchroner `40-B`-Register-RPC ohne Leases.
+#[inline]
+pub fn sys_call_reg(target_handle: u32, op_code: u16, words: [u64; 5]) -> CallReply {
+    let rdi = pack_call_arg(target_handle, op_code, 0, 0);
+    unsafe {
+        syscall6_reply(
+            SYS_CALL, rdi, words[0], words[1], words[2], words[3], words[4],
+        )
+    }
+}
+
+/// Synchroner RPC mit `1..=4` Memory Leases (`R9 = lease_ptr`).
+#[inline]
+pub fn sys_call_leases(
+    target_handle: u32,
+    op_code: u16,
+    leases: &[LeaseDesc],
+    words: [u64; 4],
+) -> CallReply {
+    let cnt = leases.len().min(4) as u8;
+    let rdi = pack_call_arg(target_handle, op_code, cnt, 0);
+    let lease_ptr = leases.as_ptr() as u64;
+    unsafe {
+        syscall6_reply(
+            SYS_CALL, rdi, words[0], words[1], words[2], words[3], lease_ptr,
+        )
+    }
+}
+
+/// Mappt ein `SharedMem`- oder `ReadOnlyKernelPage`-Handle in die Lower Half.
+#[inline]
+pub fn sys_mem_map(handle: u32, hint_vaddr: u64, flags: u64) -> i64 {
+    unsafe { syscall3(SYS_MEM_MAP, handle as u64, hint_vaddr, flags) }
+}
+
+/// Schreibt einen Byte-Slice per `LEASE_READ` an das `TtyWriteOnly`-Gateway.
+#[inline]
+pub fn tty_write(tty_handle: u32, bytes: &[u8]) -> i64 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let lease = [LeaseDesc {
+        user_vaddr: bytes.as_ptr() as u64,
+        len: bytes.len().min(4096) as u32,
+        flags: LEASE_READ,
+    }];
+    let rep = sys_call_leases(tty_handle, OP_TTY_WRITE, &lease, [0; 4]);
+    rep.status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_call_arg_matches_kernel_abi() {
+        let packed = pack_call_arg(7, 0x1234, 2, 0x05);
+        assert_eq!(packed & 0xFFFF_FFFF, 7);
+        assert_eq!((packed >> 32) & 0xFFFF, 0x1234);
+        assert_eq!((packed >> 48) & 0xFF, 2);
+        assert_eq!((packed >> 56) & 0xFF, 0x05);
+        assert_eq!(core::mem::size_of::<LeaseDesc>(), 16);
+    }
+}

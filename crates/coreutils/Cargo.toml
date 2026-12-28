@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-coreutils"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ed25519-signiertes Multi-Entry Ring-3 Binary coreutils.elf (mem, date, faulttest)"
+
+[[bin]]
+name = "coreutils"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrum-user-rt = { path = "../user-rt" }
+
+[lints]
+workspace = true

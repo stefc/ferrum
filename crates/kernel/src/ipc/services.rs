@@ -122,6 +122,15 @@ impl IpcTraceRing {
         }
         (out, self.count)
     }
+
+    /// Kopiert alle Einträge heap-gestützt in einen `Vec` (schont den `16-KiB`-Kernel-Stack).
+    pub fn snapshot_vec(&self) -> alloc::vec::Vec<Option<IpcTraceEvent>> {
+        let mut out = alloc::vec::Vec::with_capacity(self.count);
+        for i in 0..self.count {
+            out.push(self.entries[(self.head + i) % IPC_TRACE_CAP]);
+        }
+        out
+    }
 }
 
 pub static IPC_TRACE_ENABLED: AtomicBool = AtomicBool::new(true);

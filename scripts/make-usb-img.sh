@@ -19,6 +19,7 @@ EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
 KERNELS_DIR="${3:-${SCRIPT_DIR}/../target/kernels}"
 EFI32_BIN="${4:-$(dirname "${EFI_BIN}")/ferrumOs.efi32}"
+COREUTILS_BIN="${5:-${SCRIPT_DIR}/../target/coreutils/coreutils.elf}"
 
 if [[ -z "${EFI_BIN}" || -z "${OUT_IMG}" ]]; then
   echo "Verwendung: $0 <ferrumOs.efi64> <output.img> [kernels-dir] [ferrumOs.efi32]" >&2
@@ -89,6 +90,12 @@ fi
 if [[ "${KERNEL_COUNT}" -eq 0 ]]; then
   echo "Fehler: Keine 'kernel.a*' in '${KERNELS_DIR}' gefunden." >&2
   exit 1
+fi
+
+# Signiertes Ring-3-Binary `coreutils.elf` unter ::/EFI/FERRUM/ ablegen (M11).
+if [[ -f "${COREUTILS_BIN}" ]]; then
+  mmd -i "${PART_IMG}" ::/EFI/FERRUM
+  mcopy -i "${PART_IMG}" "${COREUTILS_BIN}" ::/EFI/FERRUM/coreutils.elf
 fi
 
 # Optional kleine Kennungsdatei mit Version ablegen

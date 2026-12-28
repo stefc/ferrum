@@ -201,12 +201,12 @@ def main() -> int:
 
         def base_cmd(
             vars_copy: Path,
-            boot_copy: Path,
+            boot_copy: Path | None,
             smp: int,
             accel_args: list[str],
             mem: str = "512M",
         ) -> list[str]:
-            return [
+            cmd = [
                 "qemu-system-x86_64",
                 *accel_args,
                 "-machine",
@@ -227,11 +227,19 @@ def main() -> int:
                 f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
                 "-drive",
                 f"if=pflash,format=raw,file={vars_copy}",
-                "-drive",
-                f"format=raw,file={boot_copy}",
             ]
+            if boot_copy is not None:
+                cmd += ["-drive", f"format=raw,file={boot_copy}"]
+            return cmd
 
         kvm_args = ["-enable-kvm", "-cpu", "host"] if has_kvm else []
+        a1502_cpu_args = ["-enable-kvm", "-cpu", "host"] if has_kvm else ["-cpu", "Broadwell"]
+        ring3_markers = [
+            "[PROC] coreutils.elf verified",
+            "[RING3 mem]",
+            "[RING3 date]",
+            "[PROC] ring3 selftest OK",
+        ]
 
         cases: list[tuple[str, list[str], list[str], float, list[str]]] = []
         avail_mib = host_mem_available_mib()
@@ -250,20 +258,20 @@ def main() -> int:
             ]
             cases.append(
                 (
-                    "a1278 (High-RAM 5G ZoneNormal + AP1) -smp 2",
+                    "a1278 (High-RAM 5G ZoneNormal + AP1 + Ring3) -smp 2",
                     c5,
-                    ["[KERNEL]", "[MM]", "[SMP] AP1 online", "[USB]", "/boot/efi"],
+                    ["[KERNEL]", "[MM]", "[SMP] AP1 online", "[USB]", "/boot/efi", *ring3_markers],
                     args.timeout,
-                    ["NORM=0 MiB"],
+                    ["NORM=0 MiB", "[PROC-ERR]"],
                 )
             )
         else:
             print(
-                f"[SKIP] a1278 (High-RAM 5G ZoneNormal + AP1) -smp 2 "
+                f"[SKIP] a1278 (High-RAM 5G ZoneNormal + AP1 + Ring3) -smp 2 "
                 f"(has_kvm={has_kvm}, MemAvailable={avail_mib} MiB < 6144 MiB)"
             )
         for smp in (2, 1):
-            # 1) A1278: AHCI + xHCI/EHCI + optional exFAT USB
+            # 1) A1278: AHCI + xHCI/EHCI + optional exFAT USB + Ring3 coreutils.elf
             v = tmp / f"vars-a1278-s{smp}.fd"
             b = tmp / f"boot-a1278-s{smp}.img"
             shutil.copy2(ovmf_vars_src, v)
@@ -290,22 +298,26 @@ def main() -> int:
                 "-device",
                 "usb-storage,bus=xhci.0,port=3,drive=usb3d,removable=on",
             ]
-            markers = ["[KERNEL]", "[USB]", "[PCI]", "/boot/efi"]
-            cases.append((f"a1278 (AHCI+xHCI+EHCI+FAT32{'/exFAT' if exfat_ok else ''}) -smp {smp}", c, markers, args.timeout, []))
+            markers = ["[KERNEL]", "[USB]", "[PCI]", "/boot/efi", *ring3_markers]
+            cases.append((f"a1278 (AHCI+xHCI+EHCI+FAT32{'/exFAT' if exfat_ok else ''}+Ring3) -smp {smp}", c, markers, args.timeout, ["[PROC-ERR]"]))
 
-            # 2) A1502: NVMe 512 B & 4Kn auf Bus 04
+            # 2) A1502: NVMe 512 B & 4Kn auf Bus 04 + USB-ESP-Boot + Ring3 (PCID+INVPCID+SMEP+SMAP)
             for bs, nvme_disk in (("512", disk_nvme_512), ("4096", disk_nvme_4k)):
                 v = tmp / f"vars-a1502-{bs}-s{smp}.fd"
                 b = tmp / f"boot-a1502-{bs}-s{smp}.img"
                 shutil.copy2(ovmf_vars_src, v)
                 shutil.copy2(img, b)
-                c = base_cmd(v, b, smp, kvm_args) + [
+                c = base_cmd(v, None, smp, a1502_cpu_args) + [
                     "-smbios",
                     "type=1,manufacturer=Apple Inc.,product=MacBookPro12,,1",
                     "-device",
                     "qemu-xhci,id=xhci",
                     "-device",
                     "usb-kbd,bus=xhci.0,port=1",
+                    "-drive",
+                    f"if=none,id=bootusb,format=raw,file={b}",
+                    "-device",
+                    "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
                     "-device",
                     "ioh3420,id=rp1,slot=1",
                     "-device",
@@ -319,10 +331,10 @@ def main() -> int:
                     "-device",
                     f"nvme,bus=rp4,serial=FERRUMNVME01,drive=nvme0,logical_block_size={bs},physical_block_size={bs}",
                 ]
-                markers = ["[KERNEL]", "[PCI]", "[USB]"]
-                cases.append((f"a1502 (NVMe {bs}B Bus04) -smp {smp}", c, markers, args.timeout, []))
+                markers = ["[KERNEL]", "[PCI]", "[USB]", "/boot/efi", *ring3_markers]
+                cases.append((f"a1502 (NVMe {bs}B Bus04 + Ring3) -smp {smp}", c, markers, args.timeout, ["[PROC-ERR]"]))
 
-            # 3) A1181: Core 2 Duo TCG (ohne KVM!) + OHCI-Bulk
+            # 3) A1181: Core 2 Duo TCG (ohne KVM, ohne PCID/AVX!) + OHCI-Bulk + Ring3
             v = tmp / f"vars-a1181-s{smp}.fd"
             b = tmp / f"boot-a1181-s{smp}.img"
             shutil.copy2(ovmf_vars_src, v)
@@ -339,8 +351,8 @@ def main() -> int:
                 "-device",
                 "usb-storage,bus=ohci.0,port=1,drive=usb1d",
             ]
-            markers = ["[KERNEL]", "[PCI]", "[USB]"]
-            cases.append((f"a1181 (core2duo TCG + OHCI) -smp {smp}", c, markers, max(args.timeout, 30.0), []))
+            markers = ["[KERNEL]", "[PCI]", "[USB]", "/boot/efi", *ring3_markers]
+            cases.append((f"a1181 (core2duo TCG + OHCI + Ring3) -smp {smp}", c, markers, max(args.timeout, 35.0), ["[PROC-ERR]"]))
 
         failed = 0
         for name, cmd, markers, to_s, forbidden in cases:

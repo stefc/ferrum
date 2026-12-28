@@ -149,6 +149,10 @@ fn try_execute_inspect_command(
     emit: &mut impl FnMut(&mut TtySessionServer, &str),
 ) -> bool {
     let mut out = String::new();
+    if crate::shell::proc_cmds::try_execute_proc_command(cmd, tsc_hz, &mut out) {
+        emit(tty_srv, &out);
+        return true;
+    }
     if cmd == "battery" {
         crate::shell::inspect_cmds::format_battery_report(smc_snapshot, &mut out);
         emit(tty_srv, &out);
@@ -263,7 +267,7 @@ fn try_execute_inspect_command(
         crate::shell::inspect_cmds::format_elfinfo(
             &target,
             &buf,
-            &ferrum_common::EMBEDDED_KERNEL_SIGNING_PUBKEY,
+            &ferrum_common::EMBEDDED_USER_ELF_SIGNING_PUBKEY,
             tsc_hz,
             &mut out,
         );
@@ -384,7 +388,7 @@ pub fn execute_command<F: FnMut(&str)>(
         "help" => {
             emit_msg(
                 tty_srv,
-                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | version | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | bootchart | dmesg [--save [pfad]] | watch [ms] <cmd> | sched | audio | tty | history | clear (Ctrl+L)\n  \x1b[36mInsp:\x1b[0m ptwalk <0xVA> | cpuid [leaf [sub]] | msr [name|0xHEX] | pci --dump <bb:dd.f> [--ext] | xxd <pfad|--phys 0xADDR [len]> | elfinfo <pfad> | battery | smc\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | cp/mv <src> <dst> | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mPipe:\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> /mnt/data/<file>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events | Ctrl+R (History)\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | Cmd+Q (Close) | PgUp/PgDn (Fn+Up/Down) | Esc (j/k/gg/G /pat n/N yy/p) | Esc+: (q, fs, vs <dir>, only, yank, n..nw)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | version | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | bootchart | dmesg [--save [pfad]] | watch [ms] <cmd> | sched | audio | tty | history | clear (Ctrl+L)\n  \x1b[36mProc:\x1b[0m run <mem|date|faulttest> | ps | capls [pid] | ipctrace [on|off|clear] | ipcbench\n  \x1b[36mInsp:\x1b[0m ptwalk <0xVA> | cpuid [leaf [sub]] | msr [name|0xHEX] | pci --dump <bb:dd.f> [--ext] | xxd <pfad|--phys 0xADDR [len]> | elfinfo <pfad> | battery | smc\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | cp/mv <src> <dst> | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mPipe:\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> /mnt/data/<file>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events | Ctrl+R (History)\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | Cmd+Q (Close) | PgUp/PgDn (Fn+Up/Down) | Esc (j/k/gg/G /pat n/N yy/p) | Esc+: (q, fs, vs <dir>, only, yank, n..nw)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
         }

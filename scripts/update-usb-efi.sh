@@ -21,6 +21,7 @@ PART="${1:-/dev/sda1}"
 EFI_BIN="${2:-${REPO_ROOT}/target/ferrumOs.efi64}"
 KERNELS_DIR="${3:-${REPO_ROOT}/target/kernels}"
 EFI32_BIN="${4:-${REPO_ROOT}/target/ferrumOs.efi32}"
+COREUTILS_BIN="${5:-${REPO_ROOT}/target/coreutils/coreutils.elf}"
 
 if [[ ! -b "${PART}" ]]; then
   echo "Fehler: Blockgerät '${PART}' existiert nicht." >&2
@@ -125,6 +126,13 @@ for kimg in "${KERNEL_FILES[@]}"; do
   sudo cmp -s "${kimg}" "${MOUNT_DIR}/EFI/BOOT/${base}"
   echo "OK: ${base} -> ${PART}:/EFI/BOOT/${base}"
 done
+
+if [[ -f "${COREUTILS_BIN}" ]]; then
+  sudo mkdir -p "${MOUNT_DIR}/EFI/FERRUM"
+  sudo cp "${COREUTILS_BIN}" "${MOUNT_DIR}/EFI/FERRUM/coreutils.elf"
+  sudo cmp -s "${COREUTILS_BIN}" "${MOUNT_DIR}/EFI/FERRUM/coreutils.elf"
+  echo "OK: coreutils.elf -> ${PART}:/EFI/FERRUM/coreutils.elf aktualisiert und geprüft."
+fi
 
 if [[ -x "${LABEL_SCRIPT}" ]] && \
    (command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1) && \

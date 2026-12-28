@@ -22,6 +22,13 @@ name = "ferrum-common"
 version = "0.11.0"
 
 [[package]]
+name = "ferrum-coreutils"
+version = "0.11.0"
+dependencies = [
+ "ferrum-user-rt",
+]
+
+[[package]]
 name = "ferrum-hal"
 version = "0.11.0"
 dependencies = [
@@ -103,6 +110,10 @@ dependencies = [
  "ferrum-common",
  "ferrum-hal",
 ]
+
+[[package]]
+name = "ferrum-user-rt"
+version = "0.11.0"
 
 [[package]]
 name = "float_eq"

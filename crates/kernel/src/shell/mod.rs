@@ -9,6 +9,7 @@ pub mod completion;
 pub mod fs_cmds;
 pub mod inspect_cmds;
 pub mod pipe;
+pub mod proc_cmds;
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod diag_cmds;

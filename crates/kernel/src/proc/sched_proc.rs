@@ -452,7 +452,7 @@ fn handle_sys_elf_verify(caller: ProcessId, frame: &SyscallFrame) -> Result<u32,
 
     let elf_id: ElfObjectId = verify_and_cache_elf(
         &buf,
-        &ferrum_common::EMBEDDED_KERNEL_SIGNING_PUBKEY,
+        &ferrum_common::EMBEDDED_USER_ELF_SIGNING_PUBKEY,
         ferrum_common::uelf::DEFAULT_USER_ELF_KEY_ID,
     )
     .map_err(|e| match e {

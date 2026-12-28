@@ -133,8 +133,43 @@ fn resolve_kernel_signing_pubkey(repo_root: &Path) -> [u8; 32] {
     read_pubkey_file(&repo_pub)
 }
 
+fn resolve_user_elf_signing_pubkey(repo_root: &Path, kernel_pubkey: [u8; 32]) -> [u8; 32] {
+    println!("cargo:rerun-if-env-changed=FERRUM_USER_ELF_PUBKEY");
+
+    // In Release-Builds (FERRUM_SIGNING_PUBKEY / FERRUM_SIGNING_KEY gesetzt) gilt derselbe
+    // Release-Key wie für den Kernel (`config/kernel-signing.pub`).
+    if env::var("FERRUM_SIGNING_PUBKEY")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || env::var("FERRUM_SIGNING_KEY")
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    {
+        return kernel_pubkey;
+    }
+
+    if let Ok(pub_env) = env::var("FERRUM_USER_ELF_PUBKEY") {
+        let trimmed = pub_env.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            let abs = if p.is_absolute() {
+                p
+            } else {
+                repo_root.join(p)
+            };
+            println!("cargo:rerun-if-changed={}", abs.display());
+            if abs.is_file() {
+                return read_pubkey_file(&abs);
+            }
+        }
+    }
+
+    kernel_pubkey
+}
+
 fn write_embedded_pubkey(repo_root: &Path) {
     let pubkey = resolve_kernel_signing_pubkey(repo_root);
+    let user_pubkey = resolve_user_elf_signing_pubkey(repo_root, pubkey);
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR fehlt"));
     let dst = out_dir.join("kernel_signing_pubkey.rs");
 
@@ -143,6 +178,17 @@ fn write_embedded_pubkey(repo_root: &Path) {
          pub const EMBEDDED_KERNEL_SIGNING_PUBKEY: [u8; 32] = [\n    ",
     );
     for (i, b) in pubkey.iter().enumerate() {
+        if i > 0 && i % 8 == 0 {
+            content.push_str("\n    ");
+        }
+        content.push_str(&format!("0x{b:02X}, "));
+    }
+    content.push_str(
+        "\n];\n\n\
+         /// Eingebetteter 32-Byte-Ed25519-Public-Key für signierte Ring-3-User-`ELF64` (`SIG1`).\n\
+         pub const EMBEDDED_USER_ELF_SIGNING_PUBKEY: [u8; 32] = [\n    ",
+    );
+    for (i, b) in user_pubkey.iter().enumerate() {
         if i > 0 && i % 8 == 0 {
             content.push_str("\n    ");
         }

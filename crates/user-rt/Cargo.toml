@@ -1,0 +1,9 @@
+[package]
+name = "ferrum-user-rt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Schlankes no_std Userspace-SDK (SYSCALL, Leases, ClockPage, BufWriter) für FerrumOS Ring 3"
+
+[lints]
+workspace = true

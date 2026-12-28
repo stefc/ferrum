@@ -15,6 +15,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "battery",
     "blk",
     "bootchart",
+    "capls",
     "cat",
     "cd",
     "clear",
@@ -33,6 +34,8 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "help",
     "history",
     "idt",
+    "ipcbench",
+    "ipctrace",
     "irq",
     "kbd",
     "light",
@@ -48,11 +51,13 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "nvram",
     "pci",
     "poweroff",
+    "ps",
     "ptwalk",
     "pwd",
     "reboot",
     "rm",
     "rmdir",
+    "run",
     "sched",
     "shutdown",
     "smc",
@@ -207,6 +212,24 @@ pub fn complete_line(
     }
 
     let first_cmd = line.split_whitespace().next().unwrap_or("");
+    if first_cmd == "run" {
+        let applets = ["date", "faulttest", "mem"];
+        let matches: Vec<String> = applets
+            .iter()
+            .filter(|a| a.starts_with(token))
+            .map(|a| String::from(*a))
+            .collect();
+        return finalize_matches(matches, token, start_byte, end_byte, true);
+    }
+    if first_cmd == "ipctrace" {
+        let opts = ["clear", "off", "on"];
+        let matches: Vec<String> = opts
+            .iter()
+            .filter(|o| o.starts_with(token))
+            .map(|o| String::from(*o))
+            .collect();
+        return finalize_matches(matches, token, start_byte, end_byte, true);
+    }
     let wants_dev = matches!(first_cmd, "gpt" | "blk" | "mount");
     let wants_path = matches!(
         first_cmd,
@@ -291,9 +314,13 @@ mod tests {
 
         assert_eq!(
             complete_command_word("ca", 0, 2),
+            CompletionOutcome::Choices(alloc::vec![String::from("capls"), String::from("cat")])
+        );
+        assert_eq!(
+            complete_command_word("cat", 0, 3),
             CompletionOutcome::Replace {
                 start_byte: 0,
-                end_byte: 2,
+                end_byte: 3,
                 replacement: String::from("cat "),
             }
         );
