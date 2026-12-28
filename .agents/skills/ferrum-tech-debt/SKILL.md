@@ -3,8 +3,10 @@ name: ferrum-tech-debt
 description: >-
   Use this skill when adding, updating, auditing, prioritizing, or reviewing backlog items
   and technical debt (`[TD-XX]`, `[PERF-XX]`, `[UX-XX]`, or user-requested items in
-  `docs/backlog-plan.md`) in FerrumOS, or when proposing concrete ideas to accelerate
-  boot/runtime performance and improve the "Forge Glass" UX on MacBook hardware
+  `docs/backlog-plan.md`) in FerrumOS, creating or updating mutually linked GitHub issues
+  for planning documents (<= 4-sentence summary, optional side-by-side PNG sketch, and full
+  planning document attached in a collapsible `<details>` block), or proposing concrete ideas
+  to accelerate boot/runtime performance and improve the "Forge Glass" UX on MacBook hardware
   (`A1181`..`A1708`).
 ---
 
@@ -78,7 +80,54 @@ Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezi
 - Trage neue Tickets erst in `docs/backlog-plan.md` ein, wenn der Nutzer das Festhalten angefragt
   oder der Auswahl zugestimmt hat.
 
-## 4. Ideen-Präsentation: OS-Beschleunigung & UX-Verbesserung
+## 4. GitHub-Ticket-Format für Planungsdokumente (`<= 4` Sätze, PNG daneben & `<details>`-Vollanhang)
+
+Wenn zu einem Backlog-/Planungsthema (`docs/<slug>-plan.md` bzw. `docs/planning/...`) ein GitHub-Ticket
+angelegt oder aktualisiert wird (siehe auch Skill `research`), gilt verbindlich folgender Aufbau:
+
+1. **Einzeiliger Tracking-Kopf:**
+   - Verlinkt beidseitig auf `docs/backlog-plan.md` und die gepushte Planungsdatei `docs/<slug>-plan.md`
+     (Permalinks auf den Commit-SHA bzw. Ziel-Branch + Raw-Datei-Link), während `docs/<slug>-plan.md`
+     und `docs/backlog-plan.md` im Repo auf `[#<N>](https://github.com/stefc/ferrum/issues/<N>)` zeigen.
+2. **Sichtbarer Hauptbereich — strikt 4-Sätze-Regel (+ optionale PNG-Skizze daneben):**
+   - Im direkt sichtbaren Teil des GitHub-Tickets steht **nur eine Zusammenfassung des
+     Planungsdokuments nach der 4-Sätze-Regel** (**maximal 4 Sätze**, mit Code-IST-Abgleich und
+     Ticket-Querverweisen — niemals der aufgeklappte Langplan!).
+   - **Wenn in der Planung eine Skizze als PNG enthalten ist** (z. B. `assets/<slug>.png`), muss diese
+     direkt **neben der Zusammenfassung** im sichtbaren Kopfbereich stehen (zweispaltige GFM-Tabelle:
+     links die `<= 4`-Sätze-Zusammenfassung, rechts das anklickbare PNG über
+     `https://raw.githubusercontent.com/stefc/ferrum/<sha>/assets/<slug>.png`):
+     ```markdown
+     <table>
+     <tr>
+     <td valign="top">
+
+     <Zusammenfassung des Planungsdokuments in maximal 4 Sätzen>
+
+     </td>
+     <td width="46%" valign="top">
+     <a href="https://github.com/stefc/ferrum/blob/<sha>/assets/<slug>.png"><img src="https://raw.githubusercontent.com/stefc/ferrum/<sha>/assets/<slug>.png" alt="<Skizzentitel>" /></a>
+     </td>
+     </tr>
+     </table>
+     ```
+   - Enthält die Planung **keine** PNG-Skizze, steht oben schlicht der 4-Sätze-Absatz ohne Tabelle.
+3. **Planungsdokument in Gänze anhängen (`<details>`):**
+   - Da die öffentliche GitHub-CLI/API keine binären `user-attachments`-Uploads an Issues erlaubt, wird
+     das komplette Planungsdokument `docs/<slug>-plan.md` direkt unter der Zusammenfassung **ungekürzt
+     in Gänze** in einem eingeklappten `<details>`-Block angehängt (zwingend mit Leerzeile direkt nach
+     `</summary>`, damit GitHub Überschriften, Tabellen, Codeblöcke und Mermaid-Diagramme rendert, und
+     mit aufgelösten GitHub-`blob/`- bzw. `raw.githubusercontent.com`-URLs statt relativer `../`-Links):
+     ```markdown
+     <details>
+     <summary><strong>Vollständiges Planungsdokument: <code>docs/&lt;slug&gt;-plan.md</code></strong> (aufklappen)</summary>
+
+     <gesamter Inhalt des Planungsdokuments in Gänze>
+
+     </details>
+     ```
+
+## 5. Ideen-Präsentation: OS-Beschleunigung & UX-Verbesserung
 
 Präsentiere dem Nutzer zusätzlich zum Tech-Debt-Befund jeweils **2–4 konkrete, maßgeschneiderte
 Ideen** (mit geschätztem Effekt, Komplexität `S`/`M`/`L` und passendem Milestone-Kontext), die
