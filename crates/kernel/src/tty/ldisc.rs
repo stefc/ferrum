@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Zeilendisziplin (`LineDiscipline`) für das Rex-inspirierte TTY-Backend.
 //!
 //! Der Interrupt-/RX-Byte-Ring (`rx_ring: [u8; 256]`) bleibt statisch und

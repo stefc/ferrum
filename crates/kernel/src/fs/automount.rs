@@ -118,15 +118,17 @@ pub fn auto_mount_boot_esp<F: FnMut(&str)>(
     };
 
     match vfs.mount_partition(
-        "/boot/efi",
-        &dev_name,
-        boot_pref,
-        MountMode::ReadOnly,
+        super::MountRequest {
+            mountpoint: "/boot/efi",
+            device_name: &dev_name,
+            pref: boot_pref,
+            requested_mode: Some(MountMode::ReadOnly),
+        },
         storage,
         usb,
         plat,
     ) {
-        Ok(stats) => {
+        Ok((stats, _)) => {
             let mut msg = String::new();
             let _ = writeln!(
                 msg,
@@ -193,11 +195,13 @@ pub fn auto_mount_boot_esp<F: FnMut(&str)>(
         };
         let is_exfat = probe_and_mount(&mut io, true).is_ok_and(|v| v.as_fs() == FsKind::ExFat);
         if is_exfat {
-            if let Ok((stats, actual_mode)) = vfs.mount_partition_with_default(
-                "/mnt/data",
-                &dname,
-                dpref,
-                None,
+            if let Ok((stats, actual_mode)) = vfs.mount_partition(
+                super::MountRequest {
+                    mountpoint: "/mnt/data",
+                    device_name: &dname,
+                    pref: dpref,
+                    requested_mode: None,
+                },
                 storage,
                 usb,
                 plat,

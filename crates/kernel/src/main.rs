@@ -30,7 +30,7 @@ mod fs;
     allow(dead_code)
 )]
 mod graphics;
-mod hud_loop;
+mod hud;
 #[cfg_attr(
     all(target_arch = "x86_64", target_os = "none"),
     allow(dead_code, unused_imports)
@@ -42,6 +42,7 @@ mod platform;
 mod runtime;
 #[cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code))]
 mod sched;
+mod services;
 mod shell;
 mod tty;
 
@@ -273,8 +274,13 @@ fn run_pre_mm_steps(
     unsafe {
         panic::register_context(boot_info);
         arch::init_protection(panic::handle_exception);
+        mm::stack_probe::init_bsp_stack_sentinel();
+        mm::stack_probe::init_ist1_stack_sentinel();
     }
-    serial_write_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv (16-KiB-Stack + Guard)\n");
+    services::BOOT_STAGE_TIMELINE
+        .lock()
+        .record(services::BootStage::Protection, read_tsc());
+    serial_write_str("[KERNEL] GDT/TSS(IST1)/IDT aktiv (16-KiB-Stack + Guard + Sentinel)\n");
 
     // ---- Bootstep 7 (M4): Buddy, 4-Level-Paging (PAT-WC) & SLUB-Heap ----
     report_boot_step(
@@ -313,6 +319,9 @@ fn run_pre_mm_steps(
     let gpu_bar0_early = 0u64;
 
     let mm_report = unsafe { mm::init(boot_info, timing.tsc_hz, gpu_bar0_early) };
+    services::BOOT_STAGE_TIMELINE
+        .lock()
+        .record(services::BootStage::MemoryPatWc, read_tsc());
     log_mm_init_report(&mm_report, tty_srv);
 
     PreMmResult {
@@ -360,6 +369,9 @@ fn init_acpi_and_runtime(
         .elapsed_ms(irq_start_tsc)
         .unwrap_or(handoff_elapsed_ms);
     unsafe { arch::enable_interrupts() };
+    services::BOOT_STAGE_TIMELINE
+        .lock()
+        .record(services::BootStage::AcpiIrq, read_tsc());
     let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
     log_acpi_and_irq_init(
         &acpi_info_tmp,
@@ -476,6 +488,11 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         boot_info.audio.tsc_hz
     };
     let handoff_tsc = read_tsc();
+    {
+        let mut tl = services::BOOT_STAGE_TIMELINE.lock();
+        tl.init(boot_info.anim.boot_start_tsc, tsc_hz);
+        tl.record(services::BootStage::KernelEntry, handoff_tsc);
+    }
     let expected_ms = boot_info.anim.expected_duration_ms.max(1);
     let splash_target_ms = expected_ms.saturating_sub(1_050).max(250);
     let handoff_elapsed_ms = boot_info.anim.elapsed_ms(handoff_tsc).unwrap_or(0);
@@ -566,6 +583,10 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         serial_write_str("[KERNEL] Grafik-Handoff aktiv (BootScreenRenderer)\n");
     }
 
+    services::BOOT_STAGE_TIMELINE
+        .lock()
+        .record(services::BootStage::KernelReady, read_tsc());
+
     // ---- Bootstep 9 (M3/M4): Forge Glass Console & Echtzeit-Übergang ----
     report_boxed_step(
         "9. Forge Glass console ready",
@@ -577,7 +598,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         &mut fb_sink,
     );
 
-    hud_loop::run_main_loop(
+    hud::loop_tick::run_main_loop(
         boot_info,
         &mut rt,
         renderer,

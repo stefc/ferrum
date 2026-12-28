@@ -41,6 +41,7 @@ RE_SUB_RSP_ATT = re.compile(r"\bsubq?\s+\$(0x[0-9a-fA-F]+|\d+),\s*%rsp\b")
 RE_SUB_RSP_INTEL = re.compile(r"\bsub\s+rsp,\s*(0x[0-9a-fA-F]+|\d+)\b")
 RE_ADD_RSP_ATT = re.compile(r"\baddq?\s+\$(-?0x[0-9a-fA-F]+|-?\d+),\s*%rsp\b")
 RE_ADD_RSP_INTEL = re.compile(r"\badd\s+rsp,\s*(-?0x[0-9a-fA-F]+|-?\d+)\b")
+RE_CALL_TARGET = re.compile(r"\bcallq?\s+(?:0x)?[0-9a-fA-F]+\s+<([^>+]+)>")
 RE_NM_LINE = re.compile(r"^([0-9a-fA-F]+)\s+[A-Za-z]\s+(\S+)\s*$")
 
 
@@ -96,9 +97,12 @@ def read_stack_symbols(nm_tool: str, elf_path: str) -> dict[str, int]:
     return syms
 
 
-def analyze_frames(objdump_tool: str, elf_path: str) -> list[tuple[str, int]]:
+def analyze_frames_and_calls(
+    objdump_tool: str, elf_path: str
+) -> tuple[list[tuple[str, int]], dict[str, set[str]]]:
     out = subprocess.check_output([objdump_tool, "-d", elf_path], text=True)
     frames: dict[str, int] = {}
+    calls: dict[str, set[str]] = {}
     cur_fn: str | None = None
     cur_bytes = 0
 
@@ -109,9 +113,17 @@ def analyze_frames(objdump_tool: str, elf_path: str) -> list[tuple[str, int]]:
                 frames[cur_fn] = max(frames.get(cur_fn, 0), cur_bytes)
             cur_fn = m_fn.group(1)
             cur_bytes = 0
+            calls.setdefault(cur_fn, set())
             continue
 
         if cur_fn is None:
+            continue
+
+        m_call = RE_CALL_TARGET.search(line)
+        if m_call:
+            callee = m_call.group(1)
+            if callee != cur_fn:
+                calls.setdefault(cur_fn, set()).add(callee)
             continue
 
         m_sub = RE_SUB_RSP_ATT.search(line) or RE_SUB_RSP_INTEL.search(line)
@@ -130,7 +142,46 @@ def analyze_frames(objdump_tool: str, elf_path: str) -> list[tuple[str, int]]:
     if cur_fn is not None:
         frames[cur_fn] = max(frames.get(cur_fn, 0), cur_bytes)
 
-    return sorted(frames.items(), key=lambda kv: (-kv[1], kv[0]))
+    ranked = sorted(frames.items(), key=lambda kv: (-kv[1], kv[0]))
+    return ranked, calls
+
+
+def compute_heaviest_call_chain(
+    root: str,
+    frame_map: dict[str, int],
+    calls: dict[str, set[str]],
+    memo: dict[str, tuple[int, list[str]]],
+    visiting: set[str],
+) -> tuple[int, list[str], int]:
+    """Berechnet die schwerste statische Call-Chain ab `root` (mit Zyklenerkennung)."""
+    if root in memo:
+        b, p = memo[root]
+        return b, p, 0
+    if root in visiting:
+        return 0, [], 1
+
+    visiting.add(root)
+    own = frame_map.get(root, 0) + 8  # +8 B Rücksprungadresse pro Call-Ebene
+    best_sub = 0
+    best_path: list[str] = []
+    cycles = 0
+    for callee in sorted(calls.get(root, ())):
+        if callee not in frame_map:
+            continue
+        sub_b, sub_p, c = compute_heaviest_call_chain(
+            callee, frame_map, calls, memo, visiting
+        )
+        cycles += c
+        if sub_b > best_sub:
+            best_sub = sub_b
+            best_path = sub_p
+    visiting.remove(root)
+    total = own + best_sub
+    path = [root] + best_path
+    # Nur zyklenfreie Teilbäume cachen, damit back-edge-beschnittene Knoten korrekt bleiben.
+    if cycles == 0:
+        memo[root] = (total, path)
+    return total, path, cycles
 
 
 def discover_kernels(args: list[str]) -> list[str]:
@@ -174,7 +225,8 @@ def check_kernel(elf_path: str, objdump_tool: str, nm_tool: str) -> bool:
             )
             ok = False
 
-    ranked = analyze_frames(objdump_tool, elf_path)
+    ranked, calls = analyze_frames_and_calls(objdump_tool, elf_path)
+    frame_map = dict(ranked)
     print(f"  Top-{TOP_N} Stack-Frames:")
     for name, sz in ranked[:TOP_N]:
         flag = ""
@@ -183,6 +235,38 @@ def check_kernel(elf_path: str, objdump_tool: str, nm_tool: str) -> bool:
         elif name == "kernel_main" and sz > MAX_KERNEL_MAIN_BYTES:
             flag = f"  <-- FEHLER (>{MAX_KERNEL_MAIN_BYTES} B)"
         print(f"    {sz:6d} B  {name}{flag}")
+
+    # Statische Call-Chain-Tiefenanalyse (Entscheidungsbasis für 8-KiB-/16-KiB-Stacks in M11)
+    memo: dict[str, tuple[int, list[str]]] = {}
+    if "kernel_main" in frame_map:
+        km_chain_b, km_chain_p, km_cyc = compute_heaviest_call_chain(
+            "kernel_main", frame_map, calls, memo, set()
+        )
+        print(
+            f"  Call-Chain ab kernel_main: {km_chain_b} B (Tiefe={len(km_chain_p)}, "
+            f"beschnittene Zyklen={km_cyc})"
+        )
+        print(f"    Pfad: {' -> '.join(km_chain_p[:6])}" + (" -> ..." if len(km_chain_p) > 6 else ""))
+    best_global_b = 0
+    best_global_p: list[str] = []
+    for name in frame_map:
+        b, p, _ = compute_heaviest_call_chain(name, frame_map, calls, memo, set())
+        if b > best_global_b:
+            best_global_b = b
+            best_global_p = p
+    if best_global_p:
+        print(
+            f"  Global schwerste Call-Chain: {best_global_b} B (Tiefe={len(best_global_p)})"
+        )
+        print(
+            f"    Pfad: {' -> '.join(best_global_p[:6])}"
+            + (" -> ..." if len(best_global_p) > 6 else "")
+        )
+        if best_global_b > EXPECTED_STACK_BYTES:
+            print(
+                f"  [HINWEIS] Statische Worst-Case-Call-Chain ({best_global_b} B) "
+                f"überschreitet {EXPECTED_STACK_BYTES} B (Live-Watermark via 'mem' prüfen)."
+            )
 
     for name, sz in ranked:
         if sz > MAX_FN_FRAME_BYTES:
@@ -210,6 +294,7 @@ def check_kernel(elf_path: str, objdump_tool: str, nm_tool: str) -> bool:
 
 
 def main() -> int:
+    sys.setrecursionlimit(10000)
     kernels = discover_kernels(sys.argv[1:])
     if not kernels:
         print(

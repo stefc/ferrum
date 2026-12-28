@@ -395,8 +395,17 @@ mod active {
                     emit(tty_srv, "[FS] invalid partition\n");
                     return Some(false);
                 };
-                match vfs.mount_partition_with_default(mp, dev_spec, pref, mode, storage, usb, plat)
-                {
+                match vfs.mount_partition(
+                    crate::fs::MountRequest {
+                        mountpoint: mp,
+                        device_name: dev_spec,
+                        pref,
+                        requested_mode: mode,
+                    },
+                    storage,
+                    usb,
+                    plat,
+                ) {
                     Ok((stats, actual_mode)) => {
                         let _ = writeln!(
                             out,

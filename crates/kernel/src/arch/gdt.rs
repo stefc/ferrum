@@ -98,18 +98,26 @@ struct DescriptorTablePointer {
 static mut TSS: TaskStateSegment = TaskStateSegment::empty();
 static mut GDT: GlobalDescriptorTable = GlobalDescriptorTable::empty();
 
+/// Liefert die `(bottom, top)`-Byte-Grenzen des dedizierten `32-KiB`-`IST1`-`#DF`-Stacks
+/// für die Sentinel-Initialisierung und Live-Watermark-Diagnose.
+pub fn double_fault_stack_bounds() -> (usize, usize) {
+    let bottom = unsafe { core::ptr::addr_of!(DOUBLE_FAULT_STACK.0) as usize };
+    let top = (bottom + DOUBLE_FAULT_STACK_SIZE) & !0xFusize;
+    (bottom, top)
+}
+
 /// Richtet GDT und TSS (inkl. `IST1`-Stack für `#DF`) ein und lädt `GDTR`/`CS`/`DS`/`TR`.
 ///
 /// # Safety
 /// Darf nur im Ring-0-Kernel-Modus und bei deaktivierten Interrupts (`cli`) aufgerufen werden.
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn init() {
-    let stack_start = unsafe { core::ptr::addr_of!(DOUBLE_FAULT_STACK.0) as u64 };
-    let stack_top = (stack_start + DOUBLE_FAULT_STACK_SIZE as u64) & !0xFu64;
+    let (stack_start, stack_top) = double_fault_stack_bounds();
+    let _ = stack_start;
 
     unsafe {
         TSS = TaskStateSegment::empty();
-        TSS.interrupt_stack_table[0] = stack_top;
+        TSS.interrupt_stack_table[0] = stack_top as u64;
         let tss_addr = core::ptr::addr_of!(TSS) as u64;
         GDT = GlobalDescriptorTable::with_tss(tss_addr);
 

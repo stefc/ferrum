@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Kompakter `#![no_std]` VT/ANSI/OSC-Parser mit Rex-`OSC 7501` Session-States
 //! sowie SGR-Farben (`16`, `256`-Color & `Truecolor`) und Bildschirm-Steuersequenzen
 //! (`ESC[2J`, `ESC[3J`, `ESC[H`, `ESC[K`).
@@ -139,6 +138,7 @@ impl TtySessionState {
 
 /// Cursorform (`DECSCUSR`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum TtyCursorShape {
     Block,
     Beam,

@@ -24,11 +24,7 @@ pub use ferrum_hal_audio as audio;
 #[cfg(feature = "clock")]
 pub use ferrum_hal_clock as clock;
 
-#[cfg(any(
-    feature = "gpu-softpipe",
-    feature = "gpu-intel-gen7",
-    feature = "gpu-virtio"
-))]
+#[cfg(any(feature = "gpu-softpipe", feature = "gpu-intel-gen7"))]
 pub use ferrum_hal_gpu as gpu;
 
 #[cfg(feature = "nvram-read")]

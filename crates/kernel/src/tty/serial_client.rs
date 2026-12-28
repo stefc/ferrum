@@ -4,7 +4,7 @@
 //! ausgegeben (niemals `ϜerrumΩΣ`).
 
 /// Prüft über das 16550-Scratch-Register (`0x3FF`), ob `COM1` physisch vorhanden ist.
-#[allow(dead_code)]
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 pub fn probe_com1_present() -> bool {
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     unsafe {
@@ -44,7 +44,7 @@ pub fn probe_com1_present() -> bool {
 }
 
 /// Liest nicht-blockierend ein Byte von `COM1` (`0x3F8`), falls vorhanden (`LSR.DR == 1`).
-#[allow(dead_code)]
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 pub fn try_read_com1_byte() -> Option<u8> {
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     unsafe {

@@ -14,9 +14,11 @@ pub mod buddy;
 pub mod paging;
 pub mod reclaim;
 pub mod slub;
+pub mod stack_probe;
 pub mod sync;
 
 pub use reclaim::ReclaimStats;
+pub use stack_probe::StackWatermark;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -153,6 +155,8 @@ pub struct MmKpiSnapshot {
     pub paging: PagingStats,
     pub slub: SlubStats,
     pub reclaim: ReclaimStats,
+    pub bsp_stack: StackWatermark,
+    pub ist1_stack: StackWatermark,
     pub tsc_hz: u64,
     pub selftest_ok: bool,
 }
@@ -206,6 +210,8 @@ pub fn kpi_snapshot() -> MmKpiSnapshot {
         paging,
         slub,
         reclaim: reclaim::stats(),
+        bsp_stack: stack_probe::scan_bsp_stack_watermark(),
+        ist1_stack: stack_probe::scan_ist1_stack_watermark(),
         tsc_hz: TSC_HZ_CACHED.load(Ordering::Relaxed),
         selftest_ok: HEAP_SELFTEST_OK.load(Ordering::Relaxed),
     }

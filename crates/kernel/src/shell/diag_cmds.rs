@@ -848,6 +848,18 @@ pub fn execute_command<F: FnMut(&str)>(
                 guard_bytes,
                 kpi.paging.stack_guard_unmapped
             );
+            if kpi.bsp_stack.valid || kpi.ist1_stack.valid {
+                let _ = writeln!(
+                    out,
+                    "[STACK] BSP={}/{} B (headroom={} B) | IST1={}/{} B (headroom={} B)",
+                    kpi.bsp_stack.used_bytes,
+                    kpi.bsp_stack.total_bytes,
+                    kpi.bsp_stack.free_headroom_bytes,
+                    kpi.ist1_stack.used_bytes,
+                    kpi.ist1_stack.total_bytes,
+                    kpi.ist1_stack.free_headroom_bytes
+                );
+            }
             emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }

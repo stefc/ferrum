@@ -9,7 +9,6 @@ description = "3-Plane GPU Display & Shader Pipeline HAL for FerrumOS (SoftPipe,
 default = ["softpipe"]
 softpipe = ["dep:ferrum-hal-framebuf"]
 intel-gen7 = []
-virtio-gpu = []
 
 [dependencies]
 ferrum-common = { path = "../common" }
