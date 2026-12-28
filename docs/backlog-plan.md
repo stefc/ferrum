@@ -354,7 +354,7 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-08]`)
+## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-09]`)
 
 - [x] **`[UX-01]` Tab-Completion & Live-Syntax-Färbung im Shell-Prompt (Aufwand `S–M`):**
   *In Milestone M9 (`v0.9.0`) umgesetzt:* [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs) (`KNOWN_COMMANDS`,
@@ -397,6 +397,18 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   noch nicht für periodische Live-Ansichten oder geteilte Fullscreen-Panes genutzt. *Ziel:* Flackerfreier `watch <ms> <cmd>`-Modus (abbruchbar per
   `Ctrl+C`/`q`, mit `OSC 7501`-Windrose-Status auf Nachbar-Sessions) sowie ein `:vsplit <dir>`-Modus im `Cmd+A`-Fullscreen für zwei Kompass-Sessions
   nebeneinander. Detailplan in [`docs/planning/M10.md`](planning/M10.md).
+- [ ] **`[UX-09]` Cleanroom-Shell-Befehl `uname` (`-a`/`-A`/`-s`/`-r`/`-v`/`-m`/`-p`/`-i`/`-o`) & `ϜerrumΩΣ`-Glyphen im Terminal-`GlyphAtlas` (Aufwand `S`):**
+  Die Diagnose-Shell in [`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs) besitzt neben dem Kurzbefehl `version`
+  (Backlog §14 / M10) noch keinen standardisierten `uname`-Befehl zur gezielten Abfrage einzelner Systemfelder (`-a`, `-A`, `-s`, `-r`, `-v`, `-m`,
+  `-p`, `-i`, `-o`, `--help`), und der Terminal-`GlyphAtlas` in [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) bildet
+  die drei griechischen Marken-Lettern von `ϜerrumΩΣ` (`U+03DC`, `U+03A9`, `U+03A3`) bislang auf Leerzeichen ab. *Ziel:* Ein host-testbares
+  Cleanroom-Modul `crates/kernel/src/shell/uname.rs` (`#![no_std]`, `#[inline(never)]`) gibt die Felder in kanonischer Reihenfolge einzeilig oder
+  beschriftet (`-A` / `--all-labeled`) aus, lässt unbekannte `-p`-/`-i`-Werte bei `-a`/`-A` weg (`unknown` bei Einzelabfrage) und transliteriert
+  `ϜerrumΩΣ` auf dem seriellen `COM1`-Spiegelpfad gemäß `AGENTS.md` zu ASCII `FerrumOS`. Parallel wird `GlyphAtlas` über
+  [`scripts/gen-jetbrains-spline-font.py`](../scripts/gen-jetbrains-spline-font.py) von `106` auf `109` fest gebackene Glyphen (`Σ` und `Ω` nativ aus
+  JetBrains Mono, `Ϝ` als maßgeschneiderte Digamma-Kontur) erweitert. Integriert sich nahtlos in die `Tab`-Completion (`[UX-01]`) und Stream-Pipes
+  (`[UX-06]`); vollständiger Detailplan in [`docs/uname-plan.md`](uname-plan.md) (GitHub-Ticket:
+  [#11](https://github.com/stefc/ferrum/issues/11)).
 
 ---
 
