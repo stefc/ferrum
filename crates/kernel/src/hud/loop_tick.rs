@@ -327,6 +327,10 @@ fn step_settled_hud_and_shell(
             }
             crate::sched::KernelJob::RtcSolar1Hz => {
                 rtc_solar_due = true;
+                // 1-Hz-Housekeeper: abgelaufene `Parked`-Prozess-Hüllen (`IDLE_TTL = 5 s`) abräumen.
+                let _ = crate::proc::sched_proc::PROCESS_TABLE
+                    .lock()
+                    .sweep_expired_parked_kernel(now_ms);
                 rt.rtc_now = CmosRtc.read_utc();
                 rt.local_now = resolve_local_time(
                     rt.rtc_now,

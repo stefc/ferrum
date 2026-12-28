@@ -1,3 +1,13 @@
-//! Ring-3-Prozessmodell, `VerifiedElf`-Cache, Capabilities & `Parked`-Recycling (Milestone M11).
+//! Ring-3-Prozessmodell, `VerifiedElf`-Cache, Capabilities, `Parked`-Pool & Preemption (M11).
 
 pub mod elf_cache;
+pub mod fpu;
+pub mod handle;
+pub mod parked;
+pub mod sched_proc;
+pub mod table;
+
+/// Initialisiert das Ring-3-Prozess-Subsystem (Syscall-Dispatcher & User-Fault-Isolation).
+pub fn init() {
+    sched_proc::init_runtime_hooks();
+}

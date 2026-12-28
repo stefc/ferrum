@@ -456,6 +456,7 @@ fn init_acpi_and_runtime(
         serial_write_str("[SMP] Single-Core-Modus (AP1 nicht verfuegbar)\n");
     }
     let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
+    proc::init();
     log_acpi_and_irq_init(
         &acpi_info_tmp,
         reclaimed_acpi_pages,
