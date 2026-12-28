@@ -18,9 +18,7 @@ NVRAM `BootConfig` (`2,0 s` Bootzeit, `101 fps`, Sound aktiv).
   (`MacBook2,1–4,1`).
 - [ ] **End-to-End-Test auf 32-Bit-EFI (`OVMF32.fd` / `MacBook2,1`):** Verifikation von `BOOTIA32.EFI` → `trampoline32.rs` → `kernel.a1181` inkl.
   GMA-950-`UGA_DRAW` und Pipe-B-Stride.
-- [ ] **Startup-Manager-Label auf `MacBook5,2` (`MB52.0088`, EFI `0x0001000A`):** `.disk_label` / `.disk_label_2x` (auch mit `mattrib +h` und 15
-  reinen Mac-CLUT-Graustufen ohne `0xD5`) werden auf removable FAT32-USB ignoriert → zeigt weiter `"EFI Boot"`. Gegentest mit macOS-`bless --label`
-  bzw. kleinem HFS+-Volume offen.
+- [ ] **Startup-Manager-Label auf `MacBook5,2` (`MB52.0088`, EFI `0x0001000A` — Prio: niedrig):** [`scripts/make-usb-img.sh`](../scripts/make-usb-img.sh) und [`scripts/update-usb-efi.sh`](../scripts/update-usb-efi.sh) legen `.disk_label*` (`+h`) unter `/`, `/EFI/BOOT/` und `/System/Library/CoreServices/` (neben `boot.efi`) ab, womit `A1278`–`A1502` das Label direkt anzeigen. Ein 10-Varianten-Matrix-Test auf echtem `A1181` hat bestätigt, dass die 2009er Firmware jede ungeblesste FAT32-Partition unabhängig von Pfad, `+h` oder `SystemVersion.plist` pauschal mit `"EFI Boot"` beschriftet und `/.disk_label` auf FAT32 nur bei aktivem Port-Blessing (`efi-boot-device`) lädt. *Optionale Idee (niedrige Prio):* Kleine statische Read-Only-`HFS+`-Booter-Partition (~4 MiB mit gesetztem `finderInfo[0]`/`[1]`-Blessing für `boot.efi`, `.VolumeIcon.icns` und `.disk_label*`), während [`crates/boot/src/main.rs`](../crates/boot/src/main.rs) und der Kernel ohne eigenen HFS+-Treiber weiterhin `kernel.a*`, `EFI/FERRUM/*.elf` und `boot.log` von der benachbarten FAT32-Partition nutzen (Trade-off: zweiter `"EFI Boot"`-Eintrag im Mac-Bootmenü, solange `/EFI/BOOT/BOOTX64.EFI` für QEMU/PC-UEFI auf FAT32 bleibt).
 
 ---
 
