@@ -735,6 +735,160 @@ impl TtyStatusWire {
     }
 }
 
+/// Kompakte Metadaten eines VFS-Knotens (`stat` & `readdir`, `84 B`, bis `48` je `4-KiB`-Lease).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VfsEntryWire {
+    pub size: u64,
+    /// `1 = File`, `2 = Directory`.
+    pub kind: u8,
+    pub read_only: u8,
+    pub hidden: u8,
+    pub has_time: u8,
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub name: [u8; 64],
+}
+
+impl Default for VfsEntryWire {
+    fn default() -> Self {
+        Self {
+            size: 0,
+            kind: 0,
+            read_only: 0,
+            hidden: 0,
+            has_time: 0,
+            year: 0,
+            month: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            name: [0u8; 64],
+        }
+    }
+}
+
+pub const VFS_KIND_FILE: u8 = 1;
+pub const VFS_KIND_DIR: u8 = 2;
+
+impl VfsEntryWire {
+    pub const SIZE: usize = 84;
+
+    pub fn name_str(&self) -> &str {
+        fixed_str_slice(&self.name)
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u64(&mut out, 0, self.size);
+        out[8] = self.kind;
+        out[9] = self.read_only;
+        out[10] = self.hidden;
+        out[11] = self.has_time;
+        put_u16(&mut out, 12, self.year);
+        out[14] = self.month;
+        out[15] = self.day;
+        out[16] = self.hour;
+        out[17] = self.minute;
+        out[20..84].copy_from_slice(&self.name);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut name = [0u8; 64];
+        name.copy_from_slice(&b[20..84]);
+        Some(Self {
+            size: get_u64(b, 0),
+            kind: b[8],
+            read_only: b[9],
+            hidden: b[10],
+            has_time: b[11],
+            year: get_u16(b, 12),
+            month: b[14],
+            day: b[15],
+            hour: b[16],
+            minute: b[17],
+            name,
+        })
+    }
+}
+
+/// Mount-Eintrag inkl. optionaler Cluster-/Speicherstatistik für `mount` & `df` (`96 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VfsMountWire {
+    pub cluster_size_bytes: u32,
+    pub total_clusters: u32,
+    /// `-1` wenn nicht verfügbar (`n/a`).
+    pub free_clusters: i64,
+    /// `0 = Other`, `1 = FAT32`, `2 = exFAT`.
+    pub fs_kind: u8,
+    pub is_rw: u8,
+    pub mountpoint: [u8; 24],
+    pub device_name: [u8; 16],
+    pub label: [u8; 32],
+}
+
+impl VfsMountWire {
+    pub const SIZE: usize = 96;
+
+    pub fn mountpoint_str(&self) -> &str {
+        fixed_str_slice(&self.mountpoint)
+    }
+    pub fn device_str(&self) -> &str {
+        fixed_str_slice(&self.device_name)
+    }
+    pub fn label_str(&self) -> &str {
+        fixed_str_slice(&self.label)
+    }
+    pub fn fs_kind_str(&self) -> &'static str {
+        match self.fs_kind {
+            1 => "fat32",
+            2 => "exfat",
+            _ => "fs",
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u32(&mut out, 0, self.cluster_size_bytes);
+        put_u32(&mut out, 4, self.total_clusters);
+        put_i64(&mut out, 8, self.free_clusters);
+        out[16] = self.fs_kind;
+        out[17] = self.is_rw;
+        out[24..48].copy_from_slice(&self.mountpoint);
+        out[48..64].copy_from_slice(&self.device_name);
+        out[64..96].copy_from_slice(&self.label);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut mountpoint = [0u8; 24];
+        let mut device_name = [0u8; 16];
+        let mut label = [0u8; 32];
+        mountpoint.copy_from_slice(&b[24..48]);
+        device_name.copy_from_slice(&b[48..64]);
+        label.copy_from_slice(&b[64..96]);
+        Some(Self {
+            cluster_size_bytes: get_u32(b, 0),
+            total_clusters: get_u32(b, 4),
+            free_clusters: get_i64(b, 8),
+            fs_kind: b[16],
+            is_rw: b[17],
+            mountpoint,
+            device_name,
+            label,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,5 +934,34 @@ mod tests {
             light_mode: copy_fixed_str::<16>("day"),
         };
         assert_eq!(ClockMetaWire::from_bytes(&c.to_bytes()), Some(c));
+
+        let ve = VfsEntryWire {
+            size: 4096,
+            kind: VFS_KIND_FILE,
+            read_only: 1,
+            hidden: 0,
+            has_time: 1,
+            year: 2026,
+            month: 12,
+            day: 28,
+            hour: 14,
+            minute: 30,
+            name: copy_fixed_str::<64>("coreutils.elf"),
+        };
+        assert_eq!(VfsEntryWire::from_bytes(&ve.to_bytes()), Some(ve));
+        assert_eq!(ve.name_str(), "coreutils.elf");
+
+        let vm = VfsMountWire {
+            cluster_size_bytes: 4096,
+            total_clusters: 8192,
+            free_clusters: 4096,
+            fs_kind: 1,
+            is_rw: 0,
+            mountpoint: copy_fixed_str::<24>("/boot/efi"),
+            device_name: copy_fixed_str::<16>("usb0p1"),
+            label: copy_fixed_str::<32>("FERRUMOS"),
+        };
+        assert_eq!(VfsMountWire::from_bytes(&vm.to_bytes()), Some(vm));
+        assert_eq!(vm.fs_kind_str(), "fat32");
     }
 }

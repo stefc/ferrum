@@ -29,6 +29,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-fsutils"
+version = "0.11.0"
+dependencies = [
+ "ferrum-user-rt",
+]
+
+[[package]]
 name = "ferrum-hal"
 version = "0.11.0"
 dependencies = [

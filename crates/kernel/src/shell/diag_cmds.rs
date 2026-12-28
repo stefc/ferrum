@@ -430,22 +430,6 @@ pub fn execute_command<F: FnMut(&str)>(
         srv.push_log_str(s);
     };
 
-    if let Some(refresh_prompt) = crate::shell::fs_cmds::try_execute_fs_command(
-        cmd,
-        vfs,
-        storage,
-        usb_sub,
-        *plat,
-        tty_srv,
-        &mut emit_msg,
-    ) {
-        return if refresh_prompt {
-            ShellAction::RefreshPanel
-        } else {
-            ShellAction::None
-        };
-    }
-
     if try_execute_inspect_command(
         cmd,
         pci_bus,

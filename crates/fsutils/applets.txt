@@ -1,0 +1,21 @@
+# Signiertes Multi-Entry-Manifest für `fsutils.elf` (`APP1` -> `PT_NOTE`).
+# Capability-Bits (`crates/common/src/uabi.rs`):
+#   0x0001 = TTY_OUT    0x0020 = VFS_RO     0x0040 = VFS_CHDIR
+#   0x0080 = VFS_RW     0x0100 = VFS_ADMIN  0x8000 = DISCOVERY
+
+__discover=applet_discover:0x8000:4
+pwd=applet_pwd:0x0021:4
+cd=applet_cd:0x0061:4
+ls=applet_ls:0x0021:8
+cat=applet_cat:0x0021:6
+stat=applet_stat:0x0021:4
+df=applet_df:0x0021:4
+mount=applet_mount:0x0121:4
+umount=applet_umount:0x0121:4
+cp=applet_cp_mv:0x00A1:4
+mv=applet_cp_mv:0x00A1:4
+mkdir=applet_mkdir:0x00A1:4
+touch=applet_touch:0x00A1:4
+write=applet_write:0x00A1:4
+rm=applet_rm:0x00A1:4
+rmdir=applet_rmdir:0x00A1:4

@@ -4,6 +4,7 @@
 //! Ring-0-Funktionalitäten ausschließlich über diese capability-geschützten Gateways an.
 
 pub mod sysinfo;
+pub mod vfs;
 
 use crate::ipc::lease::write_lease_from_kernel_buf;
 use crate::proc::elf_cache::KernelFrameBackend;
@@ -119,9 +120,10 @@ pub fn dispatch(
         }
         KernelServiceKind::VfsGateway
         | KernelServiceKind::VfsChdir
-        | KernelServiceKind::VfsAdmin
-        | KernelServiceKind::KbdGateway
-        | KernelServiceKind::HudGateway => Err(Errno::InvalidArgs),
+        | KernelServiceKind::VfsAdmin => {
+            vfs::dispatch(kind, rights, op_code, words, client_pml4, leases)
+        }
+        KernelServiceKind::KbdGateway | KernelServiceKind::HudGateway => Err(Errno::InvalidArgs),
         KernelServiceKind::TtyWriteOnly | KernelServiceKind::DiscoveryRegister => {
             Err(Errno::InvalidArgs)
         }

@@ -15,6 +15,7 @@ members = [
     "crates/kernel",
     "crates/user-rt",
     "crates/coreutils",
+    "crates/fsutils",
 ]
 
 [workspace.package]
