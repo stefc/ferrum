@@ -40,6 +40,7 @@ pub mod mm;
 pub mod panic;
 #[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 pub mod platform;
+pub mod proc;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[allow(dead_code)]
 pub mod runtime;

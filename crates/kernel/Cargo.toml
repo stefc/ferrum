@@ -23,5 +23,8 @@ heap-zero-on-free = []
 ferrum-common = { path = "../common", features = ["splash"] }
 ferrum-hal = { path = "../hal", features = ["nvram-write", "nvram-geo", "clock"] }
 
+[dev-dependencies]
+ferrum-common = { path = "../common", features = ["test-sign"] }
+
 [lints]
 workspace = true

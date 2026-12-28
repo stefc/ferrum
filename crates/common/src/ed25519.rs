@@ -809,8 +809,8 @@ pub fn verify_strict(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]
 }
 
 /// Deterministischer RFC-8032-Signierhelfer ausschließlich für Host-Unit-Tests.
-#[cfg(test)]
-pub(crate) fn sign_for_test_bytes(seed: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 64]) {
+#[cfg(any(test, feature = "test-sign"))]
+pub fn sign_for_test_bytes(seed: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 64]) {
     let mut h_seed = Sha512::new();
     h_seed.update(seed);
     let digest = h_seed.finalize();

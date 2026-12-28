@@ -40,6 +40,8 @@ mod media_worker;
 mod mm;
 mod panic;
 mod platform;
+#[allow(dead_code)]
+mod proc;
 mod runtime;
 #[cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code))]
 mod sched;
