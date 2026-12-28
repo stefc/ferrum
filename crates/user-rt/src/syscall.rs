@@ -14,9 +14,10 @@ pub const SYS_ELF_VERIFY: u64 = 9;
 
 /// Konventionelle Capability-Slots für FerrumOS Ring-3-Utilities (No Ambient Authority).
 pub use ferrum_common::uabi::{
-    CAP_CLOCK_PAGE, CAP_DISCOVERY, CAP_HUD, CAP_KBD, CAP_MEM_RO, CAP_POWER, CAP_SESSION_CTRL,
-    CAP_STDIO, CAP_SYSINFO, CAP_TTY_OUT, CAP_VFS, CAP_VFS_ADMIN, CAP_VFS_CHDIR, OP_DISCOVER_BATCH,
-    OP_EXEC_GET_ARGS, OP_QUERY_HEAP_STATS, OP_TTY_WRITE,
+    CAP_CLOCK_PAGE, CAP_CPU_INSPECT, CAP_DISCOVERY, CAP_HUD, CAP_HW, CAP_KBD, CAP_MEM_RO,
+    CAP_POWER, CAP_PROC, CAP_SESSION_CTRL, CAP_STDIO, CAP_SYSINFO, CAP_TTY_OUT, CAP_VFS,
+    CAP_VFS_ADMIN, CAP_VFS_CHDIR, OP_DISCOVER_BATCH, OP_EXEC_GET_ARGS, OP_EXEC_READ_STDIN,
+    OP_QUERY_HEAP_STATS, OP_TTY_WRITE,
 };
 
 /// Lease-Flags (`LEASE_READ` = `&[u8]`, `LEASE_WRITE` = `&mut [u8]`).
@@ -294,6 +295,32 @@ pub fn tty_write(tty_handle: u32, bytes: &[u8]) -> i64 {
     }];
     let rep = sys_call_leases(tty_handle, OP_TTY_WRITE, &lease, [0; 4]);
     rep.status
+}
+
+/// Liest einen Piped-`stdin`-Chunk ab `byte_offset` in `buf` (`LEASE_WRITE`) von `CAP_STDIO`.
+/// Liefert `Some((gelesene_bytes, gesamt_bytes))` oder `None` bei Fehler.
+#[inline]
+pub fn read_stdin_chunk(byte_offset: usize, buf: &mut [u8]) -> Option<(usize, usize)> {
+    if buf.is_empty() {
+        return Some((0, 0));
+    }
+    let lease = [LeaseDesc {
+        user_vaddr: buf.as_mut_ptr() as u64,
+        len: buf.len().min(4096) as u32,
+        flags: LEASE_WRITE,
+    }];
+    let rep = sys_call_leases(
+        CAP_STDIO,
+        OP_EXEC_READ_STDIN,
+        &lease,
+        [byte_offset as u64, 0, 0, 0],
+    );
+    if rep.status < 0 {
+        return None;
+    }
+    let got = (rep.words[0] as usize).min(buf.len());
+    let total = rep.words[1] as usize;
+    Some((got, total))
 }
 
 #[cfg(test)]

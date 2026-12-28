@@ -12,7 +12,7 @@ use core::fmt::Write;
 use ferrum_common::uabi::{
     copy_fixed_str, CommandCategory, OP_POWER_POWEROFF, OP_POWER_REBOOT, OP_QUERY_MEM_DETAIL,
     OP_QUERY_SLUB_DETAIL, OP_RUN_HEAP_BENCH, OP_SYS_ACPI, OP_SYS_BOOTCHART, OP_SYS_IDT_AUDIO,
-    OP_SYS_LIST_COMMANDS, OP_SYS_VERSION, OP_TTY_CLEAR,
+    OP_SYS_LIST_COMMANDS, OP_SYS_LIST_UTILITIES, OP_SYS_VERSION, OP_TTY_CLEAR,
 };
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 use ferrum_common::uabi::{
@@ -466,6 +466,15 @@ fn dispatch_sysinfo_ro(
                 &backend,
             )?;
             Ok([take as u64, total as u64, 0, 0, 0])
+        }
+        OP_SYS_LIST_UTILITIES => {
+            let (utils, cmds) = {
+                let reg = COMMAND_REGISTRY.lock();
+                (reg.utilities_snapshot(), reg.commands_snapshot())
+            };
+            let mut text = String::new();
+            crate::shell::proc_cmds::format_utils_table(&utils, &cmds, &mut text);
+            write_text_chunk_to_lease(&text, words[0] as usize, client_pml4, leases)
         }
         OP_SYS_BOOTCHART => {
             let wire = fill_bootchart_wire();

@@ -108,6 +108,7 @@ fn translate_pending_action(act: PendingShellAction) -> ShellAction {
         PendingShellAction::SetFpsMode(_) => ShellAction::SetFpsMode(FpsPacingMode::Uncapped),
         PendingShellAction::Clear => ShellAction::Clear,
         PendingShellAction::RefreshPanel => ShellAction::RefreshPanel,
+        PendingShellAction::RescanUsb => ShellAction::RescanUsb,
         PendingShellAction::Reboot => ShellAction::Reboot,
         PendingShellAction::PowerOff => ShellAction::PowerOff,
     }

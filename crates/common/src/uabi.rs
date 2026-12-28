@@ -36,6 +36,9 @@ pub const CAP_POWER: u32 = 8;
 pub const CAP_DISCOVERY: u32 = 9;
 pub const CAP_VFS_CHDIR: u32 = 10;
 pub const CAP_VFS_ADMIN: u32 = 11;
+pub const CAP_PROC: u32 = 12;
+pub const CAP_HW: u32 = 13;
+pub const CAP_CPU_INSPECT: u32 = 14;
 
 /// Capability-Bitmasken für `AppletEntry.required_caps: u32` (durch Ed25519 `SIG1` geschützt!).
 pub const CAP_BIT_TTY_OUT: u32 = 1 << 0;
@@ -54,9 +57,14 @@ pub const CAP_BIT_HUD_CTRL: u32 = 1 << 12;
 pub const CAP_BIT_POWER_CTRL: u32 = 1 << 13;
 pub const CAP_BIT_BENCH: u32 = 1 << 14;
 pub const CAP_BIT_DISCOVERY: u32 = 1 << 15;
+pub const CAP_BIT_PROC_RO: u32 = 1 << 16;
+pub const CAP_BIT_PROC_CTRL: u32 = 1 << 17;
+pub const CAP_BIT_HW_RO: u32 = 1 << 18;
+pub const CAP_BIT_HW_CTRL: u32 = 1 << 19;
+pub const CAP_BIT_CPU_RO: u32 = 1 << 20;
 
 /// Maske aller definierten `CAP_BIT_*`-Bits.
-pub const CAP_BITS_ALL: u32 = (1 << 16) - 1;
+pub const CAP_BITS_ALL: u32 = (1 << 21) - 1;
 
 // ---- Op-Codes der `Phase-A`-`KernelService`-Gateways („Pseudo-Inboxes“) ----
 
@@ -64,6 +72,8 @@ pub const CAP_BITS_ALL: u32 = (1 << 16) - 1;
 pub const OP_TTY_WRITE: u16 = 0x0001;
 /// `TtySession` (Slot `0`): Liest `ExecArgsHeader + verb + args + cwd` per `LEASE_WRITE`.
 pub const OP_EXEC_GET_ARGS: u16 = 0x0002;
+/// `TtySession` (Slot `0`): Liest Piped-`stdin`-Chunks ab `words[0]` (Byte-Offset) per `LEASE_WRITE`.
+pub const OP_EXEC_READ_STDIN: u16 = 0x0003;
 
 /// `DiscoveryRegister` (Slot `9`): Registriert `1..=32` `CommandDescriptor`s per `LEASE_READ`.
 pub const OP_DISCOVER_BATCH: u16 = 0x0001;
@@ -94,6 +104,7 @@ pub const OP_SYS_HISTORY: u16 = 0x000A;
 pub const OP_SYS_DMESG: u16 = 0x000B;
 pub const OP_SYS_NVRAM: u16 = 0x000C;
 pub const OP_SYS_IDT_AUDIO: u16 = 0x000D;
+pub const OP_SYS_LIST_UTILITIES: u16 = 0x000E;
 
 /// `PowerControl` (Slot `8`): Privilegierte Power-Anforderung (`ShellAction::Reboot`/`PowerOff`).
 pub const OP_POWER_REBOOT: u16 = 0x0001;
@@ -132,6 +143,30 @@ pub const OP_HUD_REPLAY_SLIDE: u16 = 0x0011;
 pub const OP_HUD_SET_LIGHT: u16 = 0x0012;
 pub const OP_HUD_REFRESH_PANEL: u16 = 0x0013;
 
+/// `ProcGateway` (Slot `12`): Prozess- & IPC-Introspektion (`RIGHT_READ`) sowie Trace/Bench (`RIGHT_WRITE`).
+pub const OP_PROC_PS: u16 = 0x0001;
+pub const OP_PROC_CAPLS: u16 = 0x0002;
+pub const OP_PROC_IPCTRACE: u16 = 0x0003;
+pub const OP_PROC_IPCTRACE_CTRL: u16 = 0x0010;
+pub const OP_PROC_IPCBENCH: u16 = 0x0011;
+
+/// `HwGateway` (Slot `13`): PCI/USB/Storage/GPT/SMC (`RIGHT_READ`) sowie Rescan/Blk-Test (`RIGHT_WRITE`).
+pub const OP_HW_PCI: u16 = 0x0001;
+pub const OP_HW_PCI_DUMP: u16 = 0x0002;
+pub const OP_HW_USB: u16 = 0x0003;
+pub const OP_HW_LSBLK: u16 = 0x0004;
+pub const OP_HW_GPT: u16 = 0x0005;
+pub const OP_HW_BLK_READ: u16 = 0x0006;
+pub const OP_HW_SMC_BATTERY: u16 = 0x0007;
+pub const OP_HW_USB_RESCAN: u16 = 0x0010;
+pub const OP_HW_BLK_CTRL: u16 = 0x0011;
+
+/// `CpuInspectGateway` (Slot `14`): Read-Only-Low-Level-Inspektion (`msr`, `ptwalk`, `elfinfo`, `xxd --phys`).
+pub const OP_CPU_MSR: u16 = 0x0001;
+pub const OP_CPU_PTWALK: u16 = 0x0002;
+pub const OP_CPU_ELFINFO: u16 = 0x0003;
+pub const OP_CPU_XXD_PHYS: u16 = 0x0004;
+
 /// Befehls-Kategorie für `help` und `utils`.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +177,9 @@ pub enum CommandCategory {
     Hud = 4,
     Proc = 5,
     Other = 6,
+    Shell = 7,
+    Hw = 8,
+    Cpu = 9,
 }
 
 impl CommandCategory {
@@ -153,6 +191,9 @@ impl CommandCategory {
             4 => Some(Self::Hud),
             5 => Some(Self::Proc),
             6 => Some(Self::Other),
+            7 => Some(Self::Shell),
+            8 => Some(Self::Hw),
+            9 => Some(Self::Cpu),
             _ => None,
         }
     }
@@ -165,6 +206,9 @@ impl CommandCategory {
             Self::Hud => "HUD",
             Self::Proc => "Proc",
             Self::Other => "Other",
+            Self::Shell => "Shell",
+            Self::Hw => "HW",
+            Self::Cpu => "CPU",
         }
     }
 }

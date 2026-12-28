@@ -7,12 +7,13 @@ use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use ferrum_common::uabi::{
-    CAP_BIT_BENCH, CAP_BIT_CLOCK_PAGE, CAP_BIT_DISCOVERY, CAP_BIT_HUD_CTRL, CAP_BIT_HUD_RO,
-    CAP_BIT_KBD_CTRL, CAP_BIT_KBD_RO, CAP_BIT_MEM_RO, CAP_BIT_POWER_CTRL, CAP_BIT_SYSINFO_RO,
+    CAP_BIT_BENCH, CAP_BIT_CLOCK_PAGE, CAP_BIT_CPU_RO, CAP_BIT_DISCOVERY, CAP_BIT_HUD_CTRL,
+    CAP_BIT_HUD_RO, CAP_BIT_HW_CTRL, CAP_BIT_HW_RO, CAP_BIT_KBD_CTRL, CAP_BIT_KBD_RO,
+    CAP_BIT_MEM_RO, CAP_BIT_POWER_CTRL, CAP_BIT_PROC_CTRL, CAP_BIT_PROC_RO, CAP_BIT_SYSINFO_RO,
     CAP_BIT_TTY_CTRL, CAP_BIT_TTY_OUT, CAP_BIT_VFS_ADMIN, CAP_BIT_VFS_CHDIR, CAP_BIT_VFS_RO,
-    CAP_BIT_VFS_RW, CAP_CLOCK_PAGE, CAP_DISCOVERY, CAP_HUD, CAP_KBD, CAP_MEM_RO, CAP_POWER,
-    CAP_SESSION_CTRL, CAP_STDIO, CAP_SYSINFO, CAP_VFS, CAP_VFS_ADMIN, CAP_VFS_CHDIR,
-    DISCOVER_APPLET_NAME,
+    CAP_BIT_VFS_RW, CAP_CLOCK_PAGE, CAP_CPU_INSPECT, CAP_DISCOVERY, CAP_HUD, CAP_HW, CAP_KBD,
+    CAP_MEM_RO, CAP_POWER, CAP_PROC, CAP_SESSION_CTRL, CAP_STDIO, CAP_SYSINFO, CAP_VFS,
+    CAP_VFS_ADMIN, CAP_VFS_CHDIR, DISCOVER_APPLET_NAME,
 };
 
 use crate::ipc::services::{
@@ -403,10 +404,45 @@ pub fn install_caps_from_mask(handles: &mut HandleTable, caps_mask: u32) {
             },
         );
     }
+    if (caps_mask & (CAP_BIT_PROC_RO | CAP_BIT_PROC_CTRL)) != 0 {
+        let mut r = RIGHT_CALL | RIGHT_READ;
+        if (caps_mask & CAP_BIT_PROC_CTRL) != 0 {
+            r |= RIGHT_WRITE;
+        }
+        let _ = handles.insert_at(
+            CAP_PROC,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::ProcGateway,
+                rights: r,
+            },
+        );
+    }
+    if (caps_mask & (CAP_BIT_HW_RO | CAP_BIT_HW_CTRL)) != 0 {
+        let mut r = RIGHT_CALL | RIGHT_READ;
+        if (caps_mask & CAP_BIT_HW_CTRL) != 0 {
+            r |= RIGHT_WRITE;
+        }
+        let _ = handles.insert_at(
+            CAP_HW,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::HwGateway,
+                rights: r,
+            },
+        );
+    }
+    if (caps_mask & CAP_BIT_CPU_RO) != 0 {
+        let _ = handles.insert_at(
+            CAP_CPU_INSPECT,
+            HandleEntry::KernelService {
+                kind: KernelServiceKind::CpuInspectGateway,
+                rights: RIGHT_CALL | RIGHT_READ,
+            },
+        );
+    }
 }
 
 /// Führt ein einzelnes Applet eines verifizierten Utility-ELFs synchron in Ring 3 aus
-/// und liefert `(Ring3RunOutcome, erfasste TTY-Ausgabe, PendingShellAction, Dauer in Ticks)`.
+/// (ohne Pipe-`stdin`).
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn run_elf_applet_with_args(
@@ -419,13 +455,43 @@ pub fn run_elf_applet_with_args(
     capture_only: bool,
     echo_serial: bool,
 ) -> Result<(Ring3RunOutcome, String, PendingShellAction, u64), &'static str> {
+    run_elf_applet_with_stdin(
+        elf_id,
+        applet_idx,
+        caps_mask,
+        verb,
+        args,
+        cwd,
+        &[],
+        capture_only,
+        echo_serial,
+    )
+}
+
+/// Führt ein einzelnes Applet eines verifizierten Utility-ELFs synchron in Ring 3 mit optionalem
+/// Piped-`stdin` aus und liefert `(Ring3RunOutcome, TTY-Ausgabe, PendingShellAction, Ticks)`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub fn run_elf_applet_with_stdin(
+    elf_id: ElfObjectId,
+    applet_idx: u16,
+    caps_mask: u32,
+    verb: &str,
+    args: &str,
+    cwd: &str,
+    stdin_bytes: &[u8],
+    capture_only: bool,
+    echo_serial: bool,
+) -> Result<(Ring3RunOutcome, String, PendingShellAction, u64), &'static str> {
     let elf_obj = lookup_verified_elf(elf_id).ok_or("VerifiedElf nicht im Cache")?;
     if (applet_idx as usize) >= elf_obj.applets.len() {
         return Err("Applet-Index ausserhalb APP1");
     }
 
     let t0 = crate::platform::read_tsc();
-    ACTIVE_EXEC_STATE.lock().set(verb, args, cwd);
+    ACTIVE_EXEC_STATE
+        .lock()
+        .set_with_stdin(verb, args, cwd, stdin_bytes);
     {
         let mut cap = USER_TTY_CAPTURE.lock();
         cap.clear();
@@ -1098,7 +1164,7 @@ pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> boo
 
 /// Führt die M11-`RDTSC`-Mikrobenchmark-Suite aus (`ClockPage`, `Parked`-Warm-Rebirth, Kalt-Spawn).
 #[inline(never)]
-fn run_ipcbench(tsc_hz: u64, out: &mut String) {
+pub(crate) fn run_ipcbench(tsc_hz: u64, out: &mut String) {
     let _ = writeln!(
         out,
         "[IPCBENCH] FerrumOS M11 RDTSC Microbenchmarks (tsc_hz={})",

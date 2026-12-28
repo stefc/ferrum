@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ferrum_common::uabi::{
     CommandDescriptor, ExecArgsHeader, MAX_DISCOVER_BATCH, MAX_EXEC_ARGS_BYTES, OP_DISCOVER_BATCH,
-    OP_EXEC_GET_ARGS,
+    OP_EXEC_GET_ARGS, OP_EXEC_READ_STDIN,
 };
 
 use crate::ipc::lease::{read_lease_into_kernel_buf, write_lease_from_kernel_buf};
@@ -179,15 +179,17 @@ pub enum PendingShellAction {
     SetFpsMode(u8),
     Clear,
     RefreshPanel,
+    RescanUsb,
     Reboot,
     PowerOff,
 }
 
-/// Aktiver synchroner Aufrufkontext (`verb`, `args`, `cwd`, `pending_action`) für `OP_EXEC_GET_ARGS`.
+/// Aktiver synchroner Aufrufkontext (`verb`, `args`, `cwd`, `stdin`, `pending_action`).
 pub struct ActiveExecState {
     pub verb: String,
     pub args: String,
     pub cwd: String,
+    pub stdin: Vec<u8>,
     pub pending_action: PendingShellAction,
 }
 
@@ -203,17 +205,27 @@ impl ActiveExecState {
             verb: String::new(),
             args: String::new(),
             cwd: String::new(),
+            stdin: Vec::new(),
             pending_action: PendingShellAction::None,
         }
     }
 
     pub fn set(&mut self, verb: &str, args: &str, cwd: &str) {
+        self.set_with_stdin(verb, args, cwd, &[]);
+    }
+
+    pub fn set_with_stdin(&mut self, verb: &str, args: &str, cwd: &str, stdin_bytes: &[u8]) {
         self.verb.clear();
         self.verb.push_str(verb);
         self.args.clear();
         self.args.push_str(args);
         self.cwd.clear();
         self.cwd.push_str(cwd);
+        self.stdin.clear();
+        let take = stdin_bytes.len().min(MAX_TTY_CAPTURE_BYTES);
+        if take > 0 && self.stdin.try_reserve(take).is_ok() {
+            self.stdin.extend_from_slice(&stdin_bytes[..take]);
+        }
         self.pending_action = PendingShellAction::None;
     }
 
@@ -225,6 +237,7 @@ impl ActiveExecState {
         self.verb.clear();
         self.args.clear();
         self.cwd.clear();
+        self.stdin.clear();
         self.pending_action = PendingShellAction::None;
     }
 }
@@ -520,6 +533,32 @@ pub fn dispatch_kernel_service(
                 let written =
                     write_lease_from_kernel_buf(client_pml4, lease, 0, &packet, max_pa, &backend)?;
                 Ok([written as u64, packet.len() as u64, 0, 0, 0])
+            }
+            OP_EXEC_READ_STDIN => {
+                if (rights & RIGHT_READ) == 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                let lease = leases.first().ok_or(Errno::LeaseBounds)?;
+                let offset = words[0] as usize;
+                let (chunk, total) = {
+                    let st = ACTIVE_EXEC_STATE.lock();
+                    let tot = st.stdin.len();
+                    if offset >= tot {
+                        (Vec::new(), tot)
+                    } else {
+                        let avail = (lease.len as usize).min(MAX_TTY_LEASE_BYTES);
+                        let end = (offset + avail).min(tot);
+                        (st.stdin[offset..end].to_vec(), tot)
+                    }
+                };
+                if chunk.is_empty() {
+                    return Ok([0, total as u64, 0, 0, 0]);
+                }
+                let max_pa = crate::mm::paging::detect_max_phys_bits();
+                let backend = KernelFrameBackend;
+                let written =
+                    write_lease_from_kernel_buf(client_pml4, lease, 0, &chunk, max_pa, &backend)?;
+                Ok([written as u64, total as u64, 0, 0, 0])
             }
             _ => Err(Errno::InvalidArgs),
         },

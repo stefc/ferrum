@@ -137,6 +137,12 @@ pub enum KernelServiceKind {
     HudGateway = 10,
     /// Exklusiv für `reboot`, `poweroff`, `shutdown`.
     PowerControl = 11,
+    /// Prozess- & IPC-Introspektion (`ps`, `capls`, `ipctrace`, `ipcbench`).
+    ProcGateway = 12,
+    /// Bus-, Storage- & SMC-Gateway (`pci`, `usb`, `lsblk`, `gpt`, `blk`, `battery`, `smc`).
+    HwGateway = 13,
+    /// Low-Level-CPU-/MMU-/ELF-Inspektor (`msr`, `ptwalk`, `elfinfo`, `xxd --phys`).
+    CpuInspectGateway = 14,
 }
 
 impl KernelServiceKind {
@@ -153,6 +159,9 @@ impl KernelServiceKind {
             Self::KbdGateway => "KbdGateway",
             Self::HudGateway => "HudGateway",
             Self::PowerControl => "PowerCtrl",
+            Self::ProcGateway => "ProcGateway",
+            Self::HwGateway => "HwGateway",
+            Self::CpuInspectGateway => "CpuInspect",
         }
     }
 }
