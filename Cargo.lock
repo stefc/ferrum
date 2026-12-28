@@ -133,6 +133,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-procutils"
+version = "0.11.0"
+dependencies = [
+ "ferrum-user-rt",
+]
+
+[[package]]
 name = "ferrum-shellutils"
 version = "0.11.0"
 dependencies = [

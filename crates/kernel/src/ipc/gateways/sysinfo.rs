@@ -35,10 +35,6 @@ use crate::shell::registry::COMMAND_REGISTRY;
 /// Statische Beschreibungen der verbleibenden Ring-0-Builtins & Hardware-Inspektoren für `help`.
 pub const RING0_HELP_ENTRIES: &[(CommandCategory, &str, &str)] = &[
     (CommandCategory::Proc, "run", "run <cmd|util applet> [args]"),
-    (CommandCategory::Proc, "ps", "ps"),
-    (CommandCategory::Proc, "capls", "capls [pid]"),
-    (CommandCategory::Proc, "ipctrace", "ipctrace [on|off|clear]"),
-    (CommandCategory::Proc, "ipcbench", "ipcbench"),
     (CommandCategory::Core, "watch", "watch [ms] <cmd>"),
     (CommandCategory::Other, "pci", "pci | lspci [-v]"),
     (

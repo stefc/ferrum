@@ -8,7 +8,6 @@
 __discover=applet_discover:0x8000:4
 mem=applet_mem:0x0003:4
 date=applet_date:0x000D:4
-faulttest=applet_faulttest:0x0001:4
 version=applet_version:0x0009:4
 heap=applet_heap:0x4003:4
 sys=applet_sys:0x0009:4

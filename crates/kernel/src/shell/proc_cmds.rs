@@ -2,6 +2,12 @@
 //! Boot-Time-Verifikation & Ring-3-Selbsttest von `/boot/efi/EFI/FERRUM/coreutils.elf`.
 
 use alloc::string::String;
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -18,7 +24,7 @@ use ferrum_common::uabi::{
 
 use crate::ipc::services::{
     IpcTraceEvent, IpcTraceKind, PendingShellAction, ACTIVE_DISCOVERY_STATE, ACTIVE_EXEC_STATE,
-    IPC_TRACE_ENABLED, IPC_TRACE_RING, USER_TTY_CAPTURE,
+    USER_TTY_CAPTURE,
 };
 use crate::proc::elf_cache::{lookup_verified_elf, ElfObjectId, KernelFrameBackend};
 #[cfg(any(
@@ -1067,90 +1073,6 @@ fn ticks_to_ns(ticks: u64, tsc_hz: u64) -> u64 {
     } else {
         ((ticks as u128).saturating_mul(1_000_000_000) / tsc_hz as u128) as u64
     }
-}
-
-/// Führt die M11-Shell-Befehle (`utils`, `run`, `ps`, `capls`, `ipctrace`, `ipcbench`) aus.
-/// Ausgelagert als `#[inline(never)]`, um das Stack-Frame von `execute_command` schlank zu halten.
-#[inline(never)]
-pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> bool {
-    if cmd == "ps" {
-        let tbl = PROCESS_TABLE.lock();
-        let summaries = tbl.snapshot_summaries();
-        let spawns = tbl.total_spawns;
-        let exits = tbl.total_exits;
-        let faults = tbl.total_faults;
-        let rebirths = tbl.parked_pool().total_rebirths;
-        drop(tbl);
-        format_ps_table(&summaries, spawns, exits, faults, rebirths, out);
-        return true;
-    }
-
-    if cmd == "capls" || cmd.starts_with("capls ") {
-        let arg = cmd.strip_prefix("capls").unwrap_or("").trim();
-        let filter_slot = if arg.is_empty() {
-            None
-        } else {
-            arg.split(':').next().and_then(|s| s.parse::<usize>().ok())
-        };
-        let tbl = PROCESS_TABLE.lock();
-        let mut shown = 0usize;
-        for slot_idx in 0..crate::proc::table::MAX_PROCESSES {
-            if let Some(f) = filter_slot {
-                if slot_idx != f {
-                    continue;
-                }
-            }
-            if let Some(p) = tbl.slot_ref(slot_idx) {
-                let mut entries = Vec::new();
-                for (i, e) in p.handles.slots.iter().enumerate() {
-                    if !e.is_empty() {
-                        entries.push((i as u32, *e));
-                    }
-                }
-                format_capls_entries(p.id, &entries, out);
-                shown += 1;
-            }
-        }
-        drop(tbl);
-        if shown == 0 {
-            let _ = writeln!(out, "[CAPLS] kein passender Prozess-Slot belegt");
-        }
-        return true;
-    }
-
-    if cmd == "ipctrace" || cmd.starts_with("ipctrace ") {
-        let arg = cmd.strip_prefix("ipctrace").unwrap_or("").trim();
-        match arg {
-            "on" => {
-                IPC_TRACE_ENABLED.store(true, Ordering::Relaxed);
-                let _ = writeln!(out, "[IPCTRACE] aktiviert");
-            }
-            "off" => {
-                IPC_TRACE_ENABLED.store(false, Ordering::Relaxed);
-                let _ = writeln!(out, "[IPCTRACE] deaktiviert");
-            }
-            "clear" => {
-                IPC_TRACE_RING.lock().clear();
-                let _ = writeln!(out, "[IPCTRACE] Ringpuffer geleert");
-            }
-            _ => {
-                let enabled = IPC_TRACE_ENABLED.load(Ordering::Relaxed);
-                let (snap, total) = {
-                    let ring = IPC_TRACE_RING.lock();
-                    (ring.snapshot_vec(), ring.total_events)
-                };
-                format_ipctrace_ring(enabled, &snap, snap.len(), total, tsc_hz, out);
-            }
-        }
-        return true;
-    }
-
-    if cmd == "ipcbench" {
-        run_ipcbench(tsc_hz, out);
-        return true;
-    }
-
-    false
 }
 
 /// Führt die M11-`RDTSC`-Mikrobenchmark-Suite aus (`ClockPage`, `Parked`-Warm-Rebirth, Kalt-Spawn).

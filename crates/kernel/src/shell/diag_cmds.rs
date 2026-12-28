@@ -206,10 +206,6 @@ fn try_execute_inspect_command(
     emit: &mut impl FnMut(&mut TtySessionServer, &str),
 ) -> bool {
     let mut out = String::new();
-    if crate::shell::proc_cmds::try_execute_proc_command(cmd, tsc_hz, &mut out) {
-        emit(tty_srv, &out);
-        return true;
-    }
     if cmd == "battery" {
         crate::shell::inspect_cmds::format_battery_report(smc_snapshot, &mut out);
         emit(tty_srv, &out);

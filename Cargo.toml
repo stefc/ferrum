@@ -16,6 +16,7 @@ members = [
     "crates/user-rt",
     "crates/coreutils",
     "crates/shellutils",
+    "crates/procutils",
     "crates/fsutils",
     "crates/kbdutils",
     "crates/hudutils",

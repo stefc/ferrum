@@ -1,9 +1,8 @@
 //! Ed25519-signiertes Multi-Entry-Ring-3-Binary `coreutils.elf` (`A1181`..`A1502`, SSE2-Basis-ISA).
 //!
-//! Exportiert per `__discover` Microkernel-Steuerungs- und Systemdiagnose-Befehle direkt ohne `run`:
+//! Exportiert per `__discover` alle Microkernel-Steuerungs- und Kern-Diagnosebefehle direkt ohne `run`:
 //! `version`, `mem`, `heap`, `date`/`tz`/`clock`, `uptime`/`timer`/`irq`,
-//! `sys`, `idt`, `acpi`, `bootchart`, `dmesg`, `sched`/`tasks`, `audio`,
-//! `nvram`, `reboot`, `poweroff`/`shutdown` und `faulttest`.
+//! `sys`, `idt`, `acpi`, `bootchart`, `dmesg`, `audio`, `nvram`, `reboot`, `poweroff`/`shutdown`.
 
 #![no_std]
 #![no_main]
@@ -24,7 +23,7 @@ use ferrum_user_rt::uabi::{
     CAP_BIT_CLOCK_PAGE, CAP_BIT_MEM_RO, CAP_BIT_POWER_CTRL, CAP_BIT_SYSINFO_RO, CAP_BIT_TTY_OUT,
     CAP_BIT_VFS_RW, CMD_FLAG_ALIAS, OP_POWER_POWEROFF, OP_POWER_REBOOT, OP_QUERY_MEM_DETAIL,
     OP_QUERY_SLUB_DETAIL, OP_RUN_HEAP_BENCH, OP_SYS_ACPI, OP_SYS_BOOTCHART, OP_SYS_CLOCK_META,
-    OP_SYS_CORE_REGS, OP_SYS_DMESG, OP_SYS_IDT_AUDIO, OP_SYS_NVRAM, OP_SYS_SCHED, OP_SYS_TIMER_IRQ,
+    OP_SYS_CORE_REGS, OP_SYS_DMESG, OP_SYS_IDT_AUDIO, OP_SYS_NVRAM, OP_SYS_TIMER_IRQ,
     OP_SYS_VERSION, OP_VFS_WRITE_FILE,
 };
 use ferrum_user_rt::uabi_wire::{
@@ -46,11 +45,10 @@ static mut RUN_COUNTER: u64 = 1;
 /// Hält alle Multi-Entry-Applet-Einstiegspunkte trotz Release-LTO / `--gc-sections` im Binary.
 #[used]
 #[link_section = ".rodata.applets_keep"]
-static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 12] = [
+static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 11] = [
     applet_discover,
     applet_mem,
     applet_date,
-    applet_faulttest,
     applet_version,
     applet_heap,
     applet_sys,
@@ -64,11 +62,11 @@ static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 12] = [
 const CAPS_TTY_SYS: u32 = CAP_BIT_TTY_OUT | CAP_BIT_SYSINFO_RO;
 const CAPS_TTY_CLK_SYS: u32 = CAP_BIT_TTY_OUT | CAP_BIT_CLOCK_PAGE | CAP_BIT_SYSINFO_RO;
 
-/// Deklarative `discovery`-Tabelle aller Core-Befehle & Aliase (Single Source of Truth).
+/// Deklarative `discovery`-Tabelle aller Microkernel-Steuerungsbefehle & Aliase.
 static CORE_COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor::new(
         "version",
-        4,
+        3,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -88,7 +86,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "heap",
-        5,
+        4,
         CommandCategory::Core,
         CompletionKind::Subcommands,
         0,
@@ -128,7 +126,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "uptime",
-        7,
+        6,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -138,7 +136,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "timer",
-        7,
+        6,
         CommandCategory::Core,
         CompletionKind::None,
         CMD_FLAG_ALIAS,
@@ -148,7 +146,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "irq",
-        7,
+        6,
         CommandCategory::Core,
         CompletionKind::None,
         CMD_FLAG_ALIAS,
@@ -158,7 +156,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "sys",
-        6,
+        5,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -168,7 +166,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "bootchart",
-        8,
+        7,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -178,7 +176,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "idt",
-        9,
+        8,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -188,7 +186,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "acpi",
-        9,
+        8,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -197,28 +195,8 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
         "",
     ),
     CommandDescriptor::new(
-        "sched",
-        9,
-        CommandCategory::Core,
-        CompletionKind::None,
-        0,
-        CAPS_TTY_SYS,
-        "sched | tasks",
-        "",
-    ),
-    CommandDescriptor::new(
-        "tasks",
-        9,
-        CommandCategory::Core,
-        CompletionKind::None,
-        CMD_FLAG_ALIAS,
-        CAPS_TTY_SYS,
-        "tasks (alias for sched)",
-        "",
-    ),
-    CommandDescriptor::new(
         "audio",
-        9,
+        8,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -228,7 +206,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "nvram",
-        9,
+        8,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -238,7 +216,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "dmesg",
-        10,
+        9,
         CommandCategory::Core,
         CompletionKind::Subcommands,
         0,
@@ -248,7 +226,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "reboot",
-        11,
+        10,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -258,7 +236,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "poweroff",
-        11,
+        10,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -268,22 +246,12 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "shutdown",
-        11,
+        10,
         CommandCategory::Core,
         CompletionKind::None,
         CMD_FLAG_ALIAS,
         CAP_BIT_TTY_OUT | CAP_BIT_POWER_CTRL,
         "shutdown (alias for poweroff)",
-        "",
-    ),
-    CommandDescriptor::new(
-        "faulttest",
-        3,
-        CommandCategory::Proc,
-        CompletionKind::None,
-        0,
-        CAP_BIT_TTY_OUT,
-        "faulttest",
         "",
     ),
 ];
@@ -616,27 +584,7 @@ pub extern "C" fn applet_date() -> ! {
     sys_exit(0)
 }
 
-/// Applet `3 = "faulttest"`: provoziert gezielt ein Ring-3-`#PF` (`CR2 = 0x0`) ohne Kernel-Auswirkung.
-#[no_mangle]
-pub extern "C" fn applet_faulttest() -> ! {
-    let mut out = BufWriter::<256>::new();
-    let _ = writeln!(
-        out,
-        "[RING3 faulttest] provoking intentional Ring-3 #PF at 0x0..."
-    );
-    let _ = out.flush_stdout();
-    let v: u64;
-    unsafe {
-        core::arch::asm!(
-            "xor rax, rax",
-            "mov rax, qword ptr [rax]",
-            out("rax") v,
-        );
-    }
-    sys_exit(v as i64)
-}
-
-/// Applet `4 = "version"`: gibt Version, Ziel-Kernelprofil und BootInfo-ABI-Version aus.
+/// Applet `3 = "version"`: gibt Version, Ziel-Kernelprofil und BootInfo-ABI-Version aus.
 #[no_mangle]
 pub extern "C" fn applet_version() -> ! {
     let mut out = BufWriter::<256>::new();
@@ -876,13 +824,12 @@ fn stream_sysinfo_text(op: u16, extra_word: u64) -> i64 {
     0
 }
 
-/// Applet `9 = "sysinfo"`: Read-Only-Stream-Befehle (`acpi`, `sched`/`tasks`, `nvram`, `idt`, `audio`).
+/// Applet `8 = "sysinfo"`: Read-Only-Stream-Befehle (`acpi`, `nvram`, `idt`, `audio`).
 #[no_mangle]
 pub extern "C" fn applet_sys_stream() -> ! {
     let args = ExecArgsBuf::fetch();
     let rc = match args.verb() {
         "acpi" => stream_sysinfo_text(OP_SYS_ACPI, 0),
-        "sched" | "tasks" => stream_sysinfo_text(OP_SYS_SCHED, 0),
         "nvram" => stream_sysinfo_text(OP_SYS_NVRAM, 0),
         "idt" => stream_sysinfo_text(OP_SYS_IDT_AUDIO, 0),
         "audio" => stream_sysinfo_text(OP_SYS_IDT_AUDIO, 1),

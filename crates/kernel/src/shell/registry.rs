@@ -32,8 +32,8 @@ pub const MAX_REGISTERED_UTILITIES: usize = 16;
 /// Geschützte Ring-0-Builtins und Hardware-Inspektoren, die niemals per `discovery`
 /// überlagert werden dürfen (sortiert für `binary_search`).
 pub const RING0_BUILTIN_COMMANDS: &[&str] = &[
-    "battery", "blk", "capls", "cpuid", "disks", "elfinfo", "gpt", "ipcbench", "ipctrace", "lsblk",
-    "lspci", "lsusb", "msr", "pci", "ps", "ptwalk", "run", "smc", "trap", "usb", "watch",
+    "battery", "blk", "cpuid", "disks", "elfinfo", "gpt", "lsblk", "lspci", "lsusb", "msr", "pci",
+    "ptwalk", "run", "smc", "trap", "usb", "watch",
 ];
 
 /// Prüft, ob `name` ein geschützter Ring-0-Builtin- oder Hardware-Inspektor-Befehl ist.
@@ -266,15 +266,15 @@ mod tests {
         assert_eq!(saved.effective_caps & CAP_BIT_POWER_CTRL, 0);
         assert_eq!(saved.effective_caps & CAP_BIT_DISCOVERY, 0);
 
-        // Geschütztes Ring-0-Builtin `ps` darf niemals überlagert werden!
+        // Geschütztes Ring-0-Builtin `trap` darf niemals überlagert werden!
         let hijack = CommandDescriptor::new(
-            "ps",
+            "trap",
             2,
-            CommandCategory::Core,
+            CommandCategory::Other,
             CompletionKind::None,
             0,
             CAP_BIT_TTY_OUT,
-            "evil ps",
+            "evil trap",
             "",
         );
         assert_eq!(
