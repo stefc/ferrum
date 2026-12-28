@@ -205,6 +205,97 @@ Alle verfügbaren Befehle zeigt `make help`.
 
 ---
 
+## Setup Dev (MacBook Neo)
+
+Entwicklungsrechner ist ein ARM-Mac (MacBook Neo, A18 Pro). FerrumOS selbst läuft nur auf x86_64 und wird hier ausschließlich per QEMU/OVMF getestet. Damit der Antigravity-Agent `git`- und `gh`-Funktionen (Branches, Commits, PRs, Issues, Releases) als MCP-Tools nutzen kann, sind folgende Schritte nötig:
+
+### 1. Werkzeuge installieren und anmelden
+
+```zsh
+brew install git gh uv github-mcp-server qemu
+
+# GitHub anmelden (Scopes: repo, read:org, workflow)
+gh auth login --scopes repo,read:org,workflow
+gh auth status
+
+rustup toolchain install nightly --component  rustfmt --target x86_64-unknown-uefi
+```
+
+- `github-mcp-server` (offizieller GitHub-MCP-Server) deckt die `gh`-Funktionen ab: Issues, Pull Requests, Actions, Releases.
+- `mcp-server-git` (Python, wird über `uvx` aus `uv` gestartet) deckt lokale `git`-Operationen ab: Status, Diff, Add, Commit, Branch, Checkout, Log.
+
+### 2. MCP-Server in `~/.gemini/config/mcp_config.json` eintragen
+
+Die Datei gilt global für alle Sessions (bzw. in der App über **Plugins → MCP Servers → Copy Config File Path**). Existiert sie schon, nur die beiden Einträge unter `mcpServers` ergänzen. Komplette Datei:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "GITHUB_PERSONAL_ACCESS_TOKEN=$(/opt/homebrew/bin/gh auth token) exec /opt/homebrew/bin/github-mcp-server stdio"
+      ]
+    },
+    "git": {
+      "command": "/opt/homebrew/bin/uvx",
+      "args": [
+        "mcp-server-git",
+        "--repository",
+        "~/Projects/stefc/ferrum"
+      ]
+    }
+  }
+}
+```
+
+| Feld | Bedeutung |
+| --- | --- |
+| `github` → `command`/`args` | Startet den GitHub-MCP-Server per Stdio. Der Token kommt zur Laufzeit aus `gh auth token` und steht **nicht** im Klartext in der Datei (kein `env`-Block mit `ghp_…`). |
+| `git` → `--repository` | Absoluter Pfad des lokalen Klons. Wirkt als Sicherheitsgrenze: der Server arbeitet nur in diesem einen Repository. |
+| Absolute Pfade `/opt/homebrew/bin/…` | Apple Silicon (Homebrew-Präfix). GUI-Apps und IDEs haben oft einen eingeschränkten `PATH` und finden `gh`/`uvx` sonst nicht. Den Pfad prüfen mit `which gh github-mcp-server uvx`. |
+
+- `/ABSOLUTER/PFAD/ZU/ferrum` durch den lokalen Klon ersetzen (keine Benutzerpfade ins Repo committen; die Datei liegt außerhalb des Repos).
+- JSON-Syntax vor dem Neustart prüfen: `python3 -m json.tool ~/.gemini/config/mcp_config.json`.
+- Alternative ohne `gh auth token`: Fine-grained Personal Access Token als `"env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "…" }` eintragen und `command` direkt auf `github-mcp-server` mit `args: ["stdio"]` setzen. Dann liegt der Token im Klartext in der Datei und gehört niemals ins Repo.
+
+### 3. Prüfen
+
+- Antigravity CLI: `/mcp` ausführen, Server `github` und `git` müssen als verbunden erscheinen (bei Bedarf dort neu starten). Danach eine neue Session beginnen, damit die Tools im Toolset auftauchen.
+- Antigravity App: **Plugins → Installed → MCP Servers**; IDE: **… → MCP Servers**.
+
+> [!NOTE]
+> Die Agent-Sandbox blockiert Schreibzugriffe auf `.git` (`index.lock`) und Netzwerkzugriff. Schreibende `git`-/`gh`-Befehle brauchen deshalb Freigabe außerhalb der Sandbox; MCP-Server laufen als eigener Prozess und sind davon nicht betroffen. Pushes und Releases weiterhin nur nach ausdrücklicher Anweisung ausführen (vgl. `ferrum-release-workflow`).
+
+### 4. Bauen und in QEMU starten (macOS/ARM)
+
+```bash
+brew install qemu bash
+rustup toolchain install nightly --component rust-src rustfmt clippy --target x86_64-unknown-uefi
+
+# Ziel A1278 (Ivy Bridge, AVX), 2560x1600 per EDID, Vollbild
+PATH=/opt/homebrew/bin:$PATH QEMU_CPU=IvyBridge QEMU_RES=2560x1600 QEMU_FULLSCREEN=1 make run
+
+# Ziel A1181 (Core 2 Duo, ohne AVX/SSE4.1, EHCI+OHCI statt xHCI)
+PATH=/opt/homebrew/bin:$PATH QEMU_TARGET=a1181 QEMU_USB_KBD_BUS=ehci-hub make run
+```
+
+| Variable | Wirkung |
+| --- | --- |
+| `QEMU_TARGET` | `a1278` (Standard), `a1181`, `a1502`: SMBIOS-Modell, CPU und Speicher-/USB-Topologie |
+| `QEMU_CPU` | CPU-Modell unter TCG (auf ARM kein KVM); `a1181` erzwingt `core2duo` |
+| `QEMU_RES` | `BxH`: Wunschauflösung per EDID (`-vga none -device VGA,edid=on,…`), von OVMF als GOP-Modus übernommen |
+| `QEMU_FULLSCREEN=1` | Vollbild (`-display cocoa,full-screen=on,zoom-to-fit=on`); im laufenden Fenster `Ctrl+Alt+F` |
+| `QEMU_EXTRA_ARGS` | beliebige weitere QEMU-Argumente, z. B. `-display none -monitor unix:/tmp/q.sock,server,nowait` |
+| `QEMU_NVRAM_BLANK=1` | legt eine leere OVMF-Vars-Datei an (Standard aus, siehe Hinweis) |
+
+- `scripts/run-qemu.sh` findet Homebrew-OVMF (`/opt/homebrew/share/qemu/edk2-x86_64-code.fd`) selbst. Homebrew liefert **keine** `OVMF_VARS`-Vorlage; ohne sie ist der NVRAM nicht persistent (Bootzeit, Chime-Lautstärke, Geo-Position gehen zwischen Läufen verloren).
+- Die Emulation ist langsam (Bootzeit im Screenshot-Test ca. 5–11 s im Gast, Start bis Shell < 1 min). Ein schwarzer Bildschirm mit „Guest has not initialized the display (yet)“ bedeutet meist, dass OVMF noch startet.
+- QEMU bildet weder Nvidia MCP79 noch Realtek-HDA noch den 32-Bit-EFI-Pfad (`BOOTIA32.EFI`) des A1181 nach. Das bleibt der echten Hardware (`FERRUMOS`-USB-Stick) vorbehalten.
+
+---
+
 ## Kernel-Signierung (Ed25519-Schlüsselpaar mit OpenSSH)
 
 Alle gepackten Kernel-Images (`kernel.a1181`, `kernel.a1278`, `kernel.a1425`, `kernel.a1502`) werden in Dev/CI standardmäßig als unsignierte `FRLZ4K v1`-Container gebaut und in Release-Builds (`REQUIRE_SIGNED=1` / `.github/workflows/release.yml`) durch `scripts/pack-kernel.py` im `FRLZ4K v2`-Format mit **Ed25519 (RFC 8032)** signiert sowie beim Booten in `ferrum-boot` (`--features require-signed-kernel`) vor dem Entpacken strikt geprüft.
