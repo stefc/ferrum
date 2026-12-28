@@ -1073,15 +1073,6 @@ fn ticks_to_ns(ticks: u64, tsc_hz: u64) -> u64 {
 /// Ausgelagert als `#[inline(never)]`, um das Stack-Frame von `execute_command` schlank zu halten.
 #[inline(never)]
 pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> bool {
-    if cmd == "utils" {
-        let (utils, cmds) = {
-            let reg = COMMAND_REGISTRY.lock();
-            (reg.utilities_snapshot(), reg.commands_snapshot())
-        };
-        format_utils_table(&utils, &cmds, out);
-        return true;
-    }
-
     if cmd == "ps" {
         let tbl = PROCESS_TABLE.lock();
         let summaries = tbl.snapshot_summaries();

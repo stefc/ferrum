@@ -33,8 +33,7 @@ pub const MAX_REGISTERED_UTILITIES: usize = 16;
 /// überlagert werden dürfen (sortiert für `binary_search`).
 pub const RING0_BUILTIN_COMMANDS: &[&str] = &[
     "battery", "blk", "capls", "cpuid", "disks", "elfinfo", "gpt", "ipcbench", "ipctrace", "lsblk",
-    "lspci", "lsusb", "msr", "pci", "ps", "ptwalk", "run", "smc", "trap", "usb", "utils", "watch",
-    "xxd",
+    "lspci", "lsusb", "msr", "pci", "ps", "ptwalk", "run", "smc", "trap", "usb", "watch",
 ];
 
 /// Prüft, ob `name` ein geschützter Ring-0-Builtin- oder Hardware-Inspektor-Befehl ist.

@@ -1274,7 +1274,126 @@ fn start_watch_job(rt: &mut KernelRuntimeState, dir: tty::CompassDir, rest: &str
     serial_write_str("ferrum> ");
 }
 
-/// Wendet Streaming-Pipeline-Filter und optionale `>`/`>>`-Umleitung auf `/mnt/data` an.
+/// Führt eine einzelne Pipeline-Stufe vollständig isoliert in Ring 3 (`COMMAND_REGISTRY` +
+/// `OP_EXEC_READ_STDIN`) ohne Ring-0-Fallback aus.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn exec_ring3_pipe_stage(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    plat: &mut KernelHalPlatform,
+    dir: tty::CompassDir,
+    now_ms: u64,
+    raw_stage: &str,
+    stdin_bytes: &[u8],
+) -> Result<alloc::string::String, alloc::string::String> {
+    let trimmed = raw_stage.trim();
+    let (verb, stage_args) = match trimmed.split_once(char::is_whitespace) {
+        Some((v, r)) => (v, r.trim()),
+        None => (trimmed, ""),
+    };
+    if verb.is_empty() {
+        return Ok(alloc::string::String::from_utf8_lossy(stdin_bytes).into_owned());
+    }
+    // Lock-Guard vor dem Ring-3-Aufruf explizit freigeben!
+    let reg_cmd = crate::shell::registry::COMMAND_REGISTRY.lock().lookup(verb);
+    let Some(reg_cmd) = reg_cmd else {
+        return Err(alloc::format!(
+            "[PIPE-ERR] unknown Ring-3 filter '{}'\n",
+            verb
+        ));
+    };
+
+    let cwd = alloc::string::String::from(rt.vfs.cwd());
+    let Some(sess) = rt.sessions.get_mut(dir) else {
+        return Err(alloc::string::String::from(
+            "[PIPE-ERR] no active session\n",
+        ));
+    };
+    let mut ctx = crate::shell::ShellContext {
+        boot_info,
+        gpu_info: &rt.hud.gpu_info,
+        memmap: &rt.last_memmap,
+        pipe_state: &rt.hud.soft_pipe.state,
+        rtc_now: rt.rtc_now,
+        local_now: rt.local_now,
+        geo_info: &rt.geo_info,
+        solar_state: rt.solar_state,
+        boot_duration_raw_ms: rt.boot_duration_raw_ms,
+        boot_duration_5ms: rt.boot_duration_5ms,
+        reclaimed_acpi_pages: rt.reclaimed_acpi_pages,
+        boot_tsc: rt.irq_start_tsc,
+        tsc_hz: rt.tsc_hz,
+        nvram_commit_msg: rt.nvram_commit_msg.as_str(),
+        light_override: rt.hud.light_override,
+        fps_mode: rt.hud.fps_mode,
+        current_fps: rt.hud.measured_fps,
+        current_frame_us: rt.hud.last_frame_us,
+        pci_devs: &rt.pci_devs,
+        pci_used_ecam: rt.pci_used_ecam,
+        pci_bus: &rt.pci_bus,
+        smc_snapshot: &rt.smc_snapshot,
+        usb_sub: &mut rt.usb,
+        storage: &mut rt.storage,
+        vfs: &mut rt.vfs,
+        plat,
+        sched: &rt.sched,
+        input_sys: &mut rt.input,
+        now_ms,
+        tty_srv: &mut sess.server,
+    };
+
+    let run_res = {
+        // SAFETY: `ctx` wird erst nach dem Drop von `_guard` wieder berührt.
+        let _guard = unsafe { crate::ipc::gateways::ActiveShellContextGuard::enter(&mut ctx) };
+        crate::shell::proc_cmds::run_elf_applet_with_stdin(
+            reg_cmd.elf_id,
+            reg_cmd.applet_idx,
+            reg_cmd.effective_caps,
+            verb,
+            stage_args,
+            &cwd,
+            stdin_bytes,
+            true,
+            false,
+        )
+    };
+
+    match run_res {
+        Ok((crate::proc::sched_proc::Ring3RunOutcome::Exited(0), captured, _, _)) => Ok(captured),
+        Ok((crate::proc::sched_proc::Ring3RunOutcome::Exited(code), captured, _, _)) => {
+            if !captured.is_empty() {
+                Err(captured)
+            } else {
+                Err(alloc::format!(
+                    "[PIPE-ERR] '{}' exited with code={}\n",
+                    verb,
+                    code
+                ))
+            }
+        }
+        Ok((crate::proc::sched_proc::Ring3RunOutcome::Faulted(fi), _, _, _)) => {
+            Err(alloc::format!(
+                "[PIPE-ERR] '{}' isolated Ring-3 fault: vec={} cr2=0x{:X}\n",
+                verb,
+                fi.vector,
+                fi.cr2
+            ))
+        }
+        Ok((crate::proc::sched_proc::Ring3RunOutcome::NotRunnable, _, _, _)) => {
+            Err(alloc::format!("[PIPE-ERR] '{}' not runnable\n", verb))
+        }
+        Err(e) => Err(alloc::format!("[PIPE-ERR] '{}': {}\n", verb, e)),
+    }
+}
+
+/// Führt Ring-3-Pipeline-Filterstufen (`shellutils.elf`) und optionale Ring-0-Dateiumleitungen
+/// (`>`, `>>` auf `/mnt/data`) aus.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1283,13 +1402,35 @@ fn start_watch_job(rt: &mut KernelRuntimeState, dir: tty::CompassDir, rest: &str
 ))]
 #[inline(never)]
 fn apply_pipe_and_redirect(
+    boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
     plat: &mut KernelHalPlatform,
     dir: tty::CompassDir,
+    now_ms: u64,
     captured_buf: &str,
     parsed_pipe: &crate::shell::pipe::ParsedPipeline,
 ) -> i32 {
-    let filtered = crate::shell::pipe::apply_pipeline_stages(captured_buf, &parsed_pipe.stages);
+    let mut filtered = alloc::string::String::from(captured_buf);
+    for raw_stage in &parsed_pipe.stages {
+        match exec_ring3_pipe_stage(
+            boot_info,
+            rt,
+            plat,
+            dir,
+            now_ms,
+            raw_stage,
+            filtered.as_bytes(),
+        ) {
+            Ok(next_out) => filtered = next_out,
+            Err(err_msg) => {
+                if let Some(sess) = rt.sessions.get_mut(dir) {
+                    serial_write_str(&err_msg);
+                    sess.server.push_log_str(&err_msg);
+                }
+                return 1;
+            }
+        }
+    }
     if let Some(ref redir) = parsed_pipe.redirect {
         let mut payload = alloc::vec::Vec::new();
         let canonical = crate::fs::path::resolve_canonical_path(rt.vfs.cwd(), &redir.path);
@@ -1541,7 +1682,15 @@ pub(crate) fn dispatch_shell_line(
     };
     let elapsed_cyc = crate::platform::read_tsc().wrapping_sub(t0_cmd);
     let exit_code = if use_capture {
-        apply_pipe_and_redirect(rt, plat, dir, &captured_buf, &parsed_pipe)
+        apply_pipe_and_redirect(
+            boot_info,
+            rt,
+            plat,
+            dir,
+            args.now_ms,
+            &captured_buf,
+            &parsed_pipe,
+        )
     } else {
         0
     };

@@ -1,8 +1,8 @@
 //! Ed25519-signiertes Multi-Entry-Ring-3-Binary `coreutils.elf` (`A1181`..`A1502`, SSE2-Basis-ISA).
 //!
-//! Exportiert per `__discover` sämtliche Core-Befehle der FerrumOS-Shell direkt ohne `run`:
-//! `help`, `version`, `clear`, `mem`, `heap`, `date`/`tz`/`clock`, `uptime`/`timer`/`irq`,
-//! `sys`, `idt`, `acpi`, `bootchart`, `dmesg`, `sched`/`tasks`, `audio`, `tty`, `history`,
+//! Exportiert per `__discover` Microkernel-Steuerungs- und Systemdiagnose-Befehle direkt ohne `run`:
+//! `version`, `mem`, `heap`, `date`/`tz`/`clock`, `uptime`/`timer`/`irq`,
+//! `sys`, `idt`, `acpi`, `bootchart`, `dmesg`, `sched`/`tasks`, `audio`,
 //! `nvram`, `reboot`, `poweroff`/`shutdown` und `faulttest`.
 
 #![no_std]
@@ -17,21 +17,20 @@ use ferrum_user_rt::discovery::publish_and_exit;
 use ferrum_user_rt::io::BufWriter;
 use ferrum_user_rt::syscall::{
     sys_call_leases, sys_call_reg, sys_exit, LeaseDesc, CAP_CLOCK_PAGE, CAP_MEM_RO, CAP_POWER,
-    CAP_SESSION_CTRL, CAP_SYSINFO, CAP_VFS, LEASE_READ, LEASE_WRITE, OP_QUERY_HEAP_STATS,
+    CAP_SYSINFO, CAP_VFS, LEASE_READ, LEASE_WRITE, OP_QUERY_HEAP_STATS,
 };
 use ferrum_user_rt::uabi::{
     fixed_str_slice, CommandCategory, CommandDescriptor, CompletionKind, CAP_BIT_BENCH,
-    CAP_BIT_CLOCK_PAGE, CAP_BIT_MEM_RO, CAP_BIT_POWER_CTRL, CAP_BIT_SYSINFO_RO, CAP_BIT_TTY_CTRL,
-    CAP_BIT_TTY_OUT, CAP_BIT_VFS_RW, CMD_FLAG_ALIAS, OP_POWER_POWEROFF, OP_POWER_REBOOT,
-    OP_QUERY_MEM_DETAIL, OP_QUERY_SLUB_DETAIL, OP_RUN_HEAP_BENCH, OP_SYS_ACPI, OP_SYS_BOOTCHART,
-    OP_SYS_CLOCK_META, OP_SYS_CORE_REGS, OP_SYS_DMESG, OP_SYS_HISTORY, OP_SYS_IDT_AUDIO,
-    OP_SYS_LIST_COMMANDS, OP_SYS_NVRAM, OP_SYS_SCHED, OP_SYS_TIMER_IRQ, OP_SYS_TTY, OP_SYS_VERSION,
-    OP_TTY_CLEAR, OP_VFS_WRITE_FILE,
+    CAP_BIT_CLOCK_PAGE, CAP_BIT_MEM_RO, CAP_BIT_POWER_CTRL, CAP_BIT_SYSINFO_RO, CAP_BIT_TTY_OUT,
+    CAP_BIT_VFS_RW, CMD_FLAG_ALIAS, OP_POWER_POWEROFF, OP_POWER_REBOOT, OP_QUERY_MEM_DETAIL,
+    OP_QUERY_SLUB_DETAIL, OP_RUN_HEAP_BENCH, OP_SYS_ACPI, OP_SYS_BOOTCHART, OP_SYS_CLOCK_META,
+    OP_SYS_CORE_REGS, OP_SYS_DMESG, OP_SYS_IDT_AUDIO, OP_SYS_NVRAM, OP_SYS_SCHED, OP_SYS_TIMER_IRQ,
+    OP_SYS_VERSION, OP_VFS_WRITE_FILE,
 };
 use ferrum_user_rt::uabi_wire::{
-    BootchartWire, ClockMetaWire, CoreRegsWire, HeapBenchWire, HelpEntryWire, MemDetailWire,
-    SlubDetailWire, TimerIrqWire, TtyStatusWire, VersionInfoWire, MEM_FLAG_BSP_STACK_VALID,
-    MEM_FLAG_FB_PAT_WC, MEM_FLAG_IST1_STACK_VALID, MEM_FLAG_NULL_GUARD, MEM_FLAG_PAGING_ACTIVE,
+    BootchartWire, ClockMetaWire, CoreRegsWire, HeapBenchWire, MemDetailWire, SlubDetailWire,
+    TimerIrqWire, VersionInfoWire, MEM_FLAG_BSP_STACK_VALID, MEM_FLAG_FB_PAT_WC,
+    MEM_FLAG_IST1_STACK_VALID, MEM_FLAG_NULL_GUARD, MEM_FLAG_PAGING_ACTIVE,
     MEM_FLAG_RECLAIM_BOOT_DATA_DONE, MEM_FLAG_STACK_GUARD, MEM_FLAG_WX_ACTIVE,
     TIMER_FLAG_HPET_PRESENT, TIMER_FLAG_INTERRUPTS_ENABLED,
 };
@@ -47,19 +46,16 @@ static mut RUN_COUNTER: u64 = 1;
 /// Hält alle Multi-Entry-Applet-Einstiegspunkte trotz Release-LTO / `--gc-sections` im Binary.
 #[used]
 #[link_section = ".rodata.applets_keep"]
-static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 15] = [
+static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 12] = [
     applet_discover,
     applet_mem,
     applet_date,
     applet_faulttest,
-    applet_help,
     applet_version,
-    applet_clear,
     applet_heap,
     applet_sys,
     applet_uptime,
     applet_bootchart,
-    applet_tty,
     applet_sys_stream,
     applet_dmesg,
     applet_power,
@@ -71,33 +67,13 @@ const CAPS_TTY_CLK_SYS: u32 = CAP_BIT_TTY_OUT | CAP_BIT_CLOCK_PAGE | CAP_BIT_SYS
 /// Deklarative `discovery`-Tabelle aller Core-Befehle & Aliase (Single Source of Truth).
 static CORE_COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor::new(
-        "help",
+        "version",
         4,
         CommandCategory::Core,
         CompletionKind::None,
         0,
         CAPS_TTY_SYS,
-        "help",
-        "",
-    ),
-    CommandDescriptor::new(
         "version",
-        5,
-        CommandCategory::Core,
-        CompletionKind::None,
-        0,
-        CAPS_TTY_SYS,
-        "version",
-        "",
-    ),
-    CommandDescriptor::new(
-        "clear",
-        6,
-        CommandCategory::Core,
-        CompletionKind::None,
-        0,
-        CAP_BIT_TTY_OUT | CAP_BIT_TTY_CTRL,
-        "clear (Ctrl+L)",
         "",
     ),
     CommandDescriptor::new(
@@ -112,7 +88,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "heap",
-        7,
+        5,
         CommandCategory::Core,
         CompletionKind::Subcommands,
         0,
@@ -152,7 +128,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "uptime",
-        9,
+        7,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -162,7 +138,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "timer",
-        9,
+        7,
         CommandCategory::Core,
         CompletionKind::None,
         CMD_FLAG_ALIAS,
@@ -172,7 +148,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "irq",
-        9,
+        7,
         CommandCategory::Core,
         CompletionKind::None,
         CMD_FLAG_ALIAS,
@@ -182,7 +158,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "sys",
-        8,
+        6,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -192,7 +168,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "bootchart",
-        10,
+        8,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -201,18 +177,8 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
         "",
     ),
     CommandDescriptor::new(
-        "tty",
-        11,
-        CommandCategory::Core,
-        CompletionKind::None,
-        0,
-        CAPS_TTY_SYS,
-        "tty",
-        "",
-    ),
-    CommandDescriptor::new(
         "idt",
-        12,
+        9,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -222,7 +188,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "acpi",
-        12,
+        9,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -232,7 +198,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "sched",
-        12,
+        9,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -242,7 +208,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "tasks",
-        12,
+        9,
         CommandCategory::Core,
         CompletionKind::None,
         CMD_FLAG_ALIAS,
@@ -252,7 +218,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "audio",
-        12,
+        9,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -261,18 +227,8 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
         "",
     ),
     CommandDescriptor::new(
-        "history",
-        12,
-        CommandCategory::Core,
-        CompletionKind::None,
-        0,
-        CAPS_TTY_SYS,
-        "history",
-        "",
-    ),
-    CommandDescriptor::new(
         "nvram",
-        12,
+        9,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -282,7 +238,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "dmesg",
-        13,
+        10,
         CommandCategory::Core,
         CompletionKind::Subcommands,
         0,
@@ -292,7 +248,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "reboot",
-        14,
+        11,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -302,7 +258,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "poweroff",
-        14,
+        11,
         CommandCategory::Core,
         CompletionKind::None,
         0,
@@ -312,7 +268,7 @@ static CORE_COMMANDS: &[CommandDescriptor] = &[
     ),
     CommandDescriptor::new(
         "shutdown",
-        14,
+        11,
         CommandCategory::Core,
         CompletionKind::None,
         CMD_FLAG_ALIAS,
@@ -680,110 +636,7 @@ pub extern "C" fn applet_faulttest() -> ! {
     sys_exit(v as i64)
 }
 
-/// Applet `4 = "help"`: gruppierte Hilfe dynamisch aus `COMMAND_REGISTRY` + Ring-0-Builtins.
-#[no_mangle]
-pub extern "C" fn applet_help() -> ! {
-    let mut out = BufWriter::<512>::new();
-    let _ = writeln!(
-        out,
-        "\x1b[1;38;5;222mFerrumOS Shell (Ring-3 Utilities via __discover + Ring-0 Builtins):\x1b[0m"
-    );
-
-    const CATS: &[(CommandCategory, &str)] = &[
-        (CommandCategory::Core, "Core"),
-        (CommandCategory::Fs, "FS  "),
-        (CommandCategory::Kbd, "Kbd "),
-        (CommandCategory::Hud, "HUD "),
-        (CommandCategory::Proc, "Proc"),
-        (CommandCategory::Other, "Bus "),
-    ];
-
-    // Bis zu 96 Einträge in 32er-Chunks (32 * 84 B = 2688 B) vom Host holen.
-    let mut entries = [HelpEntryWire {
-        category: 0,
-        flags: 0,
-        is_builtin: 0,
-        utility: [0; 16],
-        name: [0; 16],
-        usage: [0; 48],
-    }; 96];
-    let mut total_loaded = 0usize;
-    let mut raw = [0u8; 32 * HelpEntryWire::SIZE];
-    let mut offset = 0usize;
-    loop {
-        let lease = [LeaseDesc {
-            user_vaddr: raw.as_mut_ptr() as u64,
-            len: raw.len() as u32,
-            flags: LEASE_WRITE,
-        }];
-        let rep = sys_call_leases(
-            CAP_SYSINFO,
-            OP_SYS_LIST_COMMANDS,
-            &lease,
-            [offset as u64, 0, 0, 0],
-        );
-        if rep.status < 0 {
-            break;
-        }
-        let got = rep.words[0] as usize;
-        let total = rep.words[1] as usize;
-        for i in 0..got {
-            if total_loaded >= entries.len() {
-                break;
-            }
-            if let Some(e) = HelpEntryWire::from_bytes(&raw[i * HelpEntryWire::SIZE..]) {
-                entries[total_loaded] = e;
-                total_loaded += 1;
-            }
-        }
-        offset += got;
-        if got == 0 || offset >= total || total_loaded >= entries.len() {
-            break;
-        }
-    }
-
-    for &(cat, label) in CATS {
-        let mut first = true;
-        let mut col = 8usize;
-        for e in &entries[..total_loaded] {
-            if e.category != (cat as u8) || (e.flags & CMD_FLAG_ALIAS) != 0 {
-                continue;
-            }
-            let txt = if e.usage_str().is_empty() {
-                e.name_str()
-            } else {
-                e.usage_str()
-            };
-            if first {
-                let _ = write!(out, "  \x1b[36m{}:\x1b[0m ", label);
-                first = false;
-            } else if col + txt.len() + 3 > 96 {
-                let _ = write!(out, "\n        ");
-                col = 8;
-            } else {
-                let _ = write!(out, " | ");
-                col += 3;
-            }
-            let _ = write!(out, "{}", txt);
-            col += txt.len();
-        }
-        if !first {
-            let _ = writeln!(out);
-        }
-    }
-    let _ = writeln!(
-        out,
-        "  \x1b[36mPipe:\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> /mnt/data/<file>"
-    );
-    let _ = writeln!(
-        out,
-        "  \x1b[36mNav :\x1b[0m Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | Cmd+Q (Close) | PgUp/PgDn | Esc (Vim-Normal) | Esc+: (Befehl)"
-    );
-    let _ = out.flush_stdout();
-    sys_exit(0)
-}
-
-/// Applet `5 = "version"`: gibt Version, Ziel-Kernelprofil und BootInfo-ABI-Version aus.
+/// Applet `4 = "version"`: gibt Version, Ziel-Kernelprofil und BootInfo-ABI-Version aus.
 #[no_mangle]
 pub extern "C" fn applet_version() -> ! {
     let mut out = BufWriter::<256>::new();
@@ -814,14 +667,7 @@ pub extern "C" fn applet_version() -> ! {
     sys_exit(1)
 }
 
-/// Applet `6 = "clear"`: leert Scrollback über `SessionControl` (`CAP_SESSION_CTRL`).
-#[no_mangle]
-pub extern "C" fn applet_clear() -> ! {
-    let rep = sys_call_reg(CAP_SESSION_CTRL, OP_TTY_CLEAR, [0; 5]);
-    sys_exit(if rep.status == 0 { 0 } else { 1 })
-}
-
-/// Applet `7 = "heap"`: SLUB-Klassen-Diagnose (`heap`) & Benchmark (`heap --bench`).
+/// Applet `5 = "heap"`: SLUB-Klassen-Diagnose (`heap`) & Benchmark (`heap --bench`).
 #[no_mangle]
 pub extern "C" fn applet_heap() -> ! {
     let args = ExecArgsBuf::fetch();
@@ -1001,27 +847,6 @@ pub extern "C" fn applet_bootchart() -> ! {
     sys_exit(0)
 }
 
-/// Applet `11 = "tty"`: zeigt Rex-TTY-Session-Status.
-#[no_mangle]
-pub extern "C" fn applet_tty() -> ! {
-    let mut out = BufWriter::<256>::new();
-    let mut buf = [0u8; TtyStatusWire::SIZE];
-    if call_read_struct(CAP_SYSINFO, OP_SYS_TTY, &mut buf, [0; 4]) == 0 {
-        if let Some(t) = TtyStatusWire::from_bytes(&buf) {
-            let _ = writeln!(
-                out,
-                "[TTY] Rex session server active | clients: ForgeGlass, COM1 | scrollback_lines={} scrollback_bytes={} max_lines={} history_entries={} (max={}) session_state={}",
-                t.line_count, t.buffered_bytes, t.max_lines, t.history_len, t.max_history, t.state_str()
-            );
-            let _ = out.flush_stdout();
-            sys_exit(0)
-        }
-    }
-    let _ = writeln!(out, "[TTY] unavailable");
-    let _ = out.flush_stdout();
-    sys_exit(1)
-}
-
 fn stream_sysinfo_text(op: u16, extra_word: u64) -> i64 {
     let mut out = BufWriter::<512>::new();
     let mut chunk = [0u8; 1024];
@@ -1051,14 +876,13 @@ fn stream_sysinfo_text(op: u16, extra_word: u64) -> i64 {
     0
 }
 
-/// Applet `12 = "sysinfo"`: Read-Only-Stream-Befehle (`acpi`, `sched`/`tasks`, `history`, `nvram`, `idt`, `audio`).
+/// Applet `9 = "sysinfo"`: Read-Only-Stream-Befehle (`acpi`, `sched`/`tasks`, `nvram`, `idt`, `audio`).
 #[no_mangle]
 pub extern "C" fn applet_sys_stream() -> ! {
     let args = ExecArgsBuf::fetch();
     let rc = match args.verb() {
         "acpi" => stream_sysinfo_text(OP_SYS_ACPI, 0),
         "sched" | "tasks" => stream_sysinfo_text(OP_SYS_SCHED, 0),
-        "history" => stream_sysinfo_text(OP_SYS_HISTORY, 0),
         "nvram" => stream_sysinfo_text(OP_SYS_NVRAM, 0),
         "idt" => stream_sysinfo_text(OP_SYS_IDT_AUDIO, 0),
         "audio" => stream_sysinfo_text(OP_SYS_IDT_AUDIO, 1),

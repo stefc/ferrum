@@ -254,37 +254,6 @@ fn try_execute_inspect_command(
         emit(tty_srv, &out);
         return true;
     }
-    if let Some(arg) = cmd.strip_prefix("xxd ") {
-        let mut parts = arg.split_whitespace();
-        let first = parts.next().unwrap_or("");
-        if first == "--phys" {
-            let Some(addr_s) = parts.next() else {
-                emit(tty_srv, "[XXD] usage: xxd --phys <0xADDR> [len]\n");
-                return true;
-            };
-            let Some(addr) = crate::shell::inspect_cmds::parse_hex_or_dec_u64(addr_s) else {
-                emit(tty_srv, "[XXD] invalid address\n");
-                return true;
-            };
-            let len = parts
-                .next()
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(128);
-            crate::shell::inspect_cmds::cmd_xxd_phys(addr, len, &mut out);
-            emit(tty_srv, &out);
-            return true;
-        }
-        let target = vfs.resolve(first);
-        let mut buf = alloc::vec![0u8; 512];
-        match vfs.read_file_range(&target, 0, &mut buf, storage, usb_sub, plat) {
-            Ok(n) => crate::shell::inspect_cmds::format_xxd_colored(0, &buf[..n], &mut out),
-            Err(e) => {
-                let _ = writeln!(out, "[XXD] {}: {}", target, e.as_str());
-            }
-        }
-        emit(tty_srv, &out);
-        return true;
-    }
     if let Some(arg) = cmd.strip_prefix("elfinfo ") {
         let target = vfs.resolve(arg.trim());
         let meta = match vfs.stat_path(&target, storage, usb_sub, plat) {
