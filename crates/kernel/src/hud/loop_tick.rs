@@ -332,6 +332,8 @@ fn step_settled_hud_and_shell(
                     .lock()
                     .sweep_expired_parked_kernel(now_ms);
                 rt.rtc_now = CmosRtc.read_utc();
+                // Zero-Syscall-`ClockPage` (Seqlock) & IPC-Timeouts im `1-Hz`-Takt aktualisieren.
+                crate::ipc::on_1hz_rtc_tick(read_tsc(), now_ms, rt.rtc_now);
                 rt.local_now = resolve_local_time(
                     rt.rtc_now,
                     rt.geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),

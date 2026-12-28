@@ -36,6 +36,8 @@ mod hud;
     allow(dead_code, unused_imports)
 )]
 mod input;
+#[allow(dead_code)]
+mod ipc;
 mod media_worker;
 mod mm;
 mod panic;
@@ -484,6 +486,7 @@ fn init_acpi_and_runtime(
     rt.irq_start_tsc = irq_start_tsc;
     rt.boot_irq_offset_ms = boot_irq_offset_ms;
     rt.serial_present = serial_client.present;
+    ipc::init(boot_info.anim.boot_start_tsc, tsc_hz, rt.rtc_now);
     rt.fb_is_wc = log_rtc_nvram_and_mtrr(
         serial_client.present,
         rt.rtc_now,
