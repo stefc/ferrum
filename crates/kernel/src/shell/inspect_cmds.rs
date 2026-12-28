@@ -541,7 +541,32 @@ pub fn format_battery_report(snap: &SmcSnapshot, out: &mut String) {
         return;
     }
     if !snap.battery_present {
-        let _ = writeln!(out, "[BAT] no battery detected (AC={})", snap.ac_online);
+        let _ = writeln!(
+            out,
+            "[BAT] no battery detected (AC={} | raw: BATP={:?} BBIN={:?} BNum={:?} ACIN={:?} BSIn={:?} fail=0x{:X})",
+            snap.ac_online,
+            snap.raw_batp,
+            snap.raw_bbin,
+            snap.raw_bnum,
+            snap.raw_acin,
+            snap.raw_bsin,
+            snap.failed_keys_mask,
+        );
+        return;
+    }
+    if snap.remaining_mah.is_none() && snap.full_charge_mah.is_none() && snap.voltage_mv.is_none() {
+        let _ = writeln!(
+            out,
+            "[BAT] present (ac={} charging={}) | B0* SMC keys n/a (raw: BATP={:?} BBIN={:?} BNum={:?} ACIN={:?} BSIn={:?} fail=0x{:X})",
+            snap.ac_online,
+            snap.charging,
+            snap.raw_batp,
+            snap.raw_bbin,
+            snap.raw_bnum,
+            snap.raw_acin,
+            snap.raw_bsin,
+            snap.failed_keys_mask,
+        );
         return;
     }
     let _ = writeln!(
@@ -579,12 +604,13 @@ pub fn format_smc_report(snap: &SmcSnapshot, out: &mut String) {
             });
             let _ = writeln!(
                 out,
-                "[SMC] read-only OK | TC0P={} TC0D={} Fan0={} RPM AC={} BAT={}",
+                "[SMC] read-only OK | TC0P={} TC0D={} Fan0={} RPM AC={} BAT={} (fail=0x{:X})",
                 tc0p,
                 tc0d,
                 snap.fan0_rpm.unwrap_or(0),
                 snap.ac_online,
-                snap.battery_present
+                snap.battery_present,
+                snap.failed_keys_mask,
             );
         }
     }
