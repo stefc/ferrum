@@ -354,7 +354,7 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-09]`)
+## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-10]`)
 
 - [x] **`[UX-01]` Tab-Completion & Live-Syntax-Färbung im Shell-Prompt (Aufwand `S–M`):**
   *In Milestone M9 (`v0.9.0`) umgesetzt:* [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs) (`KNOWN_COMMANDS`,
@@ -409,6 +409,21 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   JetBrains Mono, `Ϝ` als maßgeschneiderte Digamma-Kontur) erweitert. Integriert sich nahtlos in die `Tab`-Completion (`[UX-01]`) und Stream-Pipes
   (`[UX-06]`); vollständiger Detailplan in [`docs/uname-plan.md`](uname-plan.md) (GitHub-Ticket:
   [#11](https://github.com/stefc/ferrum/issues/11)).
+- [ ] **`[UX-10]` ZIP-basiertes `.App`-Containerformat im VFS (`Magic-Probe`, Cleanroom RFC-1951-Inflate & Read-Only-Ordner, Aufwand `M`):**
+  Bislang behandelt `VfsState` in [`crates/kernel/src/fs/mod.rs`](../crates/kernel/src/fs/mod.rs) sämtliche Dateien auf dem Bootlaufwerk
+  (`/boot/efi`, `FAT32 ro`) flach als reguläre `FsNodeKind::File`-Einträge, ohne gebündelte Anwendungspakete als navigierbare Verzeichnisbäume
+  abbilden zu können. Ein neues Cleanroom-`#![no_std]`-Modul `crates/hal-fs/src/zip_app/` (`0 B` in `ferrum-boot`, nutzt
+  [`ferrum_common::kimg::crc32_ieee`](../crates/common/src/kimg.rs)) erkennt auf `/boot/efi` Dateien mit case-insensitiver `.App`-Endung und gültigem
+  4-Byte-ZIP-Magic-Header (`PK\x03\x04` / `PK\x05\x06`) beim Eltern-`ls` als `FsNodeKind::Directory` und parst `EOCD` + Central Directory samt
+  `Stored` (Method `0`) und RFC-1951-`Deflate` (Method `8`) erst lazy beim `cd`, `ls`, `stat` oder `cat` im Container. Heap-allozierte
+  Huffman-Tabellen (`#[inline(never)]`, `< 1 KiB` Stack-Frame auf dem `16-KiB`-Kernel-Stack), ein `1-Slot`-Payload-Cache (`<= 8 MiB` pro Datei gegen
+  Re-Inflate bei `4-KiB`-`OP_VFS_READ_RANGE`-Blöcken) sowie strikte Zip-Slip-/Zip-Bomb-Grenzen ermöglichen nahtlose Nutzung durch Ring-3-`fsutils.elf`,
+  `Tab`-Completion (`[UX-01]`), Stream-Pipes (`[UX-06]`) und `xxd`/`elfinfo` (`[UX-07]`). Sämtliche Schreib-, Erstell-, Verschiebe- und Löschzugriffe
+  im Container-Inneren (`write`, `touch`, `mkdir`, `rm`, `rmdir`, `mv`, Redirects `>`/`>>`) sowie `rmdir` auf den Container selbst brechen vor jedem
+  Disk-I/O deterministisch mit `FsError::ReadOnlyAppContainer` (`"read-only .App container"`, Wire-Code `11`) ab, während Nicht-ZIP-Dateien mit
+  `.App`-Endung reguläre Dateien bleiben (Detailplan: [`docs/app-container-plan.md`](app-container-plan.md), Visualisierung:
+  [`assets/app-container-vfs-sequence.png`](../assets/app-container-vfs-sequence.png), GitHub-Ticket:
+  [#14](https://github.com/stefc/ferrum/issues/14)).
 
 ---
 
