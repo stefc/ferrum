@@ -92,7 +92,9 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
      extrahieren und auf das `FRLZ4K\0\x02`-Header-Format (Ed25519-signiert) prüfen:
      ```bash
      mcopy -i ferrumos.img@@1048576 ::/EFI/BOOT/kernel.a1181 ::/EFI/BOOT/kernel.a1278 ::/EFI/BOOT/kernel.a1425 ::/EFI/BOOT/kernel.a1502 .
+     mdir -i ferrumos.img@@1048576 ::/EFI/FERRUM
      ```
+   - Zusätzlich prüfen, dass alle 8 Ed25519-signierten Ring-3-Utilities (`coreutils.elf`..`hudutils.elf`) unter `::/EFI/FERRUM/` enthalten sind.
    - Temporäres Verzeichnis `/tmp/ferrum-rel-verify` anschließend wieder entfernen.
    - Versionsprüfung in `BOOTX64.EFI`: Eingebettet ist `vX.Y.<commits>+<short_hash>` (nicht bloß
      `X.Y.0` wie in `FERRUM.TXT`) — gegen `b"X.Y."` / `b"<short_hash>"` und Byte-Gleichheit mit
@@ -104,8 +106,10 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
 
 Jedes Release erhält strukturierte Release-Notes und einen aktuellen Screenshot der laufenden Version aus QEMU/OVMF:
 
-1. Release-Image bauen (`make image-release`; falls `dev` bereits weiter ist, in einem temporären Worktree
-   `git worktree add --detach /tmp/ferrum-rel vX.Y.Z` arbeiten und danach `git worktree remove --force /tmp/ferrum-rel` aufräumen).
+1. Bevorzugt direkt eine Kopie des in Schritt 3 heruntergeladenen, Ed25519-signierten Release-`ferrumos.img`
+   (`/tmp/ferrum-rel-verify/ferrumos.img` → `/tmp/ferrumos-shot.img`) nutzen — das spart einen lokalen
+   Release-Rebuild/Worktree und zeigt garantiert exakt den finalen Release-Commit-Hash im HUD. (Nur falls
+   das Image noch nicht vorliegt: `make image-release` bzw. temporärer Worktree `git worktree add --detach /tmp/ferrum-rel vX.Y.Z`.)
 2. Auf einer **Kopie** (`/tmp/ferrumos-shot.img`) mit Dual-USB-Topologie in QEMU booten, damit das HUD auch
    `PCIe / PCI FABRIC` und `USB CONTROLLERS & DEVICES` (`MSIX`, `QEMU USB Keyboard` & `Tablet`) zeigt und
    `target/ferrumos.img` sauber bleibt:
@@ -144,7 +148,7 @@ Wenn der `FERRUMOS`-USB-Stick für Hardware-Tests eingesteckt ist, den finalen R
    - `EFI/BOOT/BOOTX64.EFI` + `EFI/BOOT/BOOTIA32.EFI`
    - **`System/Library/CoreServices/boot.efi`** (+ `.disk_label*`), sofern vorhanden (Apple EFI bootet
      diesen blessed Pfad vorrangig vor `EFI/BOOT/BOOTX64.EFI`!)
-   - Alle `EFI/BOOT/kernel.a1181`..`kernel.a1502`, `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
+   - Alle `EFI/BOOT/kernel.a1181`..`kernel.a1502`, **`EFI/FERRUM/*.elf`** (alle 8 signierten Ring-3-Utilities), `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
    - Vorzugsweise direkt die aus dem verifizierten, Ed25519-signierten Release-`ferrumos.img@@1048576`
      per `mcopy` nach `/tmp/ferrum-rel-stage` extrahierten Dateien (nicht den lokalen Dev-Build)
      synchronisieren, inkl. `.disk_label*` auch unter `System/Library/CoreServices/`, sofern vorhanden.
@@ -165,7 +169,7 @@ Zurück auf Branch `dev`:
      gegen den Vorgänger-Release und `assets/icons.webp` prüfen, damit der Farbton garantiert **vorwärts**
      in der Palette wandert (Referenzwerte: `v0.4` = `04` Azur `203°`, `v0.5` = `05` Türkis `188°`,
      `v0.6` = `06` Mintgrün `168°`, `v0.7` = `07` Smaragdgrün `152°`, `v0.8` = `08` Grün `136°`,
-     `v0.9` = `09` `120°`, `v0.10` = `10` `104°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
+     `v0.9` = `09` `120°`, `v0.10` = `10` `104°`, `v0.11` = `11` `89°`, `v0.12` = `12` `73°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
    - Im `magick`-Format-String keine `% `-Sequenzen verwenden; exakt `"H=%[fx:round(mean.r*360)]°\n"` nutzen.
    - Farbton unter Erhalt des Alpha-Kanals zuerst auf eine Vorschau-Datei verschieben
      (`magick assets/ferrum.png -modulate 100,100,<hue_faktor> /tmp/ferrum-next.png`), visuell + per HSL

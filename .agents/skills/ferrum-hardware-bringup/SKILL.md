@@ -44,6 +44,15 @@ bereits in der Planungs- und QEMU-Phase abzufangen.
 4. **Linux-/BSD-Quirk-Abgleich pro Ziel-PCI-ID:**
    - Vorab gezielt nach Quirks für unsere exakten PCI-IDs in Linux (`drivers/*/*-pci.c`,
      `pci-quirks.c`) suchen (BIOS/SMI-Ownership-Handoff, Reset-Settle-Zeiten, Mux-Register).
+5. **Real-Hardware-Latenz auf Legacy-Bussen (`EHCI` & Renesas-SMC `A1181`):**
+   - **USB-2.0-EHCI-Bulk-Latenz:** Sektorweises Lesen (`512 B` pro SCSI-`READ(10)`) ist in QEMU
+     unsichtbar, verursacht aber auf realem `MCP79`-EHCI (`A1181`) beim Laden mehrerer ELFs
+     zweistellige Bootzeiten (`13,4 s`). Dateien auf FAT32/exFAT immer über zusammenhängende
+     Multi-Sektor-Extent-Bursts (bis `64 KiB` pro `read_blocks`) + FAT-Sektor-Cache lesen.
+   - **Renesas `H8S/2117` SMC (`MacBook5,2`):** Deutlich langsamer als neuere Intel-MacBook-SMCs —
+     vor **und** nach jedem Key `wait_smc_idle` mit `16-µs`-LPC-Settle-Pacing und `16-ms`-Timeout
+     nutzen, `B0*`-Battery-Keys per Auto-Endianness + `BRSC`-Fallback dekodieren und bereits
+     erfolgreiche Keys über `succeeded_keys_mask` gegen spätere Einzel-Timeouts schützen.
 
 ## 2. QEMU-Topologie: Jeder Treiberpfad muss lokal DMA ausführen
 
@@ -93,6 +102,6 @@ werden kann, muss jeder neue Hardware-Treiber diese zwei Diagnose-Regeln erfüll
    - `EFI/BOOT/BOOTX64.EFI` + `EFI/BOOT/BOOTIA32.EFI`
    - **`System/Library/CoreServices/boot.efi`** (+ `.disk_label*`), falls das Verzeichnis existiert
      (Apple EFI bootet diesen Pfad vorrangig vor `EFI/BOOT/BOOTX64.EFI`!)
-   - Alle `EFI/BOOT/kernel.a*`, `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
+   - Alle `EFI/BOOT/kernel.a*`, **`EFI/FERRUM/*.elf`** (alle 8 signierten Ring-3-Utilities), `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
    - Eingebetteten Versionsstring (`0.X.Y+<hash>`) in `BOOTX64.EFI` und `boot.efi` gegenprüfen,
      `sync` ausführen und per `udisksctl unmount -b /dev/sdX1` sauber aushängen.
