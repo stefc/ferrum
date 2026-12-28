@@ -158,11 +158,20 @@ pub struct PageTableBuilder<F> {
 }
 
 impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
-    pub fn new(virt_base: usize, max_phys_bits: u8, mut alloc_frame: F) -> Option<Self> {
-        let pml4_phys = alloc_frame()?;
+    /// Erzeugt einen neuen `PageTableBuilder` mit einer bereits allozierten Root-`PML4`.
+    ///
+    /// Nützlich, um die Root-`PML4` (`CR3`) gezielt aus `ZoneDma32` (`< 4 GiB`) zu beziehen
+    /// (erforderlich für das 32-Bit-`AP1`-Trampolin `mov cr3, eax`), während Untertabellen
+    /// weiterhin aus `ZoneNormal` stammen dürfen.
+    pub fn new_with_pml4(
+        pml4_phys: u64,
+        virt_base: usize,
+        max_phys_bits: u8,
+        alloc_frame: F,
+    ) -> Self {
         let ptr = virt_base.wrapping_add(pml4_phys as usize) as *mut u8;
         unsafe { core::ptr::write_bytes(ptr, 0, PAGE_SIZE) };
-        Some(Self {
+        Self {
             pml4_phys,
             virt_base,
             addr_mask: phys_addr_mask(max_phys_bits),
@@ -170,7 +179,18 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
             mapped_2m_pages: 0,
             mapped_4k_pages: 0,
             pt_frames_used: 1,
-        })
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new(virt_base: usize, max_phys_bits: u8, mut alloc_frame: F) -> Option<Self> {
+        let pml4_phys = alloc_frame()?;
+        Some(Self::new_with_pml4(
+            pml4_phys,
+            virt_base,
+            max_phys_bits,
+            alloc_frame,
+        ))
     }
 
     /// Öffnet eine bereits aktive 4-Level-Seitentabelle (`cr3_phys`) für Live-Nachmappings.

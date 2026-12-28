@@ -41,6 +41,14 @@ pub fn is_ap1_online() -> bool {
     AP1_ONLINE.load(Ordering::Acquire)
 }
 
+/// Prüft, ob eine `CR3`-Basisadresse ohne Abschneiden im 32-Bit-Protected-Mode-Trampolin
+/// (`mov cr3, eax`) von `AP1` geladen werden kann (`!= 0`, 4-KiB-aligned, `< 4 GiB`).
+#[inline]
+pub const fn is_trampoline_cr3_valid(cr3: u64) -> bool {
+    let base = cr3 & !0xFFF;
+    base != 0 && base < 0x1_0000_0000
+}
+
 /// Liefert die erste aktivierte, vom `BSP` verschiedene Local-APIC-ID aus der `MADT`.
 pub fn find_second_cpu_apic_id(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
     let n = acpi.cpu_count.min(acpi.cpus.len());
@@ -252,6 +260,16 @@ extern "sysv64" fn ap1_rust_entry() -> ! {
 pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
     let ap_id = find_second_cpu_apic_id(acpi, bsp_apic_id)?;
 
+    // Schutzgatter vor jeder Allokation: niemals abgeschnittenes 64-Bit-`CR3` (>= 4 GiB)
+    // ins 32-Bit-Protected-Mode-Trampolin (`mov cr3, eax`) laden!
+    let cr3: u64;
+    unsafe {
+        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+    }
+    if !is_trampoline_cr3_valid(cr3) {
+        return None;
+    }
+
     // 8 Seiten (32 KiB) holen: Seite 0 = ungemappte Guard-Page, Seiten 1..5 = 16-KiB-AP1-Stack.
     let stack_block = crate::mm::alloc_pages(8)?;
     let guard_phys = stack_block;
@@ -270,11 +288,6 @@ pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
     let len = (end_ptr as usize).saturating_sub(start_ptr as usize);
     if len == 0 || len > 0x180 {
         return None;
-    }
-
-    let cr3: u64;
-    unsafe {
-        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
     }
 
     unsafe {
@@ -405,4 +418,19 @@ pub unsafe fn begin_ap1_init(_acpi: &AcpiInfo, _bsp_apic_id: u8) -> Option<u8> {
 #[allow(dead_code)]
 pub unsafe fn finish_ap1_sipi(_ap_id: u8, _tsc_hz: u64) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trampoline_cr3_rejects_above_4gib_and_zero() {
+        assert!(!is_trampoline_cr3_valid(0));
+        assert!(!is_trampoline_cr3_valid(0x0000_0000_0000_0FFF));
+        assert!(!is_trampoline_cr3_valid(0x0000_0001_0000_0000));
+        assert!(!is_trampoline_cr3_valid(0x0000_0001_4004_E000));
+        assert!(is_trampoline_cr3_valid(0x0000_0000_0010_0000));
+        assert!(is_trampoline_cr3_valid(0x0000_0000_FFFF_F000));
+    }
 }

@@ -907,11 +907,15 @@ unsafe fn build_and_activate_paging(
     gpu_bar0: u64,
 ) -> Option<PagingStats> {
     let mut buddy = BUDDY_ALLOC.lock();
-    let mut builder = PageTableBuilder::new(0, max_phys_bits, || {
+    // Root-PML4 (`CR3`) zwingend unterhalb von 4 GiB (`ZoneDma32`) anlegen, damit das
+    // 32-Bit-Protected-Mode-Trampolin von `AP1` (`mov cr3, eax`) `CR3` auf 8-/16-GiB-
+    // MacBooks (`A1278`, `A1425`, `A1502`) niemals auf 32 Bit abschneidet!
+    let pml4_phys = buddy.alloc_order(0, ZonePolicy::Dma32Only)?;
+    let mut builder = PageTableBuilder::new_with_pml4(pml4_phys, 0, max_phys_bits, || {
         buddy
             .alloc_order(0, ZonePolicy::NormalPreferred)
             .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
-    })?;
+    });
 
     // Untere 1 MiB (BIOS/EBDA/COM/VGA-Historie) als RW+NX+WB mappen (Null-Page wird später entmappt).
     builder.map_range(
