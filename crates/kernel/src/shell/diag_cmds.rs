@@ -1,30 +1,26 @@
-//! Interaktiver Diagnose-Befehlsinterpreter für das Rex-TTY-Backend (Stufe 8 + M4-KPIs).
-//!
-//! Unterstützt Eingaben über `COM1` (und später USB-HID-Tastatur über M6/M7):
-//! - `help`, `sys`, `mem`, `mem --top`, `heap`, `heap --bench`, `idt`, `acpi`, `timer` (`irq`/`uptime`), `audio`, `tty`, `clear`
-//! - `gpu`, `gpu slide`, `gpu plane status`, `gpu --test-gen7`
-//! - `light`, `light time HH:MM`, `light auto`, `nvram`, `date` (`tz` / `clock`)
-//! - `reboot`, `poweroff` (`shutdown`)
-//! - `trap bp` (blau), `trap panic` (gelb), `trap gp` / `trap pf` (lila)
+//! Schlanker Shell-Befehlsdispatcher (`v0.11.0`):
+//! - Leitet sämtliche per `__discover` registrierten Ring-3-Befehle (`coreutils`, `fsutils`,
+//!   `kbdutils`, `hudutils`) direkt **ohne `run`** über `ActiveShellContextGuard` +
+//!   `Phase-A`-`KernelService`-Gateways („Pseudo-Inboxes“) in Ring 3 aus.
+//! - Behält ausschließlich privilegierte Ring-0-Builtins, Bus-/Hardware-Inspektoren und
+//!   Kernel-Traps (`utils`, `run`, `ps`, `capls`, `ipctrace`, `ipcbench`, `pci`, `usb`,
+//!   `lsblk`, `gpt`, `blk`, `ptwalk`, `cpuid`, `msr`, `xxd`, `elfinfo`, `battery`, `smc`, `trap`).
 
 use alloc::string::String;
 use core::fmt::Write;
 
 use ferrum_common::BootInfo;
-use ferrum_hal::clock::{
-    format_hhmm_local, format_hhmm_utc, LocalDateTime, SolarDayState, UtcDateTime,
-};
+use ferrum_hal::clock::{LocalDateTime, SolarDayState, UtcDateTime};
 #[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
 use ferrum_hal::gpu::Gen7BatchValidator;
 use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
-use ferrum_hal::nvram::{
-    boot_time_code, chime_muted, chime_volume, decode_boot_time_ms, fmt_hex_u8_or_na,
-    geo::fmt_hex_geo_or_na, get_chime, GeoReadResult,
-};
+use ferrum_hal::nvram::GeoReadResult;
 
-use crate::graphics::diag::{fmt_u64_commas, read_control_regs, MemoryMapSummary};
-use crate::mm::buddy::{BuddyStats, NUM_ORDERS};
-use crate::tty::ldisc::MAX_HISTORY;
+use crate::graphics::diag::MemoryMapSummary;
+use crate::ipc::gateways::ActiveShellContextGuard;
+use crate::ipc::services::PendingShellAction;
+use crate::proc::sched_proc::Ring3RunOutcome;
+use crate::shell::registry::RegisteredCommand;
 use crate::tty::TtySessionServer;
 
 /// Einstellbarer Ziel-Bildratenmodus des Kernel-Deadline-Pacers.
@@ -56,7 +52,7 @@ impl FpsPacingMode {
     }
 }
 
-/// Aktion, die der Hauptloop nach einem Diagnose-Befehl ausführen soll.
+/// Aktion, die der Hauptloop nach einem Shell-Befehl ausführen soll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellAction {
     None,
@@ -99,7 +95,7 @@ fn parse_hh_mm(s: &str) -> Option<(u8, u8)> {
     }
 }
 
-/// Gebündelter Ausführungskontext für die Diagnose-Shell (vermeidet 23 Einzelparameter).
+/// Gebündelter Ausführungskontext für die Diagnose-Shell & Ring-0-Pseudo-Inboxes.
 pub struct ShellContext<'a> {
     pub boot_info: &'a BootInfo,
     pub gpu_info: &'a GpuProbeInfo,
@@ -131,6 +127,98 @@ pub struct ShellContext<'a> {
     pub input_sys: &'a mut crate::input::InputSubsystem,
     pub now_ms: u64,
     pub tty_srv: &'a mut TtySessionServer,
+}
+
+fn translate_pending_action(act: PendingShellAction) -> ShellAction {
+    match act {
+        PendingShellAction::None => ShellAction::None,
+        PendingShellAction::ReplaySlide => ShellAction::ReplaySlide,
+        PendingShellAction::SetLightOverride(ov) => ShellAction::SetLightOverride(ov),
+        PendingShellAction::SetFpsMode(0) => ShellAction::SetFpsMode(FpsPacingMode::Hz60),
+        PendingShellAction::SetFpsMode(1) => ShellAction::SetFpsMode(FpsPacingMode::Hz120),
+        PendingShellAction::SetFpsMode(2) => ShellAction::SetFpsMode(FpsPacingMode::Hz240),
+        PendingShellAction::SetFpsMode(_) => ShellAction::SetFpsMode(FpsPacingMode::Uncapped),
+        PendingShellAction::Clear => ShellAction::Clear,
+        PendingShellAction::RefreshPanel => ShellAction::RefreshPanel,
+        PendingShellAction::Reboot => ShellAction::Reboot,
+        PendingShellAction::PowerOff => ShellAction::PowerOff,
+    }
+}
+
+/// Führt einen dynamisch über `__discover` registrierten Ring-3-Befehl direkt ohne `run` aus.
+#[inline(never)]
+fn execute_registered_ring3_command<F: FnMut(&str)>(
+    reg_cmd: &RegisteredCommand,
+    verb: &str,
+    args: &str,
+    ctx: &mut ShellContext<'_>,
+    serial_write_str: &mut F,
+) -> ShellAction {
+    let cwd = String::from(ctx.vfs.cwd());
+    let tsc_hz = ctx.tsc_hz;
+
+    let run_res = {
+        // SAFETY: `ctx` wird erst nach dem Drop von `_guard` wieder berührt.
+        let _guard = unsafe { ActiveShellContextGuard::enter(ctx) };
+        crate::shell::proc_cmds::run_elf_applet_with_args(
+            reg_cmd.elf_id,
+            reg_cmd.applet_idx,
+            reg_cmd.effective_caps,
+            verb,
+            args,
+            &cwd,
+            true,
+            false,
+        )
+    };
+
+    match run_res {
+        Ok((Ring3RunOutcome::Exited(_code), captured, pending_act, _ticks)) => {
+            let act = translate_pending_action(pending_act);
+            if matches!(act, ShellAction::Clear) {
+                serial_write_str("\x1b[2J\x1b[H");
+            }
+            if !captured.is_empty() {
+                serial_write_str(&captured);
+                ctx.tty_srv.push_log_str(&captured);
+            }
+            act
+        }
+        Ok((Ring3RunOutcome::Faulted(fi), captured, _act, ticks)) => {
+            if !captured.is_empty() {
+                serial_write_str(&captured);
+                ctx.tty_srv.push_log_str(&captured);
+            }
+            let us = if tsc_hz > 0 {
+                ((ticks as u128).saturating_mul(1_000_000) / tsc_hz as u128) as u64
+            } else {
+                0
+            };
+            let mut msg = String::new();
+            let _ = writeln!(
+                msg,
+                "[PROC] '{}' isolated Ring-3 fault: vec={} err=0x{:X} cr2=0x{:X} rip=0x{:X} ({} us, 0 kernel impact)",
+                verb, fi.vector, fi.error_code, fi.cr2, fi.rip, us
+            );
+            serial_write_str(&msg);
+            ctx.tty_srv.push_log_str(&msg);
+            ShellAction::None
+        }
+        Ok((Ring3RunOutcome::NotRunnable, _, _, _)) => {
+            let mut msg = String::new();
+            let _ = writeln!(msg, "[PROC] '{}' nicht ausfuehrbar", verb);
+            serial_write_str(&msg);
+            ctx.tty_srv.push_log_str(&msg);
+            ShellAction::None
+        }
+        Err(e) => {
+            let mut msg = String::new();
+            let _ = writeln!(msg, "[PROC] '{}': {}", verb, e);
+            serial_write_str(&msg);
+            ctx.tty_srv.push_log_str(&msg);
+            ShellAction::None
+        }
+    }
 }
 
 /// Ausgelagerter Bare-Metal-Inspektor-Dispatch (schützt den Stack-Frame von `execute_command`).
@@ -285,21 +373,26 @@ pub fn execute_command<F: FnMut(&str)>(
     ctx: &mut ShellContext<'_>,
     mut serial_write_str: F,
 ) -> ShellAction {
+    let cmd = raw_line.trim();
+    if cmd.is_empty() {
+        return ShellAction::None;
+    }
+
+    // 1. Direkter Ring-3-Utility-Dispatch ohne `run` für alle per `__discover` gemeldeten Befehle!
+    let (verb, args) = match cmd.split_once(char::is_whitespace) {
+        Some((v, r)) => (v, r.trim()),
+        None => (cmd, ""),
+    };
+    if let Some(reg_cmd) = crate::shell::registry::COMMAND_REGISTRY.lock().lookup(verb) {
+        return execute_registered_ring3_command(&reg_cmd, verb, args, ctx, &mut serial_write_str);
+    }
+
     let ShellContext {
-        boot_info,
         gpu_info,
-        memmap,
         pipe_state,
         rtc_now,
-        local_now,
-        geo_info,
         solar_state,
-        boot_duration_raw_ms,
-        boot_duration_5ms,
-        reclaimed_acpi_pages,
-        boot_tsc,
         tsc_hz,
-        nvram_commit_msg,
         light_override,
         fps_mode,
         current_fps,
@@ -312,25 +405,15 @@ pub fn execute_command<F: FnMut(&str)>(
         storage,
         vfs,
         plat,
-        sched,
         input_sys,
-        now_ms,
         tty_srv,
+        ..
     } = ctx;
-    let boot_info = *boot_info;
     let gpu_info = *gpu_info;
-    let memmap = *memmap;
     let pipe_state = *pipe_state;
     let rtc_now = *rtc_now;
-    let local_now = *local_now;
-    let geo_info = *geo_info;
     let solar_state = *solar_state;
-    let boot_duration_raw_ms = *boot_duration_raw_ms;
-    let boot_duration_5ms = *boot_duration_5ms;
-    let reclaimed_acpi_pages = *reclaimed_acpi_pages;
-    let boot_tsc = *boot_tsc;
     let tsc_hz = *tsc_hz;
-    let nvram_commit_msg = *nvram_commit_msg;
     let light_override = *light_override;
     let fps_mode = *fps_mode;
     let current_fps = *current_fps;
@@ -339,14 +422,9 @@ pub fn execute_command<F: FnMut(&str)>(
     let pci_used_ecam = *pci_used_ecam;
     let pci_bus = *pci_bus;
     let smc_snapshot = *smc_snapshot;
-    let sched = *sched;
     let input_sys: &mut crate::input::InputSubsystem = input_sys;
-    let now_ms = *now_ms;
     let tty_srv: &mut TtySessionServer = tty_srv;
-    let cmd = raw_line.trim();
-    if cmd.is_empty() {
-        return ShellAction::None;
-    }
+
     let mut emit_msg = |srv: &mut TtySessionServer, s: &str| {
         serial_write_str(s);
         srv.push_log_str(s);
@@ -385,77 +463,6 @@ pub fn execute_command<F: FnMut(&str)>(
 
     let mut out = String::with_capacity(256);
     match cmd {
-        "help" => {
-            emit_msg(
-                tty_srv,
-                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | version | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | bootchart | dmesg [--save [pfad]] | watch [ms] <cmd> | sched | audio | tty | history | clear (Ctrl+L)\n  \x1b[36mProc:\x1b[0m run <mem|date|faulttest> | ps | capls [pid] | ipctrace [on|off|clear] | ipcbench\n  \x1b[36mInsp:\x1b[0m ptwalk <0xVA> | cpuid [leaf [sub]] | msr [name|0xHEX] | pci --dump <bb:dd.f> [--ext] | xxd <pfad|--phys 0xADDR [len]> | elfinfo <pfad> | battery | smc\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | cp/mv <src> <dst> | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mPipe:\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> /mnt/data/<file>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events | Ctrl+R (History)\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | Cmd+Q (Close) | PgUp/PgDn (Fn+Up/Down) | Esc (j/k/gg/G /pat n/N yy/p) | Esc+: (q, fs, vs <dir>, only, yank, n..nw)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
-            );
-            ShellAction::None
-        }
-        "version" => {
-            let profile = match boot_info.target {
-                ferrum_common::HardwareTarget::A1181 => "kernel.a1181 (Core2 SSE2/SSSE3)",
-                ferrum_common::HardwareTarget::A1278 => "kernel.a1278 (Ivy AVX 1.0)",
-                ferrum_common::HardwareTarget::A1425 => "kernel.a1425 (Ivy AVX 1.0 Retina)",
-                ferrum_common::HardwareTarget::A1502 => "kernel.a1502 (Broadwell AVX2/FMA3)",
-                _ => "kernel.generic",
-            };
-            let _ = writeln!(
-                out,
-                "FerrumOS v{} | {} | BootInfo ABI v{}",
-                ferrum_common::FERRUM_VERSION,
-                profile,
-                ferrum_common::FERRUM_BOOT_ABI_VERSION
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "bootchart" => {
-            let tl = *crate::services::BOOT_STAGE_TIMELINE.lock();
-            crate::shell::bootchart::format_bootchart(&tl, &mut out);
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "dmesg" => {
-            for line in tty_srv.iter_recent_lines(512) {
-                let _ = writeln!(out, "{}", line);
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "sched" | "tasks" => {
-            let _ = writeln!(
-                out,
-                "ID  NAME            PRIO  MODE       DUE_IN   RUNS     SKIP   LAST_US  MAX_US"
-            );
-            for (idx, t) in sched.tasks().iter().enumerate() {
-                if !t.active {
-                    continue;
-                }
-                let mode = match t.kind {
-                    crate::sched::TaskKind::Periodic { interval_ms } => {
-                        alloc::format!("{}ms", interval_ms)
-                    }
-                    crate::sched::TaskKind::OneShot => String::from("oneshot"),
-                };
-                let due_in = t.next_due_ms.saturating_sub(now_ms);
-                let _ = writeln!(
-                    out,
-                    "{:02}  {:<15} P{}    {:<10} {:<8} {:<8} {:<6} {:<8} {}",
-                    idx,
-                    t.name,
-                    t.priority as u8,
-                    mode,
-                    due_in,
-                    t.run_count,
-                    t.coalesced_skips,
-                    t.last_duration_us,
-                    t.max_duration_us
-                );
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
         "lsblk" | "disks" => {
             crate::drivers::storage::format_lsblk(storage, &mut out);
             emit_msg(tty_srv, out.as_str());
@@ -787,496 +794,6 @@ pub fn execute_command<F: FnMut(&str)>(
             emit_msg(tty_srv, "[FPS] mode=max (uncapped)\n");
             ShellAction::SetFpsMode(FpsPacingMode::Uncapped)
         }
-        "nvram" => {
-            let mut hx_bc = [0u8; 4];
-            let mut hx_vol = [0u8; 4];
-            let mut hx_geo = [0u8; 14];
-            let bc = boot_info.nvram.boot_config;
-            let vol = boot_info.nvram.chime_volume;
-            let _ = writeln!(
-                out,
-                "[NVRAM] BootConfig={} ({}, q={}, est={:?}ms) | ChimeVolume={} ({}, Vol={}/127)",
-                fmt_hex_u8_or_na(boot_info.nvram.boot_config_status, bc, &mut hx_bc),
-                get_chime(bc).label(),
-                boot_time_code(bc),
-                decode_boot_time_ms(bc),
-                fmt_hex_u8_or_na(boot_info.nvram.chime_volume_status, vol, &mut hx_vol),
-                if chime_muted(vol) { "muted" } else { "active" },
-                chime_volume(vol),
-            );
-            let _ = writeln!(
-                out,
-                "[NVRAM] GeoPosition={} | boot={}ms (ui={}ms) | {}",
-                fmt_hex_geo_or_na(geo_info.status, geo_info.raw_bytes, &mut hx_geo),
-                boot_duration_raw_ms,
-                boot_duration_5ms,
-                nvram_commit_msg
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "date" | "tz" | "clock" => {
-            let off = local_now.utc_offset_minutes;
-            let sign = if off < 0 { '-' } else { '+' };
-            let abs_off = off.unsigned_abs();
-            let off_h = abs_off / 60;
-            let off_m = abs_off % 60;
-            let _ = writeln!(
-                out,
-                "UTC      : {:04}-{:02}-{:02} {} {:02}:{:02}:{:02} UTC",
-                rtc_now.year,
-                rtc_now.month,
-                rtc_now.day,
-                rtc_now.weekday_short(),
-                rtc_now.hour,
-                rtc_now.minute,
-                rtc_now.second,
-            );
-            let _ = writeln!(
-                out,
-                "Local    : {:04}-{:02}-{:02} {} {:02}:{:02}:{:02} {} (UTC{}{:02}:{:02}, DST={}, rule={})",
-                local_now.local.year,
-                local_now.local.month,
-                local_now.local.day,
-                local_now.local.weekday_short(),
-                local_now.local.hour,
-                local_now.local.minute,
-                local_now.local.second,
-                local_now.tz_abbr,
-                sign,
-                off_h,
-                off_m,
-                if local_now.is_dst { "on" } else { "off" },
-                local_now.rule.label(),
-            );
-            if let Some(c) = geo_info.coord {
-                let mut hx_geo = [0u8; 14];
-                let lat_ns = if c.lat_deg >= 0.0 { 'N' } else { 'S' };
-                let lng_ew = if c.lng_deg >= 0.0 { 'E' } else { 'W' };
-                let _ = writeln!(
-                    out,
-                    "Geo (H3) : {:.2}{}, {:.2}{} (raw={})",
-                    c.lat_deg.abs(),
-                    lat_ns,
-                    c.lng_deg.abs(),
-                    lng_ew,
-                    fmt_hex_geo_or_na(geo_info.status, geo_info.raw_bytes, &mut hx_geo),
-                );
-            } else {
-                let _ = writeln!(out, "Geo (H3) : n/a -> UTC fallback");
-            }
-            let light = if let Some((h, m)) = light_override {
-                LightingRig::from_hm(h, m)
-            } else {
-                let now_m = rtc_now.minutes_of_day();
-                match solar_state {
-                    Some(SolarDayState::Regular {
-                        sunrise_utc_min,
-                        sunset_utc_min,
-                        ..
-                    }) => LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min),
-                    Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
-                        LightingRig::polar_day(now_m, solar_noon_utc_min)
-                    }
-                    Some(SolarDayState::PolarNight) => LightingRig::polar_night(),
-                    None => LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
-                }
-            };
-            match solar_state {
-                Some(SolarDayState::Regular {
-                    sunrise_utc_min,
-                    sunset_utc_min,
-                    ..
-                }) => {
-                    let mut u1 = [0u8; 5];
-                    let mut u2 = [0u8; 5];
-                    let sr_l = format_hhmm_local((sunrise_utc_min + 0.5) as u16, off);
-                    let ss_l = format_hhmm_local((sunset_utc_min + 0.5) as u16, off);
-                    let _ = writeln!(
-                        out,
-                        "Solar    : sunrise {} {} ({} UTC) | sunset {} {} ({} UTC) | mode={}",
-                        core::str::from_utf8(&sr_l).unwrap_or("??:??"),
-                        local_now.tz_abbr,
-                        format_hhmm_utc(sunrise_utc_min, &mut u1),
-                        core::str::from_utf8(&ss_l).unwrap_or("??:??"),
-                        local_now.tz_abbr,
-                        format_hhmm_utc(sunset_utc_min, &mut u2),
-                        light.mode_label(),
-                    );
-                }
-                Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
-                    let mut u = [0u8; 5];
-                    let _ = writeln!(
-                        out,
-                        "Solar    : polar day (noon={} UTC) | mode={}",
-                        format_hhmm_utc(solar_noon_utc_min, &mut u),
-                        light.mode_label(),
-                    );
-                }
-                Some(SolarDayState::PolarNight) => {
-                    let _ = writeln!(out, "Solar    : polar night | mode={}", light.mode_label());
-                }
-                None => {
-                    let _ = writeln!(
-                        out,
-                        "Solar    : fallback 06:00-18:00 UTC | mode={}",
-                        light.mode_label()
-                    );
-                }
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "sys" => {
-            let (cr0, cr4, xcr0) = read_control_regs();
-            let kpi = crate::mm::kpi_snapshot();
-            let _ = writeln!(
-                out,
-                "[SYS] CR0=0x{:X} CR3=0x{:X} CR4=0x{:X} XCR0=0x{:X} MAXPHY={}b RSDP=0x{:X} SMBIOS=0x{:X}",
-                cr0,
-                kpi.paging.cr3,
-                cr4,
-                xcr0,
-                kpi.paging.max_phys_bits,
-                boot_info.rsdp_addr,
-                boot_info.smbios_addr
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "mem" | "mem --top" => {
-            let kpi = crate::mm::kpi_snapshot();
-            let mut b1 = [0u8; 32];
-            let mut b2 = [0u8; 32];
-            let mut b3 = [0u8; 32];
-            let mut b4 = [0u8; 32];
-            let mut b5 = [0u8; 32];
-            let _ = writeln!(
-                out,
-                "[MEM] uefi_total={} MiB usable={} MiB bootsrv={} MiB ({} desc)",
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.total_pages), &mut b1),
-                fmt_u64_commas(MemoryMapSummary::pages_to_mib(memmap.usable_pages), &mut b2),
-                fmt_u64_commas(
-                    MemoryMapSummary::pages_to_mib(memmap.boot_services_pages),
-                    &mut b3
-                ),
-                memmap.descriptors
-            );
-            let _ = writeln!(
-                out,
-                "[BUDDY] free={}/{} MiB | DMA32={}/{} MiB | NORM={}/{} MiB | bitmap={} KiB splits={} merges={}",
-                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.free_pages()), &mut b1),
-                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.total_pages()), &mut b2),
-                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.dma32_free_pages), &mut b3),
-                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.dma32_total_pages), &mut b4),
-                fmt_u64_commas(BuddyStats::pages_to_mib(kpi.buddy.normal_free_pages), &mut b5),
-                BuddyStats::pages_to_mib(kpi.buddy.normal_total_pages),
-                kpi.buddy.bitmap_bytes / 1024,
-                kpi.buddy.splits,
-                kpi.buddy.merges
-            );
-            let _ = write!(out, "[ORDERS 4K..16M]");
-            for (o, cnt) in kpi
-                .buddy
-                .order_free_blocks
-                .iter()
-                .enumerate()
-                .take(NUM_ORDERS)
-            {
-                let _ = write!(out, " O{}={}", o, cnt);
-            }
-            let _ = writeln!(out);
-            let _ = writeln!(
-                out,
-                "[PAGING] active={} CR3=0x{:X} 2M={} 4K={} pt_frames={} FB_PAT_WC={} W^X={} RWX:{} null_guard={} stack_guard={} | reclaimed_acpi={} pg ({} KiB)",
-                kpi.paging.active,
-                kpi.paging.cr3,
-                kpi.paging.mapped_2m_pages,
-                kpi.paging.mapped_4k_pages,
-                kpi.paging.pt_frames_used,
-                kpi.paging.fb_pat_wc_active,
-                kpi.paging.wx_active,
-                kpi.paging.rwx_pages,
-                kpi.paging.null_guard_unmapped,
-                kpi.paging.stack_guard_unmapped,
-                reclaimed_acpi_pages,
-                reclaimed_acpi_pages.saturating_mul(4)
-            );
-            #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-            let (stack_bytes, guard_bytes) = {
-                extern "C" {
-                    static __stack_guard_page: u8;
-                    static __stack_bottom: u8;
-                    static __stack_top: u8;
-                }
-                let guard = core::ptr::addr_of!(__stack_guard_page) as u64;
-                let bottom = core::ptr::addr_of!(__stack_bottom) as u64;
-                let top = core::ptr::addr_of!(__stack_top) as u64;
-                (top.saturating_sub(bottom), bottom.saturating_sub(guard))
-            };
-            #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
-            let (stack_bytes, guard_bytes) = (16 * 1024u64, 4 * 1024u64);
-            let _ = writeln!(
-                out,
-                "[RECLAIM] total={} KiB (acpi={} KiB, boot_code={} KiB, boot_data={} KiB [{}])",
-                kpi.reclaim.total_pages().saturating_mul(4),
-                kpi.reclaim.acpi_pages.saturating_mul(4),
-                kpi.reclaim.boot_code_pages.saturating_mul(4),
-                kpi.reclaim.boot_data_pages.saturating_mul(4),
-                if kpi.reclaim.boot_data_done {
-                    "done"
-                } else {
-                    "deferred-audio"
-                }
-            );
-            let _ = writeln!(
-                out,
-                "[STACK] kernel={} KiB ({} B) | guard={} KiB ({} B, unmapped={})",
-                stack_bytes / 1024,
-                stack_bytes,
-                guard_bytes / 1024,
-                guard_bytes,
-                kpi.paging.stack_guard_unmapped
-            );
-            if kpi.bsp_stack.valid || kpi.ist1_stack.valid {
-                let _ = writeln!(
-                    out,
-                    "[STACK] BSP={}/{} B (headroom={} B) | IST1={}/{} B (headroom={} B)",
-                    kpi.bsp_stack.used_bytes,
-                    kpi.bsp_stack.total_bytes,
-                    kpi.bsp_stack.free_headroom_bytes,
-                    kpi.ist1_stack.used_bytes,
-                    kpi.ist1_stack.total_bytes,
-                    kpi.ist1_stack.free_headroom_bytes
-                );
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "heap" => {
-            let kpi = crate::mm::kpi_snapshot();
-            let s = &kpi.slub;
-            let _ = writeln!(
-                out,
-                "[HEAP] SLUB used={} B res={} B large={} B peak={} B | alloc={} free={} O(1)={}% frag={}% avg={} cyc (~{} ns) selftest={}",
-                s.allocated_bytes,
-                s.slub_reserved_bytes,
-                s.large_alloc_bytes,
-                s.peak_allocated_bytes,
-                s.alloc_count,
-                s.free_count,
-                s.fast_hit_pct(),
-                s.frag_pct(),
-                s.avg_alloc_cycles,
-                kpi.avg_alloc_ns(),
-                kpi.selftest_ok
-            );
-            for c in &s.classes {
-                let _ = writeln!(
-                    out,
-                    "  class {:>4} B: slabs={} used={}/{}",
-                    c.size, c.active_slabs, c.used_slots, c.total_slots
-                );
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "heap --bench" => {
-            let res = crate::mm::run_heap_bench(1000);
-            let _ = writeln!(
-                out,
-                "[HEAP-BENCH] iters={} ops={} total={} cyc | avg={} cyc/op (~{} ns/op) csum=0x{:X}",
-                res.iterations,
-                res.iterations as u64 * 3,
-                res.total_cycles,
-                res.avg_cycles_per_op,
-                res.avg_ns_per_op,
-                res.checksum
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::RefreshPanel
-        }
-        "idt" => {
-            emit_msg(tty_srv, "[IDT] 256 gates loaded | IST1=32KiB (DF/NMI/MC/PF/GP) | GDT/TSS active | IRQs: 0x27/0x2F(PIC), 0x30(Timer), 0xFE(Err), 0xFF(Spur)\n");
-            ShellAction::None
-        }
-        "acpi" => {
-            let acpi = crate::arch::acpi::info();
-            let oem = core::str::from_utf8(&acpi.oem_id)
-                .unwrap_or("??????")
-                .trim();
-            let _ = writeln!(
-                out,
-                "[ACPI] valid={} rev={} root={} OEM='{}' tables={} reclaimed_acpi={} pg ({} KiB)",
-                acpi.valid,
-                acpi.rsdp_revision,
-                if acpi.used_xsdt { "XSDT" } else { "RSDT" },
-                oem,
-                acpi.table_count,
-                reclaimed_acpi_pages,
-                reclaimed_acpi_pages.saturating_mul(4)
-            );
-            if acpi.table_count > 0 {
-                let _ = write!(out, "  tables:");
-                for sig in &acpi.table_sigs[..acpi.table_count] {
-                    let s = core::str::from_utf8(sig).unwrap_or("????");
-                    let _ = write!(out, " {}", s);
-                }
-                let _ = writeln!(out);
-            }
-            let _ = write!(
-                out,
-                "  MADT  : LAPIC=0x{:X} CPUs={}/{}",
-                acpi.lapic_phys, acpi.enabled_cpu_count, acpi.cpu_count
-            );
-            if acpi.cpu_count > 0 {
-                let _ = write!(out, " [apic_ids:");
-                for c in &acpi.cpus[..acpi.cpu_count] {
-                    let _ = write!(out, " {}{}", c.apic_id, if c.enabled { "" } else { "!" });
-                }
-                let _ = write!(out, "]");
-            }
-            let _ = writeln!(out);
-            for (i, io) in acpi.ioapics[..acpi.ioapic_count].iter().enumerate() {
-                let _ = writeln!(
-                    out,
-                    "  IOAPIC[{}]: id={} mmio=0x{:X} gsi_base={}",
-                    i, io.id, io.mmio_phys, io.gsi_base
-                );
-            }
-            if acpi.iso_count > 0 {
-                let _ = write!(out, "  ISOs  :");
-                for iso in &acpi.isos[..acpi.iso_count] {
-                    let _ = write!(
-                        out,
-                        " IRQ{}->GSI{}(0x{:X})",
-                        iso.source_irq, iso.gsi, iso.flags
-                    );
-                }
-                let _ = writeln!(out);
-            }
-            if acpi.fadt.present {
-                let _ = writeln!(
-                    out,
-                    "  FADT  : rev={} SCI={} PM_TMR=0x{:X}({}b) PM1a=0x{:X} PM1b=0x{:X} S5={:?}/{:?} RST={:?}(0x{:02X})",
-                    acpi.fadt.revision,
-                    acpi.fadt.sci_irq,
-                    acpi.fadt.pm_tmr_port,
-                    if acpi.fadt.pm_tmr_32bit { 32 } else { 24 },
-                    acpi.fadt.pm1a_cnt_port,
-                    acpi.fadt.pm1b_cnt_port,
-                    acpi.fadt.s5_slp_typa,
-                    acpi.fadt.s5_slp_typb,
-                    acpi.fadt.reset_reg.map(|r| (r.space, r.address)),
-                    acpi.fadt.reset_value
-                );
-            }
-            if acpi.hpet.present {
-                let _ = writeln!(
-                    out,
-                    "  HPET  : mmio=0x{:X} comps={} 64bit={} min_tick={}",
-                    acpi.hpet.mmio_phys,
-                    acpi.hpet.comparator_count,
-                    acpi.hpet.counter_64bit,
-                    acpi.hpet.min_tick
-                );
-            }
-            for (i, seg) in acpi.mcfg[..acpi.mcfg_count].iter().enumerate() {
-                let _ = writeln!(
-                    out,
-                    "  MCFG[{}]: ecam=0x{:X} seg={} bus={}..{}",
-                    i, seg.ecam_phys, seg.segment, seg.start_bus, seg.end_bus
-                );
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "timer" | "irq" | "uptime" => {
-            let t = crate::arch::timer::info();
-            let ticks_ms = crate::arch::irq::timer_ticks_ms();
-            let rdtsc_ms = if tsc_hz > 0 {
-                #[cfg(target_arch = "x86_64")]
-                let now_tsc = unsafe { core::arch::x86_64::_rdtsc() };
-                #[cfg(not(target_arch = "x86_64"))]
-                let now_tsc = 0u64;
-                let dt = now_tsc.wrapping_sub(boot_tsc);
-                ((dt as u128).saturating_mul(1_000) / tsc_hz as u128) as u64
-            } else {
-                0
-            };
-            let if_flag = if crate::arch::interrupts_enabled() {
-                1
-            } else {
-                0
-            };
-            let _ = writeln!(
-                out,
-                "[TIMER] src={} HPET={}({} Hz) LAPIC_bus={} Hz ticks_per_ms={} target={} Hz IF={}",
-                t.source.label(),
-                t.hpet_present,
-                t.hpet_freq_hz,
-                t.lapic_bus_hz,
-                t.lapic_ticks_per_ms,
-                t.target_hz,
-                if_flag
-            );
-            let _ = writeln!(
-                out,
-                "[IRQ  ] timer_ticks_ms={} rdtsc_ms={} apic_spurious={} apic_errors={} pic_spurious={}",
-                ticks_ms,
-                rdtsc_ms,
-                crate::arch::irq::apic_spurious_count(),
-                crate::arch::irq::apic_error_count(),
-                crate::arch::irq::pic_spurious_count()
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "reboot" => {
-            emit_msg(tty_srv, "[POWER] Syncing VFS/storage & rebooting...\n");
-            ShellAction::Reboot
-        }
-        "poweroff" | "shutdown" => {
-            emit_msg(
-                tty_srv,
-                "[POWER] Syncing VFS/storage & ACPI S5 poweroff...\n",
-            );
-            ShellAction::PowerOff
-        }
-        "audio" => {
-            emit_msg(tty_srv, "[AUDIO] HDA one-shot handoff ready (ur=0)\n");
-            ShellAction::None
-        }
-        "tty" => {
-            let _ = writeln!(
-                out,
-                "[TTY] Rex session server active | clients: ForgeGlass, COM1 | scrollback_lines={} scrollback_bytes={} max_lines={} history_entries={} (max={}) session_state={:?}",
-                tty_srv.line_count(),
-                tty_srv.buffered_bytes(),
-                tty_srv.max_scrollback_lines(),
-                tty_srv.ldisc.history_len(),
-                MAX_HISTORY,
-                tty_srv.session_state(),
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "history" => {
-            if tty_srv.ldisc.history_len() == 0 {
-                let _ = writeln!(out, "[HISTORY] (empty)");
-            } else {
-                for (idx, entry) in tty_srv.ldisc.iter_history().enumerate() {
-                    let _ = writeln!(out, "  {:>2}: {}", idx + 1, entry);
-                }
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "clear" => {
-            tty_srv.clear_scrollback();
-            serial_write_str("\x1b[2J\x1b[H");
-            ShellAction::Clear
-        }
         "gpu" | "gpu plane status" => {
             let _ = writeln!(
                 out,
@@ -1491,55 +1008,6 @@ pub fn execute_command<F: FnMut(&str)>(
                     }
                 }
             }
-            if let Some(arg) = cmd.strip_prefix("dmesg --save") {
-                let target_path = if arg.trim().is_empty() {
-                    "/mnt/data/dmesg.log"
-                } else {
-                    arg.trim()
-                };
-                let mut log_buf = String::new();
-                for line in tty_srv.iter_recent_lines(512) {
-                    let _ = writeln!(log_buf, "{}", line);
-                }
-                #[cfg(any(
-                    feature = "target-a1181",
-                    feature = "target-a1278",
-                    feature = "target-a1425",
-                    feature = "target-a1502"
-                ))]
-                match crate::shell::bootchart::save_dmesg_to_vfs(
-                    target_path,
-                    log_buf.as_bytes(),
-                    vfs,
-                    storage,
-                    usb_sub,
-                    *plat,
-                ) {
-                    Ok(bytes) => {
-                        let _ = writeln!(out, "[DMESG] saved {} B -> {}", bytes, target_path);
-                    }
-                    Err(e) => {
-                        let _ = writeln!(
-                            out,
-                            "[DMESG-ERR] save '{}' rejected: {}",
-                            target_path,
-                            e.as_str()
-                        );
-                    }
-                }
-                #[cfg(not(any(
-                    feature = "target-a1181",
-                    feature = "target-a1278",
-                    feature = "target-a1425",
-                    feature = "target-a1502"
-                )))]
-                {
-                    let _ = (target_path, log_buf);
-                    let _ = writeln!(out, "[DMESG] disabled in featureless build");
-                }
-                emit_msg(tty_srv, out.as_str());
-                return ShellAction::None;
-            }
             if let Some(arg) = cmd.strip_prefix("light time ") {
                 if let Some((h, m)) = parse_hh_mm(arg.trim()) {
                     let _ = writeln!(out, "[LIGHT] override {:02}:{:02}", h, m);
@@ -1547,7 +1015,11 @@ pub fn execute_command<F: FnMut(&str)>(
                     return ShellAction::SetLightOverride(Some((h, m)));
                 }
             }
-            let _ = writeln!(out, "[ERR] Unknown command: '{}' (try 'help')", cmd);
+            let _ = writeln!(
+                out,
+                "[ERR] Unknown command: '{}' (try 'help' or 'utils')",
+                cmd
+            );
             emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }

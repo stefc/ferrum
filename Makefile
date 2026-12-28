@@ -74,9 +74,7 @@ coreutils: user-signing-key
 	cargo build -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(COREUTILS_RAW) -o $(COREUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
-		--applet mem=applet_mem:0x03:4 \
-		--applet date=applet_date:0x05:4 \
-		--applet faulttest=applet_faulttest:0x01:4
+		--manifest crates/coreutils/applets.txt
 
 coreutils-release:
 	$(MAKE) PROFILE=release coreutils

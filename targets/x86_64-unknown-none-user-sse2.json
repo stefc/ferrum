@@ -16,7 +16,7 @@
   "position-independent-executables": false,
   "pre-link-args": {
     "gnu-lld": [
-      "-Tcrates/coreutils/coreutils.ld",
+      "-Ttargets/user-elf.ld",
       "-z",
       "max-page-size=4096",
       "--build-id=none"

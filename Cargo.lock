@@ -114,6 +114,9 @@ dependencies = [
 [[package]]
 name = "ferrum-user-rt"
 version = "0.11.0"
+dependencies = [
+ "ferrum-common",
+]
 
 [[package]]
 name = "float_eq"

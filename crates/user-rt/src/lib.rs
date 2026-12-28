@@ -9,6 +9,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub use ferrum_common::uabi;
+pub use ferrum_common::uabi_wire;
 
 pub mod args;
 pub mod clock;

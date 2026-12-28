@@ -1,0 +1,23 @@
+# Signiertes Multi-Entry-Manifest für `coreutils.elf` (`APP1` -> `PT_NOTE`).
+# Format: <applet_name>=<symbol>:<required_caps_hex>:<stack_pages>
+#
+# Capability-Bits (`crates/common/src/uabi.rs`):
+#   0x0001 = TTY_OUT     0x0002 = MEM_RO      0x0004 = CLOCK_PAGE  0x0008 = SYSINFO_RO
+#   0x0010 = TTY_CTRL    0x0080 = VFS_RW      0x2000 = POWER_CTRL  0x4000 = BENCH
+#   0x8000 = DISCOVERY
+
+__discover=applet_discover:0x8000:4
+mem=applet_mem:0x0003:4
+date=applet_date:0x000D:4
+faulttest=applet_faulttest:0x0001:4
+help=applet_help:0x0009:6
+version=applet_version:0x0009:4
+clear=applet_clear:0x0011:4
+heap=applet_heap:0x4003:4
+sys=applet_sys:0x0009:4
+uptime=applet_uptime:0x000D:4
+bootchart=applet_bootchart:0x0009:4
+tty=applet_tty:0x0009:4
+sysinfo=applet_sys_stream:0x0009:4
+dmesg=applet_dmesg:0x0089:4
+power=applet_power:0x2001:4

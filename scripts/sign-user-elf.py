@@ -369,6 +369,10 @@ def main() -> int:
         help="Applet-Spezifikation `name=symbol_or_hex[:caps[:stack_pages]]` (mehrfach erlaubt)",
     )
     parser.add_argument(
+        "--manifest",
+        help="Textdatei mit einer Applet-Spezifikation pro Zeile (`#` = Kommentar)",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="Prueft ein bereits signiertes ELF64 gegen --pubkey und --key-id",
@@ -396,8 +400,16 @@ def main() -> int:
         print("Fehler: Signieren erfordert --key und -o/--output.", file=sys.stderr)
         return 2
 
+    applet_specs = list(args.applet)
+    if args.manifest:
+        with open(args.manifest, "r", encoding="utf-8") as mf:
+            for raw_ln in mf:
+                ln = raw_ln.split("#", 1)[0].strip()
+                if ln:
+                    applet_specs.append(ln)
+
     seed = ed.load_key_bytes(args.key, 32)
-    signed = sign_user_elf(raw, seed, args.key_id, args.flags, args.applet)
+    signed = sign_user_elf(raw, seed, args.key_id, args.flags, applet_specs)
     tmp_path = f"{args.output}.tmp.{os.getpid()}"
     parent = os.path.dirname(os.path.abspath(args.output))
     if parent:
@@ -407,7 +419,7 @@ def main() -> int:
     os.replace(tmp_path, args.output)
     print(
         f"SIGNED OK: {args.output} ({len(raw)} -> {len(signed)} B, key_id={args.key_id}, "
-        f"applets={len(args.applet) or 1})"
+        f"applets={len(applet_specs) or 1})"
     )
     return 0
 

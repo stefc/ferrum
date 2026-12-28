@@ -8,6 +8,7 @@
 //! - `services`: `HeapStatsReadOnly`, `TtyWriteOnly` & `ipctrace`-Ringpuffer
 
 pub mod clock_page;
+pub mod gateways;
 pub mod lease;
 pub mod pulse;
 pub mod services;
@@ -25,9 +26,11 @@ use crate::proc::sched_proc::{
 };
 use crate::proc::table::LeaseDesc;
 
-/// Initialisiert die globale `ClockPage` und verdrahtet alle IPC-Syscalls (`2..=6`, `8`).
+/// Initialisiert die globale `ClockPage` und verdrahtet alle IPC-Syscalls (`2..=6`, `8`)
+/// sowie die domänenspezifischen `Phase-A`-`KernelService`-Gateways („Pseudo-Inboxes“).
 pub fn init(boot_start_tsc: u64, tsc_hz: u64, rtc_utc: UtcDateTime) {
     let _ = clock_page::init_global(boot_start_tsc, tsc_hz, rtc_utc);
+    services::register_extended_gateway_hook(gateways::dispatch);
     register_ipc_hook(ipc_syscall_dispatch);
 }
 

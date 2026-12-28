@@ -63,6 +63,7 @@ pub struct ReclaimStats {
 impl ReclaimStats {
     /// Gesamtzahl aller zurückgeführten 4-KiB-Seiten.
     #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn total_pages(&self) -> u64 {
         self.acpi_pages
             .saturating_add(self.boot_code_pages)

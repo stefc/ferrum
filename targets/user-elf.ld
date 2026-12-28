@@ -1,4 +1,5 @@
-/* Statisches W^X-Linker-Skript für FerrumOS Ring-3 `coreutils.elf`.
+/* Gemeinsames statisches W^X-Linker-Skript für alle FerrumOS Ring-3-Utilities
+ * (`coreutils.elf`, `fsutils.elf`, `kbdutils.elf`, `hudutils.elf`).
  *
  * Alle PT_LOAD-Segmente liegen im Lower-Half-Fenster ab 0x0040_1000,
  * strikt 4-KiB-aligned (`p_offset % 4096 == p_vaddr % 4096`) und streng W^X:

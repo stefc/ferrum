@@ -1,0 +1,784 @@
+//! `#![forbid(unsafe_code)]`-Wire-Structs für die `Phase-A`-`KernelService`-Gateways
+//! (geteilt zwischen `ferrum-kernel` und `ferrum-user-rt` / Ring-3-Utilities).
+
+#![forbid(unsafe_code)]
+
+use crate::uabi::{copy_fixed_str, fixed_str_slice};
+
+#[inline]
+fn put_u16(dst: &mut [u8], off: usize, v: u16) {
+    dst[off..off + 2].copy_from_slice(&v.to_le_bytes());
+}
+#[inline]
+fn put_i16(dst: &mut [u8], off: usize, v: i16) {
+    dst[off..off + 2].copy_from_slice(&v.to_le_bytes());
+}
+#[inline]
+fn put_u32(dst: &mut [u8], off: usize, v: u32) {
+    dst[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+#[inline]
+fn put_i32(dst: &mut [u8], off: usize, v: i32) {
+    dst[off..off + 4].copy_from_slice(&v.to_le_bytes());
+}
+#[inline]
+fn put_u64(dst: &mut [u8], off: usize, v: u64) {
+    dst[off..off + 8].copy_from_slice(&v.to_le_bytes());
+}
+#[inline]
+fn put_i64(dst: &mut [u8], off: usize, v: i64) {
+    dst[off..off + 8].copy_from_slice(&v.to_le_bytes());
+}
+#[inline]
+fn get_u16(src: &[u8], off: usize) -> u16 {
+    u16::from_le_bytes([src[off], src[off + 1]])
+}
+#[inline]
+fn get_i16(src: &[u8], off: usize) -> i16 {
+    i16::from_le_bytes([src[off], src[off + 1]])
+}
+#[inline]
+fn get_u32(src: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes([src[off], src[off + 1], src[off + 2], src[off + 3]])
+}
+#[inline]
+fn get_i32(src: &[u8], off: usize) -> i32 {
+    i32::from_le_bytes([src[off], src[off + 1], src[off + 2], src[off + 3]])
+}
+#[inline]
+fn get_u64(src: &[u8], off: usize) -> u64 {
+    u64::from_le_bytes([
+        src[off],
+        src[off + 1],
+        src[off + 2],
+        src[off + 3],
+        src[off + 4],
+        src[off + 5],
+        src[off + 6],
+        src[off + 7],
+    ])
+}
+#[inline]
+fn get_i64(src: &[u8], off: usize) -> i64 {
+    i64::from_le_bytes([
+        src[off],
+        src[off + 1],
+        src[off + 2],
+        src[off + 3],
+        src[off + 4],
+        src[off + 5],
+        src[off + 6],
+        src[off + 7],
+    ])
+}
+
+/// Wire-Snapshot für `version` (`64 B`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VersionInfoWire {
+    pub target: u8,
+    pub abi_version: u32,
+    pub version: [u8; 56],
+}
+
+impl VersionInfoWire {
+    pub const SIZE: usize = 64;
+
+    pub fn new(target: u8, abi_version: u32, ver: &str) -> Self {
+        Self {
+            target,
+            abi_version,
+            version: copy_fixed_str::<56>(ver),
+        }
+    }
+
+    pub fn version_str(&self) -> &str {
+        fixed_str_slice(&self.version)
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        out[0] = self.target;
+        put_u32(&mut out, 4, self.abi_version);
+        out[8..64].copy_from_slice(&self.version);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut version = [0u8; 56];
+        version.copy_from_slice(&b[8..64]);
+        Some(Self {
+            target: b[0],
+            abi_version: get_u32(b, 4),
+            version,
+        })
+    }
+}
+
+/// Ein einzelner Eintrag in `OP_SYS_LIST_COMMANDS` für `help` (`84 B`, max. `48` je `4-KiB`-Chunk).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HelpEntryWire {
+    pub category: u8,
+    pub flags: u8,
+    pub is_builtin: u8,
+    pub utility: [u8; 16],
+    pub name: [u8; 16],
+    pub usage: [u8; 48],
+}
+
+impl HelpEntryWire {
+    pub const SIZE: usize = 84;
+
+    pub fn new(
+        category: u8,
+        flags: u8,
+        is_builtin: bool,
+        utility: &str,
+        name: &str,
+        usage: &str,
+    ) -> Self {
+        Self {
+            category,
+            flags,
+            is_builtin: u8::from(is_builtin),
+            utility: copy_fixed_str::<16>(utility),
+            name: copy_fixed_str::<16>(name),
+            usage: copy_fixed_str::<48>(usage),
+        }
+    }
+
+    pub fn utility_str(&self) -> &str {
+        fixed_str_slice(&self.utility)
+    }
+    pub fn name_str(&self) -> &str {
+        fixed_str_slice(&self.name)
+    }
+    pub fn usage_str(&self) -> &str {
+        fixed_str_slice(&self.usage)
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        out[0] = self.category;
+        out[1] = self.flags;
+        out[2] = self.is_builtin;
+        out[4..20].copy_from_slice(&self.utility);
+        out[20..36].copy_from_slice(&self.name);
+        out[36..84].copy_from_slice(&self.usage);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut utility = [0u8; 16];
+        let mut name = [0u8; 16];
+        let mut usage = [0u8; 48];
+        utility.copy_from_slice(&b[4..20]);
+        name.copy_from_slice(&b[20..36]);
+        usage.copy_from_slice(&b[36..84]);
+        Some(Self {
+            category: b[0],
+            flags: b[1],
+            is_builtin: b[2],
+            utility,
+            name,
+            usage,
+        })
+    }
+}
+
+/// Wire-Snapshot für `sys` (`56 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoreRegsWire {
+    pub cr0: u64,
+    pub cr3: u64,
+    pub cr4: u64,
+    pub xcr0: u64,
+    pub rsdp_addr: u64,
+    pub smbios_addr: u64,
+    pub max_phys_bits: u64,
+}
+
+impl CoreRegsWire {
+    pub const SIZE: usize = 56;
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u64(&mut out, 0, self.cr0);
+        put_u64(&mut out, 8, self.cr3);
+        put_u64(&mut out, 16, self.cr4);
+        put_u64(&mut out, 24, self.xcr0);
+        put_u64(&mut out, 32, self.rsdp_addr);
+        put_u64(&mut out, 40, self.smbios_addr);
+        put_u64(&mut out, 48, self.max_phys_bits);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        Some(Self {
+            cr0: get_u64(b, 0),
+            cr3: get_u64(b, 8),
+            cr4: get_u64(b, 16),
+            xcr0: get_u64(b, 24),
+            rsdp_addr: get_u64(b, 32),
+            smbios_addr: get_u64(b, 40),
+            max_phys_bits: get_u64(b, 48),
+        })
+    }
+}
+
+/// Vollständiger Speicher-/Paging-/Reclaim-/Stack-Snapshot für `mem` / `mem --top` (`320 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemDetailWire {
+    pub uefi_total_pages: u64,
+    pub uefi_usable_pages: u64,
+    pub uefi_boot_services_pages: u64,
+    pub uefi_descriptors: u64,
+    pub buddy_free_pages: u64,
+    pub buddy_total_pages: u64,
+    pub dma32_free_pages: u64,
+    pub dma32_total_pages: u64,
+    pub normal_free_pages: u64,
+    pub normal_total_pages: u64,
+    pub bitmap_bytes: u64,
+    pub splits: u64,
+    pub merges: u64,
+    pub cr3: u64,
+    pub mapped_2m: u64,
+    pub mapped_4k: u64,
+    pub pt_frames: u64,
+    pub rwx_pages: u64,
+    pub reclaimed_acpi_pages: u64,
+    pub reclaimed_boot_code_pages: u64,
+    pub reclaimed_boot_data_pages: u64,
+    pub kstack_bytes: u64,
+    pub kguard_bytes: u64,
+    pub bsp_used: u32,
+    pub bsp_total: u32,
+    pub bsp_headroom: u32,
+    pub ist1_used: u32,
+    pub ist1_total: u32,
+    pub ist1_headroom: u32,
+    pub flags: u32,
+    pub num_orders: u32,
+    pub order_free_blocks: [u32; 16],
+}
+
+pub const MEM_FLAG_PAGING_ACTIVE: u32 = 1 << 0;
+pub const MEM_FLAG_FB_PAT_WC: u32 = 1 << 1;
+pub const MEM_FLAG_WX_ACTIVE: u32 = 1 << 2;
+pub const MEM_FLAG_NULL_GUARD: u32 = 1 << 3;
+pub const MEM_FLAG_STACK_GUARD: u32 = 1 << 4;
+pub const MEM_FLAG_RECLAIM_BOOT_DATA_DONE: u32 = 1 << 5;
+pub const MEM_FLAG_BSP_STACK_VALID: u32 = 1 << 6;
+pub const MEM_FLAG_IST1_STACK_VALID: u32 = 1 << 7;
+
+impl MemDetailWire {
+    pub const SIZE: usize = 280;
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u64(&mut out, 0, self.uefi_total_pages);
+        put_u64(&mut out, 8, self.uefi_usable_pages);
+        put_u64(&mut out, 16, self.uefi_boot_services_pages);
+        put_u64(&mut out, 24, self.uefi_descriptors);
+        put_u64(&mut out, 32, self.buddy_free_pages);
+        put_u64(&mut out, 40, self.buddy_total_pages);
+        put_u64(&mut out, 48, self.dma32_free_pages);
+        put_u64(&mut out, 56, self.dma32_total_pages);
+        put_u64(&mut out, 64, self.normal_free_pages);
+        put_u64(&mut out, 72, self.normal_total_pages);
+        put_u64(&mut out, 80, self.bitmap_bytes);
+        put_u64(&mut out, 88, self.splits);
+        put_u64(&mut out, 96, self.merges);
+        put_u64(&mut out, 104, self.cr3);
+        put_u64(&mut out, 112, self.mapped_2m);
+        put_u64(&mut out, 120, self.mapped_4k);
+        put_u64(&mut out, 128, self.pt_frames);
+        put_u64(&mut out, 136, self.rwx_pages);
+        put_u64(&mut out, 144, self.reclaimed_acpi_pages);
+        put_u64(&mut out, 152, self.reclaimed_boot_code_pages);
+        put_u64(&mut out, 160, self.reclaimed_boot_data_pages);
+        put_u64(&mut out, 168, self.kstack_bytes);
+        put_u64(&mut out, 176, self.kguard_bytes);
+        put_u32(&mut out, 184, self.bsp_used);
+        put_u32(&mut out, 188, self.bsp_total);
+        put_u32(&mut out, 192, self.bsp_headroom);
+        put_u32(&mut out, 196, self.ist1_used);
+        put_u32(&mut out, 200, self.ist1_total);
+        put_u32(&mut out, 204, self.ist1_headroom);
+        put_u32(&mut out, 208, self.flags);
+        put_u32(&mut out, 212, self.num_orders);
+        for (i, &v) in self.order_free_blocks.iter().enumerate() {
+            put_u32(&mut out, 216 + i * 4, v);
+        }
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut orders = [0u32; 16];
+        for (i, slot) in orders.iter_mut().enumerate() {
+            *slot = get_u32(b, 216 + i * 4);
+        }
+        Some(Self {
+            uefi_total_pages: get_u64(b, 0),
+            uefi_usable_pages: get_u64(b, 8),
+            uefi_boot_services_pages: get_u64(b, 16),
+            uefi_descriptors: get_u64(b, 24),
+            buddy_free_pages: get_u64(b, 32),
+            buddy_total_pages: get_u64(b, 40),
+            dma32_free_pages: get_u64(b, 48),
+            dma32_total_pages: get_u64(b, 56),
+            normal_free_pages: get_u64(b, 64),
+            normal_total_pages: get_u64(b, 72),
+            bitmap_bytes: get_u64(b, 80),
+            splits: get_u64(b, 88),
+            merges: get_u64(b, 96),
+            cr3: get_u64(b, 104),
+            mapped_2m: get_u64(b, 112),
+            mapped_4k: get_u64(b, 120),
+            pt_frames: get_u64(b, 128),
+            rwx_pages: get_u64(b, 136),
+            reclaimed_acpi_pages: get_u64(b, 144),
+            reclaimed_boot_code_pages: get_u64(b, 152),
+            reclaimed_boot_data_pages: get_u64(b, 160),
+            kstack_bytes: get_u64(b, 168),
+            kguard_bytes: get_u64(b, 176),
+            bsp_used: get_u32(b, 184),
+            bsp_total: get_u32(b, 188),
+            bsp_headroom: get_u32(b, 192),
+            ist1_used: get_u32(b, 196),
+            ist1_total: get_u32(b, 200),
+            ist1_headroom: get_u32(b, 204),
+            flags: get_u32(b, 208),
+            num_orders: get_u32(b, 212),
+            order_free_blocks: orders,
+        })
+    }
+}
+
+/// Eine SLUB-Größenklasse für `heap` (`16 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlubClassWire {
+    pub size: u32,
+    pub active_slabs: u32,
+    pub used_slots: u32,
+    pub total_slots: u32,
+}
+
+/// Vollständiger SLUB-Heap-Snapshot für `heap` (`256 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlubDetailWire {
+    pub allocated_bytes: u64,
+    pub reserved_bytes: u64,
+    pub large_alloc_bytes: u64,
+    pub peak_bytes: u64,
+    pub alloc_count: u64,
+    pub free_count: u64,
+    pub avg_cycles: u64,
+    pub avg_ns: u64,
+    pub fast_hit_pct: u32,
+    pub frag_pct: u32,
+    pub selftest_ok: u8,
+    pub class_count: u8,
+    pub classes: [SlubClassWire; 11],
+}
+
+impl SlubDetailWire {
+    pub const SIZE: usize = 256;
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u64(&mut out, 0, self.allocated_bytes);
+        put_u64(&mut out, 8, self.reserved_bytes);
+        put_u64(&mut out, 16, self.large_alloc_bytes);
+        put_u64(&mut out, 24, self.peak_bytes);
+        put_u64(&mut out, 32, self.alloc_count);
+        put_u64(&mut out, 40, self.free_count);
+        put_u64(&mut out, 48, self.avg_cycles);
+        put_u64(&mut out, 56, self.avg_ns);
+        put_u32(&mut out, 64, self.fast_hit_pct);
+        put_u32(&mut out, 68, self.frag_pct);
+        out[72] = self.selftest_ok;
+        out[73] = self.class_count;
+        for (i, c) in self.classes.iter().enumerate() {
+            let base = 80 + i * 16;
+            put_u32(&mut out, base, c.size);
+            put_u32(&mut out, base + 4, c.active_slabs);
+            put_u32(&mut out, base + 8, c.used_slots);
+            put_u32(&mut out, base + 12, c.total_slots);
+        }
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut classes = [SlubClassWire::default(); 11];
+        for (i, c) in classes.iter_mut().enumerate() {
+            let base = 80 + i * 16;
+            c.size = get_u32(b, base);
+            c.active_slabs = get_u32(b, base + 4);
+            c.used_slots = get_u32(b, base + 8);
+            c.total_slots = get_u32(b, base + 12);
+        }
+        Some(Self {
+            allocated_bytes: get_u64(b, 0),
+            reserved_bytes: get_u64(b, 8),
+            large_alloc_bytes: get_u64(b, 16),
+            peak_bytes: get_u64(b, 24),
+            alloc_count: get_u64(b, 32),
+            free_count: get_u64(b, 40),
+            avg_cycles: get_u64(b, 48),
+            avg_ns: get_u64(b, 56),
+            fast_hit_pct: get_u32(b, 64),
+            frag_pct: get_u32(b, 68),
+            selftest_ok: b[72],
+            class_count: b[73],
+            classes,
+        })
+    }
+}
+
+/// Ergebnis von `heap --bench` (`48 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeapBenchWire {
+    pub iterations: u64,
+    pub ops: u64,
+    pub total_cycles: u64,
+    pub avg_cycles: u64,
+    pub avg_ns: u64,
+    pub checksum: u64,
+}
+
+impl HeapBenchWire {
+    pub const SIZE: usize = 48;
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u64(&mut out, 0, self.iterations);
+        put_u64(&mut out, 8, self.ops);
+        put_u64(&mut out, 16, self.total_cycles);
+        put_u64(&mut out, 24, self.avg_cycles);
+        put_u64(&mut out, 32, self.avg_ns);
+        put_u64(&mut out, 40, self.checksum);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        Some(Self {
+            iterations: get_u64(b, 0),
+            ops: get_u64(b, 8),
+            total_cycles: get_u64(b, 16),
+            avg_cycles: get_u64(b, 24),
+            avg_ns: get_u64(b, 32),
+            checksum: get_u64(b, 40),
+        })
+    }
+}
+
+/// Timer-/IRQ-/Uptime-Snapshot für `uptime` / `timer` / `irq` (`96 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimerIrqWire {
+    pub hpet_freq_hz: u64,
+    pub lapic_bus_hz: u64,
+    pub lapic_ticks_per_ms: u64,
+    pub target_hz: u64,
+    pub ticks_ms: u64,
+    pub rdtsc_ms: u64,
+    pub apic_spurious: u64,
+    pub apic_errors: u64,
+    pub pic_spurious: u64,
+    pub flags: u32,
+    pub source_label: [u8; 20],
+}
+
+pub const TIMER_FLAG_HPET_PRESENT: u32 = 1 << 0;
+pub const TIMER_FLAG_INTERRUPTS_ENABLED: u32 = 1 << 1;
+
+impl TimerIrqWire {
+    pub const SIZE: usize = 96;
+
+    pub fn source_str(&self) -> &str {
+        fixed_str_slice(&self.source_label)
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u64(&mut out, 0, self.hpet_freq_hz);
+        put_u64(&mut out, 8, self.lapic_bus_hz);
+        put_u64(&mut out, 16, self.lapic_ticks_per_ms);
+        put_u64(&mut out, 24, self.target_hz);
+        put_u64(&mut out, 32, self.ticks_ms);
+        put_u64(&mut out, 40, self.rdtsc_ms);
+        put_u64(&mut out, 48, self.apic_spurious);
+        put_u64(&mut out, 56, self.apic_errors);
+        put_u64(&mut out, 64, self.pic_spurious);
+        put_u32(&mut out, 72, self.flags);
+        out[76..96].copy_from_slice(&self.source_label);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut source_label = [0u8; 20];
+        source_label.copy_from_slice(&b[76..96]);
+        Some(Self {
+            hpet_freq_hz: get_u64(b, 0),
+            lapic_bus_hz: get_u64(b, 8),
+            lapic_ticks_per_ms: get_u64(b, 16),
+            target_hz: get_u64(b, 24),
+            ticks_ms: get_u64(b, 32),
+            rdtsc_ms: get_u64(b, 40),
+            apic_spurious: get_u64(b, 48),
+            apic_errors: get_u64(b, 56),
+            pic_spurious: get_u64(b, 64),
+            flags: get_u32(b, 72),
+            source_label,
+        })
+    }
+}
+
+/// Einzelne Boot-Phase für `bootchart` (`24 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BootStageItemWire {
+    pub ms: u64,
+    pub label: [u8; 16],
+}
+
+/// Kompletter `BootStageTimeline`-Snapshot für `bootchart` (`288 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BootchartWire {
+    pub kernel_ready_ms: i64,
+    pub ui_settled_ms: i64,
+    pub count: u32,
+    pub items: [BootStageItemWire; 11],
+}
+
+impl BootchartWire {
+    pub const SIZE: usize = 288;
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_i64(&mut out, 0, self.kernel_ready_ms);
+        put_i64(&mut out, 8, self.ui_settled_ms);
+        put_u32(&mut out, 16, self.count);
+        for (i, item) in self.items.iter().enumerate() {
+            let base = 24 + i * 24;
+            put_u64(&mut out, base, item.ms);
+            out[base + 8..base + 24].copy_from_slice(&item.label);
+        }
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut items = [BootStageItemWire::default(); 11];
+        for (i, item) in items.iter_mut().enumerate() {
+            let base = 24 + i * 24;
+            item.ms = get_u64(b, base);
+            item.label.copy_from_slice(&b[base + 8..base + 24]);
+        }
+        Some(Self {
+            kernel_ready_ms: get_i64(b, 0),
+            ui_settled_ms: get_i64(b, 8),
+            count: get_u32(b, 16),
+            items,
+        })
+    }
+}
+
+/// Lokale Zeit-, Zeitzonen-, H3-Geo- und Solar-Metadaten für `date` / `tz` / `clock` (`128 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockMetaWire {
+    pub utc_offset_minutes: i16,
+    pub is_dst: u8,
+    pub has_geo: u8,
+    /// `0 = None, 1 = Regular, 2 = PolarDay, 3 = PolarNight`.
+    pub solar_kind: u8,
+    pub lat_centi_deg: i32,
+    pub lng_centi_deg: i32,
+    pub sunrise_utc_min: u16,
+    pub sunset_utc_min: u16,
+    pub solar_noon_utc_min: u16,
+    pub tz_abbr: [u8; 8],
+    pub rule_label: [u8; 20],
+    pub geo_raw_str: [u8; 16],
+    pub light_mode: [u8; 16],
+}
+
+impl ClockMetaWire {
+    pub const SIZE: usize = 96;
+
+    pub fn tz_abbr_str(&self) -> &str {
+        fixed_str_slice(&self.tz_abbr)
+    }
+    pub fn rule_label_str(&self) -> &str {
+        fixed_str_slice(&self.rule_label)
+    }
+    pub fn geo_raw_str(&self) -> &str {
+        fixed_str_slice(&self.geo_raw_str)
+    }
+    pub fn light_mode_str(&self) -> &str {
+        fixed_str_slice(&self.light_mode)
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_i16(&mut out, 0, self.utc_offset_minutes);
+        out[2] = self.is_dst;
+        out[3] = self.has_geo;
+        out[4] = self.solar_kind;
+        put_i32(&mut out, 8, self.lat_centi_deg);
+        put_i32(&mut out, 12, self.lng_centi_deg);
+        put_u16(&mut out, 16, self.sunrise_utc_min);
+        put_u16(&mut out, 18, self.sunset_utc_min);
+        put_u16(&mut out, 20, self.solar_noon_utc_min);
+        out[24..32].copy_from_slice(&self.tz_abbr);
+        out[32..52].copy_from_slice(&self.rule_label);
+        out[52..68].copy_from_slice(&self.geo_raw_str);
+        out[68..84].copy_from_slice(&self.light_mode);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut tz_abbr = [0u8; 8];
+        let mut rule_label = [0u8; 20];
+        let mut geo_raw_str = [0u8; 16];
+        let mut light_mode = [0u8; 16];
+        tz_abbr.copy_from_slice(&b[24..32]);
+        rule_label.copy_from_slice(&b[32..52]);
+        geo_raw_str.copy_from_slice(&b[52..68]);
+        light_mode.copy_from_slice(&b[68..84]);
+        Some(Self {
+            utc_offset_minutes: get_i16(b, 0),
+            is_dst: b[2],
+            has_geo: b[3],
+            solar_kind: b[4],
+            lat_centi_deg: get_i32(b, 8),
+            lng_centi_deg: get_i32(b, 12),
+            sunrise_utc_min: get_u16(b, 16),
+            sunset_utc_min: get_u16(b, 18),
+            solar_noon_utc_min: get_u16(b, 20),
+            tz_abbr,
+            rule_label,
+            geo_raw_str,
+            light_mode,
+        })
+    }
+}
+
+/// TTY-Session-Status für `tty` (`56 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TtyStatusWire {
+    pub line_count: u64,
+    pub buffered_bytes: u64,
+    pub max_lines: u64,
+    pub history_len: u64,
+    pub max_history: u64,
+    pub state_label: [u8; 16],
+}
+
+impl TtyStatusWire {
+    pub const SIZE: usize = 56;
+
+    pub fn state_str(&self) -> &str {
+        fixed_str_slice(&self.state_label)
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u64(&mut out, 0, self.line_count);
+        put_u64(&mut out, 8, self.buffered_bytes);
+        put_u64(&mut out, 16, self.max_lines);
+        put_u64(&mut out, 24, self.history_len);
+        put_u64(&mut out, 32, self.max_history);
+        out[40..56].copy_from_slice(&self.state_label);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut state_label = [0u8; 16];
+        state_label.copy_from_slice(&b[40..56]);
+        Some(Self {
+            line_count: get_u64(b, 0),
+            buffered_bytes: get_u64(b, 8),
+            max_lines: get_u64(b, 16),
+            history_len: get_u64(b, 24),
+            max_history: get_u64(b, 32),
+            state_label,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_structs_roundtrip_cleanly() {
+        let v = VersionInfoWire::new(2, 7, "0.11.0+abc1234");
+        assert_eq!(VersionInfoWire::from_bytes(&v.to_bytes()), Some(v));
+
+        let h = HelpEntryWire::new(1, 0, false, "coreutils", "version", "version");
+        assert_eq!(HelpEntryWire::from_bytes(&h.to_bytes()), Some(h));
+
+        let m = MemDetailWire {
+            uefi_total_pages: 1024,
+            buddy_free_pages: 512,
+            flags: MEM_FLAG_PAGING_ACTIVE | MEM_FLAG_WX_ACTIVE,
+            num_orders: 13,
+            ..MemDetailWire::default()
+        };
+        assert_eq!(MemDetailWire::from_bytes(&m.to_bytes()), Some(m));
+
+        let s = SlubDetailWire {
+            allocated_bytes: 12345,
+            class_count: 11,
+            selftest_ok: 1,
+            ..SlubDetailWire::default()
+        };
+        assert_eq!(SlubDetailWire::from_bytes(&s.to_bytes()), Some(s));
+
+        let c = ClockMetaWire {
+            utc_offset_minutes: 60,
+            is_dst: 0,
+            has_geo: 1,
+            solar_kind: 1,
+            lat_centi_deg: 5355,
+            lng_centi_deg: 999,
+            sunrise_utc_min: 440,
+            sunset_utc_min: 970,
+            solar_noon_utc_min: 705,
+            tz_abbr: copy_fixed_str::<8>("CET"),
+            rule_label: copy_fixed_str::<20>("EU"),
+            geo_raw_str: copy_fixed_str::<16>("9C 0E 1C"),
+            light_mode: copy_fixed_str::<16>("day"),
+        };
+        assert_eq!(ClockMetaWire::from_bytes(&c.to_bytes()), Some(c));
+    }
+}
