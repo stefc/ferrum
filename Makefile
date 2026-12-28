@@ -105,6 +105,7 @@ test-qemu-smoke: image-release
 
 test:
 	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf
+	cargo test -p ferrum-boot --lib
 	cargo test -p ferrum-common --features splash
 	cargo test -p ferrum-hal-nvram --no-default-features
 	cargo test -p ferrum-hal-nvram --no-default-features --features "write,geo"

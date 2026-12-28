@@ -124,8 +124,8 @@ pub(crate) fn try_claim_boot_data_reclaim() -> bool {
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 fn kernel_exclusion_bounds(boot_info: &BootInfo) -> (u64, u64) {
     let layout = super::current_kernel_layout();
-    let link_start = layout.text.start;
-    let link_end = layout.data_bss.end;
+    let link_start = super::kernel_virt_to_phys(layout.text.start);
+    let link_end = super::kernel_virt_to_phys(layout.data_bss.end);
     let start = if boot_info.kernel_load_start != 0 && link_start != 0 {
         boot_info.kernel_load_start.min(link_start)
     } else if boot_info.kernel_load_start != 0 {
@@ -180,7 +180,7 @@ pub(crate) fn collect_exclusions(
     push_aligned(k_start, k_end.saturating_sub(k_start), false);
 
     push_aligned(
-        boot_info as *const BootInfo as u64,
+        super::direct_virt_to_phys(boot_info as *const BootInfo as u64),
         core::mem::size_of::<BootInfo>() as u64,
         false,
     );

@@ -674,7 +674,16 @@ pub fn cmd_xxd_phys(addr: u64, len: usize, out: &mut String) {
     let res = safe_read_phys_range(
         addr,
         capped,
-        |page| walk_page_tables(cr3, page, max_pa, pat, read_phys_u64_live).leaf_present,
+        |page| {
+            walk_page_tables(
+                cr3,
+                crate::mm::phys_to_virt(page) as u64,
+                max_pa,
+                pat,
+                read_phys_u64_live,
+            )
+            .leaf_present
+        },
         |p| unsafe { core::ptr::read_volatile(crate::mm::phys_to_virt(p) as *const u8) },
     );
     match res {
@@ -764,9 +773,9 @@ mod tests {
             read_u64,
         );
         assert!(!w4k.is_2m);
-        // Zwischenebenen von `PageTableBuilder` setzen standardmäßig kein `PTE_USER`,
-        // daher ist das Blatt auf x86_64 erst dann effektiv `U`, wenn alle 4 Ebenen `U` tragen.
-        assert!(!w4k.user);
+        // `PageTableBuilder` propagiert `PTE_USER` auf alle 4 Ebenen (`PML4->PDPT->PD->PT`),
+        // daher ist das Blatt sofort effektiv Ring-3-`U` (`user == true`).
+        assert!(w4k.user);
         assert_ne!(w4k.pte.unwrap() & PTE_USER, 0);
         assert!(w4k.global);
         assert!(!w4k.writable);
@@ -777,25 +786,24 @@ mod tests {
         assert!(s4k.contains("[4K]"));
         assert!(s4k.contains("PAT=WB"));
 
-        // `PTE_USER` auch auf PML4/PDPT/PD setzen -> effektives Ring-3-`U`-Flag = true.
-        for (tbl_phys, idx) in [
-            (builder.pml4_phys(), w4k.pml4_idx),
-            (w4k.pml4e & phys_addr_mask(36), w4k.pdpt_idx),
-            (w4k.pdpte & phys_addr_mask(36), w4k.pd_idx),
-        ] {
-            let p = base.wrapping_add(tbl_phys as usize + idx * 8) as *mut u64;
-            unsafe {
-                *p |= PTE_USER;
-            }
+        // Entfernt man `PTE_USER` auf einer Zwischenebene (`PD`), muss effektives `U` = `false` sein.
+        let pd_entry_ptr = base
+            .wrapping_add((w4k.pdpte & phys_addr_mask(36)) as usize + w4k.pd_idx * 8)
+            as *mut u64;
+        unsafe {
+            *pd_entry_ptr &= !PTE_USER;
         }
-        let w4k_u = walk_page_tables(
+        let w4k_sup = walk_page_tables(
             builder.pml4_phys(),
             0x0040_1000,
             36,
             PAT_MSR_VALUE,
             read_u64,
         );
-        assert!(w4k_u.user);
+        assert!(!w4k_sup.user);
+        unsafe {
+            *pd_entry_ptr |= PTE_USER;
+        }
 
         let wrwx = walk_page_tables(
             builder.pml4_phys(),

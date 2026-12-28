@@ -238,6 +238,16 @@ extern "sysv64" fn ap1_rust_entry() -> ! {
 
         // CR0/CR4/SSE2/OSXSAVE/XCR0 wurden bereits in `ap1_asm_entry` vor jedem
         // compiler-generierten `xorps`/`vxorps` aktiviert!
+        // Nach Verlassen des `0x8000`-Trampolins dauerhaft von `KERNEL_EFI_PML4` auf
+        // `KERNEL_MASTER_PML4` (freie Lower Half `PML4[0..256] == 0`) wechseln.
+        let master_cr3 = crate::mm::kernel_master_pml4_phys();
+        if master_cr3 != 0 {
+            core::arch::asm!(
+                "mov cr3, {0}",
+                in(reg) master_cr3,
+                options(nostack, preserves_flags)
+            );
+        }
         crate::arch::apic::enable_ap_lapic();
 
         // AP1-Stack-Grenzen + Sentinel registrieren.
@@ -269,12 +279,10 @@ extern "sysv64" fn ap1_rust_entry() -> ! {
 pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
     let ap_id = find_second_cpu_apic_id(acpi, bsp_apic_id)?;
 
-    // Schutzgatter vor jeder Allokation: niemals abgeschnittenes 64-Bit-`CR3` (>= 4 GiB)
-    // ins 32-Bit-Protected-Mode-Trampolin (`mov cr3, eax`) laden!
-    let cr3: u64;
-    unsafe {
-        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
-    }
+    // `AP1` startet im 16->32->64-Bit-Trampolin @ `0x8000` (Lower Half `1:1`) und benötigt
+    // dafür `KERNEL_EFI_PML4` (< 4 GiB, `ZoneDma32Only` für `mov cr3, eax`!). Nach Eintritt
+    // in `ap1_rust_entry` (Higher Half) wechselt `AP1` auf `KERNEL_MASTER_PML4`.
+    let cr3 = crate::mm::kernel_efi_pml4_phys();
     if !is_trampoline_cr3_valid(cr3) {
         return None;
     }
@@ -282,7 +290,7 @@ pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
     // 8 Seiten (32 KiB) holen: Seite 0 = ungemappte Guard-Page, Seiten 1..5 = 16-KiB-AP1-Stack.
     let stack_block = crate::mm::alloc_pages(8)?;
     let guard_phys = stack_block;
-    let stack_bottom = stack_block + 4096;
+    let stack_bottom = crate::mm::phys_to_virt(stack_block + 4096) as u64;
     let stack_top = stack_bottom + AP_STACK_SIZE as u64;
     if !crate::mm::unmap_4k_guard(guard_phys) {
         crate::mm::free_pages(stack_block, 8);
@@ -292,6 +300,7 @@ pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
     AP1_STACK_TOP_SAVE.store(stack_top, Ordering::Release);
 
     let tramp_phys = AP_TRAMPOLINE_FALLBACK_PHYS;
+    let tramp_virt = crate::mm::phys_to_virt(tramp_phys);
     let start_ptr = core::ptr::addr_of!(ap_tramp_start);
     let end_ptr = core::ptr::addr_of!(ap_tramp_end);
     let len = (end_ptr as usize).saturating_sub(start_ptr as usize);
@@ -300,9 +309,9 @@ pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
     }
 
     unsafe {
-        // Gesamte 4-KiB-Trampolin-Seite nullen und Code kopieren.
-        core::ptr::write_bytes(tramp_phys as usize as *mut u8, 0, 4096);
-        core::ptr::copy_nonoverlapping(start_ptr, tramp_phys as usize as *mut u8, len);
+        // Gesamte 4-KiB-Trampolin-Seite über die Direct Physical Map nullen und Code kopieren.
+        core::ptr::write_bytes(tramp_virt as *mut u8, 0, 4096);
+        core::ptr::copy_nonoverlapping(start_ptr, tramp_virt as *mut u8, len);
 
         let pm32_off = (core::ptr::addr_of!(ap_tramp_pm32) as usize) - (start_ptr as usize);
         let lm64_off = (core::ptr::addr_of!(ap_tramp_lm64) as usize) - (start_ptr as usize);
@@ -314,23 +323,20 @@ pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
             (core::ptr::addr_of!(ap_tramp_lm64_patch) as usize) - (start_ptr as usize);
 
         core::ptr::write_unaligned(
-            (tramp_phys as usize + pm32_patch_off) as *mut u32,
+            (tramp_virt + pm32_patch_off) as *mut u32,
             (tramp_phys as u32) + (pm32_off as u32),
         );
+        core::ptr::write_unaligned((tramp_virt + ebx_patch_off) as *mut u32, tramp_phys as u32);
         core::ptr::write_unaligned(
-            (tramp_phys as usize + ebx_patch_off) as *mut u32,
-            tramp_phys as u32,
-        );
-        core::ptr::write_unaligned(
-            (tramp_phys as usize + lm64_patch_off) as *mut u32,
+            (tramp_virt + lm64_patch_off) as *mut u32,
             (tramp_phys as u32) + (lm64_off as u32),
         );
 
         // Parameterblock bei +0x180
-        core::ptr::write_unaligned((tramp_phys as usize + 0x180) as *mut u64, cr3);
-        core::ptr::write_unaligned((tramp_phys as usize + 0x188) as *mut u64, stack_top);
+        core::ptr::write_unaligned((tramp_virt + 0x180) as *mut u64, cr3);
+        core::ptr::write_unaligned((tramp_virt + 0x188) as *mut u64, stack_top);
         core::ptr::write_unaligned(
-            (tramp_phys as usize + 0x190) as *mut u64,
+            (tramp_virt + 0x190) as *mut u64,
             core::ptr::addr_of!(ap1_asm_entry) as u64,
         );
 
@@ -338,12 +344,12 @@ pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
         let gdt32: [u64; 3] = [0, 0x00CF_9B00_0000_FFFF, 0x00CF_9300_0000_FFFF];
         core::ptr::copy_nonoverlapping(
             gdt32.as_ptr() as *const u8,
-            (tramp_phys as usize + 0x200) as *mut u8,
+            (tramp_virt + 0x200) as *mut u8,
             24,
         );
-        core::ptr::write_unaligned((tramp_phys as usize + 0x220) as *mut u16, 23);
+        core::ptr::write_unaligned((tramp_virt + 0x220) as *mut u16, 23);
         core::ptr::write_unaligned(
-            (tramp_phys as usize + 0x222) as *mut u32,
+            (tramp_virt + 0x222) as *mut u32,
             (tramp_phys as u32) + 0x200,
         );
 
@@ -351,14 +357,11 @@ pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
         let gdt64: [u64; 3] = [0, 0x00AF_9B00_0000_FFFF, 0x00CF_9300_0000_FFFF];
         core::ptr::copy_nonoverlapping(
             gdt64.as_ptr() as *const u8,
-            (tramp_phys as usize + 0x240) as *mut u8,
+            (tramp_virt + 0x240) as *mut u8,
             24,
         );
-        core::ptr::write_unaligned((tramp_phys as usize + 0x260) as *mut u16, 23);
-        core::ptr::write_unaligned(
-            (tramp_phys as usize + 0x262) as *mut u64,
-            tramp_phys + 0x240,
-        );
+        core::ptr::write_unaligned((tramp_virt + 0x260) as *mut u16, 23);
+        core::ptr::write_unaligned((tramp_virt + 0x262) as *mut u64, tramp_phys + 0x240);
 
         // W^X-konform: Trampolin-Seite erst nach dem Befüllen von RW+NX auf R+X schalten,
         // sonst faultet `AP1` sofort beim ersten Instruction-Fetch nach `CR0.PG = 1 | EFER.NXE = 1`!

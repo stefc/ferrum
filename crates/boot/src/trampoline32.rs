@@ -55,15 +55,28 @@ pub unsafe fn prepare_identity_pagetables_4g(
     })
 }
 
-/// Ergänzt ein optionales Higher-Half-Alias-Mapping (`2-MiB`-HugePages) in den
-/// 32→64-Bit-Übergangstabellen, damit künftige Higher-Half-Kernel (M11,
+/// Verknüpft die Direct Physical Map (`0xFFFF_8000_0000_0000 .. +4 GiB`, `PML4[256]`)
+/// direkt mit der bestehenden `0..4 GiB`-`PDPT` aus `PML4[0]`.
+///
+/// # Safety
+/// `tables.pml4_phys` muss über [`prepare_identity_pagetables_4g`] erzeugt worden sein.
+#[cfg(target_arch = "x86")]
+pub unsafe fn link_direct_physmap_4g(tables: &LongModeTables) {
+    let pml4 = tables.pml4_phys as *mut u64;
+    unsafe {
+        let entry0 = pml4.read();
+        pml4.add(256).write(entry0);
+    }
+}
+
+/// Ergänzt ein Higher-Half-Alias-Mapping (`2-MiB`-HugePages) in den
+/// 32→64-Bit-Übergangstabellen, damit Higher-Half-Kernel (`0xFFFF_FFFF_8400_0000`,
 /// `virt_base >= 0xFFFF_8000_0000_0000`) direkt von `BOOTIA32.EFI` angesprungen werden können.
 ///
 /// # Safety
 /// `boot_services` muss vor `ExitBootServices()` gültig sein; `tables.pml4_phys` muss
 /// bereits über [`prepare_identity_pagetables_4g`] angelegt worden sein.
 #[cfg(target_arch = "x86")]
-#[allow(dead_code)]
 pub unsafe fn map_higher_half_alias_2m(
     boot_services: *mut BootServices,
     tables: &LongModeTables,

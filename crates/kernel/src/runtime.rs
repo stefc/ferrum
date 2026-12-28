@@ -1033,7 +1033,7 @@ pub(crate) fn init_pci_and_usb(
             if mapped_buses > 0 {
                 let end_bus = seg.start_bus.saturating_add((mapped_buses - 1) as u8);
                 let win = EcamWindow {
-                    base_addr: seg.ecam_phys,
+                    base_addr: mm::phys_to_virt(seg.ecam_phys) as u64,
                     segment: seg.segment,
                     start_bus: seg.start_bus,
                     end_bus,

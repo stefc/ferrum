@@ -1,20 +1,23 @@
-/* Linker-Skript für die FerrumOS-Kernel (ELF64, x86_64-unknown-none).
+/* Linker-Skript für die FerrumOS-Kernel (ELF64, x86_64-unknown-none, Higher-Half).
  *
- * Lädt die Segmente physisch ab 64 MiB (0x0400_0000), damit sie kollisionsfrei
- * gegenüber QEMU/OVMF-UEFI-Strukturen liegen.
- * Exportiert 4-KiB-ausgerichtete Sektionssymbole für W^X-Paging (M4) sowie eine
- * 4-KiB-Stack-Guard-Page vor dem dedizierten 16-KiB-Kernel-Stack.
+ * Virtuelle Basis (VMA): 0xFFFF_FFFF_8400_0000 (code-model = "kernel", [-2 GiB, 0))
+ * Physische Ladeadresse (LMA): 0x0400_0000 (64 MiB, ZoneDma32 < 4 GiB, kompatibel
+ * mit BOOTX64.EFI und BOOTIA32.EFI sowie kollisionsfrei zu OVMF/Apple-EFI).
+ * Exportiert 4-KiB-ausgerichtete Sektionssymbole für W^X-Paging sowie eine
+ * ungemappte 4-KiB-Stack-Guard-Page vor dem dedizierten 16-KiB-Kernel-Stack.
  */
 
 OUTPUT_FORMAT(elf64-x86-64)
 ENTRY(_kernel_start)
 
+KERNEL_VIRT_OFFSET = 0xFFFFFFFF80000000;
+
 SECTIONS
 {
-    . = 0x04000000;
+    . = 0xFFFFFFFF84000000;
     __kernel_start = .;
 
-    .text ALIGN(4096) : {
+    .text ALIGN(4096) : AT(ADDR(.text) - KERNEL_VIRT_OFFSET) {
         __text_start = .;
         KEEP(*(.text.entry))
         *(.text .text.*)
@@ -22,21 +25,21 @@ SECTIONS
         __text_end = .;
     }
 
-    .rodata ALIGN(4096) : {
+    .rodata ALIGN(4096) : AT(ADDR(.rodata) - KERNEL_VIRT_OFFSET) {
         __rodata_start = .;
         *(.rodata .rodata.*)
         . = ALIGN(4096);
         __rodata_end = .;
     }
 
-    .data ALIGN(4096) : {
+    .data ALIGN(4096) : AT(ADDR(.data) - KERNEL_VIRT_OFFSET) {
         __data_start = .;
         *(.data .data.*)
         . = ALIGN(4096);
         __data_end = .;
     }
 
-    .bss ALIGN(16384) : {
+    .bss ALIGN(16384) : AT(ADDR(.bss) - KERNEL_VIRT_OFFSET) {
         __bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
@@ -51,7 +54,7 @@ SECTIONS
 
     __kernel_end = .;
 
-    .note.ferrum : {
+    .note.ferrum : AT(ADDR(.note.ferrum) - KERNEL_VIRT_OFFSET) {
         KEEP(*(.note.ferrum .note.ferrum.*))
     }
 

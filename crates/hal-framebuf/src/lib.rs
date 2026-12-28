@@ -15,7 +15,8 @@ pub mod transfer;
 pub use ferrum_common::pixel::{pack_rgb, unpack_rgb, ColorMasks};
 pub use mtrr::{inspect_framebuffer_caching, FramebufferCacheInfo, MtrrMemType};
 pub use surface::{
-    reconstruct_splash_buffers, LinearFramebuffer, RamSurfaceMut, SharedSplashBuffers,
+    reconstruct_splash_buffers, reconstruct_splash_buffers_with_offset, LinearFramebuffer,
+    RamSurfaceMut, SharedSplashBuffers,
 };
 pub use transfer::{
     blit_rect_nt, blit_span_nt, copy_rect_cached, copy_span_cached, fill_rect_cached, fill_rect_nt,

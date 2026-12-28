@@ -249,7 +249,7 @@ pub fn enable_msix(
     dest_apic_id: u8,
 ) -> bool {
     enable_msix_with_mapper(pci, dev, vector, dest_apic_id, |phys, len| {
-        crate::mm::map_mmio_uc(phys, len).then_some(phys as usize)
+        crate::mm::map_mmio_uc(phys, len).then_some(crate::mm::phys_to_virt(phys))
     })
 }
 

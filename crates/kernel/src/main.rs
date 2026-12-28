@@ -73,7 +73,7 @@ use ferrum_hal::audio::AudioOutput;
     feature = "target-a1502"
 ))]
 use ferrum_hal::bus::pci::X86PortPciBus;
-use ferrum_hal::framebuf::{reconstruct_splash_buffers, LinearFramebuffer};
+use ferrum_hal::framebuf::{reconstruct_splash_buffers_with_offset, LinearFramebuffer};
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -185,7 +185,13 @@ fn build_renderer_boxed(
     if !boot_info.has_framebuffer || !anim_state.active {
         return None;
     }
-    let bufs = unsafe { reconstruct_splash_buffers(anim_state, &boot_info.framebuffer) }?;
+    let bufs = unsafe {
+        reconstruct_splash_buffers_with_offset(
+            anim_state,
+            &boot_info.framebuffer,
+            mm::phys_offset(),
+        )
+    }?;
     let r = BootScreenRenderer::from_handoff_slices(
         bufs.backbuffer,
         bufs.scratch,
@@ -210,8 +216,19 @@ fn resume_audio_handoff(
     plat: &mut KernelHalPlatform,
 ) -> Option<(AudioOutput, *mut Song)> {
     let now_tsc = read_tsc();
-    let song_ptr = boot_info.audio.song_addr as *mut Song;
-    let out = AudioOutput::resume_from_handoff(&boot_info.audio, now_tsc)?;
+    let mut handoff = boot_info.audio;
+    if handoff.sd_base != 0 {
+        handoff.sd_base = mm::phys_to_virt(handoff.sd_base) as u64;
+    }
+    if handoff.pcm_phys != 0 {
+        handoff.pcm_phys = mm::phys_to_virt(handoff.pcm_phys) as u64;
+    }
+    let song_ptr = if boot_info.audio.song_addr != 0 {
+        mm::phys_to_virt(boot_info.audio.song_addr) as *mut Song
+    } else {
+        core::ptr::null_mut()
+    };
+    let out = AudioOutput::resume_from_handoff(&handoff, now_tsc)?;
     if song_ptr.is_null() {
         return None;
     }
@@ -246,18 +263,23 @@ fn run_pre_mm_steps(
 ) -> PreMmResult {
     let mut anim_state = boot_info.anim;
     let mut early_renderer = if boot_info.has_framebuffer && anim_state.active {
-        unsafe { reconstruct_splash_buffers(&anim_state, &boot_info.framebuffer) }.and_then(
-            |bufs| {
-                BootScreenRenderer::from_handoff_slices(
-                    bufs.backbuffer,
-                    bufs.scratch,
-                    bufs.logo_gear,
-                    bufs.logo_crab,
-                    &boot_info.framebuffer,
-                    ferrum_common::FERRUM_VERSION_LABEL,
-                )
-            },
-        )
+        unsafe {
+            reconstruct_splash_buffers_with_offset(
+                &anim_state,
+                &boot_info.framebuffer,
+                mm::phys_offset(),
+            )
+        }
+        .and_then(|bufs| {
+            BootScreenRenderer::from_handoff_slices(
+                bufs.backbuffer,
+                bufs.scratch,
+                bufs.logo_gear,
+                bufs.logo_crab,
+                &boot_info.framebuffer,
+                ferrum_common::FERRUM_VERSION_LABEL,
+            )
+        })
     } else {
         None
     };
@@ -495,12 +517,16 @@ fn report_boxed_step(
 pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     serial_write_byte(b'K');
 
+    // Direct Physical Map (`0xFFFF_8000_0000_0000`) sofort aktivieren, bevor
+    // `BootInfo` oder irgendein Handoff-/MMIO-Zeiger dereferenziert wird.
+    mm::set_phys_offset(mm::DIRECT_PHYS_MAP_OFFSET);
+
     if boot_info_ptr.is_null() {
         serial_write_str(" [ERR] boot_info=null\n");
         halt_forever();
     }
 
-    let boot_info = unsafe { &*boot_info_ptr };
+    let boot_info = unsafe { &*(mm::phys_to_virt_if_low(boot_info_ptr as u64) as *const BootInfo) };
     if !boot_info.is_valid() {
         serial_write_str(" [ERR] BootInfo ABI mismatch\n");
         halt_forever();
@@ -529,7 +555,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     };
 
     let mut fb_sink = if boot_info.has_framebuffer {
-        unsafe { LinearFramebuffer::from_info(boot_info.framebuffer) }
+        unsafe { LinearFramebuffer::from_info(mm::fb_info_virt(&boot_info.framebuffer)) }
     } else {
         None
     };

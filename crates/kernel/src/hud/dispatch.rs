@@ -841,7 +841,7 @@ pub(crate) fn render_panel_for_dir(
         let crab_slice: &[u32] = if rt.anim_state.logo_crab_addr != 0 && crab_w > 0 && crab_h > 0 {
             unsafe {
                 core::slice::from_raw_parts(
-                    rt.anim_state.logo_crab_addr as *const u32,
+                    mm::phys_to_virt(rt.anim_state.logo_crab_addr) as *const u32,
                     crab_w * crab_h,
                 )
             }
@@ -919,9 +919,10 @@ pub(crate) fn render_panel_once(
         hud.soft_pipe.state.sprite.height = hud.panel_h;
         hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
         let prev = hud.prev_panel_rect;
+        let fb_virt = mm::fb_info_virt(fb);
         hud.prev_panel_rect = unsafe {
             hud.soft_pipe.blit_sprite_rect_2d_ram(
-                fb,
+                &fb_virt,
                 backbuffer,
                 &hud.sprite_overlay_buf,
                 row_scratch,
@@ -1273,7 +1274,8 @@ fn apply_pipe_and_redirect(
     0
 }
 
-/// Führt eine abgeschlossene Shell-Befehlszeile für Session `dir` aus.
+/// Führt einen Shell-Befehl aus und leitet die Ausgabe optional über einen heap-allozierten
+/// Capture-Server (entlastet den Stack-Frame von `dispatch_shell_line` unter `1.400 B`, `[TD-23]`).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -1281,91 +1283,90 @@ fn apply_pipe_and_redirect(
     feature = "target-a1502"
 ))]
 #[inline(never)]
-pub(crate) fn dispatch_shell_line(
+#[allow(clippy::too_many_arguments)]
+fn exec_shell_cmd_into_session(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    _audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
     plat: &mut KernelHalPlatform,
-    args: ShellDispatchArgs<'_>,
-) {
-    let dir = args.dir;
-    let parsed_pipe = crate::shell::pipe::parse_pipeline(args.line_str);
-    let trimmed_base = parsed_pipe.base_cmd.trim();
-
-    // `watch [ms] <cmd>` (Default 250 ms, Min 50 ms) setzt OSC 7501 `working` (`[UX-08]`).
-    if let Some(rest) = trimmed_base.strip_prefix("watch ") {
-        start_watch_job(rt, dir, rest, args.now_ms);
-        return;
-    }
-
-    let t0_cmd = crate::platform::read_tsc();
-    let use_capture = !parsed_pipe.stages.is_empty() || parsed_pipe.redirect.is_some();
-    let mut captured_buf = alloc::string::String::new();
-    let act = {
-        let Some(sess) = rt.sessions.get_mut(dir) else {
-            return;
-        };
-        let mut sink_srv = if use_capture {
-            Some(tty::TtySessionServer::new())
-        } else {
-            None
-        };
-        let target_srv = sink_srv.as_mut().unwrap_or(&mut sess.server);
-        let mut ctx = crate::shell::ShellContext {
-            boot_info,
-            gpu_info: &rt.hud.gpu_info,
-            memmap: &rt.last_memmap,
-            pipe_state: &rt.hud.soft_pipe.state,
-            rtc_now: rt.rtc_now,
-            local_now: rt.local_now,
-            geo_info: &rt.geo_info,
-            solar_state: rt.solar_state,
-            boot_duration_raw_ms: rt.boot_duration_raw_ms,
-            boot_duration_5ms: rt.boot_duration_5ms,
-            reclaimed_acpi_pages: rt.reclaimed_acpi_pages,
-            boot_tsc: rt.irq_start_tsc,
-            tsc_hz: rt.tsc_hz,
-            nvram_commit_msg: rt.nvram_commit_msg.as_str(),
-            light_override: rt.hud.light_override,
-            fps_mode: rt.hud.fps_mode,
-            current_fps: rt.hud.measured_fps,
-            current_frame_us: rt.hud.last_frame_us,
-            pci_devs: &rt.pci_devs,
-            pci_used_ecam: rt.pci_used_ecam,
-            pci_bus: &rt.pci_bus,
-            smc_snapshot: &rt.smc_snapshot,
-            usb_sub: &mut rt.usb,
-            storage: &mut rt.storage,
-            vfs: &mut rt.vfs,
-            plat,
-            sched: &rt.sched,
-            input_sys: &mut rt.input,
-            now_ms: args.now_ms,
-            tty_srv: target_srv,
-        };
-        let res = crate::shell::execute_command(trimmed_base, &mut ctx, serial_write_str);
-        if let Some(cap) = sink_srv {
-            for line in cap.iter_recent_lines(512) {
-                captured_buf.push_str(line);
-                captured_buf.push('\n');
-            }
+    dir: tty::CompassDir,
+    trimmed_base: &str,
+    now_ms: u64,
+    use_capture: bool,
+    captured_buf: &mut alloc::string::String,
+) -> Option<crate::shell::ShellAction> {
+    let sess = rt.sessions.get_mut(dir)?;
+    // Heap-Allokation statt Stack-`Option<TtySessionServer>` (`[TD-23]`).
+    let mut sink_srv = if use_capture {
+        let layout = core::alloc::Layout::new::<tty::TtySessionServer>();
+        let raw = unsafe { alloc::alloc::alloc_zeroed(layout) as *mut tty::TtySessionServer };
+        if raw.is_null() {
+            alloc::alloc::handle_alloc_error(layout);
         }
-        res
-    };
-    let elapsed_cyc = crate::platform::read_tsc().wrapping_sub(t0_cmd);
-    let exit_code = if use_capture {
-        apply_pipe_and_redirect(rt, plat, dir, &captured_buf, &parsed_pipe)
+        unsafe { tty::TtySessionServer::init_in_place(raw) };
+        Some(unsafe { alloc::boxed::Box::from_raw(raw) })
     } else {
-        0
+        None
     };
+    let target_srv = sink_srv.as_deref_mut().unwrap_or(&mut sess.server);
+    let mut ctx = crate::shell::ShellContext {
+        boot_info,
+        gpu_info: &rt.hud.gpu_info,
+        memmap: &rt.last_memmap,
+        pipe_state: &rt.hud.soft_pipe.state,
+        rtc_now: rt.rtc_now,
+        local_now: rt.local_now,
+        geo_info: &rt.geo_info,
+        solar_state: rt.solar_state,
+        boot_duration_raw_ms: rt.boot_duration_raw_ms,
+        boot_duration_5ms: rt.boot_duration_5ms,
+        reclaimed_acpi_pages: rt.reclaimed_acpi_pages,
+        boot_tsc: rt.irq_start_tsc,
+        tsc_hz: rt.tsc_hz,
+        nvram_commit_msg: rt.nvram_commit_msg.as_str(),
+        light_override: rt.hud.light_override,
+        fps_mode: rt.hud.fps_mode,
+        current_fps: rt.hud.measured_fps,
+        current_frame_us: rt.hud.last_frame_us,
+        pci_devs: &rt.pci_devs,
+        pci_used_ecam: rt.pci_used_ecam,
+        pci_bus: &rt.pci_bus,
+        smc_snapshot: &rt.smc_snapshot,
+        usb_sub: &mut rt.usb,
+        storage: &mut rt.storage,
+        vfs: &mut rt.vfs,
+        plat,
+        sched: &rt.sched,
+        input_sys: &mut rt.input,
+        now_ms,
+        tty_srv: target_srv,
+    };
+    let res = crate::shell::execute_command(trimmed_base, &mut ctx, serial_write_str);
+    if let Some(cap) = sink_srv {
+        for line in cap.iter_recent_lines(512) {
+            captured_buf.push_str(line);
+            captured_buf.push('\n');
+        }
+    }
+    Some(res)
+}
 
-    rt.sessions.last_rprompt = Some(crate::shell::pipe::format_rprompt(
-        exit_code,
-        elapsed_cyc,
-        rt.tsc_hz,
-    ));
-    rt.sessions.sync_cwd_from_vfs(rt.vfs.cwd());
-
+/// Führt eine vom Shell-Befehl zurückgelieferte [`crate::shell::ShellAction`] aus (`[TD-23]`).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[cold]
+#[inline(never)]
+fn apply_shell_action(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    plat: &mut KernelHalPlatform,
+    dir: tty::CompassDir,
+    now_tsc: u64,
+    act: crate::shell::ShellAction,
+) {
     match act {
         crate::shell::ShellAction::ReplaySlide => {
             let scale = if boot_info.framebuffer.height >= 1200 {
@@ -1382,7 +1383,7 @@ pub(crate) fn dispatch_shell_line(
             };
             rt.hud.prev_panel_rect = (0, 0, 0, 0);
             rt.hud.logged_slide_locked = false;
-            rt.hud.last_slide_tsc = args.now_tsc;
+            rt.hud.last_slide_tsc = now_tsc;
         }
         crate::shell::ShellAction::SetLightOverride(ov) => {
             rt.hud.light_override = ov;
@@ -1431,6 +1432,65 @@ pub(crate) fn dispatch_shell_line(
             arch::power::poweroff(&rt.acpi_info);
         }
         crate::shell::ShellAction::None => {}
+    }
+}
+
+/// Führt eine abgeschlossene Shell-Befehlszeile für Session `dir` aus.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+pub(crate) fn dispatch_shell_line(
+    boot_info: &BootInfo,
+    rt: &mut KernelRuntimeState,
+    _audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    plat: &mut KernelHalPlatform,
+    args: ShellDispatchArgs<'_>,
+) {
+    let dir = args.dir;
+    let parsed_pipe = crate::shell::pipe::parse_pipeline(args.line_str);
+    let trimmed_base = parsed_pipe.base_cmd.trim();
+
+    // `watch [ms] <cmd>` (Default 250 ms, Min 50 ms) setzt OSC 7501 `working` (`[UX-08]`).
+    if let Some(rest) = trimmed_base.strip_prefix("watch ") {
+        start_watch_job(rt, dir, rest, args.now_ms);
+        return;
+    }
+
+    let t0_cmd = crate::platform::read_tsc();
+    let use_capture = !parsed_pipe.stages.is_empty() || parsed_pipe.redirect.is_some();
+    let mut captured_buf = alloc::string::String::new();
+    let Some(act) = exec_shell_cmd_into_session(
+        boot_info,
+        rt,
+        plat,
+        dir,
+        trimmed_base,
+        args.now_ms,
+        use_capture,
+        &mut captured_buf,
+    ) else {
+        return;
+    };
+    let elapsed_cyc = crate::platform::read_tsc().wrapping_sub(t0_cmd);
+    let exit_code = if use_capture {
+        apply_pipe_and_redirect(rt, plat, dir, &captured_buf, &parsed_pipe)
+    } else {
+        0
+    };
+
+    rt.sessions.last_rprompt = Some(crate::shell::pipe::format_rprompt(
+        exit_code,
+        elapsed_cyc,
+        rt.tsc_hz,
+    ));
+    rt.sessions.sync_cwd_from_vfs(rt.vfs.cwd());
+
+    if !matches!(act, crate::shell::ShellAction::None) {
+        apply_shell_action(boot_info, rt, plat, dir, args.now_tsc, act);
     }
     serial_write_str("ferrum> ");
 }

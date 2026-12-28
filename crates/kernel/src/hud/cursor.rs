@@ -76,7 +76,11 @@ pub(crate) fn step_cursor_plane(
     let fb = &boot_info.framebuffer;
     let fb_w = fb.width as usize;
     let fb_h = fb.height as usize;
-    let fb_ptr = fb.base as *mut u32;
+    let fb_ptr = if fb.base != 0 {
+        crate::mm::phys_to_virt(fb.base) as *mut u32
+    } else {
+        return;
+    };
     let stride = fb.stride as usize;
     let is_retina = fb_h >= 1200;
     let scale = if is_retina { 2.0f32 } else { 1.0f32 };

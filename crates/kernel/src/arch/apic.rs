@@ -72,7 +72,8 @@ const IOAPIC_REG_VER: u32 = 0x01;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const IOAPIC_REG_REDTBL: u32 = 0x10;
 
-/// Physische xAPIC-Basisadresse (wird auch direkt vom `global_asm!`-ISR für das EOI gelesen).
+/// Virtuelle xAPIC-MMIO-Basisadresse (`Direct Physical Map`, wird auch direkt vom
+/// `global_asm!`-ISR für das EOI gelesen).
 #[no_mangle]
 pub static LAPIC_MMIO_BASE: AtomicU64 = AtomicU64::new(0);
 
@@ -356,39 +357,40 @@ pub unsafe fn init_lapic_and_ioapic(acpi: &AcpiInfo) -> ApicInitInfo {
         return info;
     }
 
-    LAPIC_MMIO_BASE.store(phys_base, Ordering::Release);
+    let lapic_virt = crate::mm::phys_to_virt(phys_base) as u64;
+    LAPIC_MMIO_BASE.store(lapic_virt, Ordering::Release);
     info.lapic_phys = phys_base;
 
     unsafe {
         // Task Priority = 0 (alle Interrupt-Prioritäten zulassen).
-        lapic_write(phys_base, LAPIC_TPR, 0);
+        lapic_write(lapic_virt, LAPIC_TPR, 0);
         // Flat Model für logische Zieladressierung.
-        lapic_write(phys_base, LAPIC_DFR, 0xFFFF_FFFF);
-        let ldr = lapic_read(phys_base, LAPIC_LDR) & 0x00FF_FFFF;
-        lapic_write(phys_base, LAPIC_LDR, ldr | (1 << 24));
+        lapic_write(lapic_virt, LAPIC_DFR, 0xFFFF_FFFF);
+        let ldr = lapic_read(lapic_virt, LAPIC_LDR) & 0x00FF_FFFF;
+        lapic_write(lapic_virt, LAPIC_LDR, ldr | (1 << 24));
 
         // Alle LVT-Einträge zunächst definiert maskieren.
-        lapic_write(phys_base, LAPIC_LVT_TIMER, LVT_MASKED);
-        lapic_write(phys_base, LAPIC_LVT_THERMAL, LVT_MASKED);
-        lapic_write(phys_base, LAPIC_LVT_PERF, LVT_MASKED);
-        lapic_write(phys_base, LAPIC_LVT_LINT0, LVT_MASKED);
-        lapic_write(phys_base, LAPIC_LVT_LINT1, LVT_MASKED);
+        lapic_write(lapic_virt, LAPIC_LVT_TIMER, LVT_MASKED);
+        lapic_write(lapic_virt, LAPIC_LVT_THERMAL, LVT_MASKED);
+        lapic_write(lapic_virt, LAPIC_LVT_PERF, LVT_MASKED);
+        lapic_write(lapic_virt, LAPIC_LVT_LINT0, LVT_MASKED);
+        lapic_write(lapic_virt, LAPIC_LVT_LINT1, LVT_MASKED);
 
         // APIC-Error-LVT auf 0xFE verdrahten und ESR zweimal zurücksetzen (Intel SDM §10.5.3).
-        lapic_write(phys_base, LAPIC_LVT_ERROR, VEC_APIC_ERROR as u32);
-        lapic_write(phys_base, LAPIC_ESR, 0);
-        lapic_write(phys_base, LAPIC_ESR, 0);
+        lapic_write(lapic_virt, LAPIC_LVT_ERROR, VEC_APIC_ERROR as u32);
+        lapic_write(lapic_virt, LAPIC_ESR, 0);
+        lapic_write(lapic_virt, LAPIC_ESR, 0);
 
         // Software Enable + Spurious-Vektor 0xFF.
         lapic_write(
-            phys_base,
+            lapic_virt,
             LAPIC_SVR,
             SVR_ENABLE | (VEC_APIC_SPURIOUS as u32),
         );
         // Einmaliges EOI, um eventuelle Firmware-Reste zu bereinigen.
-        lapic_write(phys_base, LAPIC_EOI, 0);
+        lapic_write(lapic_virt, LAPIC_EOI, 0);
 
-        info.lapic_id = ((lapic_read(phys_base, LAPIC_ID) >> 24) & 0xFF) as u8;
+        info.lapic_id = ((lapic_read(lapic_virt, LAPIC_ID) >> 24) & 0xFF) as u8;
     }
 
     // Alle I/O-APICs aus der MADT als UC mappen und sämtliche Leitungen maskieren.
@@ -400,15 +402,16 @@ pub unsafe fn init_lapic_and_ioapic(acpi: &AcpiInfo) -> ApicInitInfo {
         if !crate::mm::map_mmio_uc(ioapic.mmio_phys, 4096) {
             continue;
         }
+        let ioapic_virt = crate::mm::phys_to_virt(ioapic.mmio_phys) as u64;
         let _ioapic_guard = IOAPIC_LOCK.lock();
         unsafe {
-            let ver = ioapic_read(ioapic.mmio_phys, IOAPIC_REG_VER);
+            let ver = ioapic_read(ioapic_virt, IOAPIC_REG_VER);
             let max_redir = ((ver >> 16) & 0xFF) as u8;
             info.ioapic_max_redirs[idx] = max_redir;
             for pin in 0..=max_redir {
                 let reg = IOAPIC_REG_REDTBL + (pin as u32) * 2;
-                ioapic_write(ioapic.mmio_phys, reg, LVT_MASKED);
-                ioapic_write(ioapic.mmio_phys, reg + 1, 0);
+                ioapic_write(ioapic_virt, reg, LVT_MASKED);
+                ioapic_write(ioapic_virt, reg + 1, 0);
             }
         }
         drop(_ioapic_guard);
@@ -462,7 +465,8 @@ pub unsafe fn route_isa_irq(
         if ioapic.mmio_phys == 0 {
             continue;
         }
-        let ver = unsafe { ioapic_read(ioapic.mmio_phys, IOAPIC_REG_VER) };
+        let ioapic_virt = crate::mm::phys_to_virt(ioapic.mmio_phys) as u64;
+        let ver = unsafe { ioapic_read(ioapic_virt, IOAPIC_REG_VER) };
         let max_redir = (ver >> 16) & 0xFF;
         let gsi_end = ioapic.gsi_base.saturating_add(max_redir);
         if gsi >= ioapic.gsi_base && gsi <= gsi_end {
@@ -480,8 +484,8 @@ pub unsafe fn route_isa_irq(
             let high = (dest_apic_id as u32) << 24;
             let reg = IOAPIC_REG_REDTBL + pin * 2;
             unsafe {
-                ioapic_write(ioapic.mmio_phys, reg + 1, high);
-                ioapic_write(ioapic.mmio_phys, reg, low);
+                ioapic_write(ioapic_virt, reg + 1, high);
+                ioapic_write(ioapic_virt, reg, low);
             }
             return Some(gsi);
         }
@@ -528,7 +532,8 @@ pub unsafe fn route_gsi_explicit(
         if ioapic.mmio_phys == 0 {
             continue;
         }
-        let ver = unsafe { ioapic_read(ioapic.mmio_phys, IOAPIC_REG_VER) };
+        let ioapic_virt = crate::mm::phys_to_virt(ioapic.mmio_phys) as u64;
+        let ver = unsafe { ioapic_read(ioapic_virt, IOAPIC_REG_VER) };
         let max_redir = (ver >> 16) & 0xFF;
         let gsi_end = ioapic.gsi_base.saturating_add(max_redir);
         if gsi >= ioapic.gsi_base && gsi <= gsi_end {
@@ -543,10 +548,10 @@ pub unsafe fn route_gsi_explicit(
             let high = (dest_apic_id as u32) << 24;
             let reg = IOAPIC_REG_REDTBL + pin * 2;
             unsafe {
-                ioapic_write(ioapic.mmio_phys, reg + 1, high);
-                ioapic_write(ioapic.mmio_phys, reg, low);
+                ioapic_write(ioapic_virt, reg + 1, high);
+                ioapic_write(ioapic_virt, reg, low);
             }
-            return Some((ioapic.mmio_phys, reg));
+            return Some((ioapic_virt, reg));
         }
     }
     None

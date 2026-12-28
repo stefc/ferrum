@@ -580,9 +580,10 @@ pub static SLUB_ALLOC: IrqSpinLock<SlubAllocator> = IrqSpinLock::new(SlubAllocat
 unsafe impl GlobalAlloc for KernelGlobalAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let t0 = crate::mm::read_tsc();
+        let virt_base = crate::mm::phys_offset() as usize;
         let mut slub = SLUB_ALLOC.lock();
         let mut buddy = crate::mm::BUDDY_ALLOC.lock();
-        let p = slub.alloc_with_buddy(&mut buddy, 0, layout);
+        let p = slub.alloc_with_buddy(&mut buddy, virt_base, layout);
         let dt = crate::mm::read_tsc().wrapping_sub(t0);
         if !p.is_null() {
             slub.record_alloc_cycles(dt);
@@ -591,9 +592,10 @@ unsafe impl GlobalAlloc for KernelGlobalAlloc {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let virt_base = crate::mm::phys_offset() as usize;
         let mut slub = SLUB_ALLOC.lock();
         let mut buddy = crate::mm::BUDDY_ALLOC.lock();
-        unsafe { slub.dealloc_with_buddy(&mut buddy, 0, ptr, layout) };
+        unsafe { slub.dealloc_with_buddy(&mut buddy, virt_base, ptr, layout) };
     }
 }
 

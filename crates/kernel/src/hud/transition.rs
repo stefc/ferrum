@@ -249,7 +249,11 @@ pub(crate) fn trigger_compass_dir(
     target: tty::CompassDir,
 ) {
     let fb = &boot_info.framebuffer;
-    let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+    let bb_ptr = if rt.anim_state.backbuffer_addr != 0 {
+        crate::mm::phys_to_virt(rt.anim_state.backbuffer_addr) as *const u32
+    } else {
+        core::ptr::null()
+    };
     if bb_ptr.is_null() || fb.base == 0 {
         return;
     }
@@ -422,7 +426,11 @@ pub(crate) fn trigger_close_active(
     let (dx, dy) = cur.vector();
     if let Some(prev) = rt.sessions.previous_session(cur) {
         let fb = &boot_info.framebuffer;
-        let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+        let bb_ptr = if rt.anim_state.backbuffer_addr != 0 {
+            crate::mm::phys_to_virt(rt.anim_state.backbuffer_addr) as *const u32
+        } else {
+            core::ptr::null()
+        };
         if !bb_ptr.is_null() && fb.base != 0 {
             let backbuffer = unsafe {
                 core::slice::from_raw_parts(bb_ptr, fb.width as usize * fb.height as usize)
@@ -529,7 +537,8 @@ pub(crate) fn step_slide_transition(
     timing: (u64, u64),
 ) {
     let (now_tsc, fade_elapsed_ms) = timing;
-    let fb = &boot_info.framebuffer;
+    let fb_virt = crate::mm::fb_info_virt(&boot_info.framebuffer);
+    let fb = &fb_virt;
     let fb_w = fb.width as usize;
     let fb_h = fb.height as usize;
     let scale = if fb_h >= 1200 { 2.0f32 } else { 1.0f32 };

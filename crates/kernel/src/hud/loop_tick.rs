@@ -160,10 +160,11 @@ fn step_footer_10hz(
     rt.hud.usable_ram_mib = tel.free_ram_mib;
     let atlas = dispatch::active_atlas(rt.sessions.is_fullscreen());
     let band_buf: &mut [u32] = &mut rt.hud.footer_band_buf;
+    let fb_virt = mm::fb_info_virt(fb);
     let (x_pad, band_y_rel, band_w, band_h) = unsafe {
         graphics::footer::render_telemetry_footer(
             atlas,
-            fb,
+            &fb_virt,
             rt.hud.panel_x,
             rt.hud.panel_y_target,
             rt.hud.panel_w,
@@ -479,7 +480,11 @@ fn step_phase_c_frame(
     let (now_tsc, fade_elapsed_ms) = timing;
     let fb = &boot_info.framebuffer;
     let bb_len = fb.width as usize * fb.height as usize;
-    let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+    let bb_ptr = if rt.anim_state.backbuffer_addr != 0 {
+        mm::phys_to_virt(rt.anim_state.backbuffer_addr) as *const u32
+    } else {
+        core::ptr::null()
+    };
     if bb_ptr.is_null() || fb.base == 0 {
         return;
     }

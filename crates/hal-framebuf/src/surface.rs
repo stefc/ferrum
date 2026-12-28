@@ -308,7 +308,8 @@ pub struct SharedSplashBuffers<'a> {
     pub logo_crab: &'a mut [u32],
 }
 
-/// Zentralisiert die einmalige `unsafe`-Slice-Rekonstruktion aus [`BootAnimState`].
+/// Zentralisiert die einmalige `unsafe`-Slice-Rekonstruktion aus [`BootAnimState`]
+/// (Identity-Map, `phys_offset = 0`).
 ///
 /// # Safety
 /// - Alle in `anim` eingetragenen Adressen müssen gültige, 4-Byte-ausgerichtete,
@@ -317,6 +318,20 @@ pub struct SharedSplashBuffers<'a> {
 pub unsafe fn reconstruct_splash_buffers<'a>(
     anim: &BootAnimState,
     fb: &FramebufferInfo,
+) -> Option<SharedSplashBuffers<'a>> {
+    unsafe { reconstruct_splash_buffers_with_offset(anim, fb, 0) }
+}
+
+/// Rekonstruiert die Splash-Puffer aus [`BootAnimState`] unter Addition des
+/// Direct-Physical-Map-Offsets `phys_offset` (`0xFFFF_8000_0000_0000` im Higher-Half-Kernel).
+///
+/// # Safety
+/// - Alle in `anim` eingetragenen physischen Adressen müssen über `phys_offset + addr`
+///   gültig, 4-Byte-ausgerichtet, überlappungsfrei und für `'a` exklusiv nutzbar sein.
+pub unsafe fn reconstruct_splash_buffers_with_offset<'a>(
+    anim: &BootAnimState,
+    fb: &FramebufferInfo,
+    phys_offset: u64,
 ) -> Option<SharedSplashBuffers<'a>> {
     if anim.backbuffer_addr == 0
         || anim.scratch_addr == 0
@@ -334,16 +349,20 @@ pub unsafe fn reconstruct_splash_buffers<'a>(
     }
     // SAFETY: Vorbedingungen werden vom Aufrufer (Kernel-Handoff nach Bootloader-Allokation) garantiert.
     unsafe {
-        let backbuffer =
-            core::slice::from_raw_parts_mut(anim.backbuffer_addr as usize as *mut u32, bb_pixels);
-        let scratch =
-            core::slice::from_raw_parts_mut(anim.scratch_addr as usize as *mut u32, sc_pixels);
+        let backbuffer = core::slice::from_raw_parts_mut(
+            anim.backbuffer_addr.wrapping_add(phys_offset) as usize as *mut u32,
+            bb_pixels,
+        );
+        let scratch = core::slice::from_raw_parts_mut(
+            anim.scratch_addr.wrapping_add(phys_offset) as usize as *mut u32,
+            sc_pixels,
+        );
         let logo_gear = core::slice::from_raw_parts_mut(
-            anim.logo_gear_addr as usize as *mut u32,
+            anim.logo_gear_addr.wrapping_add(phys_offset) as usize as *mut u32,
             sprite_pixels,
         );
         let logo_crab = core::slice::from_raw_parts_mut(
-            anim.logo_crab_addr as usize as *mut u32,
+            anim.logo_crab_addr.wrapping_add(phys_offset) as usize as *mut u32,
             sprite_pixels,
         );
         Some(SharedSplashBuffers {

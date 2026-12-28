@@ -125,7 +125,7 @@ pub unsafe fn init_and_start(acpi: &AcpiInfo, tsc_hz: u64) -> TimerInfo {
         && acpi.hpet.mmio_phys != 0
         && crate::mm::map_mmio_uc(acpi.hpet.mmio_phys, 4096)
     {
-        let base = acpi.hpet.mmio_phys;
+        let base = crate::mm::phys_to_virt(acpi.hpet.mmio_phys) as u64;
         let gcap = unsafe { hpet_read64(base, HPET_REG_GCAP_ID) };
         let period_fs = (gcap >> 32) as u32;
         if (1_000..=100_000_000).contains(&period_fs) {

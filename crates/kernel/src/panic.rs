@@ -85,19 +85,30 @@ pub unsafe fn register_context(boot_info: &BootInfo) {
         boot_info.audio.tsc_hz
     };
     unsafe {
+        let lift = |p: u64| {
+            if p != 0 {
+                crate::mm::phys_to_virt_if_low(p) as u64
+            } else {
+                0
+            }
+        };
         CRASH_CTX = CrashContext {
-            framebuffer: boot_info.framebuffer,
+            framebuffer: crate::mm::fb_info_virt(&boot_info.framebuffer),
             has_framebuffer: boot_info.has_framebuffer,
-            backbuffer_addr: boot_info.anim.backbuffer_addr,
-            logo_crab_addr: boot_info.anim.logo_crab_addr,
+            backbuffer_addr: lift(boot_info.anim.backbuffer_addr),
+            logo_crab_addr: lift(boot_info.anim.logo_crab_addr),
             logo_sprite_w: boot_info.anim.logo_sprite_w as usize,
             logo_sprite_h: boot_info.anim.logo_sprite_h as usize,
-            kernel_load_start: boot_info.kernel_load_start,
-            kernel_load_end: boot_info.kernel_load_end,
+            kernel_load_start: boot_info
+                .kernel_load_start
+                .wrapping_add(crate::mm::KERNEL_VIRT_OFFSET),
+            kernel_load_end: boot_info
+                .kernel_load_end
+                .wrapping_add(crate::mm::KERNEL_VIRT_OFFSET),
             boot_start_tsc: boot_info.anim.boot_start_tsc,
             tsc_hz,
             audio_sd_base: if boot_info.audio.active {
-                boot_info.audio.sd_base
+                lift(boot_info.audio.sd_base)
             } else {
                 0
             },
