@@ -310,6 +310,7 @@ fn step_settled_hud_and_shell(
                     if rt.sessions.active_dir().is_some()
                         && matches!(rt.hud.slide_phase, SlidePhase::Idle)
                     {
+                        rt.hud.hotplug_pulse_until_ms = now_ms.saturating_add(800);
                         rt.hud.refresh_in_place = true;
                         rt.hud.panel_rendered_once = false;
                     }
@@ -349,6 +350,9 @@ fn step_settled_hud_and_shell(
                     rt.geo_info.raw_bytes,
                     rt.geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
                 );
+                let mut smc_io = drivers::smc::X86SmcPorts;
+                let _ =
+                    drivers::smc::poll_smc_snapshot(&mut rt.smc_snapshot, &mut smc_io, rt.tsc_hz);
             }
             crate::sched::KernelJob::Custom(_) => {}
         }
@@ -455,6 +459,10 @@ fn step_settled_hud_and_shell(
     }
 
     cursor::step_cursor_plane(boot_info, rt, row_scratch, cur_char);
+    if now_ms < rt.hud.hotplug_pulse_until_ms {
+        let rem = rt.hud.hotplug_pulse_until_ms.saturating_sub(now_ms) as f32 / 800.0;
+        glass::render_lock_pulse_rim(boot_info, rt, row_scratch, rem.clamp(0.0, 1.0));
+    }
     step_footer_10hz(
         boot_info,
         rt,

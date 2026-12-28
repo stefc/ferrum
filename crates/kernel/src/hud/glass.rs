@@ -391,6 +391,12 @@ pub(crate) fn build_footer_telemetry(
         is_day: light.is_day,
         hda_playing,
         com1_ready: rt.serial_present,
+        battery: crate::graphics::footer::BatteryFooterState {
+            battery_present: rt.smc_snapshot.battery_present,
+            ac_online: rt.smc_snapshot.ac_online,
+            charging: rt.smc_snapshot.charging,
+            charge_pct: rt.smc_snapshot.charge_pct,
+        },
         session_state,
         active_dir: Some(dir),
         occupied_mask: rt.sessions.occupied_mask(),

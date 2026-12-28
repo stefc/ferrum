@@ -121,6 +121,8 @@ pub struct ShellContext<'a> {
     pub current_frame_us: u64,
     pub pci_devs: &'a [ferrum_hal::bus::pci_scan::PciDeviceInfo],
     pub pci_used_ecam: bool,
+    pub pci_bus: &'a crate::mm::sync::IrqSpinLock<ferrum_hal::bus::pci::HybridPciBus>,
+    pub smc_snapshot: &'a crate::drivers::smc::SmcSnapshot,
     pub usb_sub: &'a mut crate::drivers::usb::UsbSubsystem,
     pub storage: &'a mut crate::drivers::storage::BlockSubsystem,
     pub vfs: &'a mut crate::fs::VfsState,
@@ -129,6 +131,146 @@ pub struct ShellContext<'a> {
     pub input_sys: &'a mut crate::input::InputSubsystem,
     pub now_ms: u64,
     pub tty_srv: &'a mut TtySessionServer,
+}
+
+/// Ausgelagerter Bare-Metal-Inspektor-Dispatch (schützt den Stack-Frame von `execute_command`).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn try_execute_inspect_command(
+    cmd: &str,
+    pci_bus: &crate::mm::sync::IrqSpinLock<ferrum_hal::bus::pci::HybridPciBus>,
+    smc_snapshot: &crate::drivers::smc::SmcSnapshot,
+    tsc_hz: u64,
+    vfs: &mut crate::fs::VfsState,
+    storage: &mut crate::drivers::storage::BlockSubsystem,
+    usb_sub: &mut crate::drivers::usb::UsbSubsystem,
+    plat: &mut dyn ferrum_common::HalPlatform,
+    tty_srv: &mut TtySessionServer,
+    emit: &mut impl FnMut(&mut TtySessionServer, &str),
+) -> bool {
+    let mut out = String::new();
+    if cmd == "battery" {
+        crate::shell::inspect_cmds::format_battery_report(smc_snapshot, &mut out);
+        emit(tty_srv, &out);
+        return true;
+    }
+    if cmd == "smc" {
+        crate::shell::inspect_cmds::format_smc_report(smc_snapshot, &mut out);
+        emit(tty_srv, &out);
+        return true;
+    }
+    if cmd == "cpuid" || cmd.starts_with("cpuid ") {
+        let arg = cmd.strip_prefix("cpuid").unwrap_or("").trim();
+        crate::shell::inspect_cmds::cmd_cpuid(arg, &mut out);
+        emit(tty_srv, &out);
+        return true;
+    }
+    if cmd == "msr" || cmd.starts_with("msr ") {
+        let arg = cmd.strip_prefix("msr").unwrap_or("").trim();
+        crate::shell::inspect_cmds::cmd_msr(arg, &mut out);
+        emit(tty_srv, &out);
+        return true;
+    }
+    if let Some(arg) = cmd.strip_prefix("ptwalk ") {
+        crate::shell::inspect_cmds::cmd_ptwalk(arg.trim(), &mut out);
+        emit(tty_srv, &out);
+        return true;
+    }
+    if let Some(arg) = cmd.strip_prefix("pci --dump ") {
+        let mut parts = arg.split_whitespace();
+        let Some(bdf_s) = parts.next() else {
+            emit(tty_srv, "[PCI] usage: pci --dump <bb:dd.f> [--ext]\n");
+            return true;
+        };
+        let ext = parts.any(|t| t == "--ext");
+        let Some((b, d, f)) = crate::shell::inspect_cmds::parse_bdf(bdf_s) else {
+            emit(tty_srv, "[PCI] invalid BDF (expected bb:dd.f)\n");
+            return true;
+        };
+        let guard = pci_bus.lock();
+        crate::shell::inspect_cmds::format_pci_config_dump(&*guard, b, d, f, ext, &mut out);
+        drop(guard);
+        emit(tty_srv, &out);
+        return true;
+    }
+    if let Some(arg) = cmd.strip_prefix("xxd ") {
+        let mut parts = arg.split_whitespace();
+        let first = parts.next().unwrap_or("");
+        if first == "--phys" {
+            let Some(addr_s) = parts.next() else {
+                emit(tty_srv, "[XXD] usage: xxd --phys <0xADDR> [len]\n");
+                return true;
+            };
+            let Some(addr) = crate::shell::inspect_cmds::parse_hex_or_dec_u64(addr_s) else {
+                emit(tty_srv, "[XXD] invalid address\n");
+                return true;
+            };
+            let len = parts
+                .next()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(128);
+            crate::shell::inspect_cmds::cmd_xxd_phys(addr, len, &mut out);
+            emit(tty_srv, &out);
+            return true;
+        }
+        let target = vfs.resolve(first);
+        let mut buf = alloc::vec![0u8; 512];
+        match vfs.read_file_range(&target, 0, &mut buf, storage, usb_sub, plat) {
+            Ok(n) => crate::shell::inspect_cmds::format_xxd_colored(0, &buf[..n], &mut out),
+            Err(e) => {
+                let _ = writeln!(out, "[XXD] {}: {}", target, e.as_str());
+            }
+        }
+        emit(tty_srv, &out);
+        return true;
+    }
+    if let Some(arg) = cmd.strip_prefix("elfinfo ") {
+        let target = vfs.resolve(arg.trim());
+        let meta = match vfs.stat_path(&target, storage, usb_sub, plat) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = writeln!(out, "[ELF] {}: {}", target, e.as_str());
+                emit(tty_srv, &out);
+                return true;
+            }
+        };
+        if meta.size > 4 * 1024 * 1024 {
+            emit(tty_srv, "[ELF] file exceeds 4 MiB inspector cap\n");
+            return true;
+        }
+        let mut buf = alloc::vec![0u8; meta.size as usize];
+        let mut off = 0u64;
+        while off < meta.size {
+            let want = (meta.size - off).min(4096) as usize;
+            match vfs.read_file_range(
+                &target,
+                off,
+                &mut buf[off as usize..off as usize + want],
+                storage,
+                usb_sub,
+                plat,
+            ) {
+                Ok(0) => break,
+                Ok(n) => off += n as u64,
+                Err(e) => {
+                    let _ = writeln!(out, "[ELF] read {}: {}", target, e.as_str());
+                    emit(tty_srv, &out);
+                    return true;
+                }
+            }
+        }
+        buf.truncate(off as usize);
+        crate::shell::inspect_cmds::format_elfinfo(
+            &target,
+            &buf,
+            &ferrum_common::EMBEDDED_KERNEL_SIGNING_PUBKEY,
+            tsc_hz,
+            &mut out,
+        );
+        emit(tty_srv, &out);
+        return true;
+    }
+    false
 }
 
 /// Führt eine Befehlszeile aus und gibt die Ausgabe über `serial_write_str` (ASCII `FerrumOS`) aus.
@@ -160,6 +302,8 @@ pub fn execute_command<F: FnMut(&str)>(
         current_frame_us,
         pci_devs,
         pci_used_ecam,
+        pci_bus,
+        smc_snapshot,
         usb_sub,
         storage,
         vfs,
@@ -189,6 +333,8 @@ pub fn execute_command<F: FnMut(&str)>(
     let current_frame_us = *current_frame_us;
     let pci_devs = *pci_devs;
     let pci_used_ecam = *pci_used_ecam;
+    let pci_bus = *pci_bus;
+    let smc_snapshot = *smc_snapshot;
     let sched = *sched;
     let input_sys: &mut crate::input::InputSubsystem = input_sys;
     let now_ms = *now_ms;
@@ -218,12 +364,27 @@ pub fn execute_command<F: FnMut(&str)>(
         };
     }
 
+    if try_execute_inspect_command(
+        cmd,
+        pci_bus,
+        smc_snapshot,
+        tsc_hz,
+        vfs,
+        storage,
+        usb_sub,
+        *plat,
+        tty_srv,
+        &mut emit_msg,
+    ) {
+        return ShellAction::None;
+    }
+
     let mut out = String::with_capacity(256);
     match cmd {
         "help" => {
             emit_msg(
                 tty_srv,
-                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | version | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | bootchart | dmesg [--save [pfad]] | watch [ms] <cmd> | sched | audio | tty | history | clear (Ctrl+L)\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mPipe:\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> /mnt/data/<file>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events | Ctrl+R (History)\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | Cmd+Q (Close) | PgUp/PgDn (Fn+Up/Down) | Esc (j/k/gg/G /pat n/N yy/p) | Esc+: (q, fs, vs <dir>, only, yank, n..nw)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
+                "\x1b[1;38;5;222mFerrumOS Diagnostic Shell (Ring 0):\x1b[0m\n  \x1b[36mCore:\x1b[0m help | version | sys | mem | mem --top | heap | heap --bench | idt | acpi | timer | irq | uptime | bootchart | dmesg [--save [pfad]] | watch [ms] <cmd> | sched | audio | tty | history | clear (Ctrl+L)\n  \x1b[36mInsp:\x1b[0m ptwalk <0xVA> | cpuid [leaf [sub]] | msr [name|0xHEX] | pci --dump <bb:dd.f> [--ext] | xxd <pfad|--phys 0xADDR [len]> | elfinfo <pfad> | battery | smc\n  \x1b[36mFS:\x1b[0m   pwd | cd [path|-] | ls [-l|-a] [path] | cat <file> [-n] [--head N] [--hex] | cp/mv <src> <dst> | stat <path>\n        mount [--ro|--rw] <part> <mp> | umount <mp> | df | mkdir <d> | touch <f> | write <f> <txt> | rm <f> | rmdir <d>\n  \x1b[36mPipe:\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> /mnt/data/<file>\n  \x1b[36mBus:\x1b[0m  pci | lspci | lspci -v | usb | lsusb | usb --ports | usb --rescan\n        lsblk | disks | gpt <dev> | blk read <dev|part> <lba> [n] | blk unlock-test <part> | blk test-write <dev|part> [lba]\n  \x1b[36mKbd:\x1b[0m  kbd | kbd layout auto|de|mac-de|us | kbd rate <delay> <interval> | kbd --events | Ctrl+R (History)\n  \x1b[36mHUD:\x1b[0m  fps | fps 60 | fps 120 | fps 240 | fps max | gpu | gpu slide | gpu plane status | gpu --test-gen7\n        nvram | date | tz | clock | light | light time HH:MM | light auto | reboot | poweroff | shutdown\n  \x1b[36mNav:\x1b[0m  Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | Cmd+Q (Close) | PgUp/PgDn (Fn+Up/Down) | Esc (j/k/gg/G /pat n/N yy/p) | Esc+: (q, fs, vs <dir>, only, yank, n..nw)\n  \x1b[33mTrap:\x1b[0m trap bp (blue) | trap panic (yellow) | trap gp | trap pf (purple)\n",
             );
             ShellAction::None
         }

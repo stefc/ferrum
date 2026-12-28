@@ -365,6 +365,8 @@ pub(crate) struct HudRuntimeState {
     pub(crate) last_drawn_ldisc_rev: u64,
     pub(crate) last_drawn_vim_rev: u64,
     pub(crate) rendered_dir: tty::CompassDir,
+    /// Zeitstempel (ms), bis zu dem ein kurzer bernsteinfarbener Hotplug-Pulse im HUD läuft.
+    pub(crate) hotplug_pulse_until_ms: u64,
 }
 
 /// Zentraler, nach `mm::init()` auf dem SLUB/Buddy-Heap allozierter Laufzeitzustand.
@@ -442,6 +444,7 @@ pub(crate) struct KernelRuntimeState {
     pub(crate) pci_used_ecam: bool,
     pub(crate) pci_bus: crate::mm::sync::IrqSpinLock<ferrum_hal::bus::pci::HybridPciBus>,
     pub(crate) dmar_live_tes_mask: u8,
+    pub(crate) smc_snapshot: crate::drivers::smc::SmcSnapshot,
     #[cfg(any(
         feature = "target-a1181",
         feature = "target-a1278",
@@ -683,6 +686,8 @@ pub(crate) fn alloc_kernel_runtime_state(
             ferrum_hal::bus::pci::HybridPciBus::new(),
         ));
         core::ptr::addr_of_mut!((*raw).dmar_live_tes_mask).write(0);
+        core::ptr::addr_of_mut!((*raw).smc_snapshot)
+            .write(crate::drivers::smc::SmcSnapshot::empty());
         #[cfg(any(
             feature = "target-a1181",
             feature = "target-a1278",
@@ -937,6 +942,7 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).last_breath_step).write(None);
         core::ptr::addr_of_mut!((*dst).last_rtc_sec).write(u64::MAX);
         core::ptr::addr_of_mut!((*dst).boot_boxes_emitted).write(false);
+        core::ptr::addr_of_mut!((*dst).hotplug_pulse_until_ms).write(0);
         core::ptr::addr_of_mut!((*dst).console_band_y).write(0);
         core::ptr::addr_of_mut!((*dst).console_band_h).write(0);
         core::ptr::addr_of_mut!((*dst).console_cols).write(0);

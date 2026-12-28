@@ -575,6 +575,43 @@ pub fn unmap_4k_guard(_phys: u64) -> bool {
     false
 }
 
+/// Schaltet die `4-KiB`-`AP1`-Trampolin-Seite `< 1 MiB` strikt `W^X`-konform um:
+/// - `exec == true`: `PTE_PRESENT` (`R+X`, ohne `W`, ohne `NX` → `0` `RWX`-Pages!).
+/// - `exec == false`: `PTE_PRESENT | PTE_WRITABLE | PTE_NX` (`RW+NX`).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn set_trampoline_rx(phys: u64, exec: bool) -> bool {
+    let mut buddy = BUDDY_ALLOC.lock();
+    let mut pstats = PAGING_STATS.lock();
+    if !pstats.active {
+        return false;
+    }
+    let page = phys & !0xFFF;
+    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
+        buddy
+            .alloc_order(0, ZonePolicy::NormalPreferred)
+            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+    });
+    let flags = if exec {
+        PTE_PRESENT
+    } else {
+        PTE_PRESENT | PTE_WRITABLE | PTE_NX
+    };
+    let ok = builder.map_4k(page, flags, CacheMode::Wb).is_some();
+    pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
+    drop(pstats);
+    drop(buddy);
+    if ok {
+        paging::invlpg_range(page, PAGE_SIZE as u64);
+    }
+    ok
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub fn set_trampoline_rx(_phys: u64, _exec: bool) -> bool {
+    false
+}
+
 /// Führt ausschließlich `EfiACPIReclaimMemory` (UEFI-Typ `9`) dem `BuddyAllocator` zu.
 ///
 /// # Safety

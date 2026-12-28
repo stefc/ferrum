@@ -12,16 +12,20 @@ use alloc::vec::Vec;
 pub const KNOWN_COMMANDS: &[&str] = &[
     "acpi",
     "audio",
+    "battery",
     "blk",
     "bootchart",
     "cat",
     "cd",
     "clear",
     "clock",
+    "cp",
+    "cpuid",
     "date",
     "df",
     "disks",
     "dmesg",
+    "elfinfo",
     "fps",
     "gpt",
     "gpu",
@@ -39,15 +43,19 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "mem",
     "mkdir",
     "mount",
+    "msr",
+    "mv",
     "nvram",
     "pci",
     "poweroff",
+    "ptwalk",
     "pwd",
     "reboot",
     "rm",
     "rmdir",
     "sched",
     "shutdown",
+    "smc",
     "stat",
     "sys",
     "timer",
@@ -61,6 +69,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "version",
     "watch",
     "write",
+    "xxd",
 ];
 
 /// Prüft rein im RAM (`0` Disk-I/O), ob das erste Befehlswort ein bekannter Shell-Befehl ist.
@@ -201,7 +210,19 @@ pub fn complete_line(
     let wants_dev = matches!(first_cmd, "gpt" | "blk" | "mount");
     let wants_path = matches!(
         first_cmd,
-        "cd" | "ls" | "cat" | "stat" | "mkdir" | "touch" | "write" | "rm" | "rmdir" | "umount"
+        "cd" | "ls"
+            | "cat"
+            | "cp"
+            | "mv"
+            | "stat"
+            | "mkdir"
+            | "touch"
+            | "write"
+            | "rm"
+            | "rmdir"
+            | "umount"
+            | "xxd"
+            | "elfinfo"
     );
 
     if wants_dev && !(first_cmd == "mount" && token.starts_with('/')) {

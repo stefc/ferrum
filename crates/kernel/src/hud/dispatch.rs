@@ -1332,6 +1332,8 @@ pub(crate) fn dispatch_shell_line(
             current_frame_us: rt.hud.last_frame_us,
             pci_devs: &rt.pci_devs,
             pci_used_ecam: rt.pci_used_ecam,
+            pci_bus: &rt.pci_bus,
+            smc_snapshot: &rt.smc_snapshot,
             usb_sub: &mut rt.usb,
             storage: &mut rt.storage,
             vfs: &mut rt.vfs,

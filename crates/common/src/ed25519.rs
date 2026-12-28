@@ -808,6 +808,89 @@ pub fn verify_strict(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]
     verify_strict_chunks(public_key, &[message], signature)
 }
 
+/// Deterministischer RFC-8032-Signierhelfer ausschließlich für Host-Unit-Tests.
+#[cfg(test)]
+pub(crate) fn sign_for_test_bytes(seed: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 64]) {
+    let mut h_seed = Sha512::new();
+    h_seed.update(seed);
+    let digest = h_seed.finalize();
+
+    let mut a_scalar = [0u8; 32];
+    a_scalar.copy_from_slice(&digest[0..32]);
+    a_scalar[0] &= 248;
+    a_scalar[31] &= 127;
+    a_scalar[31] |= 64;
+    let prefix = &digest[32..64];
+
+    let pub_key = Point::base().mul_scalar(&a_scalar).to_bytes();
+
+    let mut h_r = Sha512::new();
+    h_r.update(prefix);
+    h_r.update(message);
+    let r_scalar = reduce_scalar_mod_l(&h_r.finalize());
+    let r_bytes = Point::base().mul_scalar(&r_scalar).to_bytes();
+
+    let mut h_k = Sha512::new();
+    h_k.update(&r_bytes);
+    h_k.update(&pub_key);
+    h_k.update(message);
+    let k_scalar = reduce_scalar_mod_l(&h_k.finalize());
+
+    // s = (r + k * a) mod L in 512 Bit Little-Endian.
+    let read_u64 = |b: &[u8; 32], idx: usize| -> u64 {
+        u64::from_le_bytes([
+            b[idx * 8],
+            b[idx * 8 + 1],
+            b[idx * 8 + 2],
+            b[idx * 8 + 3],
+            b[idx * 8 + 4],
+            b[idx * 8 + 5],
+            b[idx * 8 + 6],
+            b[idx * 8 + 7],
+        ])
+    };
+    let mut prod = [0u64; 9];
+    for i in 0..4 {
+        let ki = read_u64(&k_scalar, i) as u128;
+        let mut carry = 0u128;
+        for j in 0..4 {
+            let aj = read_u64(&a_scalar, j) as u128;
+            let sum = (prod[i + j] as u128) + ki * aj + carry;
+            prod[i + j] = sum as u64;
+            carry = sum >> 64;
+        }
+        let mut idx = i + 4;
+        while carry > 0 && idx < prod.len() {
+            let sum = (prod[idx] as u128) + carry;
+            prod[idx] = sum as u64;
+            carry = sum >> 64;
+            idx += 1;
+        }
+    }
+    let mut carry = 0u128;
+    for i in 0..4 {
+        let sum = (prod[i] as u128) + (read_u64(&r_scalar, i) as u128) + carry;
+        prod[i] = sum as u64;
+        carry = sum >> 64;
+    }
+    let mut idx = 4;
+    while carry > 0 && idx < prod.len() {
+        let sum = (prod[idx] as u128) + carry;
+        prod[idx] = sum as u64;
+        carry = sum >> 64;
+        idx += 1;
+    }
+    let mut wide = [0u8; 64];
+    for (i, limb) in prod.iter().take(8).enumerate() {
+        wide[i * 8..(i + 1) * 8].copy_from_slice(&limb.to_le_bytes());
+    }
+    let s_scalar = reduce_scalar_mod_l(&wide);
+    let mut sig = [0u8; 64];
+    sig[0..32].copy_from_slice(&r_bytes);
+    sig[32..64].copy_from_slice(&s_scalar);
+    (pub_key, sig)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

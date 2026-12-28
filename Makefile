@@ -25,7 +25,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release kernels kernels-release stack-check esp esp-release image image-release run run-debug test check fmt clippy clean
+.PHONY: help build release kernels kernels-release stack-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -39,6 +39,7 @@ help:
 	@echo "  make image-release   - Erstellt bootfähiges GPT/FAT32-Image (release)"
 	@echo "  make run             - Baut (release) und startet FerrumOS in QEMU mit OVMF & NVRAM"
 	@echo "  make run-debug       - Baut (debug) und startet FerrumOS in QEMU mit OVMF & NVRAM"
+	@echo "  make test-qemu-smoke - Führt die automatisierte Multi-Target-QEMU-Smoke-Matrix aus (-smp 1 & -smp 2)"
 	@echo "  make test            - Führt Host-Unit-Tests aus"
 	@echo "  make check           - Prüft Formatierung und Workspace-Builds"
 	@echo "  make fmt             - Formatiert den Code mit rustfmt"
@@ -98,6 +99,9 @@ run: esp-release
 
 run-debug: esp
 	./scripts/run-qemu.sh $(ESP_DIR)
+
+test-qemu-smoke: image-release
+	python3 scripts/smoke-test-qemu.py --image $(IMG_OUT)
 
 test:
 	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf

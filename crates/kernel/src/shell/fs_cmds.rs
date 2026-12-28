@@ -23,8 +23,182 @@ mod active {
     use crate::fs::{MountMode, VfsState};
     use crate::tty::TtySessionServer;
 
-    const CAT_MAX_BYTES: u64 = 16 * 1024;
-    const CAT_MAX_LINES: usize = 256;
+    const CAT_STREAM_CHUNK: usize = 4 * 1024;
+    const CAT_DEFAULT_MAX_LINES: usize = 256;
+    const COPY_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+    struct CatOptions {
+        file_size: u64,
+        hex_mode: bool,
+        number_lines: bool,
+        head_limit: Option<usize>,
+    }
+
+    struct FsCmdIo<'a> {
+        vfs: &'a mut VfsState,
+        storage: &'a mut BlockSubsystem,
+        usb: &'a mut UsbSubsystem,
+        plat: &'a mut dyn HalPlatform,
+    }
+
+    /// Streamt eine Datei in `4-KiB`-Chunks aus dem VFS (ohne hartes `16-KiB`-Abbruch-Limit!).
+    #[inline(never)]
+    fn stream_cat_file(target: &str, opts: CatOptions, io: &mut FsCmdIo<'_>, out: &mut String) {
+        if opts.hex_mode {
+            let want = opts.file_size.min(512) as usize;
+            let mut buf = vec![0u8; want];
+            match io
+                .vfs
+                .read_file_range(target, 0, &mut buf, io.storage, io.usb, io.plat)
+            {
+                Ok(got) => {
+                    let mut ssz = String::new();
+                    fmt_bytes_short(opts.file_size, &mut ssz);
+                    let _ = writeln!(out, "[FS] HEX {} ({}):", target, ssz);
+                    format_hex_dump(&buf[..got], out);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[FS] cat {}: {}", target, e.as_str());
+                }
+            }
+            return;
+        }
+        let mut chunk = vec![0u8; CAT_STREAM_CHUNK];
+        let mut offset = 0u64;
+        let mut line_no = 0usize;
+        let mut pending = String::new();
+        let mut checked_bin = false;
+        let mut truncated_lines = false;
+        while offset < opts.file_size {
+            let to_read = (opts.file_size - offset).min(CAT_STREAM_CHUNK as u64) as usize;
+            let got = match io.vfs.read_file_range(
+                target,
+                offset,
+                &mut chunk[..to_read],
+                io.storage,
+                io.usb,
+                io.plat,
+            ) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = writeln!(out, "[FS] cat {}: {}", target, e.as_str());
+                    return;
+                }
+            };
+            if !checked_bin {
+                checked_bin = true;
+                if is_binary_preview(&chunk[..got]) {
+                    let mut ssz = String::new();
+                    fmt_bytes_short(opts.file_size, &mut ssz);
+                    let _ = writeln!(
+                        out,
+                        "[FS] binary file {} ({}) - use 'cat --hex {}' or 'xxd {}'",
+                        target, ssz, target, target
+                    );
+                    return;
+                }
+            }
+            offset += got as u64;
+            pending.push_str(&String::from_utf8_lossy(&chunk[..got]));
+            while let Some(nl) = pending.find('\n') {
+                let raw_line = pending[..nl].strip_suffix('\r').unwrap_or(&pending[..nl]);
+                line_no += 1;
+                if opts.number_lines {
+                    let _ = writeln!(out, "{:>4}: {}", line_no, raw_line);
+                } else {
+                    let _ = writeln!(out, "{}", raw_line);
+                }
+                pending.drain(..=nl);
+                if let Some(lim) = opts.head_limit {
+                    if line_no >= lim {
+                        truncated_lines = true;
+                        break;
+                    }
+                }
+            }
+            if truncated_lines {
+                let _ = writeln!(out, "... (stopped at {} lines)", line_no);
+                return;
+            }
+        }
+        if !pending.is_empty() {
+            let clean = pending.strip_suffix('\r').unwrap_or(&pending);
+            line_no += 1;
+            if opts.number_lines {
+                let _ = writeln!(out, "{:>4}: {}", line_no, clean);
+            } else {
+                let _ = writeln!(out, "{}", clean);
+            }
+        }
+    }
+
+    /// Kopiert eine Datei per Chunk-Streaming (`cp`/`mv`) über `VfsState` (`WriteProtectPolicy` aktiv!).
+    #[inline(never)]
+    fn copy_or_move_file(
+        is_move: bool,
+        src_arg: &str,
+        dst_arg: &str,
+        io: &mut FsCmdIo<'_>,
+        out: &mut String,
+    ) {
+        let src = io.vfs.resolve(src_arg);
+        let dst = io.vfs.resolve(dst_arg);
+        let meta = match io.vfs.stat_path(&src, io.storage, io.usb, io.plat) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = writeln!(out, "[FS] {}: {}", src, e.as_str());
+                return;
+            }
+        };
+        if meta.kind == FsNodeKind::Directory {
+            let _ = writeln!(out, "[FS] {}: is a directory", src);
+            return;
+        }
+        if meta.size > COPY_MAX_BYTES as u64 {
+            let _ = writeln!(
+                out,
+                "[FS] file too large (> {} MiB)",
+                COPY_MAX_BYTES / (1024 * 1024)
+            );
+            return;
+        }
+        let mut data = vec![0u8; meta.size as usize];
+        let mut off = 0u64;
+        while off < meta.size {
+            let want = (meta.size - off).min(CAT_STREAM_CHUNK as u64) as usize;
+            let got = match io.vfs.read_file_range(
+                &src,
+                off,
+                &mut data[off as usize..off as usize + want],
+                io.storage,
+                io.usb,
+                io.plat,
+            ) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => {
+                    let _ = writeln!(out, "[FS] read {}: {}", src, e.as_str());
+                    return;
+                }
+            };
+            off += got as u64;
+        }
+        data.truncate(off as usize);
+        if let Err(e) = io.vfs.write_file(&dst, &data, io.storage, io.usb, io.plat) {
+            let _ = writeln!(out, "[FS] write {}: {}", dst, e.as_str());
+            return;
+        }
+        if is_move {
+            if let Err(e) = io.vfs.remove_file(&src, io.storage, io.usb, io.plat) {
+                let _ = writeln!(out, "[FS] mv copied, but rm {} failed: {}", src, e.as_str());
+                return;
+            }
+            let _ = writeln!(out, "[FS] mv ok: {} -> {} ({} B)", src, dst, data.len());
+        } else {
+            let _ = writeln!(out, "[FS] cp ok: {} -> {} ({} B)", src, dst, data.len());
+        }
+    }
 
     fn is_binary_preview(bytes: &[u8]) -> bool {
         let sample = &bytes[..bytes.len().min(512)];
@@ -263,7 +437,7 @@ mod active {
             "cat" => {
                 let mut hex_mode = false;
                 let mut number_lines = false;
-                let mut head_limit = CAT_MAX_LINES;
+                let mut head_limit: Option<usize> = None;
                 let mut path_arg = "";
                 let mut it = rest.split_whitespace();
                 while let Some(tok) = it.next() {
@@ -274,8 +448,10 @@ mod active {
                     } else if tok == "--head" {
                         if let Some(n_str) = it.next() {
                             if let Ok(n) = n_str.parse::<usize>() {
-                                head_limit = n.clamp(1, CAT_MAX_LINES);
+                                head_limit = Some(n.max(1));
                             }
+                        } else {
+                            head_limit = Some(CAT_DEFAULT_MAX_LINES);
                         }
                     } else {
                         path_arg = tok;
@@ -299,49 +475,38 @@ mod active {
                     emit(tty_srv, &out);
                     return Some(false);
                 }
-                let want = meta.size.min(if hex_mode { 256 } else { CAT_MAX_BYTES }) as usize;
-                let mut buf = vec![0u8; want];
-                let got = match vfs.read_file_range(&target, 0, &mut buf, storage, usb, plat) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        let _ = writeln!(out, "[FS] cat {}: {}", target, e.as_str());
-                        emit(tty_srv, &out);
-                        return Some(false);
-                    }
+                let mut io = FsCmdIo {
+                    vfs,
+                    storage,
+                    usb,
+                    plat,
                 };
-                let slice = &buf[..got];
-                if hex_mode {
-                    let mut ssz = String::new();
-                    fmt_bytes_short(meta.size, &mut ssz);
-                    let _ = writeln!(out, "[FS] HEX {} ({}):", target, ssz);
-                    format_hex_dump(slice, &mut out);
-                } else if is_binary_preview(slice) {
-                    let mut ssz = String::new();
-                    fmt_bytes_short(meta.size, &mut ssz);
-                    let _ = writeln!(
-                        out,
-                        "[FS] binary file {} ({}) - use 'cat --hex {}'",
-                        target, ssz, path_arg
-                    );
+                stream_cat_file(
+                    &target,
+                    CatOptions {
+                        file_size: meta.size,
+                        hex_mode,
+                        number_lines,
+                        head_limit,
+                    },
+                    &mut io,
+                    &mut out,
+                );
+                emit(tty_srv, &out);
+                Some(false)
+            }
+            "cp" | "mv" => {
+                let mut it = rest.split_whitespace();
+                if let (Some(src), Some(dst)) = (it.next(), it.next()) {
+                    let mut io = FsCmdIo {
+                        vfs,
+                        storage,
+                        usb,
+                        plat,
+                    };
+                    copy_or_move_file(verb == "mv", src, dst, &mut io, &mut out);
                 } else {
-                    let text = String::from_utf8_lossy(slice);
-                    let mut count = 0usize;
-                    for line in text.split('\n') {
-                        if count >= head_limit {
-                            let _ = writeln!(out, "... (truncated at {} lines)", head_limit);
-                            break;
-                        }
-                        let clean = line.strip_suffix('\r').unwrap_or(line);
-                        count += 1;
-                        if number_lines {
-                            let _ = writeln!(out, "{:>4}: {}", count, clean);
-                        } else {
-                            let _ = writeln!(out, "{}", clean);
-                        }
-                    }
-                    if meta.size > CAT_MAX_BYTES {
-                        let _ = writeln!(out, "... (showing first {} KiB)", CAT_MAX_BYTES / 1024);
-                    }
+                    let _ = writeln!(out, "[FS] usage: {} <src> <dst>", verb);
                 }
                 emit(tty_srv, &out);
                 Some(false)

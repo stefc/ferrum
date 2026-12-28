@@ -18,6 +18,7 @@ pub const FERRUM_VERSION_LABEL: &str = concat!("v", env!("FERRUM_VERSION"));
 #[rustfmt::skip]
 pub mod audio_dt;
 pub mod ed25519;
+pub mod elf_verify;
 #[cfg(feature = "font")]
 pub mod font;
 pub mod kimg;
