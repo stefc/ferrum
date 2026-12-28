@@ -295,30 +295,96 @@ impl FileSystem for Fat32Volume {
 
         let mut copied = 0usize;
         let mut steps = 0u32;
+        let lbs_usize = lbs as usize;
+        let total_lbas_per_cluster = ((bps / lbs) * self.bpb.sectors_per_cluster) as usize;
+        let cluster_bytes = total_lbas_per_cluster * lbs_usize;
+        let max_burst_secs = (64 * 1024 / lbs_usize).max(1);
+
         while copied < target_total {
             if steps > self.bpb.total_clusters {
                 return Err(FsError::CorruptChain);
             }
-            steps += 1;
 
             let first_fat_sec = self.bpb.cluster_to_sector(cur)?;
             let (base_lba, _) = self.fat_to_phys_lba(first_fat_sec, lbs);
-            let mut in_sec_idx = cluster_off / lbs as usize;
-            let mut byte_in_sec = cluster_off % lbs as usize;
-            let total_lbas_per_cluster = ((bps / lbs) * self.bpb.sectors_per_cluster) as usize;
+            let in_sec_idx = cluster_off / lbs_usize;
+            let byte_in_sec = cluster_off % lbs_usize;
+            let rem_bytes = target_total - copied;
 
-            while in_sec_idx < total_lbas_per_cluster && copied < target_total {
-                let sec = self.cache.read_sector(base_lba + in_sec_idx as u64, io)?;
-                let avail = sec.len().saturating_sub(byte_in_sec);
-                let take = avail.min(target_total - copied);
-                buf[copied..copied + take].copy_from_slice(&sec[byte_in_sec..byte_in_sec + take]);
-                copied += take;
-                in_sec_idx += 1;
-                byte_in_sec = 0;
+            // Fast-Path: sektor-ausgerichteter Multi-Sektor-Extent-Burst (bis 64 KiB pro SCSI-Read!).
+            if byte_in_sec == 0 && rem_bytes >= lbs_usize {
+                let run_start_lba = base_lba + in_sec_idx as u64;
+                let max_run_secs = (rem_bytes / lbs_usize).min(max_burst_secs).max(1);
+                let avail_in_cur = total_lbas_per_cluster - in_sec_idx;
+
+                if max_run_secs < avail_in_cur {
+                    let run_bytes = max_run_secs * lbs_usize;
+                    io.read_blocks(run_start_lba, &mut buf[copied..copied + run_bytes])?;
+                    copied += run_bytes;
+                    cluster_off += run_bytes;
+                    continue;
+                }
+
+                let mut run_secs = avail_in_cur;
+                steps += 1;
+                let mut next_opt = self.next_cluster(cur, io)?;
+                let mut next_cluster_off = 0usize;
+                let mut advanced_into_next = false;
+
+                while run_secs < max_run_secs {
+                    let Some(nxt) = next_opt else {
+                        break;
+                    };
+                    let nxt_fat_sec = self.bpb.cluster_to_sector(nxt)?;
+                    let (nxt_lba, _) = self.fat_to_phys_lba(nxt_fat_sec, lbs);
+                    if nxt_lba != run_start_lba + run_secs as u64 {
+                        break;
+                    }
+                    if steps > self.bpb.total_clusters {
+                        return Err(FsError::CorruptChain);
+                    }
+                    let room = max_run_secs - run_secs;
+                    if room >= total_lbas_per_cluster {
+                        cur = nxt;
+                        steps += 1;
+                        run_secs += total_lbas_per_cluster;
+                        next_opt = self.next_cluster(cur, io)?;
+                    } else {
+                        cur = nxt;
+                        run_secs += room;
+                        next_cluster_off = room * lbs_usize;
+                        advanced_into_next = true;
+                        break;
+                    }
+                }
+
+                let run_bytes = run_secs * lbs_usize;
+                io.read_blocks(run_start_lba, &mut buf[copied..copied + run_bytes])?;
+                copied += run_bytes;
+                if advanced_into_next {
+                    cluster_off = next_cluster_off;
+                } else {
+                    cluster_off = 0;
+                    if copied < target_total {
+                        cur = next_opt.ok_or(FsError::CorruptChain)?;
+                    }
+                }
+                continue;
             }
-            cluster_off = 0;
-            if copied < target_total {
-                cur = self.next_cluster(cur, io)?.ok_or(FsError::CorruptChain)?;
+
+            // Skalarer Pfad für nicht-ausgerichteten Kopf oder partiellen Schlusssektor (< lbs).
+            let sec = self.cache.read_sector(base_lba + in_sec_idx as u64, io)?;
+            let avail = sec.len().saturating_sub(byte_in_sec);
+            let take = avail.min(rem_bytes);
+            buf[copied..copied + take].copy_from_slice(&sec[byte_in_sec..byte_in_sec + take]);
+            copied += take;
+            cluster_off += take;
+            if cluster_off >= cluster_bytes {
+                cluster_off = 0;
+                steps += 1;
+                if copied < target_total {
+                    cur = self.next_cluster(cur, io)?.ok_or(FsError::CorruptChain)?;
+                }
             }
         }
         Ok(copied)
@@ -603,6 +669,85 @@ mod tests {
             core::str::from_utf8(&buf[..n]).unwrap(),
             "FerrumOS 0.9 real mkfs.fat äöü€!\n"
         );
+    }
+
+    #[test]
+    fn fat32_coalesces_contiguous_clusters_into_single_multi_sector_burst_read() {
+        // 32 zusammenhängende Cluster à 512 B (16 KiB) + partielles Ende (123 B) -> max. 2 Daten-Reads!
+        let bps = 512usize;
+        let reserved = 4usize;
+        let num_fats = 2usize;
+        let fat_secs = 4usize;
+        let first_data = reserved + num_fats * fat_secs;
+        let total_clusters = 64usize;
+        let mut img = vec![0u8; (first_data + total_clusters) * bps];
+
+        img[0..3].copy_from_slice(&[0xEB, 0x58, 0x90]);
+        img[3..11].copy_from_slice(b"MSDOS5.0");
+        img[11..13].copy_from_slice(&(bps as u16).to_le_bytes());
+        img[13] = 1; // 1 Sektor/Cluster (wie mkfs.fat -F 32 -s 1 auf 33-MiB-FERRUMOS)
+        img[14..16].copy_from_slice(&(reserved as u16).to_le_bytes());
+        img[16] = num_fats as u8;
+        img[32..36].copy_from_slice(&((first_data + total_clusters) as u32).to_le_bytes());
+        img[36..40].copy_from_slice(&(fat_secs as u32).to_le_bytes());
+        img[44..48].copy_from_slice(&2u32.to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+
+        let set_fat = |buf: &mut [u8], cl: usize, val: u32| {
+            for f in 0..num_fats {
+                let off = (reserved + f * fat_secs) * bps + cl * 4;
+                buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+            }
+        };
+        set_fat(&mut img, 0, 0x0FFF_FFF8);
+        set_fat(&mut img, 1, 0x0FFF_FFFF);
+        set_fat(&mut img, 2, 0x0FFF_FFFF);
+        // Datei liegt auf zusammenhängenden Clustern 3..=35 (33 Cluster = 16.896 B, Dateigröße 16.507 B).
+        let file_size = 32 * 512 + 123;
+        for cl in 3..35 {
+            set_fat(&mut img, cl, (cl + 1) as u32);
+        }
+        set_fat(&mut img, 35, 0x0FFF_FFFF);
+
+        let cl_off = |cl: usize| (first_data + (cl - 2)) * bps;
+        let mut root_e = [0u8; 32];
+        root_e[0..11].copy_from_slice(b"BIG     ELF");
+        root_e[11] = 0x20;
+        root_e[26..28].copy_from_slice(&3u16.to_le_bytes());
+        root_e[28..32].copy_from_slice(&(file_size as u32).to_le_bytes());
+        img[cl_off(2)..cl_off(2) + 32].copy_from_slice(&root_e);
+
+        let mut expected = vec![0u8; file_size];
+        for (i, b) in expected.iter_mut().enumerate() {
+            *b = ((i * 31 + 7) & 0xFF) as u8;
+        }
+        img[cl_off(3)..cl_off(3) + file_size].copy_from_slice(&expected);
+
+        let mut mem = MemPartition::new(img, 512, true);
+        let mut vol = Fat32Volume::mount(&mut mem).unwrap();
+        let reads_before = mem.reads;
+        let mut out = vec![0u8; file_size];
+        let got = vol
+            .read_file_range("/BIG.ELF", 0, &mut out, &mut mem)
+            .unwrap();
+        let data_and_fat_reads = mem.reads - reads_before;
+        assert_eq!(got, file_size);
+        assert_eq!(out, expected);
+        // FAT-Sektor + 1 Burst-Read (32 Sektoren) + 1 Schlusssektor (123 B) = 3 Reads statt 35!
+        assert!(
+            data_and_fat_reads <= 4,
+            "erwartet <= 4 Burst-Reads statt Einzel-Sektoren, gemessen: {}",
+            data_and_fat_reads
+        );
+
+        // Auch unaligned Offset (100..file_size) muss exakt passen.
+        let mut slice_out = vec![0u8; file_size - 100];
+        let got2 = vol
+            .read_file_range("/BIG.ELF", 100, &mut slice_out, &mut mem)
+            .unwrap();
+        assert_eq!(got2, file_size - 100);
+        assert_eq!(slice_out, &expected[100..]);
     }
 
     #[test]

@@ -45,6 +45,8 @@ const STS_HSE: u32 = 1 << 4;
 #[cfg(feature = "storage")]
 const STS_IAA: u32 = 1 << 5;
 const STS_HCHALTED: u32 = 1 << 12;
+#[cfg(feature = "storage")]
+const STS_ASS: u32 = 1 << 15;
 const STS_ACK_MASK: u32 = 0x3F;
 
 // PORTSC-Bits
@@ -1392,7 +1394,7 @@ impl UsbHostController for EhciController {
 
         let polls = timeout_ms.max(100) * 10;
         let mut res = Err(UsbError::Timeout);
-        for _ in 0..polls {
+        for poll_idx in 0..polls {
             let mut all_done = true;
             let mut halted = false;
             let mut err_tok = 0u32;
@@ -1439,22 +1441,27 @@ impl UsbHostController for EhciController {
                 res = Ok(total_got);
                 break;
             }
-            plat.stall_us(100);
+            // Schnelles 10-µs-Polling für High-Speed-CBW/CSW (~20 µs), danach 100 µs.
+            plat.stall_us(if poll_idx < 20 { 10 } else { 100 });
         }
 
-        // QH sauber aus Async-Liste aushängen (mit Doorbell-Wait).
+        // QH sauber aus Async-Liste aushängen (mit Doorbell-Wait nur bei aktivem Async Schedule;
+        // max. 1,5 ms > 1 voller 1-ms-USB-Frame vermeidet 5-ms-Stalls bei MCP79-IAA-Quirk).
         unsafe {
             core::ptr::write_volatile(&mut (*head_qh).horizontal_link, head_phys | LINK_TYPE_QH);
             cache_flush_range(head_qh as usize as u64, 64);
-            let cmd = mmio_read32(self.op_base + OP_USBCMD);
-            mmio_write32(self.op_base + OP_USBCMD, cmd | CMD_IAAD);
-            for _ in 0..50 {
-                let sts = mmio_read32(self.op_base + OP_USBSTS);
-                if (sts & STS_IAA) != 0 {
-                    mmio_write32(self.op_base + OP_USBSTS, STS_IAA);
-                    break;
+            if (mmio_read32(self.op_base + OP_USBSTS) & STS_ASS) != 0 {
+                mmio_write32(self.op_base + OP_USBSTS, STS_IAA);
+                let cmd = mmio_read32(self.op_base + OP_USBCMD);
+                mmio_write32(self.op_base + OP_USBCMD, cmd | CMD_IAAD);
+                for _ in 0..60 {
+                    let sts = mmio_read32(self.op_base + OP_USBSTS);
+                    if (sts & STS_IAA) != 0 {
+                        mmio_write32(self.op_base + OP_USBSTS, STS_IAA);
+                        break;
+                    }
+                    plat.stall_us(25);
                 }
-                plat.stall_us(100);
             }
         }
         res

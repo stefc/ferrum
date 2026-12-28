@@ -142,11 +142,10 @@ fn dispatch_cpu_ro(
                 let mut buf = alloc::vec![0u8; meta.size as usize];
                 let mut off = 0u64;
                 while off < meta.size {
-                    let want = (meta.size - off).min(4096) as usize;
                     match ctx.vfs.read_file_range(
                         &target,
                         off,
-                        &mut buf[off as usize..off as usize + want],
+                        &mut buf[off as usize..],
                         ctx.storage,
                         ctx.usb_sub,
                         ctx.plat,

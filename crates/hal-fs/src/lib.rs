@@ -41,6 +41,7 @@ pub(crate) mod test_util {
         pub block_size: u32,
         pub read_only: bool,
         pub flushes: u32,
+        pub reads: u32,
         pub writes: u32,
     }
 
@@ -51,6 +52,7 @@ pub(crate) mod test_util {
                 block_size,
                 read_only,
                 flushes: 0,
+                reads: 0,
                 writes: 0,
             }
         }
@@ -82,6 +84,7 @@ pub(crate) mod test_util {
                 return Err(FsError::OutOfBounds);
             }
             buf.copy_from_slice(&self.data[start..end]);
+            self.reads += 1;
             Ok(())
         }
 

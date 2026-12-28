@@ -795,12 +795,12 @@ pub fn boot_discover_and_selftest_utilities<F: FnMut(&str)>(
         buf.resize(meta.size as usize, 0);
         let mut off = 0u64;
         let mut read_err = None;
+        // Komplette Datei in einem Multi-Sektor-Burst-Read laden (vermeidet 4-KiB-Chunks + O(N^2)-FAT-Walks!).
         while off < meta.size {
-            let want = (meta.size - off).min(4096) as usize;
             match vfs.read_file_range(
                 &full_path,
                 off,
-                &mut buf[off as usize..off as usize + want],
+                &mut buf[off as usize..],
                 storage,
                 usb,
                 plat,

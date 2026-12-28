@@ -6,8 +6,9 @@ use alloc::vec::Vec;
 use crate::part::PartitionIo;
 use crate::types::FsError;
 
-/// Standardgröße des pro Volume allozieren Sektor-Caches (`8` Sektoren).
-pub const DEFAULT_CACHE_LINES: usize = 8;
+/// Standardgröße des pro Volume allozierten Sektor-Caches (`64` Sektoren = `32 KiB` bei 512-B-Medien).
+/// Hält Verzeichnis- und FAT-Sektoren beim sequenziellen Lesen mehrerer Dateien dauerhaft im RAM.
+pub const DEFAULT_CACHE_LINES: usize = 64;
 
 #[derive(Clone, Copy)]
 struct CacheMeta {
