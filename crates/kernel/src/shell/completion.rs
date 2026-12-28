@@ -33,6 +33,7 @@ pub const KNOWN_COMMANDS: &[&str] = &[
     "heap",
     "help",
     "history",
+    "hud",
     "idt",
     "ipcbench",
     "ipctrace",

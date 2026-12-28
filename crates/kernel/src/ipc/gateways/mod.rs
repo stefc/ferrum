@@ -3,6 +3,8 @@
 //! Alle Ring-3-Utilities (`coreutils`, `fsutils`, `kbdutils`, `hudutils`) sprechen
 //! Ring-0-Funktionalitäten ausschließlich über diese capability-geschützten Gateways an.
 
+pub mod hud;
+pub mod kbd;
 pub mod sysinfo;
 pub mod vfs;
 
@@ -123,7 +125,12 @@ pub fn dispatch(
         | KernelServiceKind::VfsAdmin => {
             vfs::dispatch(kind, rights, op_code, words, client_pml4, leases)
         }
-        KernelServiceKind::KbdGateway | KernelServiceKind::HudGateway => Err(Errno::InvalidArgs),
+        KernelServiceKind::KbdGateway => {
+            kbd::dispatch(kind, rights, op_code, words, client_pml4, leases)
+        }
+        KernelServiceKind::HudGateway => {
+            hud::dispatch(kind, rights, op_code, words, client_pml4, leases)
+        }
         KernelServiceKind::TtyWriteOnly | KernelServiceKind::DiscoveryRegister => {
             Err(Errno::InvalidArgs)
         }

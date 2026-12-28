@@ -1,0 +1,9 @@
+# Signiertes Multi-Entry-Manifest für `hudutils.elf` (`APP1` -> `PT_NOTE`).
+# Capability-Bits (`crates/common/src/uabi.rs`):
+#   0x0001 = TTY_OUT   0x0800 = HUD_RO   0x1000 = HUD_CTRL   0x8000 = DISCOVERY
+
+__discover=applet_discover:0x8000:4
+fps=applet_fps:0x1801:4
+gpu=applet_gpu:0x1801:4
+light=applet_light:0x1801:4
+hud=applet_hud:0x1801:4

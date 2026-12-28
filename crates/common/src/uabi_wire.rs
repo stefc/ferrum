@@ -889,6 +889,310 @@ impl VfsMountWire {
     }
 }
 
+/// Kopfdaten für `OP_KBD_STATUS` (`32 B`, direkt gefolgt von `active_count × KbdDeviceWire`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KbdStatusHeaderWire {
+    pub active_count: u32,
+    /// `0 = auto-de`, `1 = de`, `2 = mac-de`, `3 = us`.
+    pub policy_code: u8,
+    pub led_mask: u8,
+    pub initial_delay_ms: u32,
+    pub repeat_interval_ms: u32,
+    pub queue_pushed: u64,
+    pub queue_dropped: u64,
+}
+
+impl KbdStatusHeaderWire {
+    pub const SIZE: usize = 32;
+
+    pub fn policy_str(&self) -> &'static str {
+        match self.policy_code {
+            0 => "auto-de",
+            1 => "de",
+            2 => "mac-de",
+            3 => "us",
+            _ => "auto-de",
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u32(&mut out, 0, self.active_count);
+        out[4] = self.policy_code;
+        out[5] = self.led_mask;
+        put_u32(&mut out, 8, self.initial_delay_ms);
+        put_u32(&mut out, 12, self.repeat_interval_ms);
+        put_u64(&mut out, 16, self.queue_pushed);
+        put_u64(&mut out, 24, self.queue_dropped);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        Some(Self {
+            active_count: get_u32(b, 0),
+            policy_code: b[4],
+            led_mask: b[5],
+            initial_delay_ms: get_u32(b, 8),
+            repeat_interval_ms: get_u32(b, 12),
+            queue_pushed: get_u64(b, 16),
+            queue_dropped: get_u64(b, 24),
+        })
+    }
+}
+
+/// Einzelne gebundene USB-HID-Tastatur in `OP_KBD_STATUS` (`48 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KbdDeviceWire {
+    pub controller_idx: u8,
+    pub dev_addr: u8,
+    pub ep_addr: u8,
+    pub interval_ms: u8,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    pub max_packet: u16,
+    pub led_mask: u8,
+    /// `0 = de`, `1 = mac-de`, `2 = us`.
+    pub layout_kind: u8,
+    pub tt_hub_addr: u8,
+    pub tt_port: u8,
+    pub report_count: u64,
+    pub route_path: [u8; 24],
+}
+
+impl KbdDeviceWire {
+    pub const SIZE: usize = 48;
+
+    pub fn route_str(&self) -> &str {
+        fixed_str_slice(&self.route_path)
+    }
+
+    pub fn layout_str(&self) -> &'static str {
+        match self.layout_kind {
+            0 => "de",
+            1 => "mac-de",
+            2 => "us",
+            _ => "de",
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        out[0] = self.controller_idx;
+        out[1] = self.dev_addr;
+        out[2] = self.ep_addr;
+        out[3] = self.interval_ms;
+        put_u16(&mut out, 4, self.vendor_id);
+        put_u16(&mut out, 6, self.product_id);
+        put_u16(&mut out, 8, self.max_packet);
+        out[10] = self.led_mask;
+        out[11] = self.layout_kind;
+        out[12] = self.tt_hub_addr;
+        out[13] = self.tt_port;
+        put_u64(&mut out, 16, self.report_count);
+        out[24..48].copy_from_slice(&self.route_path);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut route_path = [0u8; 24];
+        route_path.copy_from_slice(&b[24..48]);
+        Some(Self {
+            controller_idx: b[0],
+            dev_addr: b[1],
+            ep_addr: b[2],
+            interval_ms: b[3],
+            vendor_id: get_u16(b, 4),
+            product_id: get_u16(b, 6),
+            max_packet: get_u16(b, 8),
+            led_mask: b[10],
+            layout_kind: b[11],
+            tt_hub_addr: b[12],
+            tt_port: b[13],
+            report_count: get_u64(b, 16),
+            route_path,
+        })
+    }
+}
+
+/// Einzelnes rohes HID-Tastenereignis für `OP_KBD_EVENTS` (`16 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KbdRawEventWire {
+    pub timestamp_ms: u64,
+    pub usage: u8,
+    pub pressed: u8,
+    pub raw_mods: u8,
+    pub is_apple: u8,
+}
+
+impl KbdRawEventWire {
+    pub const SIZE: usize = 16;
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        put_u64(&mut out, 0, self.timestamp_ms);
+        out[8] = self.usage;
+        out[9] = self.pressed;
+        out[10] = self.raw_mods;
+        out[11] = self.is_apple;
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        Some(Self {
+            timestamp_ms: get_u64(b, 0),
+            usage: b[8],
+            pressed: b[9],
+            raw_mods: b[10],
+            is_apple: b[11],
+        })
+    }
+}
+
+/// Live-Status von FPS-Pacer, 3-Plane-Display-Pipe und Solar-/Lighting-Rig (`112 B`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudStatusWire {
+    /// `0 = 60`, `1 = 120`, `2 = 240`, `3 = max`.
+    pub fps_mode_code: u8,
+    pub primary_enabled: u8,
+    pub sprite_enabled: u8,
+    /// `0 = Disabled`, `1 = Argb64x64`, `2 = Argb128x128`, `3 = Argb256x256`.
+    pub cursor_mode_code: u8,
+    pub gpu_vendor_id: u16,
+    pub gpu_device_id: u16,
+    pub fps_target_us: u32,
+    pub current_fps: u32,
+    pub current_frame_us: u64,
+    pub sprite_w: u32,
+    pub sprite_h: u32,
+    pub sprite_x: i32,
+    pub sprite_y: i32,
+    pub cursor_x: i32,
+    pub cursor_y: i32,
+    pub rtc_hour: u8,
+    pub rtc_minute: u8,
+    pub has_override: u8,
+    pub override_hour: u8,
+    pub override_minute: u8,
+    /// Lichtvektor in Milliteilen (`dir[i] * 1000`, spart Float-Formatierung in Ring 3).
+    pub light_dir_milli: [i16; 3],
+    pub gpu_kind: [u8; 16],
+    pub light_src: [u8; 16],
+    pub light_mode: [u8; 16],
+}
+
+impl HudStatusWire {
+    pub const SIZE: usize = 112;
+
+    pub fn fps_mode_str(&self) -> &'static str {
+        match self.fps_mode_code {
+            0 => "60",
+            1 => "120",
+            2 => "240",
+            _ => "max",
+        }
+    }
+
+    pub fn cursor_mode_str(&self) -> &'static str {
+        match self.cursor_mode_code {
+            0 => "Disabled",
+            1 => "Argb64x64",
+            2 => "Argb128x128",
+            3 => "Argb256x256",
+            _ => "Disabled",
+        }
+    }
+
+    pub fn gpu_kind_str(&self) -> &str {
+        fixed_str_slice(&self.gpu_kind)
+    }
+
+    pub fn light_src_str(&self) -> &str {
+        fixed_str_slice(&self.light_src)
+    }
+
+    pub fn light_mode_str(&self) -> &str {
+        fixed_str_slice(&self.light_mode)
+    }
+
+    pub fn to_bytes(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        out[0] = self.fps_mode_code;
+        out[1] = self.primary_enabled;
+        out[2] = self.sprite_enabled;
+        out[3] = self.cursor_mode_code;
+        put_u16(&mut out, 4, self.gpu_vendor_id);
+        put_u16(&mut out, 6, self.gpu_device_id);
+        put_u32(&mut out, 8, self.fps_target_us);
+        put_u32(&mut out, 12, self.current_fps);
+        put_u64(&mut out, 16, self.current_frame_us);
+        put_u32(&mut out, 24, self.sprite_w);
+        put_u32(&mut out, 28, self.sprite_h);
+        put_i32(&mut out, 32, self.sprite_x);
+        put_i32(&mut out, 36, self.sprite_y);
+        put_i32(&mut out, 40, self.cursor_x);
+        put_i32(&mut out, 44, self.cursor_y);
+        out[48] = self.rtc_hour;
+        out[49] = self.rtc_minute;
+        out[50] = self.has_override;
+        out[51] = self.override_hour;
+        out[52] = self.override_minute;
+        put_i16(&mut out, 54, self.light_dir_milli[0]);
+        put_i16(&mut out, 56, self.light_dir_milli[1]);
+        put_i16(&mut out, 58, self.light_dir_milli[2]);
+        out[60..76].copy_from_slice(&self.gpu_kind);
+        out[76..92].copy_from_slice(&self.light_src);
+        out[92..108].copy_from_slice(&self.light_mode);
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut gpu_kind = [0u8; 16];
+        let mut light_src = [0u8; 16];
+        let mut light_mode = [0u8; 16];
+        gpu_kind.copy_from_slice(&b[60..76]);
+        light_src.copy_from_slice(&b[76..92]);
+        light_mode.copy_from_slice(&b[92..108]);
+        Some(Self {
+            fps_mode_code: b[0],
+            primary_enabled: b[1],
+            sprite_enabled: b[2],
+            cursor_mode_code: b[3],
+            gpu_vendor_id: get_u16(b, 4),
+            gpu_device_id: get_u16(b, 6),
+            fps_target_us: get_u32(b, 8),
+            current_fps: get_u32(b, 12),
+            current_frame_us: get_u64(b, 16),
+            sprite_w: get_u32(b, 24),
+            sprite_h: get_u32(b, 28),
+            sprite_x: get_i32(b, 32),
+            sprite_y: get_i32(b, 36),
+            cursor_x: get_i32(b, 40),
+            cursor_y: get_i32(b, 44),
+            rtc_hour: b[48],
+            rtc_minute: b[49],
+            has_override: b[50],
+            override_hour: b[51],
+            override_minute: b[52],
+            light_dir_milli: [get_i16(b, 54), get_i16(b, 56), get_i16(b, 58)],
+            gpu_kind,
+            light_src,
+            light_mode,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -963,5 +1267,70 @@ mod tests {
         };
         assert_eq!(VfsMountWire::from_bytes(&vm.to_bytes()), Some(vm));
         assert_eq!(vm.fs_kind_str(), "fat32");
+
+        let kh = KbdStatusHeaderWire {
+            active_count: 1,
+            policy_code: 0,
+            led_mask: 0x02,
+            initial_delay_ms: 400,
+            repeat_interval_ms: 33,
+            queue_pushed: 42,
+            queue_dropped: 0,
+        };
+        assert_eq!(KbdStatusHeaderWire::from_bytes(&kh.to_bytes()), Some(kh));
+
+        let kd = KbdDeviceWire {
+            controller_idx: 0,
+            dev_addr: 2,
+            ep_addr: 0x81,
+            interval_ms: 10,
+            vendor_id: 0x05AC,
+            product_id: 0x0253,
+            max_packet: 8,
+            led_mask: 0x02,
+            layout_kind: 1,
+            tt_hub_addr: 0,
+            tt_port: 0,
+            report_count: 99,
+            route_path: copy_fixed_str::<24>("P1"),
+        };
+        assert_eq!(KbdDeviceWire::from_bytes(&kd.to_bytes()), Some(kd));
+
+        let ke = KbdRawEventWire {
+            timestamp_ms: 12345,
+            usage: 0x04,
+            pressed: 1,
+            raw_mods: 0x02,
+            is_apple: 1,
+        };
+        assert_eq!(KbdRawEventWire::from_bytes(&ke.to_bytes()), Some(ke));
+
+        let hud = HudStatusWire {
+            fps_mode_code: 1,
+            primary_enabled: 1,
+            sprite_enabled: 1,
+            cursor_mode_code: 1,
+            gpu_vendor_id: 0x8086,
+            gpu_device_id: 0x0166,
+            fps_target_us: 8333,
+            current_fps: 120,
+            current_frame_us: 320,
+            sprite_w: 1120,
+            sprite_h: 640,
+            sprite_x: 80,
+            sprite_y: 64,
+            cursor_x: 100,
+            cursor_y: 120,
+            rtc_hour: 14,
+            rtc_minute: 30,
+            has_override: 0,
+            override_hour: 0,
+            override_minute: 0,
+            light_dir_milli: [350, -520, 780],
+            gpu_kind: copy_fixed_str::<16>("IntelGen7"),
+            light_src: copy_fixed_str::<16>("geo-solar"),
+            light_mode: copy_fixed_str::<16>("day"),
+        };
+        assert_eq!(HudStatusWire::from_bytes(&hud.to_bytes()), Some(hud));
     }
 }

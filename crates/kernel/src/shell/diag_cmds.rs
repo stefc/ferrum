@@ -11,9 +11,7 @@ use core::fmt::Write;
 
 use ferrum_common::BootInfo;
 use ferrum_hal::clock::{LocalDateTime, SolarDayState, UtcDateTime};
-#[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
-use ferrum_hal::gpu::Gen7BatchValidator;
-use ferrum_hal::gpu::{GpuProbeInfo, LightingRig};
+use ferrum_hal::gpu::GpuProbeInfo;
 use ferrum_hal::nvram::GeoReadResult;
 
 use crate::graphics::diag::MemoryMapSummary;
@@ -33,15 +31,6 @@ pub enum FpsPacingMode {
 }
 
 impl FpsPacingMode {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Hz60 => "60",
-            Self::Hz120 => "120",
-            Self::Hz240 => "240",
-            Self::Uncapped => "max",
-        }
-    }
-
     pub const fn target_us(self) -> u64 {
         match self {
             Self::Hz60 => 16_667,
@@ -72,27 +61,6 @@ pub enum ShellAction {
     Reboot,
     /// Synchronisiert VFS & Storage (`FLUSH` + `NVMe CC.SHN`) und schaltet per ACPI S5 aus.
     PowerOff,
-}
-
-fn parse_hh_mm(s: &str) -> Option<(u8, u8)> {
-    let b = s.as_bytes();
-    if b.len() != 5 || b[2] != b':' {
-        return None;
-    }
-    let digit = |c: u8| -> Option<u8> {
-        if c.is_ascii_digit() {
-            Some(c - b'0')
-        } else {
-            None
-        }
-    };
-    let h = digit(b[0])? * 10 + digit(b[1])?;
-    let m = digit(b[3])? * 10 + digit(b[4])?;
-    if h < 24 && m < 60 {
-        Some((h, m))
-    } else {
-        None
-    }
 }
 
 /// Gebündelter Ausführungskontext für die Diagnose-Shell & Ring-0-Pseudo-Inboxes.
@@ -388,15 +356,7 @@ pub fn execute_command<F: FnMut(&str)>(
     }
 
     let ShellContext {
-        gpu_info,
-        pipe_state,
-        rtc_now,
-        solar_state,
         tsc_hz,
-        light_override,
-        fps_mode,
-        current_fps,
-        current_frame_us,
         pci_devs,
         pci_used_ecam,
         pci_bus,
@@ -405,24 +365,14 @@ pub fn execute_command<F: FnMut(&str)>(
         storage,
         vfs,
         plat,
-        input_sys,
         tty_srv,
         ..
     } = ctx;
-    let gpu_info = *gpu_info;
-    let pipe_state = *pipe_state;
-    let rtc_now = *rtc_now;
-    let solar_state = *solar_state;
     let tsc_hz = *tsc_hz;
-    let light_override = *light_override;
-    let fps_mode = *fps_mode;
-    let current_fps = *current_fps;
-    let current_frame_us = *current_frame_us;
     let pci_devs = *pci_devs;
     let pci_used_ecam = *pci_used_ecam;
     let pci_bus = *pci_bus;
     let smc_snapshot = *smc_snapshot;
-    let input_sys: &mut crate::input::InputSubsystem = input_sys;
     let tty_srv: &mut TtySessionServer = tty_srv;
 
     let mut emit_msg = |srv: &mut TtySessionServer, s: &str| {
@@ -449,85 +399,6 @@ pub fn execute_command<F: FnMut(&str)>(
     match cmd {
         "lsblk" | "disks" => {
             crate::drivers::storage::format_lsblk(storage, &mut out);
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "kbd" | "kbd --status" => {
-            let pol = match input_sys.layout_policy {
-                crate::input::LayoutPolicy::AutoDe => "auto-de",
-                crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::DeIso) => "de",
-                crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::MacDeIso) => {
-                    "mac-de"
-                }
-                crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::UsAnsi) => "us",
-            };
-            let _ = writeln!(
-                out,
-                "[KBD] {} active | policy={} | repeat={}/{}ms | q_push={} drop={} led=0x{:02X}",
-                usb_sub.keyboards.len(),
-                pol,
-                input_sys.repeat.initial_delay_ms,
-                input_sys.repeat.repeat_interval_ms,
-                input_sys.queue.total_pushed,
-                input_sys.queue.dropped_overflow,
-                input_sys.led_mask
-            );
-            for (ki, k) in usb_sub.keyboards.iter().enumerate() {
-                let mut rbuf = [0u8; 24];
-                let rpath = crate::drivers::usb::format_route_path(k.route, &mut rbuf);
-                let lay = match input_sys.layout_policy.resolve(k.state.is_apple()) {
-                    crate::input::KeyboardLayoutKind::DeIso => "de",
-                    crate::input::KeyboardLayoutKind::MacDeIso => "mac-de",
-                    crate::input::KeyboardLayoutKind::UsAnsi => "us",
-                };
-                let _ = writeln!(
-                    out,
-                    "  KBD{} HC{} {:<6} A{} {:04X}:{:04X} ep=0x{:02X}({}B,{}ms) layout={} led=0x{:02X} rpt={} (TT=A{}:P{})",
-                    ki,
-                    k.controller_idx,
-                    rpath,
-                    k.dev_addr,
-                    k.vendor_id,
-                    k.product_id,
-                    k.ep_addr,
-                    k.max_packet,
-                    k.interval_ms,
-                    lay,
-                    k.led_mask,
-                    k.report_count,
-                    k.route.tt_hub_addr,
-                    k.route.tt_port
-                );
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "kbd --events" => {
-            let mut entries = [crate::input::RawEventLogEntry {
-                usage: 0,
-                pressed: false,
-                raw_mods: 0,
-                is_apple: false,
-                timestamp_ms: 0,
-            }; crate::input::RECENT_RAW_EVENT_CAP];
-            let n = input_sys.recent_raw.copy_chronological(&mut entries);
-            let _ = writeln!(
-                out,
-                "[KBD-EV] showing {} / {} total:",
-                n,
-                input_sys.recent_raw.total_recorded()
-            );
-            for e in &entries[..n] {
-                let _ = writeln!(
-                    out,
-                    "  t={}ms usage=0x{:02X} {} mods=0x{:02X} apple={}",
-                    e.timestamp_ms,
-                    e.usage,
-                    if e.pressed { "DN" } else { "UP" },
-                    e.raw_mods,
-                    e.is_apple
-                );
-            }
             emit_msg(tty_srv, out.as_str());
             ShellAction::None
         }
@@ -750,130 +621,6 @@ pub fn execute_command<F: FnMut(&str)>(
             emit_msg(tty_srv, "[USB] Triggering live root-port rescan...\n");
             ShellAction::RescanUsb
         }
-        "fps" => {
-            let _ = writeln!(
-                out,
-                "[FPS] mode={} ({} us budget) | live={} fps | work={} us",
-                fps_mode.label(),
-                fps_mode.target_us(),
-                current_fps,
-                current_frame_us
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "fps 60" => {
-            emit_msg(tty_srv, "[FPS] mode=60 (16667 us deadline)\n");
-            ShellAction::SetFpsMode(FpsPacingMode::Hz60)
-        }
-        "fps 120" => {
-            emit_msg(tty_srv, "[FPS] mode=120 (8333 us deadline)\n");
-            ShellAction::SetFpsMode(FpsPacingMode::Hz120)
-        }
-        "fps 240" => {
-            emit_msg(tty_srv, "[FPS] mode=240 (4167 us deadline)\n");
-            ShellAction::SetFpsMode(FpsPacingMode::Hz240)
-        }
-        "fps max" => {
-            emit_msg(tty_srv, "[FPS] mode=max (uncapped)\n");
-            ShellAction::SetFpsMode(FpsPacingMode::Uncapped)
-        }
-        "gpu" | "gpu plane status" => {
-            let _ = writeln!(
-                out,
-                "[GPU] {:04X}:{:04X} ({}) | primary={} sprite={} ({}x{} @ {},{}) cursor={:?} ({},{})",
-                gpu_info.vendor_id,
-                gpu_info.device_id,
-                gpu_info.kind.as_str(),
-                pipe_state.primary_enabled,
-                pipe_state.sprite.enabled,
-                pipe_state.sprite.width,
-                pipe_state.sprite.height,
-                pipe_state.sprite.pos_x,
-                pipe_state.sprite.pos_y,
-                pipe_state.cursor.mode,
-                pipe_state.cursor.pos_x,
-                pipe_state.cursor.pos_y
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "gpu slide" => {
-            emit_msg(tty_srv, "[GPU] Replaying magnetic slide-in...\n");
-            ShellAction::ReplaySlide
-        }
-        "gpu --test-gen7" => {
-            #[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
-            {
-                let rep = Gen7BatchValidator::validate_3plane_state(
-                    pipe_state,
-                    0x0400_0000,
-                    0x0440_0000,
-                    32 * 1024,
-                );
-                let _ = writeln!(
-                    out,
-                    "[GPU] gen7-3plane-dry-run: {} (ggtt={} rcs={} spr={} cur={})",
-                    if rep.passed { "PASS" } else { "FAIL" },
-                    rep.ggtt_ok,
-                    rep.rcs_ring_ok,
-                    rep.sprite_plane_ok,
-                    rep.cursor_plane_ok
-                );
-                emit_msg(tty_srv, out.as_str());
-            }
-            #[cfg(not(any(feature = "target-a1278", feature = "target-a1425")))]
-            {
-                emit_msg(
-                    tty_srv,
-                    "[GPU] gen7-3plane-dry-run: n/a on Broadwell target\n",
-                );
-            }
-            ShellAction::None
-        }
-        "light" => {
-            let (l, src) = if let Some((h, m)) = light_override {
-                (LightingRig::from_hm(h, m), "override")
-            } else {
-                let now_m = rtc_now.minutes_of_day();
-                match solar_state {
-                    Some(SolarDayState::Regular {
-                        sunrise_utc_min,
-                        sunset_utc_min,
-                        ..
-                    }) => (
-                        LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min),
-                        "geo-solar",
-                    ),
-                    Some(SolarDayState::PolarDay { solar_noon_utc_min }) => (
-                        LightingRig::polar_day(now_m, solar_noon_utc_min),
-                        "polar-day",
-                    ),
-                    Some(SolarDayState::PolarNight) => (LightingRig::polar_night(), "polar-night"),
-                    None => (
-                        LightingRig::from_hm(rtc_now.hour, rtc_now.minute),
-                        "fallback-utc",
-                    ),
-                }
-            };
-            let _ = writeln!(
-                out,
-                "[LIGHT] {:02}:{:02} UTC src={} mode={} dir=({:.2},{:.2},{:.2})",
-                rtc_now.hour,
-                rtc_now.minute,
-                src,
-                l.mode_label(),
-                l.dir[0],
-                l.dir[1],
-                l.dir[2]
-            );
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "light auto" => {
-            emit_msg(tty_srv, "[LIGHT] auto (CMOS-RTC)\n");
-            ShellAction::SetLightOverride(None)
-        }
         "trap bp" => {
             emit_msg(
                 tty_srv,
@@ -955,48 +702,6 @@ pub fn execute_command<F: FnMut(&str)>(
                     );
                     emit_msg(tty_srv, out.as_str());
                     return ShellAction::None;
-                }
-            }
-            if let Some(arg) = cmd.strip_prefix("kbd layout ") {
-                let pol = match arg.trim() {
-                    "auto" | "auto-de" => Some(crate::input::LayoutPolicy::AutoDe),
-                    "de" => Some(crate::input::LayoutPolicy::Fixed(
-                        crate::input::KeyboardLayoutKind::DeIso,
-                    )),
-                    "mac-de" | "mac" => Some(crate::input::LayoutPolicy::Fixed(
-                        crate::input::KeyboardLayoutKind::MacDeIso,
-                    )),
-                    "us" => Some(crate::input::LayoutPolicy::Fixed(
-                        crate::input::KeyboardLayoutKind::UsAnsi,
-                    )),
-                    _ => None,
-                };
-                if let Some(p) = pol {
-                    input_sys.layout_policy = p;
-                    let _ = writeln!(out, "[KBD] layout set to '{}'", arg.trim());
-                    emit_msg(tty_srv, out.as_str());
-                    return ShellAction::None;
-                }
-            }
-            if let Some(arg) = cmd.strip_prefix("kbd rate ") {
-                let mut parts = arg.split_whitespace();
-                if let (Some(ds), Some(is)) = (parts.next(), parts.next()) {
-                    if let (Ok(d), Ok(iv)) = (ds.parse::<u32>(), is.parse::<u32>()) {
-                        let d = d.clamp(150, 1_000);
-                        let iv = iv.clamp(15, 250);
-                        input_sys.repeat.set_rates(d, iv);
-                        let _ =
-                            writeln!(out, "[KBD] repeat set to delay={}ms interval={}ms", d, iv);
-                        emit_msg(tty_srv, out.as_str());
-                        return ShellAction::None;
-                    }
-                }
-            }
-            if let Some(arg) = cmd.strip_prefix("light time ") {
-                if let Some((h, m)) = parse_hh_mm(arg.trim()) {
-                    let _ = writeln!(out, "[LIGHT] override {:02}:{:02}", h, m);
-                    emit_msg(tty_srv, out.as_str());
-                    return ShellAction::SetLightOverride(Some((h, m)));
                 }
             }
             let _ = writeln!(
