@@ -459,6 +459,67 @@ impl TtySessionServer {
         }
     }
 
+    /// Springt direkt auf einen logischen Scrollback-Offset (geklemmt).
+    #[allow(dead_code)]
+    pub fn scroll_to_offset(&mut self, offset: usize, visible_rows: usize) {
+        let max_off = self.line_count().saturating_sub(visible_rows);
+        let next = offset.min(max_off);
+        if next != self.scroll_offset {
+            self.scroll_offset = next;
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
+    /// Liefert die letzte nicht-leere Zeile aus dem Scrollback (für Vim `yy` / `:yank`).
+    #[allow(dead_code)]
+    pub fn last_non_empty_line(&self) -> Option<String> {
+        self.scrollback
+            .iter()
+            .rev()
+            .find(|l| !l.as_str().trim().is_empty())
+            .map(|l| String::from(l.as_str().trim_end()))
+    }
+
+    /// Sucht `pattern` per Smartcase im Scrollback und liefert den passenden `scroll_offset`.
+    #[allow(dead_code)]
+    pub fn find_scrollback_match(
+        &self,
+        pattern: &str,
+        from_offset: usize,
+        search_older: bool,
+    ) -> Option<usize> {
+        let total = self.scrollback.len();
+        if total == 0 || pattern.is_empty() {
+            return None;
+        }
+        let start_idx = total.saturating_sub(from_offset.saturating_add(1));
+        if search_older {
+            for idx in (0..start_idx).rev() {
+                if vim_cmd::smartcase_contains(self.scrollback[idx].as_str(), pattern) {
+                    return Some(total.saturating_sub(idx.saturating_add(1)));
+                }
+            }
+            for idx in (start_idx..total).rev() {
+                if vim_cmd::smartcase_contains(self.scrollback[idx].as_str(), pattern) {
+                    return Some(total.saturating_sub(idx.saturating_add(1)));
+                }
+            }
+        } else {
+            let next_start = (start_idx + 1).min(total);
+            for (idx, line) in self.scrollback.iter().enumerate().skip(next_start) {
+                if vim_cmd::smartcase_contains(line.as_str(), pattern) {
+                    return Some(total.saturating_sub(idx.saturating_add(1)));
+                }
+            }
+            for (idx, line) in self.scrollback.iter().enumerate().take(next_start) {
+                if vim_cmd::smartcase_contains(line.as_str(), pattern) {
+                    return Some(total.saturating_sub(idx.saturating_add(1)));
+                }
+            }
+        }
+        None
+    }
+
     /// Springt sofort zurück ans untere Ende (z. B. beim nächsten Tastendruck im Prompt).
     #[allow(dead_code)]
     pub fn reset_scroll(&mut self) {

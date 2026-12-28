@@ -52,9 +52,9 @@ use uefi::{
     allocate_pages_any, allocate_pages_at, color, ensure_graphics_console, ensure_text_console,
     find_acpi_rsdp, find_smbios_table, get_memory_map_raw, locate_gop, poll_boot_key,
     query_memory_stats, query_variable_info, read_boot_file_to_pages, read_efi_time,
-    runtime_get_variable_addr, stall_us, write_boot_log, BootKeyEvent, BootLogStatus, Console,
-    ConsoleControlResult, GopFramebuffer, Handle, QueryVarInfoResult, Status, SystemTable,
-    EFI_SUCCESS,
+    runtime_get_variable_addr, stall_us, write_boot_log, write_boot_log_opts, BootKeyEvent,
+    BootLogStatus, Console, ConsoleControlResult, GopFramebuffer, Handle, QueryVarInfoResult,
+    Status, SystemTable, EFI_SUCCESS,
 };
 
 /// Kleiner Stack-Textpuffer für `no_std`-Formatierung ohne Heap.
@@ -728,9 +728,10 @@ unsafe fn try_load_and_jump_kernel(
             );
             return "kernel alloc failed";
         };
-        addr.wrapping_sub(summary.load_start)
+        addr.wrapping_sub(summary.phys_load_start)
     } else {
-        if unsafe { allocate_pages_at(st.boot_services, summary.load_start, load_pages) }.is_none()
+        if unsafe { allocate_pages_at(st.boot_services, summary.phys_load_start, load_pages) }
+            .is_none()
         {
             if !st.boot_services.is_null() {
                 unsafe {
@@ -740,7 +741,7 @@ unsafe fn try_load_and_jump_kernel(
             let _ = writeln!(
                 boot_log,
                 "kernel: AllocateAddress @ 0x{:X} ({} Seiten) fehlgeschlagen",
-                summary.load_start, load_pages
+                summary.phys_load_start, load_pages
             );
             return "kernel fixed alloc failed";
         }
@@ -783,9 +784,9 @@ unsafe fn try_load_and_jump_kernel(
                 crc32,
                 decomp_us,
                 loaded.load_segments,
-                loaded.load_start,
-                loaded.load_end,
-                loaded.entry_addr
+                loaded.phys_load_start,
+                loaded.phys_load_end,
+                loaded.entry_vaddr
             );
         } else {
             let _ = writeln!(
@@ -797,9 +798,9 @@ unsafe fn try_load_and_jump_kernel(
                 crc32,
                 decomp_us,
                 loaded.load_segments,
-                loaded.load_start,
-                loaded.load_end,
-                loaded.entry_addr
+                loaded.phys_load_start,
+                loaded.phys_load_end,
+                loaded.entry_vaddr
             );
         }
     } else {
@@ -809,17 +810,23 @@ unsafe fn try_load_and_jump_kernel(
             kname,
             elf_len,
             loaded.load_segments,
-            loaded.load_start,
-            loaded.load_end,
-            loaded.entry_addr
+            loaded.phys_load_start,
+            loaded.phys_load_end,
+            loaded.entry_vaddr
         );
     }
+    // Eindeutige RTC-Zeitstempel-Logs (`!= *-00000000-*`) direkt per `CREATE` ohne
+    // vorherigen `Open(READ|WRITE)`-LFN-Root-Scan anlegen (`A1181` Apple-EFI-1.10-Fix).
+    let is_fallback_zero_ts = log_name_utf16
+        .windows(10)
+        .any(|w| w == [45, 48, 48, 48, 48, 48, 48, 48, 48, 45]); // "-00000000-"
     let _ = unsafe {
-        write_boot_log(
+        write_boot_log_opts(
             image_handle,
             st.boot_services,
             log_name_utf16.as_ptr(),
             boot_log.as_bytes(),
+            is_fallback_zero_ts,
         )
     };
 
@@ -833,6 +840,15 @@ unsafe fn try_load_and_jump_kernel(
     let Some(mmap_addr) = (unsafe { allocate_pages_any(st.boot_services, mmap_pages) }) else {
         return "mmap alloc failed";
     };
+
+    // Vor dem Handoff-Snapshot alle 4×500-ms-Ringpuffer-Blöcke (2,0 s Vorlauf) voll nachfüttern,
+    // damit auch beim schnellen Single-Pass-Splash (< 300 ms auf A1502) kein Underrun vor Step 8
+    // auftritt — und danach `player.pump()` NICHT mehr ohne Update von `BootInfo.audio` aufrufen!
+    if let Some(ref mut player) = bg_audio {
+        for _ in 0..4 {
+            player.pump();
+        }
+    }
 
     let audio_state = bg_audio
         .as_ref()
@@ -860,7 +876,7 @@ unsafe fn try_load_and_jump_kernel(
         return "long-mode pagetable alloc failed";
     };
     #[cfg(target_arch = "x86")]
-    if loaded.entry_addr > u32::MAX as u64 || bi_addr > u32::MAX as u64 {
+    if loaded.phys_load_end > u32::MAX as u64 || bi_addr > u32::MAX as u64 {
         return "64-bit handoff address above 4 GiB";
     }
 
@@ -892,8 +908,8 @@ unsafe fn try_load_and_jump_kernel(
             _pad_mmap: 0,
             rsdp_addr,
             smbios_addr,
-            kernel_load_start: loaded.load_start,
-            kernel_load_end: loaded.load_end,
+            kernel_load_start: loaded.phys_load_start,
+            kernel_load_end: loaded.phys_load_end,
             runtime_services_addr,
             get_variable_addr,
             set_variable_addr,
@@ -902,10 +918,6 @@ unsafe fn try_load_and_jump_kernel(
             boot_mode,
             reserved: [0; 4],
         });
-    }
-
-    if let Some(ref mut player) = bg_audio {
-        player.pump();
     }
 
     // Interrupts sperren und strikte Retry-Schleife für GetMemoryMap -> ExitBootServices.
@@ -926,7 +938,7 @@ unsafe fn try_load_and_jump_kernel(
             #[cfg(target_arch = "x86_64")]
             {
                 let entry: unsafe extern "sysv64" fn(*const BootInfo) -> ! =
-                    unsafe { core::mem::transmute(loaded.entry_addr as usize) };
+                    unsafe { core::mem::transmute(loaded.entry_vaddr as usize) };
                 unsafe { entry(boot_info_ptr as *const BootInfo) };
             }
             #[cfg(target_arch = "x86")]
@@ -934,7 +946,7 @@ unsafe fn try_load_and_jump_kernel(
                 unsafe {
                     trampoline32::enter_long_mode_and_jump(
                         lm_tables,
-                        loaded.entry_addr as u32,
+                        loaded.entry_vaddr,
                         boot_info_ptr as u32,
                     );
                 }
@@ -968,7 +980,6 @@ unsafe fn run_gop_bootscreen(
     let bb_pages = bb_bytes.div_ceil(4096);
 
     let bb_addr = unsafe { allocate_pages_any(st.boot_services, bb_pages) }?;
-    let prev_addr = unsafe { allocate_pages_any(st.boot_services, bb_pages) }?;
     let hero_pixels = BootScreenRenderer::hero_scratch_pixels(width, height);
     let hero_pages = hero_pixels.checked_mul(4)?.div_ceil(4096);
     let hero_addr = unsafe { allocate_pages_any(st.boot_services, hero_pages) }?;
@@ -976,11 +987,9 @@ unsafe fn run_gop_bootscreen(
     let logo_pages = logo_pixels.checked_mul(4)?.div_ceil(4096);
     let gear_addr = unsafe { allocate_pages_any(st.boot_services, logo_pages) }?;
     let crab_addr = unsafe { allocate_pages_any(st.boot_services, logo_pages) }?;
-    // SAFETY: Alle fünf Puffer wurden exklusiv mit passender Größe alloziert.
+    // SAFETY: Alle vier Puffer wurden exklusiv mit passender Größe alloziert (`prev_buffer` entfällt!).
     let backbuffer =
         unsafe { core::slice::from_raw_parts_mut(bb_addr as usize as *mut u32, pixels) };
-    let prev_buffer =
-        unsafe { core::slice::from_raw_parts_mut(prev_addr as usize as *mut u32, pixels) };
     let hero_scratch =
         unsafe { core::slice::from_raw_parts_mut(hero_addr as usize as *mut u32, hero_pixels) };
     let logo_gear =
@@ -1017,9 +1026,8 @@ unsafe fn run_gop_bootscreen(
     let mut polled_key = BootKeyEvent::None;
     let polled_key_ptr: *mut BootKeyEvent = &mut polled_key;
     let mut fb_sink = unsafe { LinearFramebuffer::from_info(gop.info) }?;
-    let mut renderer = BootScreenRenderer::init_layered(
+    let mut renderer = BootScreenRenderer::init_fast_single_pass(
         backbuffer,
-        prev_buffer,
         hero_scratch,
         logo_gear,
         logo_crab,
@@ -1051,39 +1059,20 @@ unsafe fn run_gop_bootscreen(
                     *polled_key_ptr = k;
                 }
             }
-            stall_us(st.boot_services, 3_000);
-        },
-        || unsafe {
-            if let Some(ref mut player) = *bg_audio_ptr {
-                player.pump();
-            }
-            if *polled_key_ptr == BootKeyEvent::None {
-                let k = poll_boot_key(st.con_in);
-                if k != BootKeyEvent::None {
-                    *polled_key_ptr = k;
-                }
-            }
         },
     );
 
-    // `prev_buffer` wird nur während `init_layered` benötigt -> sofort wieder freigeben
-    // (gibt auf Retina-Displays `2560×1600×4` ≈ `16,38 MiB` RAM frei).
-    unsafe {
-        if !st.boot_services.is_null() {
-            let _ = ((*st.boot_services).free_pages)(prev_addr, bb_pages);
-        }
-    }
     let splash_init_ms = if tsc_hz > 0 {
         ((read_tsc().wrapping_sub(splash_init_t0) as u128 * 1_000) / tsc_hz as u128) as u64
     } else {
         0
     };
-    let prev_freed_kib = (bb_pages.saturating_mul(4096)) / 1024;
+    let prev_saved_kib = (bb_pages.saturating_mul(4096)) / 1024;
     let _ = writeln!(boot_log, "--- Grafik-Perf ---");
     let _ = writeln!(
         boot_log,
-        "splash_init_ms: {} ms (prev_buffer {} KiB freigegeben)",
-        splash_init_ms, prev_freed_kib
+        "splash_init_ms: {} ms (single-pass WB-RAM, {} KiB prev_buffer eingespart)",
+        splash_init_ms, prev_saved_kib
     );
 
     // Shared State (`#[repr(C)]`) für nahtlose Übergabe über `ExitBootServices()` (M3).
@@ -1110,7 +1099,7 @@ unsafe fn run_gop_bootscreen(
             BootKeyEvent::FaultBp => BootMode::FaultTestBp,
             BootKeyEvent::FaultPanic => BootMode::FaultTestPanic,
             BootKeyEvent::FaultPf => BootMode::FaultTestPf,
-            BootKeyEvent::Esc | BootKeyEvent::None => final_boot_mode,
+            BootKeyEvent::Esc | BootKeyEvent::RefreshHwDump | BootKeyEvent::None => final_boot_mode,
         };
     }
 
@@ -1812,27 +1801,34 @@ pub unsafe extern "efiapi" fn efi_main(
         player.pump();
     }
     let hw_prefix = model_log_prefix(smbios.as_ref());
-    let hw_status = unsafe {
-        hw_dump::write_hardware_inventory(
-            image_handle,
-            st,
+    let force_hw_dump = boot_key == BootKeyEvent::RefreshHwDump;
+    let hw_cached = !force_hw_dump
+        && unsafe { hw_dump::check_existing_hw_inventory_version(image_handle, st, hw_prefix) };
+    if hw_cached {
+        let _ = writeln!(boot_log, "hw_dump: cached (skip)");
+    } else {
+        let hw_status = unsafe {
+            hw_dump::write_hardware_inventory(
+                image_handle,
+                st,
+                hw_prefix,
+                target,
+                smbios.as_ref(),
+                &cpu,
+                gop.as_ref(),
+                tsc_hz,
+            )
+        };
+        let _ = writeln!(
+            boot_log,
+            "{}-hardware.txt: {}",
             hw_prefix,
-            target,
-            smbios.as_ref(),
-            &cpu,
-            gop.as_ref(),
-            tsc_hz,
-        )
-    };
-    let _ = writeln!(
-        boot_log,
-        "{}-hardware.txt: {}",
-        hw_prefix,
-        match hw_status {
-            BootLogStatus::Written => "ok",
-            _ => "n/a",
-        }
-    );
+            match hw_status {
+                BootLogStatus::Written => "ok",
+                _ => "n/a",
+            }
+        );
+    }
     if let Some(ref mut player) = bg_audio {
         player.pump();
     }
@@ -1921,7 +1917,7 @@ pub unsafe extern "efiapi" fn efi_main(
         BootKeyEvent::FaultBp => BootMode::FaultTestBp,
         BootKeyEvent::FaultPanic => BootMode::FaultTestPanic,
         BootKeyEvent::FaultPf => BootMode::FaultTestPf,
-        BootKeyEvent::None => BootMode::Graphics,
+        BootKeyEvent::None | BootKeyEvent::RefreshHwDump => BootMode::Graphics,
     };
 
     if let Some(fb) = gop {

@@ -353,6 +353,7 @@ mod tests {
                 cmd_dma_phys: 0,
                 next_tag: 1,
             },
+            bounce_cpu: 0,
             bounce_dma: 0,
             info,
             first_err: None,

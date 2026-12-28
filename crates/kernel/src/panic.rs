@@ -483,6 +483,8 @@ pub fn handle_exception(frame: &ExceptionFrame, cr2: u64) -> ! {
         core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
     }
     crate::arch::apic::stop_on_crash();
+    crate::media_worker::MEDIA_CHANNEL.trigger_crash_freeze();
+    crate::arch::apic::broadcast_crash_stop_others();
     let ctx = unsafe { CRASH_CTX };
     let severity = exception_severity(frame.vector);
     stop_hda_stream(&ctx);
@@ -593,6 +595,8 @@ pub fn handle_panic(info: &PanicInfo) -> ! {
         core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
     }
     crate::arch::apic::stop_on_crash();
+    crate::media_worker::MEDIA_CHANNEL.trigger_crash_freeze();
+    crate::arch::apic::broadcast_crash_stop_others();
     if IN_PANIC.swap(true, Ordering::SeqCst) {
         halt_forever();
     }

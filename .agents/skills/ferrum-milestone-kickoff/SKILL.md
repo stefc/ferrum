@@ -48,6 +48,13 @@ ergänzend den Skill `ferrum-hardware-bringup` heranziehen):
      7+17-Pin SATA vs. `A1502` 12+16-Pin PCIe/NVMe). Treiber strikt per Feature-Flag pro
      `kernel.<modell>` zuschneiden, sodass ältere Modelle keinen nicht unterstützten und jüngere
      keinen unerwünschten Legacy-Code enthalten (Nachweis über Symbol-Check im DoD).
+   - **Physische Adresszonen & 32-Bit-Trunkierungsschutz (`< 1 MiB` / `< 4 GiB` / `>= 4 GiB`):**
+     Echte `8/16-GiB`-MacBooks (`A1278`, `A1425`, `A1502`) belegen `ZoneNormal` (`>= 4 GiB`) sofort,
+     während Standard-QEMU (`-m 512M`) alles unter `4 GiB` hält! Jede physische Adresse für
+     16-Bit-Real-Mode (`< 1 MiB`, z. B. `SIPI`-Trampolin `0x8000`), 32-Bit-Protected-Mode
+     (`< 4 GiB`, z. B. Root-`PML4`/`mov cr3, eax`, 32-Bit-`GDT`/`IDT`, `BOOTIA32.EFI`-Handoff) oder
+     32-Bit-DMA-Register muss zwingend per `ZonePolicy::Dma32Only` alloziert und durch einen
+     Host-Unit-Test mit synthetischer `>= 0x1_0000_0000`-Adresse abgesichert werden.
    - **ABI, Stack & ISA:** Bleibt `BootInfo`-ABI v7 unverändert oder ist ein ABI-Bump nötig? Bleibt der
      neue Code aus `ferrum-boot` draußen? `16-KiB`-Kernel-Stack (`<= 2.048 B`/Fn, `kernel_main <= 1.536 B`),
      `alloc_zeroed`-Niche-Falle bei `Option<Enum>`, `A1181` Core-2-Duo-ISA (`0` AVX/SSE4.1).
@@ -80,8 +87,8 @@ Detaildatei `docs/planning/M<N>-phase-<P>-<slug>.md` an (Referenz: `docs/plannin
      im HUD-Konsolenband bei Bring-up-Fehlern.
 5. **Abnahmekriterien (Definition of Done):**
    - `make check`, `make test`, `make clippy`, `make image-release` (`check-stack-sizes.py`),
-     `A1181`-ISA-Gate, Feature-Isolation-Symbol-Check, QEMU-End-to-End-Szenario und geplante
-     Hardware-Verifikation.
+     `A1181`-ISA-Gate, Feature-Isolation-Symbol-Check, QEMU-Smoke-Matrix inkl. `> 4 GiB`
+     High-RAM-SMP-Lauf (`-m 5G -smp 2`) und geplante Hardware-Verifikation.
 
 ## 4. Abstimmung & Startfreigabe
 

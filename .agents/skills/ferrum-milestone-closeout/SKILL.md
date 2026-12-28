@@ -3,7 +3,8 @@ name: ferrum-milestone-closeout
 description: >-
   Use this skill when finishing and closing out a FerrumOS milestone (M8+): running all
   quality, stack-size, ISA, and QEMU verification gates, running a Top-5 tech debt audit
-  into `docs/backlog-plan.md`, writing `docs/milestone-<N>-abschlussbericht.md`, updating
+  into `docs/backlog-plan.md`, writing `docs/milestone-<N>-abschlussbericht.md`, documenting the
+  sprint's top 3 technical topics with code snippets in `docs/topics/vX.Y.Z.md`, updating
   `docs/roadmap.md` and project docs, recording honest hardware test status, committing
   cleanly on `dev`, verifying a green CI run on `dev`, and handing off to `ferrum-release-workflow`.
 ---
@@ -16,7 +17,7 @@ und dokumentiert abzuschließen, bevor das GitHub-Release über `ferrum-release-
 ## 1. Qualitäts-, Build- & Verifikations-Gates auf `dev`
 
 Alle Gates müssen vor dem Abschlussbericht **grün** sein (in Sandbox mit direktem Rust-Nightly-`PATH`,
-vgl. Skill `rust-uefi-qemu-testing`):
+vgl. Skills `ferrum-qemu-testing` & `rust-uefi-qemu-testing`):
 
 1. **Formatierung, Host-Tests & Clippy-Matrix:**
    - `make check`
@@ -94,6 +95,21 @@ Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulde
      relevante Hardware-Quirks oder Architektur-Invarianten kompakt ergänzen.
    - `README.md`: prüfen, ob Status-/Feature-Übersicht aktualisiert werden sollte.
 
+## 4a. Drei Top-Schwerpunkte mit Codeschnipseln (`docs/topics/vX.Y.Z.md`)
+
+Lege für jeden abgeschlossenen Milestone/Sprint unter `docs/topics/vX.Y.Z.md` (Format-Referenz:
+`docs/topics/v0.5.0.md`) eine deutschsprachige Zusammenstellung der **drei wichtigsten technischen
+Schwerpunkte** des Sprints an:
+
+- **Kopfblock:** Navigationszeile zu den vorherigen `docs/topics/v*.md`, Referenz-Branch (`dev` bzw.
+  später `release/vX.Y.Z` samt Commit-Hash und Diff-Stat) sowie ein kurzes Leitmotiv.
+- **Genau drei Themen (`## Thema 1` bis `## Thema 3`):**
+  1. *Technischer Kontext & Architekturentscheidung* (Problem, getroffene Wahl, Hardware-/Sicherheitsgrund),
+  2. *Original-Codeschnipsel* direkt aus dem aktuellen Repo-Stand mit Dateipfad und Zeilenangabe (keine erfundenen Beispiele, keine lokalen `/home/...`-Pfade),
+  3. *Kurze Erläuterung* der zentralen Mechanik bzw. Invariante.
+- **Staging:** `docs/topics/vX.Y.Z.md` zusammen mit `docs/milestone-<N>-abschlussbericht.md` im
+  Abschluss-Commit auf `dev` mitnehmen.
+
 ## 5. Arbeitsbaum-Hygiene, Abschluss-Commit & grünes CI-Gate auf `dev`
 
 1. `git status` und `git diff --stat` prüfen:
@@ -107,6 +123,9 @@ Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulde
    - Nach dem Push den GitHub-Actions-Workflow `CI` (`.github/workflows/ci.yml`) für den aktuellen
      `dev`-Commit prüfen und abwarten (`gh run list --branch dev --workflow CI --limit 5` bzw.
      `gh run watch <run-id> --exit-status`).
+   - *Sandbox-Hinweis:* `git push origin dev` sowie `gh run list`/`gh run watch` benötigen
+     `BypassSandbox: true` (erst sandboxed versuchen, bei Blockade gezielt nur diesen Einzelbefehl
+     erhöhen; beim `gh run list`-Aufruf `--json databaseId,...` nutzen, damit die ID nicht abgeschnitten wird).
    - **Ein Milestone gilt erst als abgeschlossen, wenn der CI-Lauf auf `dev` nachweislich grün (`success`) ist.**
    - Schlägt die CI fehl, muss der Fehler zuerst auf `dev` behoben, erneut gepusht und per grünem
      CI-Lauf verifiziert werden, bevor der Milestone abgeschlossen gemeldet oder ein Release gestartet wird.

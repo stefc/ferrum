@@ -5,6 +5,8 @@
 //! - Sprint 7 (M7): USB-Hubs & HID-Tastatur/Trackpad.
 //! - Sprint 8 (M8): AHCI (SATA) & USB-Mass-Storage.
 
+pub mod smc;
+
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",

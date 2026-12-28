@@ -68,7 +68,8 @@ pub(super) fn init_nvme_disks(
         if !crate::mm::map_mmio_uc(bar0, bar0_len) {
             continue;
         }
-        match unsafe { NvmeNamespaceDrive::init(bar0, plat, pump_audio) } {
+        let bar0_virt = plat.mmio_virt(bar0) as u64;
+        match unsafe { NvmeNamespaceDrive::init(bar0_virt, plat, pump_audio) } {
             Ok(mut drv) => {
                 let info = *drv.info();
                 let mut layout = alloc_gpt_layout_boxed();

@@ -184,15 +184,17 @@ impl BotTransport {
 
         let cbw_bytes =
             CommandBlockWrapper::new(tag, data_len as u32, direction_in, lun, cdb).to_bytes();
-        let cbw_addr = self.cmd_dma_phys;
-        let csw_addr = self.cmd_dma_phys + 0x40; // getrennte 64-B-Cacheline!
+        let cbw_phys = self.cmd_dma_phys;
+        let csw_phys = self.cmd_dma_phys + 0x40; // getrennte 64-B-Cacheline!
+        let cbw_virt = plat.phys_to_virt(cbw_phys);
+        let csw_virt = plat.phys_to_virt(csw_phys);
         unsafe {
-            core::ptr::copy_nonoverlapping(cbw_bytes.as_ptr(), cbw_addr as usize as *mut u8, 31);
-            core::ptr::write_bytes(csw_addr as usize as *mut u8, 0, 16);
+            core::ptr::copy_nonoverlapping(cbw_bytes.as_ptr(), cbw_virt as *mut u8, 31);
+            core::ptr::write_bytes(csw_virt as *mut u8, 0, 16);
         }
 
         // 1. CBW senden (Bulk-OUT)
-        if let Err(e) = hc.bulk_transfer(self.pair, false, cbw_addr, 31, 2_000, plat) {
+        if let Err(e) = hc.bulk_transfer(self.pair, false, cbw_phys, 31, 2_000, plat) {
             self.reset_recovery(hc, plat);
             return Err(e);
         }
@@ -220,12 +222,12 @@ impl BotTransport {
         }
 
         // 3. CSW empfangen (Bulk-IN, 1 Retry nach STALL laut Spec §5.3.1)
-        let csw_res = hc.bulk_transfer(self.pair, true, csw_addr, 13, 2_000, plat);
+        let csw_res = hc.bulk_transfer(self.pair, true, csw_phys, 13, 2_000, plat);
         let csw_len = match csw_res {
             Ok(n) => n,
             Err(UsbError::Stall) => {
                 let _ = hc.clear_bulk_halt(self.pair, true, self.max_packet0, plat);
-                hc.bulk_transfer(self.pair, true, csw_addr, 13, 2_000, plat)?
+                hc.bulk_transfer(self.pair, true, csw_phys, 13, 2_000, plat)?
             }
             Err(e) => {
                 self.reset_recovery(hc, plat);
@@ -239,11 +241,7 @@ impl BotTransport {
 
         let mut csw_raw = [0u8; 13];
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                csw_addr as usize as *const u8,
-                csw_raw.as_mut_ptr(),
-                13,
-            );
+            core::ptr::copy_nonoverlapping(csw_virt as *const u8, csw_raw.as_mut_ptr(), 13);
         }
         let Some(csw) = CommandStatusWrapper::from_bytes(&csw_raw) else {
             self.reset_recovery(hc, plat);

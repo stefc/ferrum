@@ -123,6 +123,34 @@ pub unsafe fn init(stubs: &[u64; 32]) {
 #[cfg(not(target_arch = "x86_64"))]
 pub unsafe fn init(_stubs: &[u64; 32]) {}
 
+/// Lädt die bereits vom `BSP` befüllte gemeinsame `IDT` auf einem Sekundärkern (`AP1`).
+///
+/// # Safety
+/// `IDT` muss zuvor durch [`init`] auf dem `BSP` initialisiert worden sein (`cli` aktiv).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn load_existing() {
+    let idt_ptr = core::ptr::addr_of!(IDT);
+    let idtr = DescriptorTablePointer {
+        limit: (size_of::<InterruptDescriptorTable>() - 1) as u16,
+        base: idt_ptr as u64,
+    };
+    unsafe {
+        core::arch::asm!(
+            "lidt [{idtr}]",
+            idtr = in(reg) &idtr,
+            options(readonly, nostack, preserves_flags)
+        );
+    }
+}
+
+/// Host-No-Op-Stub für [`load_existing`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub unsafe fn load_existing() {}
+
 /// Registriert nachträglich einen einzelnen Hardware-IRQ-Handler in der geladenen `IDT`.
 ///
 /// # Safety

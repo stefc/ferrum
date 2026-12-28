@@ -45,6 +45,168 @@ impl<const N: usize> Write for FooterBuf<N> {
     }
 }
 
+/// Batterie-/Netzteil-Zustand für das prozedurale Footer-Symbol (`[UX-04]`, Backlog §14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatteryFooterState {
+    /// `true`, wenn ein Akku physisch erkannt wurde (`false` in QEMU / AC-Only).
+    pub battery_present: bool,
+    /// `true`, wenn MagSafe/Netzteil anliegt.
+    pub ac_online: bool,
+    /// `true`, wenn der Akku aktuell geladen wird.
+    pub charging: bool,
+    /// Ladestand in Prozent (`0..=100`).
+    pub charge_pct: Option<u8>,
+}
+
+impl Default for BatteryFooterState {
+    fn default() -> Self {
+        Self {
+            battery_present: false,
+            ac_online: true,
+            charging: false,
+            charge_pct: None,
+        }
+    }
+}
+
+/// Berechnete rechte Footer-Icon-Geometrie (garantiert überlappungsfrei mit Text & Windrose).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FooterLayoutBounds {
+    pub rose_cx: usize,
+    pub rose_left: usize,
+    pub rose_right: usize,
+    pub batt_x0: usize,
+    pub batt_w: usize,
+    pub batt_right: usize,
+    pub windrose_reserve: usize,
+}
+
+/// Berechnet die rechte Layout-Reservierung für Windrose + Batterie-/AC-Symbol in allen 8 Sessions.
+pub fn compute_footer_right_layout(band_w: usize, scale: f32) -> FooterLayoutBounds {
+    let right_margin = (12.0 * scale) as usize;
+    let rose_r_px = (14.0 * scale) as usize;
+    let gap = (10.0 * scale) as usize;
+    let batt_w = (22.0 * scale) as usize;
+    let rose_cx = band_w.saturating_sub(right_margin + rose_r_px);
+    let rose_left = rose_cx.saturating_sub(rose_r_px);
+    let rose_right = rose_cx.saturating_add(rose_r_px);
+    let batt_right = rose_left.saturating_sub(gap);
+    let batt_x0 = batt_right.saturating_sub(batt_w);
+    let windrose_reserve = band_w
+        .saturating_sub(batt_x0)
+        .saturating_add((8.0 * scale) as usize)
+        .min(band_w);
+    FooterLayoutBounds {
+        rose_cx,
+        rose_left,
+        rose_right,
+        batt_x0,
+        batt_w,
+        batt_right,
+        windrose_reserve,
+    }
+}
+
+/// Zeichnet ein prozedurales Batterie-/AC-Symbol direkt links neben der Windrose.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn draw_battery_icon(
+    buf: &mut [u32],
+    stride_px: usize,
+    band_h: usize,
+    x0: usize,
+    cy: usize,
+    w: usize,
+    state: BatteryFooterState,
+    scale: f32,
+) {
+    let body_h = (11.0 * scale) as usize;
+    let cap_w = (2.0 * scale).max(1.0) as usize;
+    let body_w = w.saturating_sub(cap_w + 1);
+    let y0 = cy.saturating_sub(body_h / 2);
+    let y1 = (y0 + body_h).min(band_h);
+    let x1 = (x0 + body_w).min(stride_px);
+    let border = (1.2 * scale).max(1.0) as usize;
+    let rim_col: u32 = 0x00F4_E2C4;
+    let well_col: u32 = 0x0018_130E;
+
+    for y in y0..y1 {
+        let row = y * stride_px;
+        let is_edge_y = y < y0 + border || y + border >= y1;
+        for x in x0..x1 {
+            if row + x >= buf.len() {
+                break;
+            }
+            let is_edge_x = x < x0 + border || x + border >= x1;
+            buf[row + x] = if is_edge_y || is_edge_x {
+                rim_col
+            } else {
+                well_col
+            };
+        }
+        // Kleiner Pluspol-Nippel rechts.
+        let cap_y0 = cy.saturating_sub(body_h / 4);
+        let cap_y1 = cy.saturating_add(body_h / 4).min(band_h);
+        if y >= cap_y0 && y < cap_y1 {
+            for cx in x1..(x1 + cap_w).min(stride_px) {
+                if row + cx < buf.len() {
+                    buf[row + cx] = rim_col;
+                }
+            }
+        }
+    }
+
+    // Füllstand oder dezentes AC-Symbol im Inneren.
+    let inner_x0 = x0 + border + 1;
+    let inner_x1 = x1.saturating_sub(border + 1);
+    let inner_y0 = y0 + border + 1;
+    let inner_y1 = y1.saturating_sub(border + 1);
+    if inner_x1 <= inner_x0 || inner_y1 <= inner_y0 {
+        return;
+    }
+    if state.battery_present {
+        let pct = state.charge_pct.unwrap_or(0).min(100) as usize;
+        let span = inner_x1 - inner_x0;
+        let fill_w = (span * pct) / 100;
+        let fill_col: u32 = if pct < 15 {
+            0x00E0_483E
+        } else if state.charging {
+            0x00F6_B84A
+        } else {
+            0x004C_C87A
+        };
+        for y in inner_y0..inner_y1 {
+            let row = y * stride_px;
+            for x in inner_x0..(inner_x0 + fill_w).min(inner_x1) {
+                if row + x < buf.len() {
+                    buf[row + x] = fill_col;
+                }
+            }
+        }
+        // Ladeblitz als vertikaler heller Kernstrich.
+        if state.charging {
+            let mx = (inner_x0 + inner_x1) / 2;
+            for y in inner_y0..inner_y1 {
+                let row = y * stride_px;
+                let off = if y < cy { 1 } else { 0 };
+                let bx = (mx + off).min(stride_px.saturating_sub(1));
+                if row + bx < buf.len() {
+                    buf[row + bx] = 0x00FF_F6DC;
+                }
+            }
+        }
+    } else if state.ac_online {
+        // AC-/No-Battery-Balken in ruhigem Kupfer-Elfenbein (QEMU / Desktop).
+        let my = (inner_y0 + inner_y1) / 2;
+        for x in (inner_x0 + 1)..inner_x1.saturating_sub(1) {
+            let row = my * stride_px;
+            if row + x < buf.len() {
+                buf[row + x] = 0x00C8_9F68;
+            }
+        }
+    }
+}
+
 /// Live-Snapshot für das 10-Hz-Footer-Update.
 #[derive(Clone, Copy, Debug)]
 pub struct FooterTelemetry {
@@ -65,6 +227,7 @@ pub struct FooterTelemetry {
     pub is_day: bool,
     pub hda_playing: bool,
     pub com1_ready: bool,
+    pub battery: BatteryFooterState,
     pub session_state: TtySessionState,
     /// Aktive Kompass-Session (`North` = voller Telemetrie-Footer + Windrose, sonst nur Windrose).
     pub active_dir: Option<CompassDir>,
@@ -598,7 +761,7 @@ fn format_footer_line(
 
     let _ = write!(
         out,
-        "{:02}:{:02}:{:02} {:>2}.{}s{}{:>4}M H:{:>5}K{}{:>3}fps {:>4}",
+        "{:02}:{:02}:{:02} {:>2}.{}s{}{:>5}M H:{:>5}K{}{:>3}fps {:>4}",
         hh,
         mm,
         ss,
@@ -701,11 +864,10 @@ pub fn render_footer_to_buf(
     let ink_rgb = (0xFF, 0xF0, 0xD8);
     let is_system_footer = matches!(tel.active_dir, Some(CompassDir::North) | None);
 
-    // Windrose immer unten rechts in der Ecke – nautisch, ohne Pulsieren, ohne Beschriftung.
-    let right_margin = (12.0 * scale) as usize;
-    let rose_r_px = (14.0 * scale) as usize;
-    let rose_cx = band_w.saturating_sub(right_margin + rose_r_px) as f32;
-    let windrose_reserve = (right_margin + rose_r_px * 2 + (10.0 * scale) as usize).min(band_w);
+    // Windrose + Batterie-/AC-Symbol unten rechts in allen 8 Kompass-Sessions (überlappungsfrei).
+    let right_layout = compute_footer_right_layout(band_w, scale);
+    let rose_cx = right_layout.rose_cx as f32;
+    let windrose_reserve = right_layout.windrose_reserve;
 
     if is_system_footer {
         // 2a. Pulsierende Session-Status-LED links.
@@ -760,6 +922,17 @@ pub fn render_footer_to_buf(
         }
     }
 
+    draw_battery_icon(
+        band_buf,
+        band_w,
+        band_h,
+        right_layout.batt_x0,
+        band_h / 2,
+        right_layout.batt_w,
+        tel.battery,
+        scale,
+    );
+
     draw_windrose(
         band_buf,
         band_w,
@@ -794,9 +967,9 @@ pub unsafe fn render_telemetry_footer(
     scale: f32,
     band_buf: &mut [u32],
     row_scratch: &mut [u32],
-) {
+) -> (usize, usize, usize, usize) {
     if fb.base == 0 {
-        return;
+        return (0, 0, 0, 0);
     }
     let (x_pad, band_y_rel, band_w, band_h) = render_footer_to_buf(
         atlas,
@@ -810,7 +983,7 @@ pub unsafe fn render_telemetry_footer(
         row_scratch.len(),
     );
     if band_w == 0 || band_h == 0 {
-        return;
+        return (0, 0, 0, 0);
     }
 
     // Zeilenweise per `blit_span_nt` innerhalb der abgerundeten Panel-Innenkante streamen.
@@ -861,4 +1034,34 @@ pub unsafe fn render_telemetry_footer(
         }
     }
     flush_wc();
+    (x_pad, band_y_rel, band_w, band_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn footer_layout_reserves_non_overlapping_space_for_battery_and_windrose() {
+        for (band_w, scale, _label) in [
+            (1176usize, 1.0f32, "Non-Retina Normal"),
+            (1280usize, 1.0f32, "Non-Retina Fullscreen"),
+            (2352usize, 2.0f32, "Retina Normal"),
+            (2560usize, 2.0f32, "Retina Fullscreen"),
+        ] {
+            let l = compute_footer_right_layout(band_w, scale);
+            let text_x = (32.0 * scale) as usize;
+            let text_right = band_w.saturating_sub(l.windrose_reserve);
+            assert!(text_right > text_x + 200, "genug Textbreite");
+            assert!(
+                text_right < l.batt_x0,
+                "Text darf Batterie-Icon nicht überlappen"
+            );
+            assert!(
+                l.batt_right < l.rose_left,
+                "Batterie-Icon darf Windrose nicht überlappen"
+            );
+            assert!(l.rose_right <= band_w, "Windrose bleibt im Band");
+        }
+    }
 }

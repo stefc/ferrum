@@ -4,8 +4,11 @@
 //!   `mkdir`, `write`, `touch`, `rm`, `rmdir`
 //! - `diag_cmds.rs`: Diagnose- & Systembefehle (`sys`, `mem`, `pci`, `usb`, `lsblk`, `reboot`, `poweroff`, …)
 
+pub mod bootchart;
 pub mod completion;
 pub mod fs_cmds;
+pub mod inspect_cmds;
+pub mod pipe;
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod diag_cmds;

@@ -370,7 +370,8 @@ struct EhciBulkPairSlot {
     dev_addr: u8,
     route: UsbRouteInfo,
     speed: UsbSpeed,
-    dma_page: u64,
+    dma_cpu: u64,
+    dma_phys: u32,
     in_ep_num: u8,
     in_max_packet: u16,
     in_toggle: bool,
@@ -387,7 +388,8 @@ impl EhciBulkPairSlot {
             dev_addr: 0,
             route: UsbRouteInfo::from_root_port(0),
             speed: UsbSpeed::High,
-            dma_page: 0,
+            dma_cpu: 0,
+            dma_phys: 0,
             in_ep_num: 0,
             in_max_packet: 0,
             in_toggle: false,
@@ -484,27 +486,29 @@ impl EhciController {
         }
         plat.stall_us(1_000);
 
-        // 3. 1× 4-KiB-ZoneDma32-Seite allozieren und nullen.
-        let dma_cpu = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
-        if dma_cpu > u32::MAX as u64 {
-            plat.free_pages(dma_cpu, 1);
+        // 3. 1× 4-KiB-ZoneDma32-Seite allozieren und nullen (`cpu_virt` vs. `dma_phys` getrennt).
+        let dma_alloc = plat.alloc_dma_region(1).ok_or(UsbError::DmaAllocFailed)?;
+        if dma_alloc.dma_phys > u32::MAX as u64 {
+            plat.free_dma_region(dma_alloc);
             return Err(UsbError::DmaAllocFailed);
         }
-        unsafe { core::ptr::write_bytes(dma_cpu as usize as *mut u8, 0, 4096) };
-        let dma_phys = dma_cpu as u32;
+        let dma_cpu = dma_alloc.cpu_virt as u64;
+        let dma_phys = dma_alloc.dma_phys as u32;
+        unsafe { core::ptr::write_bytes(dma_alloc.cpu_virt as *mut u8, 0, 4096) };
 
         // 3b. 2× 4-KiB-ZoneDma32-Seite für 1024-Einträge-Periodic-Frame-List.
-        let Some(periodic_cpu) = plat.alloc_dma_pages(1) else {
-            plat.free_pages(dma_cpu, 1);
+        let Some(periodic_alloc) = plat.alloc_dma_region(1) else {
+            plat.free_dma_region(dma_alloc);
             return Err(UsbError::DmaAllocFailed);
         };
-        if periodic_cpu > u32::MAX as u64 {
-            plat.free_pages(periodic_cpu, 1);
-            plat.free_pages(dma_cpu, 1);
+        if periodic_alloc.dma_phys > u32::MAX as u64 {
+            plat.free_dma_region(periodic_alloc);
+            plat.free_dma_region(dma_alloc);
             return Err(UsbError::DmaAllocFailed);
         }
-        let periodic_phys = periodic_cpu as u32;
-        let frame_list = periodic_cpu as usize as *mut u32;
+        let periodic_cpu = periodic_alloc.cpu_virt as u64;
+        let periodic_phys = periodic_alloc.dma_phys as u32;
+        let frame_list = periodic_alloc.cpu_virt as *mut u32;
         unsafe {
             for i in 0..PERIODIC_FRAME_COUNT {
                 core::ptr::write_volatile(frame_list.add(i), LINK_TERMINATE);
@@ -1231,18 +1235,19 @@ impl UsbHostController for EhciController {
             .iter()
             .position(|b| !b.active)
             .ok_or(UsbError::NoSlots)?;
-        let dma_page = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
-        if dma_page > u32::MAX as u64 {
-            plat.free_pages(dma_page, 1);
+        let dma_alloc = plat.alloc_dma_region(1).ok_or(UsbError::DmaAllocFailed)?;
+        if dma_alloc.dma_phys > u32::MAX as u64 {
+            plat.free_dma_region(dma_alloc);
             return Err(UsbError::DmaAllocFailed);
         }
-        unsafe { core::ptr::write_bytes(dma_page as usize as *mut u8, 0, 4096) };
+        unsafe { core::ptr::write_bytes(dma_alloc.cpu_virt as *mut u8, 0, 4096) };
         self.bulk_pairs[slot] = EhciBulkPairSlot {
             active: true,
             dev_addr: cfg.dev_addr,
             route: cfg.route,
             speed: cfg.speed,
-            dma_page,
+            dma_cpu: dma_alloc.cpu_virt as u64,
+            dma_phys: dma_alloc.dma_phys as u32,
             in_ep_num: cfg.in_ep_num,
             in_max_packet: cfg.in_max_packet,
             in_toggle: false,
@@ -1302,9 +1307,11 @@ impl UsbHostController for EhciController {
                 | ((bp.route.tt_port as u32 & 0x7F) << 23);
         }
 
-        let qh_cpu = bp.dma_page;
-        let qh_phys = qh_cpu as u32;
-        let qtd_base_cpu = bp.dma_page + 0x100;
+        let qh_cpu = bp.dma_cpu;
+        let qh_phys = bp.dma_phys;
+        let qtd_base_cpu = bp.dma_cpu + 0x100;
+        let qtd_base_phys = bp.dma_phys + 0x100;
+        let buf_cpu = plat.phys_to_virt(buf_phys) as u64;
         let pid_bits = if direction_in {
             QTD_PID_IN
         } else {
@@ -1312,7 +1319,7 @@ impl UsbHostController for EhciController {
         };
 
         if !direction_in {
-            unsafe { cache_flush_range(buf_phys, len) };
+            unsafe { cache_flush_range(buf_cpu, len) };
         }
 
         let mut rem = len;
@@ -1327,7 +1334,7 @@ impl UsbHostController for EhciController {
             let next_qtd = if is_last {
                 LINK_TERMINATE
             } else {
-                (qtd_base_cpu as u32) + ((qtd_count + 1) as u32) * 64
+                qtd_base_phys + ((qtd_count + 1) as u32) * 64
             };
             let mut buffers = [0u32; 5];
             buffers[0] = cur_buf;
@@ -1366,14 +1373,14 @@ impl UsbHostController for EhciController {
                 ep_chars,
                 ep_caps,
                 current_qtd: 0,
-                next_qtd: qtd_base_cpu as u32,
+                next_qtd: qtd_base_phys,
                 alt_next_qtd: LINK_TERMINATE,
                 token: 0,
                 buffer: [0; 5],
                 buffer_hi: [0; 5],
                 _pad: [0; 15],
             };
-            cache_flush_range(bp.dma_page, 0x200);
+            cache_flush_range(qh_cpu, 0x200);
             let cmd = mmio_read32(self.op_base + OP_USBCMD);
             if (cmd & CMD_ASE) == 0 {
                 mmio_write32(self.op_base + OP_ASYNCLISTADDR, head_phys);
@@ -1421,7 +1428,7 @@ impl UsbHostController for EhciController {
             }
             if all_done {
                 if direction_in && total_got > 0 {
-                    unsafe { cache_flush_range(buf_phys, total_got) };
+                    unsafe { cache_flush_range(buf_cpu, total_got) };
                 }
                 let next_tog = advance_bulk_toggle(cur_toggle, total_got, max_pkt);
                 if direction_in {
@@ -1494,9 +1501,10 @@ impl UsbHostController for EhciController {
     fn close_bulk_pair(&mut self, pair: crate::UsbBulkPairHandle, plat: &mut dyn HalPlatform) {
         let slot = pair.0 as usize;
         if slot < crate::MAX_BULK_PAIRS_PER_HC && self.bulk_pairs[slot].active {
-            let page = self.bulk_pairs[slot].dma_page;
-            if page != 0 {
-                plat.free_pages(page, 1);
+            let cpu = self.bulk_pairs[slot].dma_cpu;
+            let dma = self.bulk_pairs[slot].dma_phys as u64;
+            if dma != 0 {
+                plat.free_dma_buffer(cpu, dma, 1);
             }
             self.bulk_pairs[slot] = EhciBulkPairSlot::empty();
         }
@@ -1531,6 +1539,97 @@ mod tests {
         assert!(should_handoff_to_companion(0, 2, true));
         // Nach Reset: PortEnable == 1 -> High-Speed -> bei EHCI behalten.
         assert!(!should_handoff_to_companion(PORTSC_PED, 2, true));
+    }
+
+    #[cfg(feature = "storage")]
+    #[test]
+    fn ehci_bulk_transfer_uses_dma_phys_in_qtd_and_cpu_virt_for_writes() {
+        #[repr(C, align(4096))]
+        struct AlignedPage([u8; 4096]);
+        let mut main_page = AlignedPage([0u8; 4096]);
+        let mut pair_page = AlignedPage([0u8; 4096]);
+        let mut data_buf = AlignedPage([0u8; 4096]);
+        let mut mmio = [0u32; 64];
+
+        let fake_main_dma = 0x1000_0000u32;
+        let fake_pair_dma = 0x1000_1000u32;
+        let fake_data_dma = 0x1000_2000u64;
+        let data_cpu = data_buf.0.as_mut_ptr() as usize;
+
+        struct OffsetPlat {
+            data_cpu: usize,
+            data_dma: u64,
+        }
+        impl HalPlatform for OffsetPlat {
+            fn stall_us(&mut self, _us: u64) {}
+            fn alloc_dma_pages(&mut self, _p: usize) -> Option<u64> {
+                None
+            }
+            fn alloc_pages(&mut self, _p: usize) -> Option<u64> {
+                None
+            }
+            fn free_pages(&mut self, _phys: u64, _p: usize) {}
+            fn phys_to_virt(&self, phys: u64) -> usize {
+                if phys == self.data_dma {
+                    self.data_cpu
+                } else {
+                    phys as usize
+                }
+            }
+            fn read_tsc(&self) -> u64 {
+                0
+            }
+        }
+
+        let mut hc = EhciController {
+            op_base: mmio.as_mut_ptr() as u64,
+            hccparams: 1,
+            port_count: 1,
+            companion_count: 0,
+            eecp_offset: 0,
+            dma_cpu: main_page.0.as_mut_ptr() as u64,
+            dma_phys: fake_main_dma,
+            periodic_cpu: 0,
+            intr_pipes: [IntrPipeSlot::empty(); MAX_INTERRUPT_PIPES_PER_HC],
+            bulk_pairs: [EhciBulkPairSlot::empty(); crate::MAX_BULK_PAIRS_PER_HC],
+            sts_after_rs: 0,
+            sts_after_rst: 0,
+            first_err_sts: 0,
+            first_err_tok: 0,
+            first_err_step: "",
+            legsup_after: 0,
+            pci_cmd: 0,
+        };
+        hc.bulk_pairs[0] = EhciBulkPairSlot {
+            active: true,
+            dev_addr: 2,
+            route: UsbRouteInfo::from_root_port(1),
+            speed: UsbSpeed::High,
+            dma_cpu: pair_page.0.as_mut_ptr() as u64,
+            dma_phys: fake_pair_dma,
+            in_ep_num: 1,
+            in_max_packet: 512,
+            in_toggle: false,
+            out_ep_num: 2,
+            out_max_packet: 512,
+            out_toggle: false,
+        };
+        let mut plat = OffsetPlat {
+            data_cpu,
+            data_dma: fake_data_dma,
+        };
+        let _ = hc.bulk_transfer(
+            crate::UsbBulkPairHandle(0),
+            false,
+            fake_data_dma,
+            512,
+            100,
+            &mut plat,
+        );
+        let qh = unsafe { *(pair_page.0.as_ptr() as *const EhciQh) };
+        let qtd = unsafe { *(pair_page.0.as_ptr().add(0x100) as *const EhciQtd) };
+        assert_eq!(qh.next_qtd, fake_pair_dma + 0x100);
+        assert_eq!(qtd.buffer[0], fake_data_dma as u32);
     }
 
     #[test]

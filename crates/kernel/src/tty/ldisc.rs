@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Zeilendisziplin (`LineDiscipline`) für das Rex-inspirierte TTY-Backend.
 //!
 //! Der Interrupt-/RX-Byte-Ring (`rx_ring: [u8; 256]`) bleibt statisch und
@@ -51,6 +50,14 @@ pub enum LdiscEvent {
     EnterVimCommand,
 }
 
+/// Zustand der interaktiven `Ctrl+R`-Rückwärtssuche durch die History (`[UX-06]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevSearchState {
+    pub query: String,
+    pub match_idx: Option<usize>,
+    pub saved_line: String,
+}
+
 /// Zeilendisziplin mit statischem `rx_ring`, UTF-8-Cursor-Editing und Heap-History.
 pub struct LineDiscipline {
     pub mode: LdiscMode,
@@ -69,6 +76,7 @@ pub struct LineDiscipline {
     last_ready_line: String,
     history: VecDeque<String>,
     history_cursor: Option<usize>,
+    rev_search: Option<RevSearchState>,
 }
 
 impl Default for LineDiscipline {
@@ -97,6 +105,7 @@ impl LineDiscipline {
             last_ready_line: String::new(),
             history: VecDeque::new(),
             history_cursor: None,
+            rev_search: None,
         }
     }
 
@@ -121,6 +130,7 @@ impl LineDiscipline {
             core::ptr::addr_of_mut!((*dst).last_ready_line).write(String::new());
             core::ptr::addr_of_mut!((*dst).history).write(VecDeque::new());
             core::ptr::addr_of_mut!((*dst).history_cursor).write(None);
+            core::ptr::addr_of_mut!((*dst).rev_search).write(None);
         }
     }
 
@@ -380,8 +390,146 @@ impl LineDiscipline {
         LdiscEvent::LineReady(len)
     }
 
+    /// Fügt `text` an der aktuellen Cursor-Position ein (z. B. `p` / `Ctrl+Y` Cross-Session-Yank).
+    pub fn paste_str(&mut self, text: &str) {
+        let mut inserted = false;
+        for ch in text.chars() {
+            if ch == '\r' || ch == '\n' {
+                continue;
+            }
+            if !self.insert_char(ch) {
+                break;
+            }
+            inserted = true;
+        }
+        if inserted {
+            self.bump_revision();
+        }
+    }
+
+    /// Liefert `(query, matched_cmd)`, solange `Ctrl+R` aktiv ist.
+    pub fn rev_search_prompt(&self) -> Option<(&str, &str)> {
+        let rs = self.rev_search.as_ref()?;
+        let matched = rs
+            .match_idx
+            .and_then(|i| self.history.get(i))
+            .map_or("", String::as_str);
+        Some((rs.query.as_str(), matched))
+    }
+
+    fn find_history_match_back(&self, query: &str, before_idx: usize) -> Option<usize> {
+        if self.history.is_empty() || before_idx == 0 {
+            return None;
+        }
+        let end = before_idx.min(self.history.len());
+        let q_low: String = query.chars().flat_map(char::to_lowercase).collect();
+        for idx in (0..end).rev() {
+            if q_low.is_empty() {
+                return Some(idx);
+            }
+            let h_low: String = self.history[idx]
+                .chars()
+                .flat_map(char::to_lowercase)
+                .collect();
+            if h_low.contains(q_low.as_str()) {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    fn update_rev_search_line(&mut self) {
+        let matched = self
+            .rev_search
+            .as_ref()
+            .and_then(|rs| rs.match_idx)
+            .and_then(|i| self.history.get(i))
+            .cloned();
+        if let Some(m) = matched {
+            self.set_line_str(&m);
+        } else {
+            self.bump_revision();
+        }
+    }
+
     /// Verarbeitet ein bereits dekodiertes Tastaturereignis (USB-HID oder CSI).
     pub fn apply_decoded_key(&mut self, key: DecodedKey) -> LdiscEvent {
+        // Interaktive `Ctrl+R`-Rückwärtssuche durch die History (`[UX-06]`).
+        if self.rev_search.is_some() {
+            match key {
+                DecodedKey::Control(0x12) => {
+                    let (q, start_before) = {
+                        let rs = self.rev_search.as_ref().unwrap();
+                        let cur = rs.match_idx.unwrap_or(self.history.len());
+                        (rs.query.clone(), cur)
+                    };
+                    let next = self.find_history_match_back(&q, start_before);
+                    if let Some(rs) = self.rev_search.as_mut() {
+                        if next.is_some() {
+                            rs.match_idx = next;
+                        }
+                    }
+                    self.update_rev_search_line();
+                    return LdiscEvent::LineMutated;
+                }
+                DecodedKey::Escape | DecodedKey::Control(0x07) | DecodedKey::Control(0x03) => {
+                    if let Some(rs) = self.rev_search.take() {
+                        self.set_line_str(&rs.saved_line);
+                    }
+                    return LdiscEvent::LineMutated;
+                }
+                DecodedKey::ArrowRight | DecodedKey::Tab => {
+                    self.rev_search = None;
+                    self.bump_revision();
+                    return LdiscEvent::LineMutated;
+                }
+                DecodedKey::Enter => {
+                    self.rev_search = None;
+                    return self.commit_line();
+                }
+                DecodedKey::Backspace => {
+                    let q = {
+                        let rs = self.rev_search.as_mut().unwrap();
+                        rs.query.pop();
+                        rs.query.clone()
+                    };
+                    let m = self.find_history_match_back(&q, self.history.len());
+                    if let Some(rs) = self.rev_search.as_mut() {
+                        rs.match_idx = m;
+                    }
+                    self.update_rev_search_line();
+                    return LdiscEvent::LineMutated;
+                }
+                DecodedKey::Unicode(ch) => {
+                    let q = {
+                        let rs = self.rev_search.as_mut().unwrap();
+                        if rs.query.len() + ch.len_utf8() <= 64 {
+                            rs.query.push(ch);
+                        }
+                        rs.query.clone()
+                    };
+                    let m = self.find_history_match_back(&q, self.history.len());
+                    if let Some(rs) = self.rev_search.as_mut() {
+                        rs.match_idx = m;
+                    }
+                    self.update_rev_search_line();
+                    return LdiscEvent::LineMutated;
+                }
+                _ => return LdiscEvent::None,
+            }
+        }
+        if key == DecodedKey::Control(0x12) {
+            let saved = String::from(self.current_line_str());
+            let initial = self.find_history_match_back("", self.history.len());
+            self.rev_search = Some(RevSearchState {
+                query: String::new(),
+                match_idx: initial,
+                saved_line: saved,
+            });
+            self.update_rev_search_line();
+            return LdiscEvent::LineMutated;
+        }
+
         match key {
             DecodedKey::Unicode(ch) => {
                 if self.insert_char(ch) {
@@ -994,5 +1142,39 @@ mod tests {
         assert_eq!(ld.process_next(), LdiscEvent::None); // '['
         assert_eq!(ld.process_next(), LdiscEvent::LineMutated); // 'A'
         assert_eq!(ld.current_line_str(), "sys");
+    }
+
+    #[test]
+    fn ctrl_r_reverse_isearch_cycles_matches_and_cancels_cleanly() {
+        let mut ld = LineDiscipline::new();
+        for cmd in ["lsblk", "lspci -v", "mem --top", "lspci"] {
+            ld.set_line_str(cmd);
+            let _ = ld.apply_decoded_key(DecodedKey::Enter);
+        }
+        ld.set_line_str("original");
+
+        // Ctrl+R starten -> Query "ls" findet zuerst "lspci".
+        assert_eq!(
+            ld.apply_decoded_key(DecodedKey::Control(0x12)),
+            LdiscEvent::LineMutated
+        );
+        let _ = ld.apply_decoded_key(DecodedKey::Unicode('l'));
+        let _ = ld.apply_decoded_key(DecodedKey::Unicode('s'));
+        assert_eq!(ld.rev_search_prompt(), Some(("ls", "lspci")));
+        assert_eq!(ld.current_line_str(), "lspci");
+
+        // Erneutes Ctrl+R springt zum älteren Treffer "lspci -v".
+        let _ = ld.apply_decoded_key(DecodedKey::Control(0x12));
+        assert_eq!(ld.rev_search_prompt(), Some(("ls", "lspci -v")));
+        assert_eq!(ld.current_line_str(), "lspci -v");
+
+        // Noch ein Ctrl+R springt zu "lsblk".
+        let _ = ld.apply_decoded_key(DecodedKey::Control(0x12));
+        assert_eq!(ld.rev_search_prompt(), Some(("ls", "lsblk")));
+
+        // Abbruch per Esc stellt die ursprüngliche Zeile wieder her.
+        let _ = ld.apply_decoded_key(DecodedKey::Escape);
+        assert_eq!(ld.rev_search_prompt(), None);
+        assert_eq!(ld.current_line_str(), "original");
     }
 }

@@ -41,6 +41,16 @@ Vor dem Start des Releases auf `dev` sicherstellen:
    Squash-Commit trägt und Git Historien-Konflikte meldet, nach Rücksprache mit dem User
    `git fetch origin main && git merge -s ours origin/main --no-edit && git push origin dev` ausführen,
    damit der aktuelle `dev`-Baum verlustfrei in `main` gemergt werden kann.
+   - **Schutz vor parallelen lokalen Commits/Änderungen:** Vor `git merge -s ours` unbedingt
+     `git log --oneline origin/dev..HEAD` und `git status --short` prüfen. Liegen auf lokalem `dev`
+     bereits parallele Folge-Milestone-Commits oder gestagte Dateien (die **nicht** ins Release
+     gehören), **nicht** direkt lokal mergen, sondern einen sauberen Release-Merge-Commit ohne
+     Index-/Working-Tree-Einfluss erzeugen und direkt nach `origin/dev` pushen:
+     ```bash
+     MERGE_SHA=$(git commit-tree <release-sha>^{tree} -p <origin-dev-sha> -p <origin-main-sha> -m "Merge remote-tracking branch 'origin/main' into dev")
+     git push origin "${MERGE_SHA}:refs/heads/dev"
+     ```
+     *(Danach den lokalen unpushten Merge-Commit ggf. mit `git reset --soft <lokaler-folgestand>` zurücknehmen, ohne fremde Commits zu überschreiben.)*
 4. PR in `main` mergen (`gh pr merge <nr> --merge`) und lokalen Stand holen (`git fetch origin main`).
 
 ## 2. Pflichtschritt: `release/vX.Y.Z`-Branch pushen (CI-Trigger!)
@@ -84,6 +94,11 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
      mcopy -i ferrumos.img@@1048576 ::/EFI/BOOT/kernel.a1181 ::/EFI/BOOT/kernel.a1278 ::/EFI/BOOT/kernel.a1425 ::/EFI/BOOT/kernel.a1502 .
      ```
    - Temporäres Verzeichnis `/tmp/ferrum-rel-verify` anschließend wieder entfernen.
+   - Versionsprüfung in `BOOTX64.EFI`: Eingebettet ist `vX.Y.<commits>+<short_hash>` (nicht bloß
+     `X.Y.0` wie in `FERRUM.TXT`) — gegen `b"X.Y."` / `b"<short_hash>"` und Byte-Gleichheit mit
+     `ferrum-boot.efi` prüfen.
+   - Hinweis: `gh`, `git push`, `lsblk` (udev-Labels) und `udisksctl` benötigen in der CLI-Sandbox
+     `BypassSandbox: true`.
 
 ## 4. QEMU-Screenshot erzeugen & strukturierte Release-Notes pflegen
 
@@ -130,6 +145,9 @@ Wenn der `FERRUMOS`-USB-Stick für Hardware-Tests eingesteckt ist, den finalen R
    - **`System/Library/CoreServices/boot.efi`** (+ `.disk_label*`), sofern vorhanden (Apple EFI bootet
      diesen blessed Pfad vorrangig vor `EFI/BOOT/BOOTX64.EFI`!)
    - Alle `EFI/BOOT/kernel.a1181`..`kernel.a1502`, `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
+   - Vorzugsweise direkt die aus dem verifizierten, Ed25519-signierten Release-`ferrumos.img@@1048576`
+     per `mcopy` nach `/tmp/ferrum-rel-stage` extrahierten Dateien (nicht den lokalen Dev-Build)
+     synchronisieren, inkl. `.disk_label*` auch unter `System/Library/CoreServices/`, sofern vorhanden.
 3. Eingebetteten Versionsstring (`X.Y.Z+<hash>`) in `BOOTX64.EFI` und `boot.efi` gegenprüfen, `sync`
    ausführen und per `udisksctl unmount -b /dev/sdX1` sauber aushängen.
 
@@ -147,9 +165,13 @@ Zurück auf Branch `dev`:
      gegen den Vorgänger-Release und `assets/icons.webp` prüfen, damit der Farbton garantiert **vorwärts**
      in der Palette wandert (Referenzwerte: `v0.4` = `04` Azur `203°`, `v0.5` = `05` Türkis `188°`,
      `v0.6` = `06` Mintgrün `168°`, `v0.7` = `07` Smaragdgrün `152°`, `v0.8` = `08` Grün `136°`,
-     `v0.9` = `09` `120°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
+     `v0.9` = `09` `120°`, `v0.10` = `10` `104°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
+   - Im `magick`-Format-String keine `% `-Sequenzen verwenden; exakt `"H=%[fx:round(mean.r*360)]°\n"` nutzen.
    - Farbton unter Erhalt des Alpha-Kanals zuerst auf eine Vorschau-Datei verschieben
      (`magick assets/ferrum.png -modulate 100,100,<hue_faktor> /tmp/ferrum-next.png`), visuell + per HSL
      gegen Vorgänger und `assets/icons.webp` prüfen und erst dann nach `assets/ferrum.png` übernehmen.
 3. **Gezielt committen & pushen:** Nur `Cargo.toml`, `Cargo.lock`, `scripts/make-usb-img.sh`,
    `scripts/update-usb-efi.sh` und `assets/ferrum.png` stagen, committen und auf `dev` pushen.
+   - Bei parallelen lokalen Commits/Edits auf `dev` den 5-Datei-Bump in einem losgelösten Worktree
+     (`git worktree add --detach /tmp/ferrum-bump origin/dev`) committen, direkt nach `origin/dev`
+     pushen und das Worktree danach mit `git worktree remove --force /tmp/ferrum-bump` aufräumen.

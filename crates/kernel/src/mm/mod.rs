@@ -14,9 +14,11 @@ pub mod buddy;
 pub mod paging;
 pub mod reclaim;
 pub mod slub;
+pub mod stack_probe;
 pub mod sync;
 
 pub use reclaim::ReclaimStats;
+pub use stack_probe::StackWatermark;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -63,6 +65,88 @@ static TSC_HZ_CACHED: AtomicU64 = AtomicU64::new(0);
 static HEAP_SELFTEST_OK: AtomicBool = AtomicBool::new(false);
 static STACK_GUARD_START: AtomicU64 = AtomicU64::new(0);
 static STACK_GUARD_END: AtomicU64 = AtomicU64::new(0);
+/// Offset der Direct Physical Map (in M10 = `0`, in M11 Phase 1 = `0xFFFF_8000_0000_0000`).
+pub static KERNEL_PHYS_OFFSET: AtomicU64 = AtomicU64::new(0);
+/// Physische Adresse der Kernel-/EFI-PML4 mit aktivem Lower-Half-Identity-Mapping
+/// für `EfiRuntimeServicesCode` (Typ 5) und Firmware-Daten (ohne `SetVirtualAddressMap`).
+static KERNEL_EFI_PML4: AtomicU64 = AtomicU64::new(0);
+/// Serialisiert UEFI-Runtime-Aufrufe (`GetVariable`/`SetVariable`) mit `cli` + `CR3`-Guard.
+static EFI_RUNTIME_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+
+/// Übersetzt eine physische Adresse über [`KERNEL_PHYS_OFFSET`] in eine virtuelle CPU-Adresse.
+#[inline]
+pub fn phys_to_virt(phys: u64) -> usize {
+    phys.wrapping_add(KERNEL_PHYS_OFFSET.load(Ordering::Relaxed)) as usize
+}
+
+/// Liefert die physische Adresse der `KERNEL_EFI_PML4` (`0`, solange Paging inaktiv ist).
+#[inline]
+pub fn kernel_efi_pml4_phys() -> u64 {
+    KERNEL_EFI_PML4.load(Ordering::Acquire)
+}
+
+/// RAII-Guard für UEFI-Runtime-Services-Aufrufe (`GetVariable` / `SetVariable`).
+///
+/// Sperrt Interrupts über `EFI_RUNTIME_LOCK` (`cli`), schaltet bei abweichendem `CR3`
+/// vorübergehend auf `KERNEL_EFI_PML4` um (da Apple-EFI ohne `SetVirtualAddressMap`
+/// ein aktives Lower-Half-Identity-Mapping erwartet) und stellt beim `Drop` das
+/// ursprüngliche `CR3` sowie den Interrupt-Zustand wieder her.
+pub struct EfiRuntimeCallGuard {
+    _lock: sync::IrqSpinGuard<'static, ()>,
+    saved_cr3: u64,
+    switched: bool,
+}
+
+impl EfiRuntimeCallGuard {
+    /// Betritt den geschützten UEFI-Runtime-Kontext.
+    #[inline]
+    pub fn enter() -> Self {
+        let lock = EFI_RUNTIME_LOCK.lock();
+        let saved_cr3 = paging::read_cr3();
+        let efi_pml4 = kernel_efi_pml4_phys();
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        let switched = if efi_pml4 != 0 && (saved_cr3 & !0xFFF) != (efi_pml4 & !0xFFF) {
+            unsafe {
+                core::arch::asm!(
+                    "mov cr3, {0}",
+                    in(reg) efi_pml4,
+                    options(nostack, preserves_flags)
+                );
+            }
+            true
+        } else {
+            false
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+        let switched = {
+            let _ = efi_pml4;
+            false
+        };
+        Self {
+            _lock: lock,
+            saved_cr3,
+            switched,
+        }
+    }
+}
+
+impl Drop for EfiRuntimeCallGuard {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        if self.switched {
+            unsafe {
+                core::arch::asm!(
+                    "mov cr3, {0}",
+                    in(reg) self.saved_cr3,
+                    options(nostack, preserves_flags)
+                );
+            }
+        }
+        #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+        let _ = (self.switched, self.saved_cr3);
+    }
+}
 
 /// Vollständige Live-KPI-Momentaufnahme der Speicherverwaltung (ohne Heap-Allokation).
 #[derive(Clone, Copy, Debug, Default)]
@@ -71,6 +155,8 @@ pub struct MmKpiSnapshot {
     pub paging: PagingStats,
     pub slub: SlubStats,
     pub reclaim: ReclaimStats,
+    pub bsp_stack: StackWatermark,
+    pub ist1_stack: StackWatermark,
     pub tsc_hz: u64,
     pub selftest_ok: bool,
 }
@@ -124,6 +210,8 @@ pub fn kpi_snapshot() -> MmKpiSnapshot {
         paging,
         slub,
         reclaim: reclaim::stats(),
+        bsp_stack: stack_probe::scan_bsp_stack_watermark(),
+        ist1_stack: stack_probe::scan_ist1_stack_watermark(),
         tsc_hz: TSC_HZ_CACHED.load(Ordering::Relaxed),
         selftest_ok: HEAP_SELFTEST_OK.load(Ordering::Relaxed),
     }
@@ -456,6 +544,74 @@ pub fn map_mmio_uc(_phys_start: u64, len: u64) -> bool {
     len == 0
 }
 
+/// Hebt das Mapping einer einzelnen `4-KiB`-Seite auf (z. B. `AP1`-Stack-Guard-Page)
+/// und invalidiert ihren TLB-Eintrag.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn unmap_4k_guard(phys: u64) -> bool {
+    let mut buddy = BUDDY_ALLOC.lock();
+    let mut pstats = PAGING_STATS.lock();
+    if !pstats.active {
+        return false;
+    }
+    let page = phys & !0xFFF;
+    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
+        buddy
+            .alloc_order(0, ZonePolicy::NormalPreferred)
+            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+    });
+    let ok = builder.unmap_4k(page).is_some();
+    pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
+    drop(pstats);
+    drop(buddy);
+    if ok {
+        paging::invlpg_range(page, PAGE_SIZE as u64);
+    }
+    ok
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub fn unmap_4k_guard(_phys: u64) -> bool {
+    false
+}
+
+/// Schaltet die `4-KiB`-`AP1`-Trampolin-Seite `< 1 MiB` strikt `W^X`-konform um:
+/// - `exec == true`: `PTE_PRESENT` (`R+X`, ohne `W`, ohne `NX` → `0` `RWX`-Pages!).
+/// - `exec == false`: `PTE_PRESENT | PTE_WRITABLE | PTE_NX` (`RW+NX`).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn set_trampoline_rx(phys: u64, exec: bool) -> bool {
+    let mut buddy = BUDDY_ALLOC.lock();
+    let mut pstats = PAGING_STATS.lock();
+    if !pstats.active {
+        return false;
+    }
+    let page = phys & !0xFFF;
+    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
+        buddy
+            .alloc_order(0, ZonePolicy::NormalPreferred)
+            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+    });
+    let flags = if exec {
+        PTE_PRESENT
+    } else {
+        PTE_PRESENT | PTE_WRITABLE | PTE_NX
+    };
+    let ok = builder.map_4k(page, flags, CacheMode::Wb).is_some();
+    pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
+    drop(pstats);
+    drop(buddy);
+    if ok {
+        paging::invlpg_range(page, PAGE_SIZE as u64);
+    }
+    ok
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub fn set_trampoline_rx(_phys: u64, _exec: bool) -> bool {
+    false
+}
+
 /// Führt ausschließlich `EfiACPIReclaimMemory` (UEFI-Typ `9`) dem `BuddyAllocator` zu.
 ///
 /// # Safety
@@ -751,11 +907,15 @@ unsafe fn build_and_activate_paging(
     gpu_bar0: u64,
 ) -> Option<PagingStats> {
     let mut buddy = BUDDY_ALLOC.lock();
-    let mut builder = PageTableBuilder::new(0, max_phys_bits, || {
+    // Root-PML4 (`CR3`) zwingend unterhalb von 4 GiB (`ZoneDma32`) anlegen, damit das
+    // 32-Bit-Protected-Mode-Trampolin von `AP1` (`mov cr3, eax`) `CR3` auf 8-/16-GiB-
+    // MacBooks (`A1278`, `A1425`, `A1502`) niemals auf 32 Bit abschneidet!
+    let pml4_phys = buddy.alloc_order(0, ZonePolicy::Dma32Only)?;
+    let mut builder = PageTableBuilder::new_with_pml4(pml4_phys, 0, max_phys_bits, || {
         buddy
             .alloc_order(0, ZonePolicy::NormalPreferred)
             .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
-    })?;
+    });
 
     // Untere 1 MiB (BIOS/EBDA/COM/VGA-Historie) als RW+NX+WB mappen (Null-Page wird später entmappt).
     builder.map_range(
@@ -904,6 +1064,7 @@ unsafe fn build_and_activate_paging(
     drop(buddy);
 
     // EFER.NXE + IA32_PAT + CR3 + CR0.WP scharfschalten!
+    KERNEL_EFI_PML4.store(pml4_phys, Ordering::Release);
     unsafe { paging::activate_paging(pml4_phys) };
 
     Some(PagingStats {

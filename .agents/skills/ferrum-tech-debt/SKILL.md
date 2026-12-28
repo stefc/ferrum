@@ -1,10 +1,11 @@
 ---
 name: ferrum-tech-debt
 description: >-
-  Use this skill when auditing, recording, prioritizing, or reviewing technical debt
-  (`[TD-XX]` tickets in `docs/backlog-plan.md`) in FerrumOS, or when proposing concrete
-  ideas to accelerate boot/runtime performance and improve the "Forge Glass" UX on
-  MacBook hardware (`A1181`..`A1708`).
+  Use this skill when adding, updating, auditing, prioritizing, or reviewing backlog items
+  and technical debt (`[TD-XX]`, `[PERF-XX]`, `[UX-XX]`, or user-requested items in
+  `docs/backlog-plan.md`) in FerrumOS, or when proposing concrete ideas to accelerate
+  boot/runtime performance and improve the "Forge Glass" UX on MacBook hardware
+  (`A1181`..`A1708`).
 ---
 
 # FerrumOS Tech-Debt-Audit, Performance- & UX-Ideen
@@ -51,7 +52,7 @@ Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezi
    - Abweichungen zwischen Implementierung und `README.md`, `docs/architecture.md`,
      `docs/NVRAM_SPEC.md`, `docs/roadmap.md` oder `.github/workflows/*.yml`.
 
-## 3. `[TD-XX]`-Tickets priorisieren & in `docs/backlog-plan.md` pflegen
+## 3. Backlog-Punkte & `[TD-XX]`-Tickets in `docs/backlog-plan.md` pflegen
 
 - Priorisiere nach **Risiko × Hebel**:
   1. Hardware-/Daten-/Speicher-Sicherheit (`WPROT`, `VT-d`, `RW1C`, DMA-Leaks, Stack-Overflow),
@@ -65,6 +66,15 @@ Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezi
     Konkreter Befund mit relativen Links (`[`crates/...`](../crates/...)`), Ursache und realem
     Risiko/Overhead. *Ziel:* Klar abnehmbarer Zielzustand inkl. Test-/Verifikationskriterium.
   ```
+- **Kürze-Invariante & Code-IST-Abgleich bei Backlog-Einträgen:**
+  - Formuliere jeden neuen Punkt in `docs/backlog-plan.md` (insbesondere vom Nutzer diktierte UX-,
+    Shell-, Hardware- oder Performance-Punkte) prägnant in **maximal 4 Sätzen** — keine ausufernden
+    Mini-Spezifikationen oder tief verschachtelten Unterlisten (Detailpläne gehören in
+    `docs/planning/M<N>.md`).
+  - Prüfe vor dem Eintragen kurz den realen Code-IST-Stand (`git grep` / relevante Module) sowie
+    bestehende `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Tickets: benenne bereits vorhandene
+    Teil-Implementierungen ehrlich (z. B. offene Hardware-Verifikation) und setze Querverweise
+    (`vgl. [UX-02]`, `ergänzt [PERF-03]`) statt Duplikate anzulegen.
 - Trage neue Tickets erst in `docs/backlog-plan.md` ein, wenn der Nutzer das Festhalten angefragt
   oder der Auswahl zugestimmt hat.
 

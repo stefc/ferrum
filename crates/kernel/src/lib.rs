@@ -19,9 +19,32 @@ pub mod audio;
 pub mod drivers;
 pub mod fs;
 pub mod graphics;
+#[cfg_attr(
+    any(
+        all(target_arch = "x86_64", target_os = "none"),
+        not(any(
+            feature = "target-a1181",
+            feature = "target-a1278",
+            feature = "target-a1425",
+            feature = "target-a1502"
+        ))
+    ),
+    allow(dead_code)
+)]
+pub mod hud;
 pub mod input;
+pub mod media_worker;
 pub mod mm;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
+pub mod panic;
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
+pub mod platform;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
+pub mod runtime;
 pub mod sched;
+pub mod services;
 pub mod shell;
 pub mod terminal;
 pub mod tty;

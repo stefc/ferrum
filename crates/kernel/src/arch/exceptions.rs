@@ -117,11 +117,26 @@ pub fn read_cr2() -> u64 {
     0
 }
 
-/// Signatur eines registrierten Exception-Handlers `(frame, cr2) -> !`.
+/// Signatur eines registrierten Kernel-Exception-Handlers `(frame, cr2) -> !`.
 pub type ExceptionHandlerFn = fn(&ExceptionFrame, u64) -> !;
+
+/// Signatur eines rückkehrfähigen Ring-3-Fault-Handlers `(frame, cr2) -> bool`.
+///
+/// Gibt `true` zurück, wenn der Fault behandelt bzw. der Zielkontext umgeschaltet wurde
+/// und `isr_common` per `iretq` zurückkehren soll (ohne `IN_EXCEPTION` zu sperren).
+pub type UserFaultHandlerFn = fn(&mut ExceptionFrame, u64) -> bool;
+
+/// Prüft anhand des gespeicherten `CS`-Selektors, ob die Exception aus Ring 3 stammt.
+#[inline]
+pub const fn is_user_mode_cs(cs: u64) -> bool {
+    (cs & 3) == 3
+}
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 static EXCEPTION_HANDLER: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static USER_FAULT_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 static IN_EXCEPTION: AtomicBool = AtomicBool::new(false);
@@ -135,13 +150,42 @@ pub fn set_handler(handler: ExceptionHandlerFn) {
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 pub fn set_handler(_handler: ExceptionHandlerFn) {}
 
+/// Registriert den optionalen Ring-3-User-Fault-Handler (vorbereitet für M11).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
+pub fn set_user_fault_handler(handler: UserFaultHandlerFn) {
+    USER_FAULT_HANDLER.store(handler as usize, Ordering::SeqCst);
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub fn set_user_fault_handler(_handler: UserFaultHandlerFn) {}
+
 /// Zentraler Rust-Dispatcher, aufgerufen vom gemeinsamen ASM-Stub.
+///
+/// Gibt `1` zurück, wenn ein Ring-3-Fault (`CS & 3 == 3`) durch den registrierten
+/// [`UserFaultHandlerFn`] behandelt wurde und per `iretq` zurückgekehrt werden darf;
+/// andernfalls wird im Ring-0-Fault-Pfad angehalten bzw. an den Crash-Screen delegiert.
 ///
 /// # Safety
 /// Wird ausschließlich aus den `global_asm!`-Exception-Stubs mit gültigem `frame` aufgerufen.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[no_mangle]
-pub extern "sysv64" fn rust_exception_dispatch(frame: &ExceptionFrame) -> ! {
+pub extern "sysv64" fn rust_exception_dispatch(frame: &mut ExceptionFrame) -> u64 {
+    let cr2 = if frame.vector == 14 { read_cr2() } else { 0 };
+
+    // Ring-3-Faults dürfen niemals den globalen Ring-0-Crash-Freeze (`IN_EXCEPTION`) auslösen.
+    if is_user_mode_cs(frame.cs) {
+        let uptr = USER_FAULT_HANDLER.load(Ordering::SeqCst);
+        if uptr != 0 {
+            // SAFETY: `set_user_fault_handler` speichert ausschließlich einen gültigen Zeiger.
+            let uhandler: UserFaultHandlerFn = unsafe { core::mem::transmute(uptr) };
+            if uhandler(frame, cr2) {
+                return 1;
+            }
+        }
+    }
+
     if IN_EXCEPTION.swap(true, Ordering::SeqCst) {
         // Re-Entrancy-Schutz: sofort anhalten, um Triple-Fault-Schleifen zu vermeiden.
         loop {
@@ -150,7 +194,6 @@ pub extern "sysv64" fn rust_exception_dispatch(frame: &ExceptionFrame) -> ! {
             }
         }
     }
-    let cr2 = if frame.vector == 14 { read_cr2() } else { 0 };
     let ptr = EXCEPTION_HANDLER.load(Ordering::SeqCst);
     if ptr != 0 {
         // SAFETY: `set_handler` speichert ausschließlich einen gültigen `ExceptionHandlerFn`-Zeiger.
@@ -228,11 +271,43 @@ core::arch::global_asm!(
     "  push r13",
     "  push r14",
     "  push r15",
+    // ExceptionFrame::cs liegt bei Offset 18 * 8 = 144 Bytes.
+    "  test byte ptr [rsp + 144], 3",
+    "  jz 1f",
+    "  swapgs",
+    "1:",
     "  mov rdi, rsp",
+    "  mov rbx, rsp",
     "  and rsp, -16",
     "  call rust_exception_dispatch",
+    "  mov rsp, rbx",
+    "  test rax, rax",
+    "  jz 3f",
+    "  test byte ptr [rsp + 144], 3",
+    "  jz 2f",
+    "  swapgs",
+    "2:",
+    "  pop r15",
+    "  pop r14",
+    "  pop r13",
+    "  pop r12",
+    "  pop r11",
+    "  pop r10",
+    "  pop r9",
+    "  pop r8",
+    "  pop rbp",
+    "  pop rdi",
+    "  pop rsi",
+    "  pop rdx",
+    "  pop rcx",
+    "  pop rbx",
+    "  pop rax",
+    "  add rsp, 16",
+    "  iretq",
+    "3:",
     "  cli",
     "  hlt",
+    "  jmp 3b",
 );
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

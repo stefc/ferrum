@@ -9,17 +9,23 @@ use xmas_elf::program::{ProgramHeader, Type as PhType};
 use xmas_elf::ElfFile;
 
 /// Beschreibung eines erfolgreich validierten ELF64-Kernel-Images.
+///
+/// Trennt physische Ladeadresse (`p_paddr`, mit Fallback auf `p_vaddr` bei `p_paddr == 0`)
+/// strikt vom virtuellen Einstiegspunkt (`e_entry`), sodass Higher-Half-Kernel (M11)
+/// ohne Änderung am Loader physisch geladen werden können.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Elf64Summary {
-    /// Einstiegspunkt (`e_entry`).
-    pub entry_addr: u64,
-    /// Niedrigste physische Adresse aller `PT_LOAD`-Segmente (4-KiB-aligned abwärts).
-    pub load_start: u64,
-    /// Höchste physische Adresse aller `PT_LOAD`-Segmente (exklusiv, 4-KiB-aligned aufwärts).
-    pub load_end: u64,
+    /// Virtueller Einstiegspunkt (`e_entry`).
+    pub entry_vaddr: u64,
+    /// Niedrigste physische Ladeadresse aller `PT_LOAD`-Segmente (4-KiB-aligned abwärts).
+    pub phys_load_start: u64,
+    /// Höchste physische Ladeadresse aller `PT_LOAD`-Segmente (exklusiv, 4-KiB-aligned aufwärts).
+    pub phys_load_end: u64,
+    /// Niedrigste virtuelle Adresse aller `PT_LOAD`-Segmente (4-KiB-aligned abwärts).
+    pub virt_load_start: u64,
     /// Anzahl der ladbaren `PT_LOAD`-Segmente.
     pub load_segments: usize,
-    /// Größe der geladenen Daten in Bytes (`load_end - load_start`).
+    /// Größe der geladenen Daten in Bytes (`phys_load_end - phys_load_start`).
     pub total_mem_bytes: usize,
     /// `true`, wenn es sich um ein `ET_DYN`-Image handelt.
     pub is_pie: bool,
@@ -38,7 +44,17 @@ pub enum Elf64Error {
     AddressOverflow,
 }
 
-/// Validiert `data` mit `xmas-elf` und liefert Ladebereich sowie Einstiegspunkt.
+/// Ermittelt die physische Zieladresse eines `PT_LOAD`-Segments (`p_paddr`, Fallback `p_vaddr`).
+#[inline]
+const fn segment_phys_addr(paddr: u64, vaddr: u64) -> u64 {
+    if paddr != 0 {
+        paddr
+    } else {
+        vaddr
+    }
+}
+
+/// Validiert `data` mit `xmas-elf` und liefert physischen Ladebereich sowie virtuellen Einstiegspunkt.
 pub fn inspect_elf64(data: &[u8]) -> Result<Elf64Summary, Elf64Error> {
     let elf = ElfFile::new(data).map_err(Elf64Error::ParseError)?;
     let pt1 = &elf.header.pt1;
@@ -59,16 +75,23 @@ pub fn inspect_elf64(data: &[u8]) -> Result<Elf64Summary, Elf64Error> {
         _ => return Err(Elf64Error::UnsupportedType),
     };
 
-    let mut min_addr = u64::MAX;
-    let mut max_addr = 0u64;
+    let mut min_paddr = u64::MAX;
+    let mut max_paddr = 0u64;
+    let mut min_vaddr = u64::MAX;
     let mut load_segments = 0usize;
 
     for ph in elf.program_iter() {
         if ph.get_type().map_err(Elf64Error::ParseError)? != PhType::Load {
             continue;
         }
-        let (file_off, file_sz, mem_sz, vaddr) = match ph {
-            ProgramHeader::Ph64(h) => (h.offset, h.file_size, h.mem_size, h.virtual_addr),
+        let (file_off, file_sz, mem_sz, vaddr, paddr_raw) = match ph {
+            ProgramHeader::Ph64(h) => (
+                h.offset,
+                h.file_size,
+                h.mem_size,
+                h.virtual_addr,
+                h.physical_addr,
+            ),
             ProgramHeader::Ph32(_) => return Err(Elf64Error::NotElf64),
         };
         if file_sz > mem_sz {
@@ -83,46 +106,54 @@ pub fn inspect_elf64(data: &[u8]) -> Result<Elf64Summary, Elf64Error> {
         if mem_sz == 0 {
             continue;
         }
-        let seg_end = vaddr
+        let paddr = segment_phys_addr(paddr_raw, vaddr);
+        let seg_pend = paddr
             .checked_add(mem_sz)
             .ok_or(Elf64Error::AddressOverflow)?;
-        if vaddr < min_addr {
-            min_addr = vaddr;
+        if paddr < min_paddr {
+            min_paddr = paddr;
         }
-        if seg_end > max_addr {
-            max_addr = seg_end;
+        if seg_pend > max_paddr {
+            max_paddr = seg_pend;
+        }
+        if vaddr < min_vaddr {
+            min_vaddr = vaddr;
         }
         load_segments += 1;
     }
 
-    if load_segments == 0 || min_addr >= max_addr {
+    if load_segments == 0 || min_paddr >= max_paddr {
         return Err(Elf64Error::NoLoadSegments);
     }
 
-    let load_start = min_addr & !0xFFF;
-    let load_end = max_addr
+    let phys_load_start = min_paddr & !0xFFF;
+    let phys_load_end = max_paddr
         .checked_add(0xFFF)
         .ok_or(Elf64Error::AddressOverflow)?
         & !0xFFF;
-    let total_mem_bytes =
-        usize::try_from(load_end - load_start).map_err(|_| Elf64Error::AddressOverflow)?;
+    let virt_load_start = min_vaddr & !0xFFF;
+    let total_mem_bytes = usize::try_from(phys_load_end - phys_load_start)
+        .map_err(|_| Elf64Error::AddressOverflow)?;
 
     Ok(Elf64Summary {
-        entry_addr: pt2.entry_point(),
-        load_start,
-        load_end,
+        entry_vaddr: pt2.entry_point(),
+        phys_load_start,
+        phys_load_end,
+        virt_load_start,
         load_segments,
         total_mem_bytes,
         is_pie,
     })
 }
 
-/// Lädt alle `PT_LOAD`-Segmente eines validierten ELF64-Images in den Speicher,
-/// wobei `base_offset` zu den Segment- und Einstiegsadressen addiert wird
-/// (für `ET_EXEC` = `0`, für `ET_DYN` die allozierte Zielbasis).
+/// Lädt alle `PT_LOAD`-Segmente eines validierten ELF64-Images an ihre physische Zieladresse
+/// (`p_paddr + base_offset`, Fallback `p_vaddr + base_offset`).
+///
+/// Für `ET_EXEC` ist `base_offset = 0`; für `ET_DYN` gibt `base_offset` die Verschiebung
+/// gegenüber `phys_load_start` an. `entry_vaddr` bleibt das virtuelle `e_entry + base_offset`.
 ///
 /// # Safety
-/// Der Zielbereich `[load_start + base_offset, load_end + base_offset)` muss
+/// Der physische Zielbereich `[phys_load_start + base_offset, phys_load_end + base_offset)` muss
 /// exklusiv alloziert, schreibbar und direkt im aktuellen Adressraum gemappt sein.
 pub unsafe fn load_elf64_segments(
     data: &[u8],
@@ -132,14 +163,14 @@ pub unsafe fn load_elf64_segments(
     let elf = ElfFile::new(data).map_err(Elf64Error::ParseError)?;
 
     let target_start = summary
-        .load_start
+        .phys_load_start
         .checked_add(base_offset)
         .ok_or(Elf64Error::AddressOverflow)?;
     let target_end = summary
-        .load_end
+        .phys_load_end
         .checked_add(base_offset)
         .ok_or(Elf64Error::AddressOverflow)?;
-    // Auf 32-Bit-EFI müssen alle Kernel-Segmente innerhalb des 4-GiB-Identity-Mappings liegen.
+    // Auf 32-Bit-EFI müssen alle physischen Kernel-Segmente innerhalb von 4 GiB liegen.
     #[cfg(target_pointer_width = "32")]
     if target_end > u32::MAX as u64 {
         return Err(Elf64Error::AddressOverflow);
@@ -154,19 +185,20 @@ pub unsafe fn load_elf64_segments(
         if ph.get_type().map_err(Elf64Error::ParseError)? != PhType::Load {
             continue;
         }
-        let (file_off, file_sz, mem_sz, vaddr) = match ph {
+        let (file_off, file_sz, mem_sz, vaddr, paddr_raw) = match ph {
             ProgramHeader::Ph64(h) => (
                 usize::try_from(h.offset).map_err(|_| Elf64Error::AddressOverflow)?,
                 usize::try_from(h.file_size).map_err(|_| Elf64Error::AddressOverflow)?,
                 usize::try_from(h.mem_size).map_err(|_| Elf64Error::AddressOverflow)?,
                 h.virtual_addr,
+                h.physical_addr,
             ),
             ProgramHeader::Ph32(_) => return Err(Elf64Error::NotElf64),
         };
         if mem_sz == 0 || file_sz == 0 {
             continue;
         }
-        let dst_addr = vaddr
+        let dst_addr = segment_phys_addr(paddr_raw, vaddr)
             .checked_add(base_offset)
             .ok_or(Elf64Error::AddressOverflow)?;
         #[cfg(target_pointer_width = "32")]
@@ -187,14 +219,9 @@ pub unsafe fn load_elf64_segments(
         }
     }
 
-    summary.load_start = target_start;
-    summary.load_end = summary
-        .load_end
-        .checked_add(base_offset)
-        .ok_or(Elf64Error::AddressOverflow)?;
-    summary.entry_addr = summary
-        .entry_addr
-        .checked_add(base_offset)
-        .ok_or(Elf64Error::AddressOverflow)?;
+    summary.phys_load_start = target_start;
+    summary.phys_load_end = target_end;
+    summary.virt_load_start = summary.virt_load_start.wrapping_add(base_offset);
+    summary.entry_vaddr = summary.entry_vaddr.wrapping_add(base_offset);
     Ok(summary)
 }

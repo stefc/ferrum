@@ -365,6 +365,8 @@ pub(crate) struct HudRuntimeState {
     pub(crate) last_drawn_ldisc_rev: u64,
     pub(crate) last_drawn_vim_rev: u64,
     pub(crate) rendered_dir: tty::CompassDir,
+    /// Zeitstempel (ms), bis zu dem ein kurzer bernsteinfarbener Hotplug-Pulse im HUD läuft.
+    pub(crate) hotplug_pulse_until_ms: u64,
 }
 
 /// Zentraler, nach `mm::init()` auf dem SLUB/Buddy-Heap allozierter Laufzeitzustand.
@@ -377,6 +379,41 @@ pub(crate) struct HudRuntimeState {
     )),
     allow(dead_code)
 )]
+/// Wrapper um [`EfiRuntimeNvramBackend`], der jeden `GetVariable`-/`SetVariable`-Aufruf
+/// mit [`crate::mm::EfiRuntimeCallGuard`] (`IrqSpinLock` + `KERNEL_EFI_PML4`-`CR3`-Guard) absichert.
+pub(crate) struct GuardedEfiNvramBackend(EfiRuntimeNvramBackend);
+
+impl GuardedEfiNvramBackend {
+    pub(crate) const fn new(get_variable_addr: u64, set_variable_addr: u64) -> Self {
+        Self(EfiRuntimeNvramBackend::new(
+            get_variable_addr,
+            set_variable_addr,
+        ))
+    }
+}
+
+impl ferrum_hal::nvram::NvramReadBackend for GuardedEfiNvramBackend {
+    fn get_var(
+        &self,
+        name_utf16: *const u16,
+        buf: &mut [u8],
+    ) -> Result<usize, ferrum_hal::nvram::NvramEfiError> {
+        let _guard = crate::mm::EfiRuntimeCallGuard::enter();
+        self.0.get_var(name_utf16, buf)
+    }
+}
+
+impl ferrum_hal::nvram::NvramWriteBackend for GuardedEfiNvramBackend {
+    fn set_var(
+        &mut self,
+        name_utf16: *const u16,
+        data: &[u8],
+    ) -> Result<(), ferrum_hal::nvram::NvramEfiError> {
+        let _guard = crate::mm::EfiRuntimeCallGuard::enter();
+        self.0.set_var(name_utf16, data)
+    }
+}
+
 pub(crate) struct KernelRuntimeState {
     pub(crate) anim_state: ferrum_common::BootAnimState,
     pub(crate) tsc_hz: u64,
@@ -393,9 +430,10 @@ pub(crate) struct KernelRuntimeState {
     pub(crate) boot_duration_5ms: u64,
     pub(crate) next_deadline_tsc: u64,
     pub(crate) fallback_ms: u64,
+    pub(crate) hlt_timer_unreliable: bool,
     pub(crate) acpi_info: arch::acpi::AcpiInfo,
     pub(crate) reclaimed_acpi_pages: u64,
-    pub(crate) nvram_store: NvramKernelStore<EfiRuntimeNvramBackend>,
+    pub(crate) nvram_store: NvramKernelStore<GuardedEfiNvramBackend>,
     pub(crate) geo_info: ferrum_hal::nvram::GeoReadResult,
     pub(crate) solar_cache: SolarRamCache,
     pub(crate) rtc_now: ferrum_hal::clock::UtcDateTime,
@@ -407,6 +445,7 @@ pub(crate) struct KernelRuntimeState {
     pub(crate) pci_used_ecam: bool,
     pub(crate) pci_bus: crate::mm::sync::IrqSpinLock<ferrum_hal::bus::pci::HybridPciBus>,
     pub(crate) dmar_live_tes_mask: u8,
+    pub(crate) smc_snapshot: crate::drivers::smc::SmcSnapshot,
     #[cfg(any(
         feature = "target-a1181",
         feature = "target-a1278",
@@ -444,6 +483,26 @@ pub(crate) struct KernelRuntimeState {
         feature = "target-a1502"
     ))]
     pub(crate) hud: HudRuntimeState,
+}
+
+impl KernelRuntimeState {
+    /// Einheitliche monotone Millisekunden-Zeitbasis (`RDTSC` bevorzugt, danach `LAPIC`-IRQ-Zähler).
+    ///
+    /// Bleibt selbst auf Firmware mit aktivem `x2APIC` oder im `hlt` gestopptem `LAPIC`-Timer
+    /// (`A1502`/`A1708`) garantiert streng monoton für `CoopScheduler`, Input-Repeat und Footer.
+    #[inline]
+    pub(crate) fn monotonic_ms(&self, now_tsc: u64) -> u64 {
+        if let Some(ms) = self.anim_state.elapsed_ms(now_tsc) {
+            ms
+        } else {
+            let irq_ms = arch::irq::timer_ticks_ms();
+            if irq_ms > 0 {
+                self.boot_irq_offset_ms.saturating_add(irq_ms)
+            } else {
+                self.fallback_ms
+            }
+        }
+    }
 }
 
 /// Loggt den `mm::init()`-Bericht außerhalb von `kernel_main` (kapselt `StackBuf::<256>` lokal).
@@ -589,7 +648,7 @@ pub(crate) fn alloc_kernel_runtime_state(
 
     let acpi_info = arch::acpi::info();
     let nvram_store = NvramKernelStore::new(
-        EfiRuntimeNvramBackend::new(boot_info.get_variable_addr, boot_info.set_variable_addr),
+        GuardedEfiNvramBackend::new(boot_info.get_variable_addr, boot_info.set_variable_addr),
         boot_info.nvram,
     );
     let geo_info = if boot_info.nvram.geo_preloaded != 0 {
@@ -598,7 +657,8 @@ pub(crate) fn alloc_kernel_runtime_state(
             boot_info.nvram.geo_raw,
         )
     } else {
-        NvramReader::new(EfiGetVariableReader::new(boot_info.get_variable_addr)).read_geo_position()
+        NvramReader::new(GuardedEfiNvramBackend::new(boot_info.get_variable_addr, 0))
+            .read_geo_position()
     };
     let mut solar_cache = SolarRamCache::new();
     let rtc_now = CmosRtc.read_utc();
@@ -647,6 +707,8 @@ pub(crate) fn alloc_kernel_runtime_state(
             ferrum_hal::bus::pci::HybridPciBus::new(),
         ));
         core::ptr::addr_of_mut!((*raw).dmar_live_tes_mask).write(0);
+        core::ptr::addr_of_mut!((*raw).smc_snapshot)
+            .write(crate::drivers::smc::SmcSnapshot::empty());
         #[cfg(any(
             feature = "target-a1181",
             feature = "target-a1278",
@@ -672,7 +734,10 @@ pub(crate) fn alloc_kernel_runtime_state(
             let sched_ptr = core::ptr::addr_of_mut!((*raw).sched);
             sched_ptr.write_bytes(0, 1);
             (*sched_ptr).reset();
-            let now_ms = arch::irq::timer_ticks_ms();
+            let now_ms = (*raw)
+                .anim_state
+                .elapsed_ms(crate::platform::read_tsc())
+                .unwrap_or_else(arch::irq::timer_ticks_ms);
             let hid_h = (*sched_ptr).spawn_periodic(
                 "usb-hid-poll",
                 crate::sched::KernelJob::UsbHidPoll,
@@ -901,6 +966,7 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).last_breath_step).write(None);
         core::ptr::addr_of_mut!((*dst).last_rtc_sec).write(u64::MAX);
         core::ptr::addr_of_mut!((*dst).boot_boxes_emitted).write(false);
+        core::ptr::addr_of_mut!((*dst).hotplug_pulse_until_ms).write(0);
         core::ptr::addr_of_mut!((*dst).console_band_y).write(0);
         core::ptr::addr_of_mut!((*dst).console_band_h).write(0);
         core::ptr::addr_of_mut!((*dst).console_cols).write(0);
@@ -990,6 +1056,10 @@ pub(crate) fn init_pci_and_usb(
     rt.pci_used_ecam = used_ecam;
     *rt.pci_bus.lock() = ecam_bus;
     rt.dmar_live_tes_mask = arch::acpi::probe_dmar_live_tes(&rt.acpi_info.dmar);
+    crate::services::BOOT_STAGE_TIMELINE.lock().record(
+        crate::services::BootStage::PciScan,
+        crate::platform::read_tsc(),
+    );
 
     let mut pci_msg = StackBuf::<192>::new();
     let _ = writeln!(
@@ -1032,6 +1102,10 @@ pub(crate) fn init_pci_and_usb(
         plat,
         &mut pump_audio,
     );
+    crate::services::BOOT_STAGE_TIMELINE.lock().record(
+        crate::services::BootStage::UsbEnum,
+        crate::platform::read_tsc(),
+    );
     rt.storage = drivers::storage::init_all(
         &rt.pci_devs,
         &rt.pci_bus,
@@ -1039,10 +1113,15 @@ pub(crate) fn init_pci_and_usb(
         plat,
         &mut pump_audio,
     );
+    crate::services::BOOT_STAGE_TIMELINE.lock().record(
+        crate::services::BootStage::Storage,
+        crate::platform::read_tsc(),
+    );
     drivers::storage::emit_boot_summary(&rt.storage, |line| {
         serial_write_str(line);
         tty_srv.push_log_str(line);
     });
+    pump_audio();
     crate::fs::automount::auto_mount_boot_esp(
         &mut rt.vfs,
         &mut rt.storage,
@@ -1052,6 +1131,11 @@ pub(crate) fn init_pci_and_usb(
             serial_write_str(line);
             tty_srv.push_log_str(line);
         },
+    );
+    pump_audio();
+    crate::services::BOOT_STAGE_TIMELINE.lock().record(
+        crate::services::BootStage::AutoMount,
+        crate::platform::read_tsc(),
     );
 
     let mut usb_msg = StackBuf::<192>::new();

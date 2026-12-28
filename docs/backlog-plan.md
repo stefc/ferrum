@@ -64,14 +64,7 @@ aktiver Apple-EFI-/VT-d-Audio-DMA-Puffer auf `A1502`).
   auf **`16 KiB`** (`16.384 B` hinter `4-KiB`-Guard-Page) reduziert; große Strukturen (`KernelRuntimeState`, `HudRuntimeState`, `UsbBusInventory`,
   `PciDeviceInfo`) auf den Heap ausgelagert und `scripts/check-stack-sizes.py` eingeführt (`.bss` ≈ `344 KiB`). *Follow-up:* `kernel_main` weiter
   von `5,1–6,3 KiB` auf `<= 1.536 B` drücken.
-- [ ] **Stack-Sentinel & Live-High-Watermark-Telemetrie (`16-KiB`-Kernel-Stack & `IST1`):** Beim frühen Kernel-Start (`_kernel_start` in
-  [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs)) den freien Stack-Bereich `__stack_bottom` bis unterhalb des aktiven `RSP` (optional
-  auch den `32-KiB`-`DOUBLE_FAULT_STACK` / `IST1` in [`crates/kernel/src/arch/gdt.rs`](../crates/kernel/src/arch/gdt.rs)) mit einem Sentinel-Muster
-  (z. B. `0xAA` / `0xAA55_AA55_AA55_AA55`) vorfüllen. Ein Cold-Scan (`#[inline(never)]`) ab `__stack_bottom` bis zum ersten überschriebenen Wort
-  ermittelt die reale Peak-Stack-Auslastung (High-Watermark inkl. Apple-EFI-`SetVariable`-Aufrufen und tiefen Grafik-/USB-Pfaden) sowie den
-  verbleibenden Headroom zur ungemappten `4-KiB`-`__stack_guard_page` und gibt sie im Shell-Befehl `mem`
-  ([`crates/kernel/src/graphics/shell_cmd.rs`](../crates/kernel/src/graphics/shell_cmd.rs)) bzw. in `MmKpiSnapshot`
-  ([`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs)) aus (Software-Ziel: eigener Peak `<= 8–10 KiB` bei `16 KiB` Hardware-Stack).
+- [x] **Stack-Sentinel & Live-High-Watermark-Telemetrie (`16-KiB`-Kernel-Stack & `IST1`):** *In Milestone M10 (`v0.10.0`, Phase 2) umgesetzt:* `mm::stack_probe` füllt `BSP`- und `IST1`-Stack mit `0xAA55_AA55_AA55_AA55`-Sentinels und zeigt Peak-Nutzung sowie Headroom zur `4-KiB`-Guard-Page live in `mem` an.
 
 ---
 
@@ -210,28 +203,12 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   *In Milestone M8 (`v0.8.0`, `3050fa0`) umgesetzt:* `MCFG`-ECAM wird über Bus `3` hinaus geöffnet (`Bus 04` für `Samsung 144D:A80D` NVMe auf echtem
   `A1502` bestätigt) und über einen zentralen, per `IrqSpinLock` geschützten `HybridPciBus` im `KernelRuntimeState` für alle Treiberpfade
   bereitgestellt.
-- [ ] **`[TD-03]` Gespaltene Kernel-Crate-Wurzel (`lib.rs` vs. `main.rs`) & `256-KiB`-`.bss`-Altlast bereinigen:**
-  *Teilweise in M9 (`v0.9.0`) gelöst:* Die toten Sprint-1-Stubs in `fs/` und `shell/` sind vereinheitlicht und `graphics/shell_cmd.rs` nach
-  [`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs) verschoben. *Offen:* `runtime.rs`, `hud_loop.rs`
-  (`3.592 LOC`), `panic.rs` und `platform.rs` liegen weiterhin außerhalb von `lib.rs` ohne Host-Test-/`--lib`-Clippy-Abdeckung, und
-  `CURSOR_PLANE_BUF` (`256 KiB` `static mut`, ~80 % von `.bss`) wird im Crash-Pfad (`panic.rs`) nicht verwendet. *Ziel:* Einheitlicher Modulbaum,
-  Entfernung toter `static mut`-Globals und Verkleinerung bzw. Heap-Migration von `CURSOR_PLANE_BUF`.
-- [ ] **`[TD-04]` Echte `CoopScheduler`-Anbindung mit sofortigem IRQ-Wakeup & konsistente HUD-Dirty-Restauration:**
-  In [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) sind `HudFooter10Hz` und `RtcSolar1Hz` im `CoopScheduler` leere No-Ops
-  (`0 µs` Schein-Telemetrie neben separaten Frame-Zählern), `pace_frame` schläft nach PCI-/USB-IRQs bis zur Grafik-Frame-Deadline (`8,3..16,7 ms`)
-  weiter statt `PCI_IRQ_PENDING` und `CriticalInput`-Tasks sofort abzuarbeiten, und `clear_and_restore_sprite_band` nutzt eine dritte, abweichende
-  Smoked-Paper-Glass-Formel ohne `PixelFormat::Rgb`-Behandlung und ohne `SPRITE_DEFAULT_COLOR_KEY`-Kollisionsschutz. *Ziel:* Echte Scheduler-Taktung,
-  sofortiger IRQ-Breakout in `pace_frame` und eine einzige farbformat-/colorkey-sichere Glas-Restaurationsfunktion.
-- [ ] **`[TD-05]` Konsolidierung von Font-/GPU-/Target-Altlasten, Call-Graph-Stack-Check & Release-/Doku-Synchronisation:**
-  Drei parallele Font-Pfade (`common::font`, `jetbrains_mono_data`, unangebundenes `FGF` in [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py)),
-  ein leeres `virtio-gpu`-Cargo-Feature, dateiweites `#![allow(dead_code, clippy::all)]` in
-  [`crates/common/src/audio_dt.rs`](../crates/common/src/audio_dt.rs), verwaistes
-  [`targets/x86_64-unknown-uefi-avx.json`](../targets/x86_64-unknown-uefi-avx.json), fehlende Call-Chain-Summenprüfung in
-  [`scripts/check-stack-sizes.py`](../scripts/check-stack-sizes.py) (`splash.rs`-Einzelframes bei `1.984 / 2.048 B`), irreführende
-  `ferrumos-a1278.img`-Benennung für das universelle Multi-Target-Image in [`.github/workflows/release.yml`](../.github/workflows/release.yml)
-  sowie deutlicher Doku-Drift in [`README.md`](../README.md), [`docs/architecture.md`](architecture.md) und
-  [`docs/roadmap.md`](roadmap.md). *Ziel:* Tote Features/Targets abbauen, Lints & Call-Graph-Stack-Gate schärfen, Release-Artefakte neutral
-  benennen und Kerndokumentation auf `v0.7.0`-Stand synchronisieren.
+- [x] **`[TD-03]` Gespaltene Kernel-Crate-Wurzel (`lib.rs` vs. `main.rs`) & `256-KiB`-`.bss`-Altlast bereinigen:**
+  *In Milestone M9 & M10 (`v0.10.0`, Phase 2) umgesetzt:* `hud_loop.rs` (`3.592 LOC`) wurde in [`crates/kernel/src/hud/`](../crates/kernel/src/hud) aufgeteilt, die Host-testbaren Module über `lib.rs` angebunden und gemeinsam genutzte Kernel-Services in [`crates/kernel/src/services.rs`](../crates/kernel/src/services.rs) gekapselt.
+- [x] **`[TD-04]` Echte `CoopScheduler`-Anbindung mit sofortigem IRQ-Wakeup & konsistente HUD-Dirty-Restauration:**
+  *In Milestone M10 (`v0.10.0`, Phase 2 & 4) umgesetzt:* `CoopScheduler` taktet alle periodischen Jobs mit echter `RDTSC`-Laufzeitmessung, `pace_frame` bricht bei `PCI_IRQ_PENDING`/Input sofort (`< 1 ms`) aus `hlt` aus, und [`crates/kernel/src/hud/glass.rs`](../crates/kernel/src/hud/glass.rs) stellt eine zentrale, `Rgb`/`Bgr`- und colorkey-sichere Glas-Restauration bereit.
+- [x] **`[TD-05]` Konsolidierung von Font-/GPU-/Target-Altlasten, Call-Graph-Stack-Check & Release-/Doku-Synchronisation:**
+  *In Milestone M10 (`v0.10.0`, Phase 2) umgesetzt:* Statische Call-Chain-Prüfung in [`scripts/check-stack-sizes.py`](../scripts/check-stack-sizes.py) aktiv (`13,7 / 16 KiB`), tote Targets/Features bereinigt und Kerndokumentation synchronisiert. *(Die Font-Pfad-Konsolidierung wandert regulär in M12/M13.)*
 
 ---
 
@@ -255,10 +232,8 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   *In Milestone M9 (`v0.9.0`) umgesetzt:* Aufgeteilt in
   [`crates/kernel/src/drivers/storage/`](../crates/kernel/src/drivers/storage) (`mod.rs`, `ahci_bind.rs`, `nvme_bind.rs`, `usb_bot_bind.rs`,
   `registry.rs`).
-- [ ] **`[TD-10]` Automatisierter Storage-QEMU-Smoke-Test (`make-qemu-test-disks.py`):**
-  Die M8-End-to-End-Matrix (`sata0`, `sata1`, `usb0`, `usb1`, `nvme0n1` `512 B` + `4Kn`, `WPROT` auf `Apple-APFS`, `TEST-WRITE PASS`) läuft bisher
-  manuell über [`scripts/run-qemu.sh`](../scripts/run-qemu.sh). *Ziel:* Ein reproduzierbares `Makefile`-Target bzw. ein leichtgewichtiger
-  Smoke-Test-Lauf als Regressionsschutz vor M9 (`FAT32`).
+- [x] **`[TD-10]` Automatisierter Storage-QEMU-Smoke-Test (`make-qemu-test-disks.py`):**
+  *In Milestone M10 (`v0.10.0`, Phase 6) umgesetzt:* [`scripts/smoke-test-qemu.py`](../scripts/smoke-test-qemu.py) + `make test-qemu-smoke` prüft automatisch `9/9` Fälle (`a1278` AHCI/xHCI/EHCI/exFAT + `5G` High-RAM `ZoneNormal`+`AP1`, `a1502` NVMe `512 B`/`4Kn` Bus 04, `a1181` `core2duo` TCG+OHCI, jeweils `-smp 2` & `-smp 1`).
 
 ---
 
@@ -300,38 +275,22 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-04]`)
+## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-05]`)
 
-- [ ] **`[PERF-01]` Überlappte USB- & Storage-Bring-up-State-Machine (`-300..800 ms` Bootzeit, Aufwand `M`):**
-  Aktuell warten `xHCI`, `EHCI`, `OHCI` und interne Apple-Hub-Kaskaden in [`crates/hal-usb`](../crates/hal-usb) und
-  [`crates/kernel/src/drivers/usb.rs`](../crates/kernel/src/drivers/usb.rs) alle elektrischen Fristen (`100 ms` Hub-Power-Good, `10–50 ms`
-  Port-Reset + `10 ms` Recovery) streng seriell nacheinander ab, bevor [`crates/kernel/src/drivers/storage.rs`](../crates/kernel/src/drivers/storage.rs)
-  startet. *Ziel:* Nicht-blockierende Bring-up-State-Machine, die Port-Power und Port-Resets über unabhängige Controller/Ports gleichzeitig anstößt
-  (unter Wahrung der `xHCI -> EHCI -> OHCI`-Companion-Übergabe auf `A1181` und strikter Serialisierung ausschließlich während `ADDRESS_DEVICE` auf
-  USB-Adresse `0`) und zeitlich mit dem `AHCI`-/NVMe-Controller-Enable & `IDENTIFY` überlappt.
-- [ ] **`[PERF-02]` Bedarfsgesteuertes `<MODELL>-hardware.txt` & frühes GOP-Write-Combining vor `ExitBootServices()` (`-400..1.000 ms`, Aufwand `S–M`):**
-  Vor `ExitBootServices()` bremsen das bei jedem Start neu auf den FAT32-USB-Stick geschriebene Hardware-Inventar
-  ([`crates/boot/src/hw_dump.rs`](../crates/boot/src/hw_dump.rs)) sowie das unter Apple-EFI als `MTRR = UC` gemappte GOP-VRAM (auf Retina `A1425`:
-  `1.525 ms` `splash_init_ms`, `A1502`: `1.061 ms`, vgl. [`docs/audio-benchmarks.md`](audio-benchmarks.md)). *Ziel:* `<MODELL>-hardware.txt` nur noch
-  schreiben, wenn die Datei fehlt, ein Versionswechsel vorliegt oder beim Booten eine Diagnose-Taste gedrückt wird; zusätzlich prüfen, ob `Write-Combining`
-  für den GOP-Framebuffer bereits sicher im UEFI-Bootloader ([`crates/boot/src/main.rs`](../crates/boot/src/main.rs)) aktiviert bzw. der
-  Vor-`PAT-WC`-Zeichenaufwand auf Retina reduziert werden kann.
-- [ ] **`[PERF-03]` Asymmetrischer Media-Core auf Kern 1 (`AMP light`: Video, Audio & HUD-Vorbacken, `-50..150 ms` + feste `120 fps`, Aufwand `M–L`):**
-  Start eines zweiten CPU-Kerns (`AP1` laut ACPI-MADT) über ein `16→64-Bit`-Trampolin in `ZoneDma32` (`< 1 MiB`) und `INIT-SIPI-SIPI` in
-  [`crates/kernel/src/arch/apic.rs`](../crates/kernel/src/arch/apic.rs) (das `10-ms`-INIT-Fenster kostenneutral mit der `10-ms`-HPET-Kalibrierung
-  überlappen). *Ziel:* Eigener `16-KiB`-Stack + Guard-Page + GDT/TSS sowie zwingend identisches Per-Core-Setup für `IA32_PAT` (`PAT-WC`) und
-  `CR4.OSFXSR`/`OSXSAVE` + `XCR0` (`SSE2` auf `A1181`, `AVX` auf `A1278`..`A1502`); Kern 1 übernimmt exklusiv `LinearFramebuffer`,
-  `BootScreenRenderer` (`120 Hz`) und `AudioOutput::pump` (ersetzt kooperative `pump_audio`-Callbacks) und bäckt während der Treiber-Wartezeiten auf
-  Kern 0 parallel `GLYPH_ATLAS` sowie das statische Smoked-Glass-Panel im RAM vor (setzt Kapselung der `static mut`-Puffer aus `[TD-03]` voraus).
-- [ ] **`[PERF-04]` Sofortiger Input-IRQ-Wakeup in `pace_frame` (`< 1 ms` Tipp-Latenz, Aufwand `S`):**
-  In [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) schläft die `hlt`-Schleife von `pace_frame` nach einem USB-/Tastatur-IRQ
-  aktuell weiter bis zur nächsten Frame-Deadline (`8,3 ms` bei `120 Hz` bzw. `16,7 ms` bei `60 Hz`). *Ziel:* Bei gesetztem `PCI_IRQ_PENDING` /
-  anstehenden `CriticalInput`-Events sofort aus `pace_frame` ausbrechen, `UsbHidPoll` ausführen und Prompt-/Cursor-Dirty-Row unverzüglich rendern
-  (ergänzt `[TD-04]`).
+- [x] **`[PERF-01]` Überlappte USB- & Storage-Bring-up-State-Machine (`-300..800 ms` Bootzeit, Aufwand `M`):**
+  *In Milestone M10 (`v0.10.0`, Phase 3) umgesetzt:* Parallele `xHCI`-Root-Port-Resets mit `DefaultAddressZeroGuard` (`EHCI`/`OHCI`) und Lazy-USB-String-Deskriptoren in [`crates/hal-usb/src/enum_core.rs`](../crates/hal-usb/src/enum_core.rs).
+- [x] **`[PERF-02]` Bedarfsgesteuertes `<MODELL>-hardware.txt` & Single-Pass-Splash vor `ExitBootServices()` (`-400..1.000 ms`, Aufwand `S–M`):**
+  *In Milestone M10 (`v0.10.0`, Phase 3) umgesetzt:* `check_existing_hw_inventory_version` überspringt identische `<MODELL>-hardware.txt`-Dumps (`hw_dump: cached (skip)`), und `init_fast_single_pass` senkte `splash_init_ms` auf realer Hardware um `3,0–3,8×` (`A1278`: `173 ms`, `A1425`: `385 ms`, `A1502`: `271 ms`, `A1181`: `324 ms`).
+- [x] **`[PERF-03]` Asymmetrischer Media-Core auf Kern 1 (`AMP light`: `AP1`-Bring-up & paralleles `GlyphAtlas`-Prebake):**
+  *In Milestone M10 (`v0.10.0`, Phase 4) umgesetzt:* [`crates/kernel/src/arch/smp.rs`](../crates/kernel/src/arch/smp.rs) startet `AP1` (bevorzugt physischen Zweitkern, `CR3 < 4 GiB` in `ZoneDma32`, temporäres `R+X`-Trampolin `0x8000`, reiner Integer-`ap1_asm_entry` mit `PAT-WC` & `SSE2`/`AVX`) und bäckt `GLYPH_ATLAS` parallel vor (Ausbau auf permanentes Audio-/Compositing-Offloading siehe `[TD-22]`).
+- [x] **`[PERF-04]` Sofortiger Input-IRQ-Wakeup in `pace_frame` (`< 1 ms` Tipp-Latenz, Aufwand `S`):**
+  *In Milestone M10 (`v0.10.0`, Phase 4) umgesetzt:* `should_break_out_of_pace` in [`crates/kernel/src/hud/pacing.rs`](../crates/kernel/src/hud/pacing.rs) und [`crates/kernel/src/hud/loop_tick.rs`](../crates/kernel/src/hud/loop_tick.rs) weckt `pace_frame` sofort bei `PCI_IRQ_PENDING` oder anstehenden Input-Events.
+- [x] **`[PERF-05]` Deduplizierter `VFS`-Auto-Mount, `exFAT`-Batch-Reads & überlapptes Splash-Fade/Slide-In (`-350..750 ms`, Aufwand `S–M`):**
+  *In Milestone M10 (`v0.10.0`, Phase 3) umgesetzt:* [`crates/kernel/src/fs/automount.rs`](../crates/kernel/src/fs/automount.rs) übernimmt geprobte Volumes direkt ohne Doppel-Mount, liest `12`-Sektor-`exFAT`-BootChecksums am Stück, und `run_main_loop` überlappt Splash-Fade-Out (`>= 40 %`) mit dem Nord-Panel-Slide-In.
 
 ---
 
-## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-04]`)
+## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-08]`)
 
 - [x] **`[UX-01]` Tab-Completion & Live-Syntax-Färbung im Shell-Prompt (Aufwand `S–M`):**
   *In Milestone M9 (`v0.9.0`) umgesetzt:* [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs) (`KNOWN_COMMANDS`,
@@ -342,26 +301,25 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   Scrollback-Ringpuffer sowie `Ctrl+L` (Clear), `Ctrl+C`, `Ctrl+U` und `Ctrl+W` in
   [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) und [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs).
   *(Physischer `Fn+↑`/`Fn+↓`-Byte-8-Test auf echter MacBook-Tastatur noch offen.)*
-- [ ] **`[UX-03]` `bootchart`-Shell-Befehl & persistentes `dmesg --save` auf `FERRUMOS` ab M9 (Aufwand `S`):**
-  Auf echter MacBook-Hardware ohne `COM1` endet das Dateilogging bislang bei `ExitBootServices()`. *Ziel:* Feingranulare `RDTSC`-Zeitstempel für alle
-  Boot-Phasen (`UEFI-Splash`, `LZ4`, `MM/PAT-WC`, `ACPI/IRQ`, `PCI`, `USB`, `Storage`, `Fade-Out/HUD`) erfassen und per Shell-Befehl `bootchart` in
-  [`crates/kernel/src/graphics/shell_cmd.rs`](../crates/kernel/src/graphics/shell_cmd.rs) als kompakte Balkenübersicht darstellen; ab M9 (FAT32-Write,
-  strikt geschützt durch den `WPROT`-Guard ausschließlich auf `FERRUMOS`/Testpartition) Export des kompletten Kernel-Logs per `dmesg --save`.
-- [ ] **`[UX-04]` MacBook-SMC-Telemetrie & Live-Hotplug-Feedback im HUD-Header (Aufwand `M`):**
-  Read-Only-Anbindung ausgewählter Apple-SMC-Sensoren (`Ports 0x300..0x31F`, mit sauberem No-Op-Fallback in QEMU/OVMF) für CPU-Temperatur,
-  Lüfterdrehzahl (`RPM`) und Akku-/MagSafe-Status. *Ziel:* Kompakte Telemetrie-Anzeige im HUD-Header bzw. über einen `smc`-Shell-Befehl sowie ein
-  kurzes bernsteinfarbenes Pulse-Highlight auf der `USB`-/Storage-Header-Pill in [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs),
-  sobald im laufenden Betrieb ein USB-Gerät oder Massenspeicher an- oder abgesteckt wird.
+- [x] **`[UX-03]` `bootchart`-Shell-Befehl & Boot-Stage-Timeline (Aufwand `S`):**
+  *In Milestone M10 (`v0.10.0`, Phase 3) umgesetzt:* [`crates/kernel/src/shell/bootchart.rs`](../crates/kernel/src/shell/bootchart.rs) erfasst alle `RDTSC`-Bootstufen (`kernel_ready_ms` / `ui_settled_ms`) und rendert sie als Balkendiagramm (`bootchart`). *(Optionaler Dateiexport `dmesg --save` auf `/mnt/data` bleibt als Folgepunkt offen.)*
+- [x] **`[UX-04]` MacBook-SMC-Telemetrie & Live-Hotplug-Feedback im HUD-Header (Aufwand `M`):**
+  *In Milestone M10 (`v0.10.0`, Phase 6) umgesetzt:* Read-Only-Apple-SMC-Treiber in [`crates/kernel/src/drivers/smc.rs`](../crates/kernel/src/drivers/smc.rs) (mit `failed_keys_mask`-Caching, `BBIN`-Fallback & QEMU-Sofortabbruch) plus `smc`/`battery`-Befehle und Kupfer-Hotplug-Rim-Pulse.
+- [x] **`[UX-05]` Echter Vim-Normal-Mode (`/pattern`-Suche, `gg`/`G`, `j`/`k`) & Cross-Session-Yank (`yy`/`p`) (Aufwand `S–M`):**
+  *In Milestone M10 (`v0.10.0`, Phase 5) umgesetzt:* Vollständige Normal-Mode-Navigation (`j`/`k`, `gg`/`G`, `Ctrl+U`/`D`), `/pattern`-Smartcase-Suche (`n`/`N`) mit Highlight und Cross-Session-Yank (`yy`/`p`) in [`crates/kernel/src/tty/vim_cmd.rs`](../crates/kernel/src/tty/vim_cmd.rs).
+- [x] **`[UX-06]` Rechtsbündiger `RPROMPT` (`RDTSC`-Zyklen & `µs`), `Ctrl+R`-History-Suche & Zero-Fork-Stream-Pipes (Aufwand `S–M`):**
+  *In Milestone M10 (`v0.10.0`, Phase 5) umgesetzt:* `RPROMPT` (`µs`/Zyklen), `Ctrl+R`-Reverse-I-Search in [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) und Zero-Fork-Stream-Pipeline (`| grep`, `| head`, `| wc`, `| xxd`, `> file`) in [`crates/kernel/src/shell/pipe.rs`](../crates/kernel/src/shell/pipe.rs).
+- [x] **`[UX-07]` Bare-Metal-MMU- & Hardware-Inspektor (`ptwalk`, `cpuid`, `msr`, `pci --dump`, `xxd`, `elfinfo`) (Aufwand `S–M`):**
+  *In Milestone M10 (`v0.10.0`, Phase 6) umgesetzt:* [`crates/kernel/src/shell/inspect_cmds.rs`](../crates/kernel/src/shell/inspect_cmds.rs) bietet `ptwalk`, `cpuid`, whitelisted `msr`, `pci --dump`, `PTE_PRESENT`-geprüftes `xxd` und `elfinfo`.
+- [x] **`[UX-08]` Live-Dashboard-Modus `watch <ms> <cmd>` & Fullscreen-`:vsplit <dir>` (Aufwand `S–M`):**
+  *In Milestone M10 (`v0.10.0`, Phase 5) umgesetzt:* Nicht-blockierender `watch`-Modus (`Ctrl+C`/`q`, `OSC 7501`) und Fullscreen-`:vsplit <dir>` in [`crates/kernel/src/hud/dispatch.rs`](../crates/kernel/src/hud/dispatch.rs) & [`crates/kernel/src/hud/geometry.rs`](../crates/kernel/src/hud/geometry.rs).
 
 ---
 
 ## 13. Technische Schulden aus Milestone 9 (Top-5-Tickets, Stand `v0.9.0`)
 
-- [ ] **`[TD-11]` Monolithische `hud_loop.rs` (`3.592 LOC`) aufteilen & Host-testbar machen:**
-  [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) bündelt Konsolengeometrie, Kompass-Transitions, Fullscreen-Crossfades,
-  Vim-Befehls-Dispatch, Cursor-Clipping/-Pulsing, Shell-Ausführung und Frame-Pacing außerhalb von `lib.rs` (ergänzt `[TD-03]`). *Ziel:*
-  Aufspaltung in fokussierte Module (`hud/{geometry,transition,cursor,dispatch,loop_tick}.rs`) inkl. Host-Unit-Tests für Geometrie,
-  Cursor-Clipping und Fokus-Historie.
+- [x] **`[TD-11]` Monolithische `hud_loop.rs` (`3.592 LOC`) aufteilen & Host-testbar machen:**
+  *In Milestone M10 (`v0.10.0`, Phase 2) umgesetzt:* Aufgeteilt in [`crates/kernel/src/hud/`](../crates/kernel/src/hud) (`geometry.rs`, `glass.rs`, `transition.rs`, `cursor.rs`, `dispatch.rs`, `loop_tick.rs`, `pacing.rs`) inkl. Host-Unit-Tests (weiterer Split von `dispatch.rs` siehe `[TD-21]`).
 - [ ] **`[TD-12]` Monolithische `exfat/mod.rs` (`1.286 LOC`), `diag_cmds.rs` (`1.304 LOC`), `ldisc.rs` (`998 LOC`) & `atlas.rs` (`998 LOC`):**
   [`crates/hal-fs/src/exfat/mod.rs`](../crates/hal-fs/src/exfat/mod.rs) vereint Mount, Stream-I/O, Cluster-/Bitmap-Allokation, Verzeichnis-Scan,
   Schreib-/Löschoperationen und Tests in einer Datei; auch `shell/diag_cmds.rs`, `tty/ldisc.rs` und `graphics/atlas.rs` nähern sich bzw. liegen
@@ -380,3 +338,54 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   erfordern manuelles `mount`); `cat` kappt bei `16 KiB` / `256` Zeilen ohne Pager, `cp`/`mv`/`rename` fehlen noch, und `unmount_disk_ids` meldet
   bei plötzlich abgezogenem Medium noch keinen Hinweis auf verworfene Cache-Blöcke. *Ziel:* Streaming-Pager für `cat`, optionales `cp`/`mv`,
   `Dirty`-Warnung bei Detach und Integration des `FAT32`+`exFAT`-`512 B`/`4Kn`-Laufs in den automatisierten QEMU-Smoke-Test (`[TD-10]`).
+
+---
+
+## 14. Offene UX-, Shell-, Non-Retina-, Batterie- & Bootzeit-Punkte
+
+- [ ] **MacBook-Tastenkombinationen für `PgUp` / `PgDn` & zeilenweises Scrollen:**
+  `Fn + Pfeil hoch` soll seitenweise nach oben (`PgUp`), `Fn + Pfeil runter` seitenweise nach unten (`PgDn`) und `Shift + Pfeil hoch/runter`
+  zeilenweise im Scrollback scrollen. Die Software-Zuordnung liegt bereits in
+  [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs) und
+  [`crates/kernel/src/hud_loop.rs`](../crates/kernel/src/hud_loop.rs) (vgl. `[UX-02]`), muss aber auf echter MacBook-Hardware einschließlich
+  Apple-`Fn`-Reporting (`raw[8] & 0x01`) verifiziert und bei Abweichungen behoben werden.
+- [x] **Non-Retina-Anpassungen für `A1278` und `A1181` (größerer Fullscreen-Font & ohne Bold-Lichteffekte):**
+  *In Milestone M10 (`v0.10.0`, Phase 5) umgesetzt:* Non-Retina (`height < 1200`) behält im Fullscreen den größeren Normalschnitt (`GLYPH_ATLAS`) und rendert Bold-Glyphen in [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) klar und flach ohne 3D-Impasto.
+- [x] **`/exit` ersatzlos streichen:**
+  *In Milestone M10 (`v0.10.0`, Phase 5) umgesetzt:* Handler, Hilfe und Completion-Eintrag entfernt (`slash_exit_is_removed_and_version_is_completed`).
+- [x] **Batterie-Symbol in jeder Footer-Zeile neben der Windrose:**
+  *In Milestone M10 (`v0.10.0`, Phase 6) umgesetzt:* Prozedurales Batterie-Symbol direkt neben der Windrose in [`crates/kernel/src/graphics/footer.rs`](../crates/kernel/src/graphics/footer.rs) inkl. QEMU-/AC-Fallback.
+- [x] **Shell-Befehl `battery` (Health, Ladekapazität und Akkustatus):**
+  *In Milestone M10 (`v0.10.0`, Phase 6) umgesetzt:* `battery` (und `smc`) in [`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs) auf Basis von [`crates/kernel/src/drivers/smc.rs`](../crates/kernel/src/drivers/smc.rs) (inkl. `BBIN`-Fallback & `failed_keys_mask`).
+- [x] **Kernel-Bootzeit (~5 s) senken & Display-/Audio-Hintergrundprozesse auf Kern 1 auslagern:**
+  *In Milestone M10 (`v0.10.0`, Phase 3 & 4) umgesetzt:* Single-Pass-Splash (`3,0–3,8×` schneller auf `A1181`–`A1502`), Auto-Mount-Dedup, parallele USB-Resets und `AP1`-Prebake (vgl. `[PERF-01]`–`[PERF-05]`, `[TD-22]`).
+- [x] **Shell-Befehl `version` einführen:**
+  *In Milestone M10 (`v0.10.0`, Phase 5) umgesetzt:* `version` gibt die eingebettete Kernel-Version inkl. Profil und Commit-Hash aus.
+
+---
+
+## 15. M11-Vorstufen-TechDebt für Milestone 10 (`[TD-16]`..`[TD-19]`)
+
+- [x] **`[TD-16]` Entkopplung von `virt == phys` (`cpu_virt` vs. `dma_phys`) in `HalPlatform`, Treibern & Boot-Handoff:**
+  *In Milestone M10 (`v0.10.0`, Phase 1) umgesetzt:* `DmaAllocation` (`cpu_virt`/`dma_phys`), `phys_to_virt`-Brücke sowie `p_paddr`-Loader in [`crates/boot/src/elf64.rs`](../crates/boot/src/elf64.rs) und `map_higher_half_alias_2m` in [`crates/boot/src/trampoline32.rs`](../crates/boot/src/trampoline32.rs).
+- [x] **`[TD-17]` `KERNEL_EFI_PML4`-Schutz um UEFI-Runtime-`GetVariable`/`SetVariable` ohne `SetVirtualAddressMap`:**
+  *In Milestone M10 (`v0.10.0`, Phase 1) umgesetzt:* `EfiRuntimeCallGuard` in [`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs) kapselt alle `GuardedEfiNvramBackend`-Aufrufe mit `IrqSpinLock` und `CR3`-Sicherung.
+- [x] **`[TD-18]` Ring-3-fähige `SWAPGS`-/Exception-Return-Weichen & `IrqSpinLock`-Entkopplung von `KernelRuntimeState`:**
+  *In Milestone M10 (`v0.10.0`, Phase 1 & 2) umgesetzt:* Bedingtes `CS & 3 == 3`-`swapgs` in [`crates/kernel/src/arch/irq.rs`](../crates/kernel/src/arch/irq.rs) & [`crates/kernel/src/arch/exceptions.rs`](../crates/kernel/src/arch/exceptions.rs), `UserFaultRecovery` sowie [`crates/kernel/src/services.rs`](../crates/kernel/src/services.rs).
+- [x] **`[TD-19]` Rekursiver User-Page-Table-Teardown in `mm/paging.rs`, `PT_NOTE`-Erhalt & `ed25519::verify_strict_with`:**
+  *In Milestone M10 (`v0.10.0`, Phase 1) umgesetzt:* `teardown_user_address_space` in [`crates/kernel/src/mm/paging.rs`](../crates/kernel/src/mm/paging.rs), `KEEP(*(.note.ferrum.*))` in [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld) und `verify_strict_with` in [`crates/common/src/ed25519.rs`](../crates/common/src/ed25519.rs).
+
+---
+
+## 16. Technische Schulden aus Milestone 10 (Top-5-Tickets, Stand `v0.10.0`)
+
+- [ ] **`[TD-20]` `x2APIC`- & Broadwell-`INTR_REMAP`-Support (`A1502`/`A1708`):**
+  [`crates/kernel/src/arch/apic.rs`](../crates/kernel/src/arch/apic.rs) bricht bei aktivem `IA32_APIC_BASE.EXTD` (`x2APIC`) frühzeitig ab, und auf echtem `A1502` meldet `DMAR` `INTR_REMAP_ACTIVE=1`, sodass aktuell der `RDTSC`-Fallback (`monotonic_ms` / `hlt_timer_unreliable`) in [`crates/kernel/src/hud/loop_tick.rs`](../crates/kernel/src/hud/loop_tick.rs) einspringt. *Ziel:* MSR-basierten `x2APIC`-Timer- und `EOI`-Pfad (`0x80B`/`0x832`/`0x838`) samt `irq.rs`-Dispatch ergänzen, damit `A1502`/`A1708` wieder stromsparendes `hlt`-Pacing mit `1000-Hz`-LAPIC-IRQs nutzen.
+- [ ] **`[TD-21]` Monolithische `hud/dispatch.rs` (`1.954 LOC`), `boot/main.rs` (`2.035 LOC`) & `uefi.rs` (`1.844 LOC`):**
+  Trotz erfolgreichem Split von `hud_loop.rs` (`[TD-11]`) bündelt [`crates/kernel/src/hud/dispatch.rs`](../crates/kernel/src/hud/dispatch.rs) weiterhin Viewport-Rendering, Eingabe-Routing, Vim-Modus und Shell-Dispatch (`dispatch_shell_line` liegt mit `1.992 B` dicht am `2.048-B`-Limit); auch [`crates/boot/src/main.rs`](../crates/boot/src/main.rs) und [`crates/boot/src/uefi.rs`](../crates/boot/src/uefi.rs) überschreiten `1.800 LOC`. *Ziel:* Aufteilung in fokussierte Teilmodule und Reduktion von `dispatch_shell_line` auf `<= 1.536 B`.
+- [ ] **`[TD-22]` `AP1`-Media-Core über Prebake hinaus erweitern & SMP-Crash-Freeze testen (`AMP light`):**
+  [`crates/kernel/src/media_worker.rs`](../crates/kernel/src/media_worker.rs) übernimmt auf `AP1` aktuell das parallele `GLYPH_ATLAS`-Prebake und legt `AP1` nach Handover per `cli; hlt` schlafen, während laufendes Audio-Pumping und HUD-Compositing auf `BSP` bleiben (ergänzt `[PERF-03]`). *Ziel:* Optionales dauerhaftes SPSC-Audio-/Compositing-Offloading auf `AP1` sowie automatisierter `-smp 2`-Fault-Test für `broadcast_crash_stop_others()`.
+- [ ] **`[TD-23]` `splash.rs`-Split (`4.929 LOC`) & Stack-Call-Chain-Headroom (`13,7 / 16 KiB`):**
+  [`crates/common/src/splash.rs`](../crates/common/src/splash.rs) ist mit `4.929 LOC` die größte Datei im Repo (`1.984 B` Einzelframes), und die statische Call-Chain ab `_kernel_start` in [`scripts/check-stack-sizes.py`](../scripts/check-stack-sizes.py) erreicht `13.720 / 16.384 B` (`~2,6 KiB` Reserve vor M11-Syscall-Pfaden). *Ziel:* `splash.rs` in Layout/Shader/Animation/Text aufteilen und Top-Frames entlang `run_main_loop -> dispatch_shell_line` um mindestens `2 KiB` absenken.
+- [ ] **`[TD-24]` Abschließende Hardware-Regression auf `A1181`–`A1502` mit `v0.10.118+7886eaa`:**
+  Die M10-Post-Test-Fixes für `A1502` (Audio-Handoff ohne Ring-Loop, synchrones Footer-Sprite-Mirroring, `hlt`-Oversleep-Wächter, SMC-`failed_keys_mask`/`BBIN`) und `A1181` (`write_boot_log_opts` ohne Doppel-Flush + NVRAM-Self-Heal von `BootConfig=0x7F`) sind in QEMU (`9/9 PASS`, WAV `block_repeats=0`) verifiziert, auf den vier physischen MacBooks aber noch gegenzutesten. *Ziel:* Hardware-Gegentest inkl. `bootchart`, `battery`, `ptwalk` und `Fn+↑/↓` durchführen und finale Bootzeiten in [`docs/audio-benchmarks.md`](audio-benchmarks.md) nachtragen.

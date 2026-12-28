@@ -29,6 +29,7 @@ pub struct UsbBotHandle {
     pub controller_idx: usize,
     pub dev_addr: u8,
     pub bot: BotTransport,
+    pub bounce_cpu: usize,
     pub bounce_dma: u64,
     pub info: BlockDeviceInfo,
     pub first_err: Option<FirstStorageError>,
@@ -62,11 +63,7 @@ fn usb_bot_scsi_cmd(
         .execute_command(hc, 0, &sense_cdb, handle.bounce_dma, 18, true, plat);
     let mut sbuf = [0u8; 18];
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            handle.bounce_dma as usize as *const u8,
-            sbuf.as_mut_ptr(),
-            18,
-        );
+        core::ptr::copy_nonoverlapping(handle.bounce_cpu as *const u8, sbuf.as_mut_ptr(), 18);
     }
     let detail = parse_request_sense(&sbuf).map_or(0, |s| s.packed());
     if handle.first_err.is_none() {
@@ -118,7 +115,7 @@ impl BlockDevice for UsbBotBorrow<'_> {
             let dst_off = (done as usize) * bs;
             unsafe {
                 core::ptr::copy_nonoverlapping(
-                    self.handle.bounce_dma as usize as *const u8,
+                    self.handle.bounce_cpu as *const u8,
                     buf[dst_off..dst_off + bytes].as_mut_ptr(),
                     bytes,
                 );
@@ -146,7 +143,7 @@ impl BlockDevice for UsbBotBorrow<'_> {
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     buf[src_off..src_off + bytes].as_ptr(),
-                    self.handle.bounce_dma as usize as *mut u8,
+                    self.handle.bounce_cpu as *mut u8,
                     bytes,
                 );
             }
@@ -187,10 +184,11 @@ pub(super) fn release_usb_bot_handle(
             .close_bulk_pair(handle.bot.pair, plat);
     }
     if handle.bounce_dma != 0 {
-        plat.free_pages(handle.bounce_dma, 16);
+        plat.free_dma_buffer(handle.bounce_cpu as u64, handle.bounce_dma, 16);
     }
     if handle.bot.cmd_dma_phys != 0 {
-        plat.free_pages(handle.bot.cmd_dma_phys, 1);
+        let cmd_cpu = plat.phys_to_virt(handle.bot.cmd_dma_phys) as u64;
+        plat.free_dma_buffer(cmd_cpu, handle.bot.cmd_dma_phys, 1);
     }
 }
 
@@ -239,13 +237,16 @@ pub(super) fn init_usb_bot_disks(
                 );
             }
 
-            let Some(cmd_dma_phys) = plat.alloc_dma_pages(1) else {
+            let Some(cmd_alloc) = plat.alloc_dma_region(1) else {
                 continue;
             };
-            let Some(bounce_dma) = plat.alloc_dma_pages(16) else {
-                plat.free_pages(cmd_dma_phys, 1);
+            let Some(bounce_alloc) = plat.alloc_dma_region(16) else {
+                plat.free_dma_region(cmd_alloc);
                 continue;
             };
+            let cmd_dma_phys = cmd_alloc.dma_phys;
+            let bounce_cpu = bounce_alloc.cpu_virt;
+            let bounce_dma = bounce_alloc.dma_phys;
             let pair_res = {
                 let hc = usb.controllers[ci].controller.as_controller_mut();
                 hc.open_bulk_pair(
@@ -264,8 +265,8 @@ pub(super) fn init_usb_bot_disks(
                 )
             };
             let Ok(pair) = pair_res else {
-                plat.free_pages(bounce_dma, 16);
-                plat.free_pages(cmd_dma_phys, 1);
+                plat.free_dma_region(bounce_alloc);
+                plat.free_dma_region(cmd_alloc);
                 let mut msg = String::new();
                 let _ = write!(
                     msg,
@@ -294,6 +295,7 @@ pub(super) fn init_usb_bot_disks(
                 controller_idx: ci,
                 dev_addr: d.address,
                 bot,
+                bounce_cpu,
                 bounce_dma,
                 info: BlockDeviceInfo {
                     transport: StorageTransport::UsbBot,
@@ -315,11 +317,7 @@ pub(super) fn init_usb_bot_disks(
             if usb_bot_scsi_cmd(&mut handle, usb, &inq_cdb, 36, true, plat).is_ok() {
                 let mut ibuf = [0u8; 36];
                 unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        bounce_dma as usize as *const u8,
-                        ibuf.as_mut_ptr(),
-                        36,
-                    );
+                    core::ptr::copy_nonoverlapping(bounce_cpu as *const u8, ibuf.as_mut_ptr(), 36);
                 }
                 if let Some(inq) = parse_inquiry(&ibuf) {
                     let mut combined = [0u8; 25];
@@ -333,13 +331,14 @@ pub(super) fn init_usb_bot_disks(
             }
 
             let tur_cdb = cdb_test_unit_ready();
+            const TUR_BACKOFF_US: [u64; 6] = [2_000, 5_000, 15_000, 15_000, 15_000, 15_000];
             let mut ready = false;
-            for _ in 0..6 {
+            for &delay_us in &TUR_BACKOFF_US {
                 if usb_bot_scsi_cmd(&mut handle, usb, &tur_cdb, 0, true, plat).is_ok() {
                     ready = true;
                     break;
                 }
-                plat.stall_us(25_000);
+                plat.stall_us(delay_us);
                 pump_audio();
             }
 
@@ -349,11 +348,7 @@ pub(super) fn init_usb_bot_disks(
                 if usb_bot_scsi_cmd(&mut handle, usb, &c10, 8, true, plat).is_ok() {
                     let mut cb = [0u8; 8];
                     unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            bounce_dma as usize as *const u8,
-                            cb.as_mut_ptr(),
-                            8,
-                        );
+                        core::ptr::copy_nonoverlapping(bounce_cpu as *const u8, cb.as_mut_ptr(), 8);
                     }
                     if let Some((tot_opt, bs)) = parse_read_capacity10(&cb) {
                         if let Some(total) = tot_opt {
@@ -368,7 +363,7 @@ pub(super) fn init_usb_bot_disks(
                                 let mut cb16 = [0u8; 32];
                                 unsafe {
                                     core::ptr::copy_nonoverlapping(
-                                        bounce_dma as usize as *const u8,
+                                        bounce_cpu as *const u8,
                                         cb16.as_mut_ptr(),
                                         32,
                                     );
@@ -390,8 +385,8 @@ pub(super) fn init_usb_bot_disks(
             if !cap_ok {
                 let hc = usb.controllers[ci].controller.as_controller_mut();
                 hc.close_bulk_pair(pair, plat);
-                plat.free_pages(bounce_dma, 16);
-                plat.free_pages(cmd_dma_phys, 1);
+                plat.free_dma_region(bounce_alloc);
+                plat.free_dma_region(cmd_alloc);
                 let mut msg = String::new();
                 let _ = write!(
                     msg,

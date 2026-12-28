@@ -74,8 +74,10 @@ pub const fn is_port_link_active(ssts: u32) -> bool {
 pub struct AhciDiskPort {
     abar: u64,
     port: u8,
-    ctrl_page: u64,
-    bounce_buf: u64,
+    ctrl_cpu: usize,
+    ctrl_dma: u64,
+    bounce_cpu: usize,
+    bounce_dma: u64,
     info: BlockDeviceInfo,
     first_err: Option<FirstStorageError>,
 }
@@ -105,6 +107,7 @@ impl AhciDiskPort {
     ///
     /// # Safety
     /// `abar` muss ein gültiges, `UC`-gemapptes AHCI-MMIO-Fenster (`BAR5`) sein.
+    #[inline(never)]
     pub unsafe fn init(
         abar: u64,
         port: u8,
@@ -140,22 +143,22 @@ impl AhciDiskPort {
             }
         }
 
-        let Some(ctrl_page) = plat.alloc_dma_pages(1) else {
+        let Some(ctrl_alloc) = plat.alloc_dma_region(1) else {
             return Err(StorageError::DmaAllocFailed);
         };
-        let Some(bounce_buf) = plat.alloc_dma_pages(BOUNCE_PAGES) else {
-            plat.free_pages(ctrl_page, 1);
+        let Some(bounce_alloc) = plat.alloc_dma_region(BOUNCE_PAGES) else {
+            plat.free_dma_region(ctrl_alloc);
             return Err(StorageError::DmaAllocFailed);
         };
 
         unsafe {
-            core::ptr::write_bytes(ctrl_page as usize as *mut u8, 0, 4096);
-            core::ptr::write_bytes(bounce_buf as usize as *mut u8, 0, BOUNCE_BYTES);
+            core::ptr::write_bytes(ctrl_alloc.cpu_virt as *mut u8, 0, 4096);
+            core::ptr::write_bytes(bounce_alloc.cpu_virt as *mut u8, 0, BOUNCE_BYTES);
         }
-        cache_flush_range(ctrl_page, 4096);
+        cache_flush_range(ctrl_alloc.cpu_virt as u64, 4096);
 
-        let clb = ctrl_page + OFF_CMD_LIST;
-        let fb = ctrl_page + OFF_RECV_FIS;
+        let clb = ctrl_alloc.dma_phys + OFF_CMD_LIST;
+        let fb = ctrl_alloc.dma_phys + OFF_RECV_FIS;
         unsafe {
             mmio_w32(p_base + PX_CLB, clb as u32);
             mmio_w32(p_base + PX_CLBU, (clb >> 32) as u32);
@@ -175,8 +178,8 @@ impl AhciDiskPort {
         let mut tfd_wait = 0u32;
         while (unsafe { mmio_r32(p_base + PX_TFD) } & (PX_TFD_BSY | PX_TFD_DRQ)) != 0 {
             if tfd_wait >= 1_000 {
-                plat.free_pages(bounce_buf, BOUNCE_PAGES);
-                plat.free_pages(ctrl_page, 1);
+                plat.free_dma_region(bounce_alloc);
+                plat.free_dma_region(ctrl_alloc);
                 return Err(StorageError::Timeout);
             }
             plat.stall_us(1_000);
@@ -191,8 +194,10 @@ impl AhciDiskPort {
         let mut dev = Self {
             abar,
             port,
-            ctrl_page,
-            bounce_buf,
+            ctrl_cpu: ctrl_alloc.cpu_virt,
+            ctrl_dma: ctrl_alloc.dma_phys,
+            bounce_cpu: bounce_alloc.cpu_virt,
+            bounce_dma: bounce_alloc.dma_phys,
             info: BlockDeviceInfo {
                 transport: StorageTransport::SataAhci,
                 logical_block_size: 512,
@@ -212,14 +217,14 @@ impl AhciDiskPort {
         // IDENTIFY DEVICE (0xEC) ausführen
         let fis = FisRegH2D::simple(ATA_CMD_IDENTIFY);
         if let Err(e) = dev.issue_slot0(&fis, 512, false, plat, Some(on_wait)) {
-            plat.free_pages(bounce_buf, BOUNCE_PAGES);
-            plat.free_pages(ctrl_page, 1);
+            plat.free_dma_region(bounce_alloc);
+            plat.free_dma_region(ctrl_alloc);
             return Err(e);
         }
-        cache_flush_range(dev.bounce_buf, 512);
+        cache_flush_range(dev.bounce_cpu as u64, 512);
         let mut words = [0u16; 256];
         for (i, w) in words.iter_mut().enumerate() {
-            let ptr = (dev.bounce_buf as usize + i * 2) as *const u16;
+            let ptr = (dev.bounce_cpu + i * 2) as *const u16;
             *w = unsafe { ptr.read_unaligned().to_le() };
         }
         let id = parse_ata_identify(&words);
@@ -235,6 +240,7 @@ impl AhciDiskPort {
         Ok(dev)
     }
 
+    #[inline(never)]
     fn issue_slot0(
         &mut self,
         fis: &FisRegH2D,
@@ -259,26 +265,27 @@ impl AhciDiskPort {
             ready_wait += 1;
         }
 
-        // PRDTs befüllen (je 4-KiB-Chunk).
+        // PRDTs befüllen (je 4-KiB-Chunk): CPU-Adressen zum Schreiben, DMA-Adressen im Deskriptor.
         let prdt_count = if data_bytes == 0 {
             0usize
         } else {
             data_bytes.div_ceil(4096)
         };
-        let ctba = self.ctrl_page + OFF_CMD_TABLE;
+        let ctba_cpu = self.ctrl_cpu + OFF_CMD_TABLE as usize;
+        let ctba_dma = self.ctrl_dma + OFF_CMD_TABLE;
         unsafe {
-            core::ptr::write_bytes(ctba as usize as *mut u8, 0, 1024);
-            core::ptr::write_volatile(ctba as usize as *mut FisRegH2D, *fis);
+            core::ptr::write_bytes(ctba_cpu as *mut u8, 0, 1024);
+            core::ptr::write_volatile(ctba_cpu as *mut FisRegH2D, *fis);
             let mut rem = data_bytes;
             for i in 0..prdt_count {
                 let take = rem.min(4096) as u32;
                 let entry = HbaPrdtEntry::new(
-                    self.bounce_buf + (i as u64) * 4096,
+                    self.bounce_dma + (i as u64) * 4096,
                     take,
                     i + 1 == prdt_count,
                 );
                 core::ptr::write_volatile(
-                    (self.ctrl_page + OFF_PRDT + (i as u64) * 16) as usize as *mut HbaPrdtEntry,
+                    (self.ctrl_cpu + OFF_PRDT as usize + i * 16) as *mut HbaPrdtEntry,
                     entry,
                 );
                 rem -= take as usize;
@@ -289,19 +296,19 @@ impl AhciDiskPort {
             let hdr = HbaCmdHeader {
                 flags_cfl_prdtl: cfl_dwords | write_flag | ((prdt_count as u32) << 16),
                 prdbc: 0,
-                ctba: ctba as u32,
-                ctbau: (ctba >> 32) as u32,
+                ctba: ctba_dma as u32,
+                ctbau: (ctba_dma >> 32) as u32,
                 rsvd: [0; 4],
             };
             core::ptr::write_volatile(
-                (self.ctrl_page + OFF_CMD_LIST) as usize as *mut HbaCmdHeader,
+                (self.ctrl_cpu + OFF_CMD_LIST as usize) as *mut HbaCmdHeader,
                 hdr,
             );
         }
 
-        cache_flush_range(self.ctrl_page, 4096);
+        cache_flush_range(self.ctrl_cpu as u64, 4096);
         if is_write && data_bytes > 0 {
-            cache_flush_range(self.bounce_buf, data_bytes);
+            cache_flush_range(self.bounce_cpu as u64, data_bytes);
         }
 
         unsafe {
@@ -374,11 +381,11 @@ impl BlockDevice for AhciDiskPort {
             let bytes = (chunk as usize) * bs;
             let fis = FisRegH2D::lba48(ATA_CMD_READ_DMA_EXT, start_lba + done, chunk);
             self.issue_slot0(&fis, bytes, false, plat, None)?;
-            cache_flush_range(self.bounce_buf, bytes);
+            cache_flush_range(self.bounce_cpu as u64, bytes);
             let dst_off = (done as usize) * bs;
             unsafe {
                 core::ptr::copy_nonoverlapping(
-                    self.bounce_buf as usize as *const u8,
+                    self.bounce_cpu as *const u8,
                     buf[dst_off..dst_off + bytes].as_mut_ptr(),
                     bytes,
                 );
@@ -405,7 +412,7 @@ impl BlockDevice for AhciDiskPort {
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     buf[src_off..src_off + bytes].as_ptr(),
-                    self.bounce_buf as usize as *mut u8,
+                    self.bounce_cpu as *mut u8,
                     bytes,
                 );
             }
@@ -438,5 +445,61 @@ mod tests {
         assert!(!is_ata_disk_signature(SATA_SIG_PM));
         assert!(is_port_link_active(0x0000_0113));
         assert!(!is_port_link_active(0x0000_0000));
+    }
+
+    #[test]
+    fn ahci_prdt_uses_dma_phys_while_cpu_writes_use_cpu_virt() {
+        #[repr(C, align(4096))]
+        struct AlignedPage([u8; 4096]);
+        let mut ctrl = AlignedPage([0u8; 4096]);
+        let mut bounce = AlignedPage([0u8; 4096]);
+        let fake_ctrl_dma = 0x1000_0000u64;
+        let fake_bounce_dma = 0x2000_0000u64;
+        let mut mmio = [0u32; 256];
+
+        let mut dev = AhciDiskPort {
+            abar: mmio.as_mut_ptr() as u64,
+            port: 0,
+            ctrl_cpu: ctrl.0.as_mut_ptr() as usize,
+            ctrl_dma: fake_ctrl_dma,
+            bounce_cpu: bounce.0.as_mut_ptr() as usize,
+            bounce_dma: fake_bounce_dma,
+            info: BlockDeviceInfo {
+                transport: StorageTransport::SataAhci,
+                logical_block_size: 512,
+                physical_block_size: 512,
+                total_blocks: 8,
+                max_transfer_blocks: 8,
+                removable: false,
+                hw_read_only: false,
+                model: [0; 40],
+                model_len: 0,
+                serial: [0; 20],
+                serial_len: 0,
+            },
+            first_err: None,
+        };
+        struct NoopPlat;
+        impl HalPlatform for NoopPlat {
+            fn stall_us(&mut self, _us: u64) {}
+            fn alloc_dma_pages(&mut self, _p: usize) -> Option<u64> {
+                None
+            }
+            fn alloc_pages(&mut self, _p: usize) -> Option<u64> {
+                None
+            }
+            fn free_pages(&mut self, _phys: u64, _p: usize) {}
+            fn read_tsc(&self) -> u64 {
+                0
+            }
+        }
+        // Im RAM-Mock bleibt PX_CI auf 1 (keine Hardware zum Löschen) -> erwarteter Timeout,
+        // aber Command Header & PRDT müssen vor dem Doorbell mit dma_phys beschrieben sein.
+        let fis = FisRegH2D::lba48(ATA_CMD_READ_DMA_EXT, 0, 1);
+        let _ = dev.issue_slot0(&fis, 512, false, &mut NoopPlat, None);
+        let hdr = unsafe { *(ctrl.0.as_ptr() as *const HbaCmdHeader) };
+        let prdt = unsafe { *(ctrl.0.as_ptr().add(OFF_PRDT as usize) as *const HbaPrdtEntry) };
+        assert_eq!(hdr.ctba, (fake_ctrl_dma + OFF_CMD_TABLE) as u32);
+        assert_eq!(prdt.dba, fake_bounce_dma as u32);
     }
 }

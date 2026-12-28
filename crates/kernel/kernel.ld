@@ -51,6 +51,10 @@ SECTIONS
 
     __kernel_end = .;
 
+    .note.ferrum : {
+        KEEP(*(.note.ferrum .note.ferrum.*))
+    }
+
     /DISCARD/ : {
         *(.eh_frame .eh_frame.*)
         *(.comment)

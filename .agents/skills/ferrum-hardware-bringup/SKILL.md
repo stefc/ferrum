@@ -23,9 +23,16 @@ bereits in der Planungs- und QEMU-Phase abzufangen.
        DMA ohne `RMRR`/`EFI_PCI_IO_PROTOCOL` bzw. eigenes IOMMU-Setup vorausgesetzt werden.
      - **PCI-IDs, BAR-Typen (`Mem32` vs. `Mem64`), Capabilities (`MSI-X`/`MSI`/`PM` `D0`/`D3`)**
        und Controller-Capabilities (`AC64`, `EECP`, `CSZ`, `CAP`).
-2. **64-Bit-Deskriptor- & Cacheline-Audit:**
+2. **64-Bit-Deskriptor-, Physische-Adresszonen- & Cacheline-Audit:**
    - Prüfe im Datenblatt, ob `AC64 == 1` das Hardware-Deskriptor-Layout verbreitert
      (wie `EHCI` Appendix B `buffer_hi[5]`, selbst wenn QEMU `AC64 == 0` emuliert!).
+   - **32-Bit-Trunkierungsschutz (`ZoneNormal >= 4 GiB` vs. `ZoneDma32 < 4 GiB`):** Auf echten
+     `8/16-GiB`-MacBooks (`A1278`, `A1425`, `A1502`) liefert `ZonePolicy::NormalPreferred` sofort
+     Seiten `>= 0x1_0000_0000` (`> 4 GiB`), die ein `-m 512M`-QEMU-Lauf niemals erzeugt! Alle
+     Strukturen für 16-Bit-Real-Mode (`< 1 MiB`, `SIPI`), 32-Bit-Protected-Mode (`mov cr3, eax`
+     Root-`PML4`, 32-Bit-`GDT`, `BOOTIA32.EFI`) oder 32-Bit-PCI-DMA müssen strikt aus
+     `ZonePolicy::Dma32Only` (`< 4 GiB`) stammen und per Unit-Test mit Adresse `>= 0x1_0000_0000`
+     geprüft werden.
    - Trenne aktiv vom Controller beschriebene DMA-Deskriptoren (QH/qTD/TRB/PRD/CQ) strikt
      auf `64-Byte`-Cacheline-Grenzen (`#[repr(C, align(64))]` + `const`-`size_of`/`offset_of!`-Asserts),
      damit `clflush` niemals benachbarte aktive Strukturen korrumpiert.
@@ -51,6 +58,13 @@ Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf ec
 - **QEMU-`-smbios`- & Image-Pfad-Stolpersteine:** In `-smbios`-Argumenten müssen Kommas in
   Apple-Modellstrings verdoppelt werden (`MacBookPro9,,2`, `MacBookPro12,,1`, `MacBook5,,2`).
   Beim Prüfen von `target/ferrumos.img` per `mcopy` liegen `.disk_label*` unter `::/EFI/BOOT/`.
+- **Automatisierte SMP- & High-RAM-Smoke-Matrix (`make test-qemu-smoke`):** Nach Änderungen an `arch/smp.rs`,
+  `mm/paging.rs`, `arch/gdt.rs` oder Treiber-Bindungen `python3 scripts/smoke-test-qemu.py --image target/ferrumos.img`
+  ausführen (`a1278` `AHCI+xHCI+EHCI+FAT32/exFAT`, **`a1278` `-m 5G -smp 2` High-RAM `ZoneNormal` + `AP1`**,
+  `a1502` `NVMe 512B/4096B Bus04`, `a1181` `core2duo TCG + OHCI`, jeweils `-smp 2` und `-smp 1`).
+  Typische `AP1`-Fallen: Root-`PML4` (`CR3`) zwingend `< 4 GiB` (`ZoneDma32Only`) für `mov cr3, eax`,
+  Trampolin-Seite `0x8000` mit `EFER.NXE=1` temporär auf `R+X` setzen (GDT-Accessed-Bit `0x9B`/`0x93`
+  vorab setzen!) und `CR4.OSFXSR`/`OSXSAVE`/`XCR0` in reinem Integer-`global_asm!` vor dem ersten Rust-Prolog aktivieren.
 
 ## 3. On-Screen „Flight-Recorder“ (MacBooks haben kein `COM1`!)
 
@@ -65,6 +79,10 @@ werden kann, muss jeder neue Hardware-Treiber diese zwei Diagnose-Regeln erfüll
    - Schlägt ein Bring-up-Ziel fehl (z. B. `failed_ports > 0`, `KBD:0`, Disk/NIC offline), gib
      automatisch am Ende von `render_panel_once` eine ungekürzte `[<SUBSYS>-ERR]`-Zeile über
      `tty_srv.push_log_str(...)` aus (volle Panelbreite ~120–140 Zeichen statt 45-Zeichen-Card).
+3. **Eigene `BootScreenRenderer`-Zwischenstufen vor Hardware-Phasen:**
+   - Vor jeder größeren frühen Kernel-Initialisierung (`7` `mm::init`, `7b` `ACPI/APIC/SMP`,
+     `8` `PCI/USB/Storage/AutoMount`) eine eigene sichtbare Bootscreen-Statuszeile ausgeben, damit
+     ein Hänger auf echter Hardware ohne `COM1` sofort das exakte Subsystem benennt.
 
 ## 4. Schneller, verifizierter USB-Stick-Deploy (`FERRUMOS`)
 

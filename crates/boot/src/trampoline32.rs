@@ -55,6 +55,79 @@ pub unsafe fn prepare_identity_pagetables_4g(
     })
 }
 
+/// Ergänzt ein optionales Higher-Half-Alias-Mapping (`2-MiB`-HugePages) in den
+/// 32→64-Bit-Übergangstabellen, damit künftige Higher-Half-Kernel (M11,
+/// `virt_base >= 0xFFFF_8000_0000_0000`) direkt von `BOOTIA32.EFI` angesprungen werden können.
+///
+/// # Safety
+/// `boot_services` muss vor `ExitBootServices()` gültig sein; `tables.pml4_phys` muss
+/// bereits über [`prepare_identity_pagetables_4g`] angelegt worden sein.
+#[cfg(target_arch = "x86")]
+#[allow(dead_code)]
+pub unsafe fn map_higher_half_alias_2m(
+    boot_services: *mut BootServices,
+    tables: &LongModeTables,
+    hh_virt_start: u64,
+    phys_start: u64,
+    span_bytes: u64,
+) -> bool {
+    if hh_virt_start < 0xFFFF_8000_0000_0000 || span_bytes == 0 {
+        return true;
+    }
+    let pml4 = tables.pml4_phys as *mut u64;
+    let mut cur_v = hh_virt_start & !(HUGE_2M - 1);
+    let mut cur_p = phys_start & !(HUGE_2M - 1);
+    let end_v = hh_virt_start
+        .saturating_add(span_bytes)
+        .saturating_add(HUGE_2M - 1)
+        & !(HUGE_2M - 1);
+
+    while cur_v < end_v {
+        let i4 = ((cur_v >> 39) & 0x1FF) as usize;
+        let i3 = ((cur_v >> 30) & 0x1FF) as usize;
+        let i2 = ((cur_v >> 21) & 0x1FF) as usize;
+
+        let e4 = unsafe { pml4.add(i4).read() };
+        let pdpt_phys = if (e4 & 1) != 0 {
+            e4 & 0x000F_FFFF_FFFF_F000
+        } else {
+            let Some(p) = (unsafe { allocate_dma_pages(boot_services, 1) }) else {
+                return false;
+            };
+            if p > u32::MAX as u64 {
+                return false;
+            }
+            unsafe {
+                core::ptr::write_bytes(p as *mut u8, 0, 4096);
+                pml4.add(i4).write(p | PAGE_P_RW);
+            }
+            p
+        };
+        let pdpt = pdpt_phys as usize as *mut u64;
+        let e3 = unsafe { pdpt.add(i3).read() };
+        let pd_phys = if (e3 & 1) != 0 {
+            e3 & 0x000F_FFFF_FFFF_F000
+        } else {
+            let Some(p) = (unsafe { allocate_dma_pages(boot_services, 1) }) else {
+                return false;
+            };
+            if p > u32::MAX as u64 {
+                return false;
+            }
+            unsafe {
+                core::ptr::write_bytes(p as *mut u8, 0, 4096);
+                pdpt.add(i3).write(p | PAGE_P_RW);
+            }
+            p
+        };
+        let pd = pd_phys as usize as *mut u64;
+        unsafe { pd.add(i2).write(cur_p | PDE_P_RW_PS) };
+        cur_v = cur_v.wrapping_add(HUGE_2M);
+        cur_p = cur_p.wrapping_add(HUGE_2M);
+    }
+    true
+}
+
 /// Statische Übergangs-GDT für den Sprung in den 64-Bit Long Mode.
 /// - `0x00`: Null-Deskriptor
 /// - `0x08`: 64-Bit-Kernel-Code (`L = 1`, `P = 1`, `DPL = 0`, `Type = 0xA`)
@@ -76,11 +149,11 @@ struct Gdtr32 {
 #[cfg(target_arch = "x86")]
 #[repr(C)]
 struct TrampolineArgs {
-    pml4_phys: u32,
-    kernel_entry: u32,
-    boot_info_ptr: u32,
-    gdtr_ptr: u32,
-    target64_ptr: u32,
+    pml4_phys: u32,     // Offset 0
+    boot_info_ptr: u32, // Offset 4
+    kernel_entry: u64,  // Offset 8 (volle 64-Bit-Einstiegsadresse für Higher-Half-Kernel)
+    gdtr_ptr: u32,      // Offset 16
+    target64_ptr: u32,  // Offset 20
 }
 
 #[cfg(target_arch = "x86")]
@@ -111,13 +184,11 @@ core::arch::global_asm!(
     "or eax, 0x80000003",
     "mov cr0, eax",
     // 6. 64-Bit-GDT laden (`args.gdtr_ptr`).
-    "mov eax, [edi + 12]",
+    "mov eax, [edi + 16]",
     "lgdt [eax]",
-    // 7. Far-Return-Ziel, Entry & BootInfo laden (`edi` wird danach für arg1 frei).
+    // 7. Far-Return in `.code64`; `edi` zeigt weiter zero-extended auf `TrampolineArgs`.
     "push 0x08",
-    "push dword ptr [edi + 16]",
-    "mov esi, [edi + 4]",
-    "mov edx, [edi + 8]",
+    "push dword ptr [edi + 20]",
     "retf",
     ".code64",
     ".global _ferrum_lm_target64",
@@ -129,8 +200,9 @@ core::arch::global_asm!(
     "xor ax, ax",
     "mov fs, ax",
     "mov gs, ax",
-    // `esi` = 64-Bit-Einstiegspunkt, `edx` = `boot_info_ptr` (beide zero-extended).
-    "mov edi, edx",
+    // Volle 64-Bit-Einstiegsadresse (`[rdi + 8]`) und `boot_info_ptr` (`[rdi + 4]`) laden.
+    "mov rsi, qword ptr [rdi + 8]",
+    "mov edi, dword ptr [rdi + 4]",
     "jmp rsi",
     ".code32",
 );
@@ -144,15 +216,17 @@ extern "C" {
 /// Schaltet von 32-Bit Protected Mode (IA-32 EFI) in den 64-Bit Long Mode um und
 /// springt nach `kernel_entry(boot_info_ptr)` (System V AMD64 ABI, `rdi = boot_info_ptr`).
 ///
+/// Akzeptiert bereits volle 64-Bit-Einstiegsadressen (`kernel_entry: u64`) für Higher-Half-Kernel.
+///
 /// # Safety
 /// - Darf ausschließlich **nach** erfolgreichem `ExitBootServices()` mit `cli` aufgerufen werden.
-/// - `tables.pml4_phys` muss ein gültiges 4-Level-Identity-Mapping für Code, Stack,
+/// - `tables.pml4_phys` muss ein gültiges 4-Level-Mapping für Code, Stack,
 ///   `GDT64`, `kernel_entry` und `boot_info_ptr` enthalten.
-/// - `kernel_entry` und `boot_info_ptr` müssen unterhalb von 4 GiB liegen.
+/// - `boot_info_ptr` muss unterhalb von 4 GiB liegen.
 #[cfg(target_arch = "x86")]
 pub unsafe fn enter_long_mode_and_jump(
     tables: LongModeTables,
-    kernel_entry: u32,
+    kernel_entry: u64,
     boot_info_ptr: u32,
 ) -> ! {
     let gdtr = Gdtr32 {
@@ -161,8 +235,8 @@ pub unsafe fn enter_long_mode_and_jump(
     };
     let args = TrampolineArgs {
         pml4_phys: tables.pml4_phys,
-        kernel_entry,
         boot_info_ptr,
+        kernel_entry,
         gdtr_ptr: core::ptr::addr_of!(gdtr) as u32,
         target64_ptr: ferrum_lm_target64 as *const () as usize as u32,
     };

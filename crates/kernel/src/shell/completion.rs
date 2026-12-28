@@ -10,11 +10,66 @@ use alloc::vec::Vec;
 
 /// Alle gültigen Shell-Basisbefehle (genutzt für Live-Syntax-Färbung & `Tab`-Completion).
 pub const KNOWN_COMMANDS: &[&str] = &[
-    "/exit", "acpi", "audio", "blk", "cat", "cd", "clear", "clock", "date", "df", "disks", "fps",
-    "gpt", "gpu", "heap", "help", "history", "idt", "irq", "kbd", "light", "ls", "lsblk", "lspci",
-    "lsusb", "mem", "mkdir", "mount", "nvram", "pci", "poweroff", "pwd", "reboot", "rm", "rmdir",
-    "sched", "shutdown", "stat", "sys", "timer", "touch", "trap", "tty", "tz", "umount", "uptime",
-    "usb", "write",
+    "acpi",
+    "audio",
+    "battery",
+    "blk",
+    "bootchart",
+    "cat",
+    "cd",
+    "clear",
+    "clock",
+    "cp",
+    "cpuid",
+    "date",
+    "df",
+    "disks",
+    "dmesg",
+    "elfinfo",
+    "fps",
+    "gpt",
+    "gpu",
+    "heap",
+    "help",
+    "history",
+    "idt",
+    "irq",
+    "kbd",
+    "light",
+    "ls",
+    "lsblk",
+    "lspci",
+    "lsusb",
+    "mem",
+    "mkdir",
+    "mount",
+    "msr",
+    "mv",
+    "nvram",
+    "pci",
+    "poweroff",
+    "ptwalk",
+    "pwd",
+    "reboot",
+    "rm",
+    "rmdir",
+    "sched",
+    "shutdown",
+    "smc",
+    "stat",
+    "sys",
+    "timer",
+    "touch",
+    "trap",
+    "tty",
+    "tz",
+    "umount",
+    "uptime",
+    "usb",
+    "version",
+    "watch",
+    "write",
+    "xxd",
 ];
 
 /// Prüft rein im RAM (`0` Disk-I/O), ob das erste Befehlswort ein bekannter Shell-Befehl ist.
@@ -155,7 +210,19 @@ pub fn complete_line(
     let wants_dev = matches!(first_cmd, "gpt" | "blk" | "mount");
     let wants_path = matches!(
         first_cmd,
-        "cd" | "ls" | "cat" | "stat" | "mkdir" | "touch" | "write" | "rm" | "rmdir" | "umount"
+        "cd" | "ls"
+            | "cat"
+            | "cp"
+            | "mv"
+            | "stat"
+            | "mkdir"
+            | "touch"
+            | "write"
+            | "rm"
+            | "rmdir"
+            | "umount"
+            | "xxd"
+            | "elfinfo"
     );
 
     if wants_dev && !(first_cmd == "mount" && token.starts_with('/')) {
@@ -210,16 +277,15 @@ mod tests {
 
     #[test]
     fn completes_commands_and_computes_lcp() {
-        assert!(is_known_command("/exit"));
         assert!(is_known_command("cat"));
         assert!(is_known_command("lsblk"));
         assert!(!is_known_command("notacmd"));
         assert_eq!(
-            complete_command_word("/e", 0, 2),
+            complete_command_word("ver", 0, 3),
             CompletionOutcome::Replace {
                 start_byte: 0,
-                end_byte: 2,
-                replacement: String::from("/exit "),
+                end_byte: 3,
+                replacement: String::from("version "),
             }
         );
 
@@ -251,6 +317,21 @@ mod tests {
                 start_byte: 0,
                 end_byte: 8,
                 replacement: String::from("/boot/efi/"),
+            }
+        );
+    }
+
+    #[test]
+    fn slash_exit_is_removed_and_version_is_completed() {
+        assert!(!is_known_command("/exit"));
+        assert!(is_known_command("version"));
+        assert!(is_known_command("watch"));
+        assert_eq!(
+            complete_command_word("ver", 0, 3),
+            CompletionOutcome::Replace {
+                start_byte: 0,
+                end_byte: 3,
+                replacement: String::from("version "),
             }
         );
     }

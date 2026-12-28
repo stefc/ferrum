@@ -285,14 +285,15 @@ impl OhciController {
             return Err(UsbError::Timeout);
         }
 
-        // 3. 1× 4-KiB-ZoneDma32-Seite allozieren.
-        let dma_cpu = plat.alloc_dma_pages(1).ok_or(UsbError::DmaAllocFailed)?;
-        if dma_cpu > u32::MAX as u64 {
-            plat.free_pages(dma_cpu, 1);
+        // 3. 1× 4-KiB-ZoneDma32-Seite allozieren (`cpu_virt` vs. `dma_phys` getrennt).
+        let dma_alloc = plat.alloc_dma_region(1).ok_or(UsbError::DmaAllocFailed)?;
+        if dma_alloc.dma_phys > u32::MAX as u64 {
+            plat.free_dma_region(dma_alloc);
             return Err(UsbError::DmaAllocFailed);
         }
-        unsafe { core::ptr::write_bytes(dma_cpu as usize as *mut u8, 0, 4096) };
-        let dma_phys = dma_cpu as u32;
+        let dma_cpu = dma_alloc.cpu_virt as u64;
+        let dma_phys = dma_alloc.dma_phys as u32;
+        unsafe { core::ptr::write_bytes(dma_alloc.cpu_virt as *mut u8, 0, 4096) };
 
         // 4. HCCA und Control-ED konfigurieren (initial mit SKIP).
         let ctrl_ed = (dma_cpu + OFF_CTRL_ED as u64) as usize as *mut OhciEd;
@@ -882,7 +883,7 @@ impl UsbHostController for OhciController {
         let ed_dir = if direction_in { ED_IN } else { ED_OUT };
 
         if len > 0 && !direction_in {
-            unsafe { cache_flush_range(buf_phys, len) };
+            unsafe { cache_flush_range(plat.phys_to_virt(buf_phys) as u64, len) };
         }
 
         // Split strikt an 4-KiB-Seitengrenzen: garantiert <= 1 Seite pro OHCI-TD (kein Cross-Page-Quirk).
@@ -1005,7 +1006,7 @@ impl UsbHostController for OhciController {
                 }
             }
             if direction_in {
-                unsafe { cache_flush_range(buf_phys, len) };
+                unsafe { cache_flush_range(plat.phys_to_virt(buf_phys) as u64, len) };
             }
         }
         Ok(len.saturating_sub(remaining))

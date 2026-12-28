@@ -296,6 +296,31 @@ pub trait UsbHostController {
         plat: &mut dyn HalPlatform,
     ) -> Result<UsbSpeed, UsbError>;
 
+    /// Meldet `true`, wenn parallele Port-Resets ohne Default-Adresse-`0`-Kollision
+    /// zulässig sind (z. B. `xHCI` mit Hardware-Slots). Klassische Controller (`EHCI`/`OHCI`)
+    /// müssen strikt `false` liefern, damit niemals zwei Ports gleichzeitig auf Adresse `0`
+    /// antworten!
+    fn supports_parallel_port_reset(&self) -> bool {
+        self.kind() == UsbControllerKind::Xhci
+    }
+
+    /// Stößt ein Port-Reset auf `port` an (für überlapptes Reset-Warten auf `xHCI`).
+    /// Standardmäßig ein No-Op (`Ok(false)`), sodass `complete_port_reset` auf
+    /// `reset_and_enable_port` zurückfällt.
+    fn begin_port_reset(&mut self, port: u8, plat: &mut dyn HalPlatform) -> Result<bool, UsbError> {
+        let _ = (port, plat);
+        Ok(false)
+    }
+
+    /// Schließt ein zuvor per [`Self::begin_port_reset`] gestartetes Port-Reset ab.
+    fn complete_port_reset(
+        &mut self,
+        port: u8,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<UsbSpeed, UsbError> {
+        self.reset_and_enable_port(port, plat)
+    }
+
     /// Optionaler Hook für Controller mit Hardware-Slot-Adressierung (`xHCI`):
     /// Weist dem Gerät an `port` eine Adresse zu (`Some(assigned_addr)`).
     /// Liefert `Ok(None)` bei klassischen Controllern (`EHCI`/`OHCI` → Standard `SET_ADDRESS`).

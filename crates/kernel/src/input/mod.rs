@@ -182,6 +182,12 @@ impl InputSubsystem {
     pub fn pop_event(&mut self) -> Option<InputEvent> {
         self.queue.pop()
     }
+
+    /// Meldet `true`, wenn mindestens ein unverarbeitetes Eingabe-Event ansteht.
+    #[inline]
+    pub fn has_pending(&self) -> bool {
+        !self.queue.is_empty()
+    }
 }
 
 impl Default for InputSubsystem {

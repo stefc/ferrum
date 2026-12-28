@@ -20,6 +20,9 @@ pub const HUGE_PAGE_2M: u64 = 2 * 1024 * 1024;
 // x86_64 Page-Table-Flags.
 pub const PTE_PRESENT: u64 = 1 << 0;
 pub const PTE_WRITABLE: u64 = 1 << 1;
+/// Erlaubt Ring-3-Zugriff (erforderlich auf allen Ebenen `PML4 -> PDPT -> PD -> PT`).
+#[allow(dead_code)]
+pub const PTE_USER: u64 = 1 << 2;
 pub const PTE_PWT: u64 = 1 << 3;
 pub const PTE_PCD: u64 = 1 << 4;
 /// Bei 4-KiB-PTE: PAT-Index Bit 2. Bei 2-MiB-PDE: `PS` (HugePage).
@@ -155,11 +158,20 @@ pub struct PageTableBuilder<F> {
 }
 
 impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
-    pub fn new(virt_base: usize, max_phys_bits: u8, mut alloc_frame: F) -> Option<Self> {
-        let pml4_phys = alloc_frame()?;
+    /// Erzeugt einen neuen `PageTableBuilder` mit einer bereits allozierten Root-`PML4`.
+    ///
+    /// Nützlich, um die Root-`PML4` (`CR3`) gezielt aus `ZoneDma32` (`< 4 GiB`) zu beziehen
+    /// (erforderlich für das 32-Bit-`AP1`-Trampolin `mov cr3, eax`), während Untertabellen
+    /// weiterhin aus `ZoneNormal` stammen dürfen.
+    pub fn new_with_pml4(
+        pml4_phys: u64,
+        virt_base: usize,
+        max_phys_bits: u8,
+        alloc_frame: F,
+    ) -> Self {
         let ptr = virt_base.wrapping_add(pml4_phys as usize) as *mut u8;
         unsafe { core::ptr::write_bytes(ptr, 0, PAGE_SIZE) };
-        Some(Self {
+        Self {
             pml4_phys,
             virt_base,
             addr_mask: phys_addr_mask(max_phys_bits),
@@ -167,7 +179,18 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
             mapped_2m_pages: 0,
             mapped_4k_pages: 0,
             pt_frames_used: 1,
-        })
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new(virt_base: usize, max_phys_bits: u8, mut alloc_frame: F) -> Option<Self> {
+        let pml4_phys = alloc_frame()?;
+        Some(Self::new_with_pml4(
+            pml4_phys,
+            virt_base,
+            max_phys_bits,
+            alloc_frame,
+        ))
     }
 
     /// Öffnet eine bereits aktive 4-Level-Seitentabelle (`cr3_phys`) für Live-Nachmappings.
@@ -435,6 +458,107 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
         }
         rwx_4k_pages
     }
+}
+
+/// Statistik des leckfreien Lower-Half-Page-Table-Teardowns (`PML4[0..256]`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UserPtTeardownStats {
+    /// Anzahl der an den Allokator zurückgegebenen privaten 4-KiB-Leaf-Frames.
+    pub reclaimed_data_frames: u64,
+    /// Anzahl der übersprungenen geteilten RO- oder Kernel-Frames.
+    pub skipped_shared_frames: u64,
+    /// Anzahl der freigegebenen Seitentabellen-Frames (`PT`, `PD`, `PDPT`, `PML4`).
+    pub reclaimed_table_frames: u64,
+    /// Anzahl der übersprungenen `2-MiB`-HugePage-Einträge.
+    pub skipped_huge_entries: u64,
+}
+
+/// Baut eine User-PML4 in der unteren Adresshälfte (`PML4[0..256]`) rekursiv ab,
+/// ohne Kernel-Einträge (`PML4[256..512]`) anzutasten.
+///
+/// Geteilte `VerifiedElf`-RO-Code-Frames oder `ReadOnlyKernelPage`-Frames werden über
+/// `is_shared_ro_frame(frame_phys)` geschützt und niemals doppelt freigegeben.
+#[allow(dead_code)]
+pub fn free_user_pagetables<S, F>(
+    pml4_phys: u64,
+    virt_base: usize,
+    max_phys_bits: u8,
+    mut is_shared_ro_frame: S,
+    mut free_frame: F,
+) -> UserPtTeardownStats
+where
+    S: FnMut(u64) -> bool,
+    F: FnMut(u64),
+{
+    let mask = phys_addr_mask(max_phys_bits);
+    let mut stats = UserPtTeardownStats::default();
+    let root_phys = pml4_phys & mask;
+    if root_phys == 0 && virt_base == 0 {
+        return stats;
+    }
+
+    let pml4_ptr = virt_base.wrapping_add(root_phys as usize) as *mut PageTable;
+    // Ausschließlich Lower-Half `PML4[0..256]` bereinigen; `256..512` gehört dem Kernel!
+    for i4 in 0..256usize {
+        let e4 = unsafe { (*pml4_ptr).entries[i4] };
+        if (e4 & PTE_PRESENT) == 0 {
+            continue;
+        }
+        unsafe { (*pml4_ptr).entries[i4] = 0 };
+        let pdpt_phys = e4 & mask;
+        let pdpt_ptr = virt_base.wrapping_add(pdpt_phys as usize) as *mut PageTable;
+
+        for i3 in 0..512usize {
+            let e3 = unsafe { (*pdpt_ptr).entries[i3] };
+            if (e3 & PTE_PRESENT) == 0 {
+                continue;
+            }
+            if (e3 & PDE_PS_2M) != 0 {
+                stats.skipped_huge_entries = stats.skipped_huge_entries.saturating_add(1);
+                continue;
+            }
+            let pd_phys = e3 & mask;
+            let pd_ptr = virt_base.wrapping_add(pd_phys as usize) as *mut PageTable;
+
+            for i2 in 0..512usize {
+                let e2 = unsafe { (*pd_ptr).entries[i2] };
+                if (e2 & PTE_PRESENT) == 0 {
+                    continue;
+                }
+                if (e2 & PDE_PS_2M) != 0 {
+                    stats.skipped_huge_entries = stats.skipped_huge_entries.saturating_add(1);
+                    continue;
+                }
+                let pt_phys = e2 & mask;
+                let pt_ptr = virt_base.wrapping_add(pt_phys as usize) as *mut PageTable;
+
+                for i1 in 0..512usize {
+                    let e1 = unsafe { (*pt_ptr).entries[i1] };
+                    if (e1 & PTE_PRESENT) == 0 {
+                        continue;
+                    }
+                    let frame_phys = e1 & mask;
+                    if is_shared_ro_frame(frame_phys) {
+                        stats.skipped_shared_frames = stats.skipped_shared_frames.saturating_add(1);
+                    } else {
+                        free_frame(frame_phys);
+                        stats.reclaimed_data_frames = stats.reclaimed_data_frames.saturating_add(1);
+                    }
+                }
+                free_frame(pt_phys);
+                stats.reclaimed_table_frames = stats.reclaimed_table_frames.saturating_add(1);
+            }
+            free_frame(pd_phys);
+            stats.reclaimed_table_frames = stats.reclaimed_table_frames.saturating_add(1);
+        }
+        free_frame(pdpt_phys);
+        stats.reclaimed_table_frames = stats.reclaimed_table_frames.saturating_add(1);
+    }
+
+    free_frame(root_phys);
+    stats.reclaimed_table_frames = stats.reclaimed_table_frames.saturating_add(1);
+    stats
 }
 
 /// Prüft, ob die CPU `NX` (`CPUID.80000001H:EDX[20]`) unterstützt und versucht auf
@@ -795,5 +919,112 @@ mod tests {
             )
             .unwrap();
         assert_eq!(builder.count_rwx_leaf_pages(), 0);
+    }
+
+    #[test]
+    fn pagetable_builder_works_with_nonzero_higher_half_virt_base() {
+        let mut frames: alloc::vec::Vec<TableFrame> =
+            (0..32).map(|_| TableFrame([0u8; PAGE_SIZE])).collect();
+        let fake_phys_start = 0x0010_0000u64;
+        let virt_base = (frames.as_mut_ptr() as usize).wrapping_sub(fake_phys_start as usize);
+        let mut next = 0usize;
+
+        let mut builder = PageTableBuilder::new(virt_base, 39, || {
+            if next >= frames.len() {
+                return None;
+            }
+            let p = fake_phys_start + (next * PAGE_SIZE) as u64;
+            next += 1;
+            Some(p)
+        })
+        .unwrap();
+
+        builder
+            .map_4k(0x0040_0000, PTE_PRESENT | PTE_USER, CacheMode::Wb)
+            .unwrap();
+        builder
+            .map_4k(
+                0x0040_1000,
+                PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        builder
+            .map_4k(0xFFFF_FFFF_8000_0000, PTE_PRESENT, CacheMode::Wb)
+            .unwrap();
+
+        let (u_code, is_2m_c) = builder.lookup(0x0040_0000).unwrap();
+        assert!(!is_2m_c);
+        assert_ne!(u_code & PTE_USER, 0);
+        assert_eq!(u_code & PTE_WRITABLE, 0);
+
+        let (u_data, _) = builder.lookup(0x0040_1000).unwrap();
+        assert_ne!(u_data & (PTE_USER | PTE_WRITABLE | PTE_NX), 0);
+
+        let (k_code, _) = builder.lookup(0xFFFF_FFFF_8000_0000).unwrap();
+        assert_eq!(k_code & PTE_USER, 0);
+        assert_eq!(builder.count_rwx_leaf_pages(), 0);
+    }
+
+    #[test]
+    fn free_user_pagetables_reclaims_lower_half_only_and_preserves_shared_ro() {
+        let mut frames: alloc::vec::Vec<TableFrame> =
+            (0..32).map(|_| TableFrame([0u8; PAGE_SIZE])).collect();
+        let fake_phys_start = 0x0020_0000u64;
+        let virt_base = (frames.as_mut_ptr() as usize).wrapping_sub(fake_phys_start as usize);
+        let mut next = 0usize;
+
+        let mut builder = PageTableBuilder::new(virt_base, 39, || {
+            if next >= frames.len() {
+                return None;
+            }
+            let p = fake_phys_start + (next * PAGE_SIZE) as u64;
+            next += 1;
+            Some(p)
+        })
+        .unwrap();
+
+        let shared_ro_frame = 0x0040_0000u64;
+        let private_rw_frame = 0x0040_1000u64;
+        let hh_kernel_frame = 0xFFFF_FFFF_8000_0000u64;
+
+        builder
+            .map_4k(shared_ro_frame, PTE_PRESENT | PTE_USER, CacheMode::Wb)
+            .unwrap();
+        builder
+            .map_4k(
+                private_rw_frame,
+                PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        builder
+            .map_4k(hh_kernel_frame, PTE_PRESENT | PTE_GLOBAL, CacheMode::Wb)
+            .unwrap();
+
+        let pml4_phys = builder.pml4_phys();
+        let hh_entry_before = builder.table_ref(pml4_phys).entries[511];
+        assert_ne!(hh_entry_before & PTE_PRESENT, 0);
+
+        let mut freed = alloc::vec::Vec::new();
+        let stats = free_user_pagetables(
+            pml4_phys,
+            virt_base,
+            39,
+            |phys| phys == shared_ro_frame,
+            |phys| freed.push(phys),
+        );
+
+        assert_eq!(stats.reclaimed_data_frames, 1);
+        assert_eq!(stats.skipped_shared_frames, 1);
+        assert_eq!(stats.reclaimed_table_frames, 4);
+        assert!(freed.contains(&private_rw_frame));
+        assert!(!freed.contains(&shared_ro_frame));
+        assert!(freed.contains(&pml4_phys));
+        freed.sort_unstable();
+        for pair in freed.windows(2) {
+            assert_ne!(pair[0], pair[1], "Doppelfreigabe erkannt!");
+        }
+        assert_eq!(builder.table_ref(pml4_phys).entries[511], hh_entry_before);
     }
 }

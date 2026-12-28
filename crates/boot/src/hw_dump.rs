@@ -18,8 +18,8 @@ use ferrum_hal::bus::pci_ids::{class_short_name, lookup_device_name, vendor_shor
 
 use crate::sysinfo::{CpuInfo, SmbiosInfo};
 use crate::uefi::{
-    allocate_pages_any, find_acpi_rsdp, free_pages_any, read_efi_time, write_boot_log,
-    BootLogStatus, GopFramebuffer, Handle, SystemTable,
+    allocate_pages_any, find_acpi_rsdp, free_pages_any, read_boot_file_prefix, read_efi_time,
+    write_boot_log, BootLogStatus, GopFramebuffer, Handle, SystemTable,
 };
 
 /// Temporäre Puffergröße für `<MODELL>-hardware.txt` (`8 × 4 KiB = 32 KiB` in `EfiLoaderData`).
@@ -99,6 +99,45 @@ unsafe fn mmio_r32(phys: u64) -> u32 {
 #[inline]
 unsafe fn mmio_r8(phys: u64) -> u8 {
     unsafe { core::ptr::read_volatile(phys as usize as *const u8) }
+}
+
+/// Prüft, ob die erste Zeile eines vorhandenen `<MODELL>-hardware.txt`-Headers
+/// exakt zur aktuellen `expected_version` (`FERRUM_VERSION`) passt.
+pub fn header_matches_version(prefix: &[u8], expected_version: &str) -> bool {
+    let Ok(text) = core::str::from_utf8(prefix) else {
+        return false;
+    };
+    let first_line = text.lines().next().unwrap_or("");
+    let Some(rest) = first_line.strip_prefix("=== FerrumOS Hardware Inventory v") else {
+        return false;
+    };
+    rest.strip_prefix(expected_version)
+        .is_some_and(|after| after.starts_with(" ("))
+}
+
+/// Prüft per kurzem Read-Only-`Open`, ob `<model_prefix>-hardware.txt` bereits für
+/// die aktuelle `FERRUM_VERSION` vorliegt (`[PERF-02]`).
+///
+/// # Safety
+/// Darf nur vor `ExitBootServices()` mit gültigem `image_handle` und `st` aufgerufen werden.
+pub unsafe fn check_existing_hw_inventory_version(
+    image_handle: Handle,
+    st: &SystemTable,
+    model_prefix: &str,
+) -> bool {
+    let fname_utf16 = build_hw_filename_utf16(model_prefix);
+    let mut header = [0u8; 128];
+    let Some(n) = (unsafe {
+        read_boot_file_prefix(
+            image_handle,
+            st.boot_services,
+            fname_utf16.as_ptr(),
+            &mut header,
+        )
+    }) else {
+        return false;
+    };
+    header_matches_version(&header[..n], FERRUM_VERSION)
 }
 
 /// Erzeugt `<model_prefix>-hardware.txt` per Read-Only-Scan und schreibt sie auf das aktive Boot-Volume.

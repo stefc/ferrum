@@ -16,7 +16,6 @@ audio-realtek = ["dep:ferrum-hal-audio", "ferrum-hal-audio/realtek"]
 # 2. HAL-Komponente: GPU- & 3-Plane-Display-Pipeline (nur im Kernel aktiv!)
 gpu-softpipe = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/softpipe"]
 gpu-intel-gen7 = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/intel-gen7"]
-gpu-virtio = ["dep:ferrum-hal-gpu", "ferrum-hal-gpu/virtio-gpu"]
 
 # 3. HAL-Komponente: EFI-NVRAM-Konfiguration (Bootloader = Read-Only, Kernel = Write + Geo)
 nvram-read = ["dep:ferrum-hal-nvram"]

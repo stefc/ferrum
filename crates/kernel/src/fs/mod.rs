@@ -58,6 +58,24 @@ mod active {
         }
     }
 
+    /// Gebündelte Parameter für [`VfsState::mount_partition`] (vermeidet `too_many_arguments`).
+    pub struct MountRequest<'a> {
+        pub mountpoint: &'a str,
+        pub device_name: &'a str,
+        pub pref: PartitionRef,
+        pub requested_mode: Option<MountMode>,
+    }
+
+    /// Gebündelte Parameter für [`VfsState::adopt_mounted_volume`] (deduplizierter Auto-Mount).
+    pub struct AdoptMountRequest<'a> {
+        pub mountpoint: &'a str,
+        pub device_name: &'a str,
+        pub pref: PartitionRef,
+        pub requested_mode: Option<MountMode>,
+        pub volume: MountedVolume,
+        pub pre_stats: Option<FsVolumeStats>,
+    }
+
     /// Adapter, der `ferrum_hal_fs::PartitionIo` über `BlockSubsystem` + `WriteProtectPolicy` abbildet.
     pub struct KernelPartitionIo<'a> {
         pub disks: &'a mut [RegisteredBlockDisk],
@@ -177,46 +195,19 @@ mod active {
                 .any(|m| immediate_virtual_child(canonical, &m.mountpoint).is_some())
         }
 
-        /// Hängt eine Partition unter `mountpoint` ein (`Option A`: `mount --rw` nur auf `exFAT`
-        /// und ausschließlich nach `WriteProtectPolicy`-Prüfung!).
-        #[allow(dead_code, clippy::too_many_arguments)]
+        /// Hängt eine Partition anhand einer [`MountRequest`] ein.
+        ///
+        /// Bei `requested_mode == None` wird `exFAT` standardmäßig `rw` gemountet
+        /// (sofern `WriteProtectPolicy` es erlaubt), `FAT32` und geschützte Partitionen
+        /// bleiben strikt `ro`.
         pub fn mount_partition(
             &mut self,
-            mountpoint: &str,
-            device_name: &str,
-            pref: PartitionRef,
-            requested_mode: MountMode,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<FsVolumeStats, FsError> {
-            self.mount_partition_with_default(
-                mountpoint,
-                device_name,
-                pref,
-                Some(requested_mode),
-                storage,
-                usb,
-                plat,
-            )
-            .map(|(stats, _)| stats)
-        }
-
-        /// Hängt eine Partition ein; bei `requested_mode == None` wird `exFAT` standardmäßig
-        /// `rw` gemountet (sofern `WriteProtectPolicy` es erlaubt), `FAT32` und geschützte
-        /// Partitionen bleiben `ro`.
-        #[allow(clippy::too_many_arguments)]
-        pub fn mount_partition_with_default(
-            &mut self,
-            mountpoint: &str,
-            device_name: &str,
-            pref: PartitionRef,
-            requested_mode: Option<MountMode>,
+            req: MountRequest<'_>,
             storage: &mut BlockSubsystem,
             usb: &mut UsbSubsystem,
             plat: &mut dyn HalPlatform,
         ) -> Result<(FsVolumeStats, MountMode), FsError> {
-            let mp = resolve_canonical_path("/", mountpoint);
+            let mp = resolve_canonical_path("/", req.mountpoint);
             if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
                 return Err(FsError::AlreadyExists);
             }
@@ -226,12 +217,12 @@ mod active {
             let disk_idx = storage
                 .disks
                 .iter()
-                .position(|d| d.id == pref.disk_id)
+                .position(|d| d.id == req.pref.disk_id)
                 .ok_or(FsError::NotFound)?;
 
             let rw_allowed = {
                 let d = &storage.disks[disk_idx];
-                let p = &d.layout.partitions[pref.part_idx];
+                let p = &d.layout.partitions[req.pref.part_idx];
                 let is_ferrum_test =
                     p.kind == GptPartitionKind::FerrumTest || p.name_str() == "FERRUM-TEST";
                 mp != "/boot/efi"
@@ -239,27 +230,27 @@ mod active {
                     && (d.info.removable || is_ferrum_test)
             };
 
-            if requested_mode == Some(MountMode::ReadWrite) && !rw_allowed {
+            if req.requested_mode == Some(MountMode::ReadWrite) && !rw_allowed {
                 return Err(FsError::WriteProtected);
             }
 
-            let probe_ro = requested_mode != Some(MountMode::ReadWrite);
+            let probe_ro = req.requested_mode != Some(MountMode::ReadWrite);
             let mut volume = {
                 let mut io = KernelPartitionIo {
                     disks: &mut storage.disks,
                     usb,
                     plat,
-                    pref,
+                    pref: req.pref,
                     read_only: probe_ro,
                 };
                 probe_and_mount(&mut io, probe_ro)?
             };
             let fs_kind = volume.as_fs();
-            if requested_mode == Some(MountMode::ReadWrite) && fs_kind == FsKind::Fat32 {
+            if req.requested_mode == Some(MountMode::ReadWrite) && fs_kind == FsKind::Fat32 {
                 return Err(FsError::ReadOnlyFilesystem);
             }
 
-            let actual_mode = match requested_mode {
+            let actual_mode = match req.requested_mode {
                 Some(m) => m,
                 None if fs_kind == FsKind::ExFat && rw_allowed => MountMode::ReadWrite,
                 None => MountMode::ReadOnly,
@@ -270,7 +261,7 @@ mod active {
                     disks: &mut storage.disks,
                     usb,
                     plat,
-                    pref,
+                    pref: req.pref,
                     read_only: false,
                 };
                 volume = probe_and_mount(&mut io, false)?;
@@ -280,7 +271,7 @@ mod active {
                 disks: &mut storage.disks,
                 usb,
                 plat,
-                pref,
+                pref: req.pref,
                 read_only: actual_mode == MountMode::ReadOnly,
             };
             let stats = volume.stats(&mut io)?;
@@ -288,15 +279,99 @@ mod active {
             if actual_mode == MountMode::ReadWrite {
                 let d = &mut storage.disks[disk_idx];
                 d.write_mode = WriteGuardMode::TestRangeUnlocked {
-                    start_lba: pref.first_lba,
-                    end_lba_inclusive: pref.last_lba,
+                    start_lba: req.pref.first_lba,
+                    end_lba_inclusive: req.pref.last_lba,
                 };
             }
 
             self.mounts.push(MountEntry {
                 mountpoint: mp,
-                device_name: String::from(device_name),
-                pref,
+                device_name: String::from(req.device_name),
+                pref: req.pref,
+                mode: actual_mode,
+                fs_kind,
+                label: stats.label.clone(),
+                volume,
+            });
+            Ok((stats, actual_mode))
+        }
+
+        /// Übernimmt ein bereits geprobtes [`MountedVolume`] ohne zweiten Boot-/FAT-/Up-Case-Read
+        /// (`[PERF-05]`, deduplizierter Auto-Mount).
+        pub fn adopt_mounted_volume(
+            &mut self,
+            req: AdoptMountRequest<'_>,
+            storage: &mut BlockSubsystem,
+            usb: &mut UsbSubsystem,
+            plat: &mut dyn HalPlatform,
+        ) -> Result<(FsVolumeStats, MountMode), FsError> {
+            let mp = resolve_canonical_path("/", req.mountpoint);
+            if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
+                return Err(FsError::AlreadyExists);
+            }
+            if self.mounts.len() >= MAX_MOUNTS {
+                return Err(FsError::DiskFull);
+            }
+            let disk_idx = storage
+                .disks
+                .iter()
+                .position(|d| d.id == req.pref.disk_id)
+                .ok_or(FsError::NotFound)?;
+
+            let rw_allowed = {
+                let d = &storage.disks[disk_idx];
+                let p = &d.layout.partitions[req.pref.part_idx];
+                let is_ferrum_test =
+                    p.kind == GptPartitionKind::FerrumTest || p.name_str() == "FERRUM-TEST";
+                mp != "/boot/efi"
+                    && !WriteProtectPolicy::is_protected_partition_kind(p.kind)
+                    && (d.info.removable || is_ferrum_test)
+            };
+
+            let mut volume = req.volume;
+            let fs_kind = volume.as_fs();
+            if req.requested_mode == Some(MountMode::ReadWrite) {
+                if !rw_allowed {
+                    return Err(FsError::WriteProtected);
+                }
+                if fs_kind == FsKind::Fat32 {
+                    return Err(FsError::ReadOnlyFilesystem);
+                }
+            }
+
+            let actual_mode = match req.requested_mode {
+                Some(m) => m,
+                None if fs_kind == FsKind::ExFat && rw_allowed => MountMode::ReadWrite,
+                None => MountMode::ReadOnly,
+            };
+            volume.set_read_only(actual_mode == MountMode::ReadOnly);
+
+            let stats = match req.pre_stats {
+                Some(s) => s,
+                None => {
+                    let mut io = KernelPartitionIo {
+                        disks: &mut storage.disks,
+                        usb,
+                        plat,
+                        pref: req.pref,
+                        read_only: actual_mode == MountMode::ReadOnly,
+                    };
+                    volume.stats(&mut io)?
+                }
+            };
+
+            if actual_mode == MountMode::ReadWrite {
+                let d = &mut storage.disks[disk_idx];
+                d.write_mode = WriteGuardMode::TestRangeUnlocked {
+                    start_lba: req.pref.first_lba,
+                    end_lba_inclusive: req.pref.last_lba,
+                };
+            }
+
+            self.mounts.push(MountEntry {
+                mountpoint: mp,
+                device_name: String::from(req.device_name),
+                pref: req.pref,
                 mode: actual_mode,
                 fs_kind,
                 label: stats.label.clone(),
@@ -604,7 +679,7 @@ mod active {
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
-pub use active::{KernelPartitionIo, MountMode, VfsState};
+pub use active::{AdoptMountRequest, KernelPartitionIo, MountMode, MountRequest, VfsState};
 #[cfg(all(
     test,
     any(

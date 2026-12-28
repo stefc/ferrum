@@ -9,7 +9,10 @@
 pub mod atlas;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod diag;
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[cfg(any(
+    all(target_arch = "x86_64", target_os = "none"),
+    all(test, feature = "target-a1278")
+))]
 pub mod footer;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod header;

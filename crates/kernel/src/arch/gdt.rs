@@ -98,18 +98,34 @@ struct DescriptorTablePointer {
 static mut TSS: TaskStateSegment = TaskStateSegment::empty();
 static mut GDT: GlobalDescriptorTable = GlobalDescriptorTable::empty();
 
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static mut DOUBLE_FAULT_STACK_AP1: AlignedStack<DOUBLE_FAULT_STACK_SIZE> =
+    AlignedStack([0; DOUBLE_FAULT_STACK_SIZE]);
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static mut TSS_AP1: TaskStateSegment = TaskStateSegment::empty();
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static mut GDT_AP1: GlobalDescriptorTable = GlobalDescriptorTable::empty();
+
+/// Liefert die `(bottom, top)`-Byte-Grenzen des dedizierten `32-KiB`-`IST1`-`#DF`-Stacks
+/// für die Sentinel-Initialisierung und Live-Watermark-Diagnose.
+pub fn double_fault_stack_bounds() -> (usize, usize) {
+    let bottom = unsafe { core::ptr::addr_of!(DOUBLE_FAULT_STACK.0) as usize };
+    let top = (bottom + DOUBLE_FAULT_STACK_SIZE) & !0xFusize;
+    (bottom, top)
+}
+
 /// Richtet GDT und TSS (inkl. `IST1`-Stack für `#DF`) ein und lädt `GDTR`/`CS`/`DS`/`TR`.
 ///
 /// # Safety
 /// Darf nur im Ring-0-Kernel-Modus und bei deaktivierten Interrupts (`cli`) aufgerufen werden.
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn init() {
-    let stack_start = unsafe { core::ptr::addr_of!(DOUBLE_FAULT_STACK.0) as u64 };
-    let stack_top = (stack_start + DOUBLE_FAULT_STACK_SIZE as u64) & !0xFu64;
+    let (stack_start, stack_top) = double_fault_stack_bounds();
+    let _ = stack_start;
 
     unsafe {
         TSS = TaskStateSegment::empty();
-        TSS.interrupt_stack_table[0] = stack_top;
+        TSS.interrupt_stack_table[0] = stack_top as u64;
         let tss_addr = core::ptr::addr_of!(TSS) as u64;
         GDT = GlobalDescriptorTable::with_tss(tss_addr);
 
@@ -148,6 +164,58 @@ pub unsafe fn init() {
 
 #[cfg(not(target_arch = "x86_64"))]
 pub unsafe fn init() {}
+
+/// Richtet eine dedizierte GDT und TSS (inkl. eigenem `32-KiB`-`IST1`-Stack) für `AP1` ein.
+///
+/// # Safety
+/// Darf ausschließlich auf Kern 1 (`AP1`) bei deaktivierten Interrupts (`cli`) aufgerufen werden.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn init_ap1() {
+    let bottom = unsafe { core::ptr::addr_of!(DOUBLE_FAULT_STACK_AP1.0) as usize };
+    let stack_top = (bottom + DOUBLE_FAULT_STACK_SIZE) & !0xFusize;
+    unsafe {
+        TSS_AP1 = TaskStateSegment::empty();
+        TSS_AP1.interrupt_stack_table[0] = stack_top as u64;
+        let tss_addr = core::ptr::addr_of!(TSS_AP1) as u64;
+        GDT_AP1 = GlobalDescriptorTable::with_tss(tss_addr);
+
+        let gdtr = DescriptorTablePointer {
+            limit: (size_of::<GlobalDescriptorTable>() - 1) as u16,
+            base: core::ptr::addr_of!(GDT_AP1) as u64,
+        };
+
+        core::arch::asm!(
+            "lgdt [{gdtr}]",
+            "push {cs}",
+            "lea {tmp}, [rip + 2f]",
+            "push {tmp}",
+            "retfq",
+            "2:",
+            "mov ax, {ds:x}",
+            "mov ds, ax",
+            "mov es, ax",
+            "mov ss, ax",
+            "xor ax, ax",
+            "mov fs, ax",
+            "mov gs, ax",
+            "ltr {tss:x}",
+            gdtr = in(reg) &gdtr,
+            cs = const KERNEL_CODE_SELECTOR as u64,
+            ds = in(reg) KERNEL_DATA_SELECTOR as u64,
+            tss = in(reg) TSS_SELECTOR as u64,
+            tmp = out(reg) _,
+            out("ax") _,
+        );
+    }
+}
+
+/// Host-No-Op-Stub für [`init_ap1`].
+///
+/// # Safety
+/// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub unsafe fn init_ap1() {}
 
 #[cfg(test)]
 mod tests {

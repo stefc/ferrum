@@ -2936,6 +2936,75 @@ impl<'a> BootScreenRenderer<'a> {
         renderer
     }
 
+    /// Schneller Single-Pass-Init komplett im `Write-Back`-RAM (ohne `prev_buffer`-Allokation,
+    /// `[PERF-02]`): komponiert Hintergrund, PCB, Swirls und Start-Logo im RAM-Backbuffer und
+    /// überträgt den fertigen Start-Frame in einem einzigen linearen Zeilen-Burst ins GOP-VRAM.
+    #[allow(clippy::too_many_arguments)]
+    pub fn init_fast_single_pass(
+        backbuffer: &'a mut [u32],
+        hero_scratch: &'a mut [u32],
+        logo_gear: &'a mut [u32],
+        logo_crab: &'a mut [u32],
+        sink: &mut impl FrameSink,
+        width: usize,
+        height: usize,
+        format: PixelFormat,
+        masks: ColorMasks,
+        version: &str,
+        stage_msgs: &[(&str, &str); 5],
+        boot_ratio: f32,
+        mut on_pump: impl FnMut(),
+    ) -> Self {
+        let ratio = boot_ratio.clamp(0.02, 0.95);
+        let mut renderer = Self::new_layout(
+            backbuffer,
+            hero_scratch,
+            logo_gear,
+            logo_crab,
+            width,
+            height,
+            format,
+            masks,
+            version,
+        );
+        let pixels = width.saturating_mul(height);
+        let base_px = pack_pixel(11, 14, 19, format, masks);
+        renderer.backbuffer[..pixels].fill(base_px);
+
+        {
+            let mut canvas = Canvas::new(
+                &mut renderer.backbuffer[..pixels],
+                width,
+                height,
+                format,
+                masks,
+            );
+            canvas.render_background(&mut on_pump);
+            canvas.render_pcb(&mut on_pump);
+            canvas.render_swirls_and_sparks(&mut on_pump);
+        }
+
+        // Logo-Sprites im WB-RAM vorbereiten (bleiben separat für Parallax im Kernel).
+        renderer.render_logo_sprites(&mut on_pump);
+        renderer.logo_alpha = 255;
+
+        // Einmaliger linearer Zeilen-Burst ins GOP-VRAM (minimiert `UC`-Writes unter Apple EFI).
+        for y in 0..height {
+            if y % 64 == 0 {
+                on_pump();
+            }
+            let row_start = y * width;
+            sink.write_span(0, y, &renderer.backbuffer[row_start..row_start + width]);
+        }
+
+        renderer.blit_logo_upper(sink, (0, 0, 0, 0), None);
+        renderer.draw_animated_hero_text(sink, 0, (0, 0, 0, 0));
+        renderer.draw_progress_bar(sink, (0.90 * ratio).max(0.08), 0.0);
+        renderer.set_status_text(sink, stage_msgs[4].0, stage_msgs[4].1);
+        renderer.status_drawn = false;
+        renderer
+    }
+
     /// Initialisiert den Renderer synchron (z. B. für Host-Previews).
     #[allow(dead_code)]
     #[allow(clippy::too_many_arguments)]

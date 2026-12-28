@@ -356,7 +356,7 @@ impl AudioOutput {
         report.pcm_cpu_addr = pcm_cpu;
         report.pcm_dma_addr = pcm_dma;
 
-        let bar0 = dev.bar0 as usize;
+        let bar0 = platform.mmio_virt(dev.bar0);
         if !(unsafe { reset_controller(platform, bar0) }) {
             unsafe { capture_hda_debug(bar0, &mut report) };
             report.status = AudioStatus::ResetFailed;
