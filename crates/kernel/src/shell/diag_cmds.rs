@@ -372,7 +372,9 @@ pub fn execute_command<F: FnMut(&str)>(
     }
 
     // 2. Direkter Ring-3-Utility-Dispatch ohne `run` für alle per `__discover` gemeldeten Befehle!
-    if let Some(reg_cmd) = crate::shell::registry::COMMAND_REGISTRY.lock().lookup(verb) {
+    // Wichtig: Lock-Guard vor dem Ring-3-Aufruf explizit freigeben (sonst Deadlock bei `help`!).
+    let reg_cmd = crate::shell::registry::COMMAND_REGISTRY.lock().lookup(verb);
+    if let Some(reg_cmd) = reg_cmd {
         return execute_registered_ring3_command(&reg_cmd, verb, args, ctx, &mut serial_write_str);
     }
 

@@ -894,7 +894,13 @@ pub fn execute_run_command(rest: &str, cwd: &str, tsc_hz: u64) -> (String, Pendi
     let tok1 = parts.next().map(str::trim).unwrap_or("");
     let tok2 = parts.next().map(str::trim).unwrap_or("");
 
-    let run_res = if let Some(util) = COMMAND_REGISTRY.lock().lookup_utility(tok0) {
+    // Lock-Guard vor dem Ring-3-Aufruf explizit freigeben (sonst Deadlock bei `run help`!).
+    let (util_opt, reg_opt) = {
+        let reg = COMMAND_REGISTRY.lock();
+        (reg.lookup_utility(tok0), reg.lookup(tok0))
+    };
+
+    let run_res = if let Some(util) = util_opt {
         if tok1.is_empty() {
             Err("usage: run <utility> <applet> [args...]")
         } else if let Some(elf_obj) = lookup_verified_elf(util.elf_id) {
@@ -916,7 +922,7 @@ pub fn execute_run_command(rest: &str, cwd: &str, tsc_hz: u64) -> (String, Pendi
         } else {
             Err("Utility-ELF nicht im Cache")
         }
-    } else if let Some(reg_cmd) = COMMAND_REGISTRY.lock().lookup(tok0) {
+    } else if let Some(reg_cmd) = reg_opt {
         let args_tail = rest.strip_prefix(tok0).unwrap_or("").trim();
         run_elf_applet_with_args(
             reg_cmd.elf_id,

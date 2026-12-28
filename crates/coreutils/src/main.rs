@@ -791,10 +791,11 @@ pub extern "C" fn applet_version() -> ! {
     if call_read_struct(CAP_SYSINFO, OP_SYS_VERSION, &mut buf, [0; 4]) == 0 {
         if let Some(v) = VersionInfoWire::from_bytes(&buf) {
             let profile = match v.target {
+                0 => "kernel.a1278 (Ivy AVX 1.0)",
+                1 => "kernel.a1425 (Ivy AVX 1.0 Retina)",
+                2 => "kernel.a1502 (Broadwell AVX2/FMA3)",
+                3 => "kernel.a1708 (Kaby Lake)",
                 4 => "kernel.a1181 (Core2 SSE2/SSSE3)",
-                1 => "kernel.a1278 (Ivy AVX 1.0)",
-                2 => "kernel.a1425 (Ivy AVX 1.0 Retina)",
-                3 => "kernel.a1502 (Broadwell AVX2/FMA3)",
                 _ => "kernel.generic",
             };
             let _ = writeln!(

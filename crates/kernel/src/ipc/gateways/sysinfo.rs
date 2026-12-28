@@ -419,11 +419,18 @@ fn dispatch_sysinfo_ro(
     match op_code {
         OP_SYS_VERSION => {
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-            let target_u8 =
-                crate::ipc::gateways::with_active_shell_ctx(|ctx| Ok(ctx.boot_info.target as u8))
-                    .unwrap_or(0);
+            let target_u8 = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
+                Ok(match ctx.boot_info.target {
+                    ferrum_common::HardwareTarget::A1278 => 0u8,
+                    ferrum_common::HardwareTarget::A1425 => 1u8,
+                    ferrum_common::HardwareTarget::A1502 => 2u8,
+                    ferrum_common::HardwareTarget::A1708 => 3u8,
+                    ferrum_common::HardwareTarget::A1181 => 4u8,
+                })
+            })
+            .unwrap_or(0xFF);
             #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
-            let target_u8 = 0u8;
+            let target_u8 = 0xFFu8;
             let wire = VersionInfoWire::new(
                 target_u8,
                 ferrum_common::FERRUM_BOOT_ABI_VERSION,
