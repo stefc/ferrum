@@ -10,7 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use ferrum_hal::gpu::math::{clamp_f32, sqrt_f32};
-use ferrum_hal::gpu::shaders::shade_acrylic_glyph_cell;
+use ferrum_hal::gpu::shaders::{shade_acrylic_glyph_cell, shade_acrylic_glyph_cell_clipped};
 use ferrum_hal::gpu::LightingRig;
 
 use crate::graphics::jetbrains_mono_data::{
@@ -216,6 +216,41 @@ fn draw_box_drawing_char(
     fg_rgb: (u8, u8, u8),
     bold: bool,
 ) -> bool {
+    draw_box_drawing_char_clipped(
+        sprite_buf,
+        sprite_stride_px,
+        panel_w,
+        panel_h,
+        ch,
+        start_x,
+        start_y as i32,
+        0,
+        panel_h,
+        cell_w,
+        cell_h,
+        fg_rgb,
+        bold,
+    )
+}
+
+/// Wie [`draw_box_drawing_char`], jedoch mit vorzeichenbehaftetem `start_y` und vertikalem Clipping
+/// `[clip_y_min..clip_y_max)` für Subpixel-Smooth-Scrolling.
+#[allow(clippy::too_many_arguments)]
+fn draw_box_drawing_char_clipped(
+    sprite_buf: &mut [u32],
+    sprite_stride_px: usize,
+    panel_w: usize,
+    panel_h: usize,
+    ch: char,
+    start_x: usize,
+    start_y: i32,
+    clip_y_min: usize,
+    clip_y_max: usize,
+    cell_w: usize,
+    cell_h: usize,
+    fg_rgb: (u8, u8, u8),
+    bold: bool,
+) -> bool {
     if !is_box_drawing_char(ch) {
         return false;
     }
@@ -227,11 +262,16 @@ fn draw_box_drawing_char(
     // Strichstärke proportional zur Zellgröße (~1,2 px Non-Retina / ~2,4 px Retina).
     let stroke_r = (cw * if bold { 0.095 } else { 0.062 }).max(0.65);
     let corner_r = (cw * 0.42).max(2.0);
-    let y_end = (start_y + cell_h).min(panel_h);
+    let y_start = start_y.max(clip_y_min as i32);
+    let y_end = (start_y + cell_h as i32).min(clip_y_max.min(panel_h) as i32);
+    if y_start >= y_end {
+        return true;
+    }
     let x_end = (start_x + cell_w).min(panel_w);
 
-    for py_abs in start_y..y_end {
-        let ly = (py_abs - start_y) as f32 + 0.5;
+    for py_i in y_start..y_end {
+        let py_abs = py_i as usize;
+        let ly = (py_i - start_y) as f32 + 0.5;
         let row = py_abs * sprite_stride_px;
         for px_abs in start_x..x_end {
             let idx = row + px_abs;
@@ -760,7 +800,7 @@ impl GlyphAtlas {
 
     /// Zeichnet ein einzelnes gestyltes Monospace-Zeichen (inkl. optionalem ANSI-Hintergrund
     /// und nahtloser Kante-zu-Kante-Rahmenzeichen).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub fn draw_styled_char(
         &self,
         sprite_buf: &mut [u32],
@@ -776,21 +816,66 @@ impl GlyphAtlas {
         light: &LightingRig,
         scale: f32,
     ) {
+        self.draw_styled_char_clipped(
+            sprite_buf,
+            sprite_stride_px,
+            panel_w,
+            panel_h,
+            ch,
+            start_x,
+            start_y as i32,
+            0,
+            panel_h,
+            fg_rgb,
+            bg_rgb,
+            bold,
+            light,
+            scale,
+        );
+    }
+
+    /// Wie [`Self::draw_styled_char`], jedoch mit vorzeichenbehaftetem `start_y` und vertikalem
+    /// Clipping-Fenster `[clip_y_min..clip_y_max)` für fließendes Subpixel-Scrollen.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled_char_clipped(
+        &self,
+        sprite_buf: &mut [u32],
+        sprite_stride_px: usize,
+        panel_w: usize,
+        panel_h: usize,
+        ch: char,
+        start_x: usize,
+        start_y: i32,
+        clip_y_min: usize,
+        clip_y_max: usize,
+        fg_rgb: (u8, u8, u8),
+        bg_rgb: Option<(u8, u8, u8)>,
+        bold: bool,
+        light: &LightingRig,
+        scale: f32,
+    ) {
         let m = self.metrics;
+        let y_max = clip_y_max.min(panel_h);
+        if clip_y_min >= y_max {
+            return;
+        }
         if let Some(bg) = bg_rgb {
             let key_rgb = ferrum_hal::gpu::SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
             let mut packed = ((bg.0 as u32) << 16) | ((bg.1 as u32) << 8) | (bg.2 as u32);
             if packed == key_rgb {
                 packed ^= 1;
             }
-            let y_end = (start_y + m.cell_h).min(panel_h);
+            let y_start = start_y.max(clip_y_min as i32);
+            let y_end = (start_y + m.cell_h as i32).min(y_max as i32);
             let x_end = (start_x + m.cell_w).min(panel_w);
-            for py in start_y..y_end {
-                let row = py * sprite_stride_px;
-                for px in start_x..x_end {
-                    let idx = row + px;
-                    if idx < sprite_buf.len() {
-                        sprite_buf[idx] = packed;
+            if y_start < y_end {
+                for py_i in y_start..y_end {
+                    let row = (py_i as usize) * sprite_stride_px;
+                    for px in start_x..x_end {
+                        let idx = row + px;
+                        if idx < sprite_buf.len() {
+                            sprite_buf[idx] = packed;
+                        }
                     }
                 }
             }
@@ -798,7 +883,7 @@ impl GlyphAtlas {
         if ch == ' ' {
             return;
         }
-        if draw_box_drawing_char(
+        if draw_box_drawing_char_clipped(
             sprite_buf,
             sprite_stride_px,
             panel_w,
@@ -806,6 +891,8 @@ impl GlyphAtlas {
             ch,
             start_x,
             start_y,
+            clip_y_min,
+            y_max,
             m.cell_w,
             m.cell_h,
             fg_rgb,
@@ -819,7 +906,7 @@ impl GlyphAtlas {
         let slots_per_row = m.slots_per_row();
         let col = slot % slots_per_row;
         let row = slot / slots_per_row;
-        shade_acrylic_glyph_cell(
+        shade_acrylic_glyph_cell_clipped(
             sprite_buf,
             sprite_stride_px,
             panel_w,
@@ -831,7 +918,9 @@ impl GlyphAtlas {
             slot_w,
             slot_h,
             start_x as i32 - m.gutter_px as i32,
-            start_y as i32 - m.gutter_px as i32,
+            start_y - m.gutter_px as i32,
+            clip_y_min,
+            y_max,
             fg_rgb,
             bold,
             light,
@@ -857,6 +946,43 @@ impl GlyphAtlas {
         light: &LightingRig,
         scale: f32,
     ) {
+        self.draw_tty_line_slice_clipped(
+            sprite_buf,
+            sprite_stride_px,
+            panel_w,
+            panel_h,
+            line,
+            start_char,
+            max_cols,
+            start_x,
+            start_y as i32,
+            0,
+            panel_h,
+            light,
+            scale,
+        );
+    }
+
+    /// Wie [`Self::draw_tty_line_slice`], jedoch mit vorzeichenbehaftetem `start_y` und vertikalem
+    /// Clipping-Fenster `[clip_y_min..clip_y_max)` für 120-Hz-Subpixel-Smooth-Scrolling.
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_tty_line_slice_clipped(
+        &self,
+        sprite_buf: &mut [u32],
+        sprite_stride_px: usize,
+        panel_w: usize,
+        panel_h: usize,
+        line: &crate::tty::TtyLine,
+        start_char: usize,
+        max_cols: usize,
+        start_x: usize,
+        start_y: i32,
+        clip_y_min: usize,
+        clip_y_max: usize,
+        light: &LightingRig,
+        scale: f32,
+    ) {
         let cell_w = self.metrics.cell_w;
         for (col, (idx, ch)) in line
             .as_str()
@@ -867,7 +993,7 @@ impl GlyphAtlas {
             .enumerate()
         {
             let st = line.style_at_char(idx).resolve();
-            self.draw_styled_char(
+            self.draw_styled_char_clipped(
                 sprite_buf,
                 sprite_stride_px,
                 panel_w,
@@ -875,6 +1001,8 @@ impl GlyphAtlas {
                 ch,
                 start_x + col * cell_w,
                 start_y,
+                clip_y_min,
+                clip_y_max,
                 st.fg,
                 st.bg,
                 st.bold,

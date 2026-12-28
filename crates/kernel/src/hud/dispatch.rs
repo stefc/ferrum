@@ -422,7 +422,20 @@ pub(crate) fn draw_console_viewport(
         .visible_rows
         .saturating_sub(if reserve_cmd_row { 2 } else { 1 });
 
-    let (tty_gen, ldisc_rev, prompt_row, cwd_copy, input_copy, cur_char_idx) = {
+    // Bei Session-Wechsel Smooth-Scroll-Position an die gespeicherte Session angleichen.
+    if rt.hud.last_drawn_dir != Some(dir) {
+        if let Some(sess) = rt.sessions.get(dir) {
+            rt.hud
+                .smooth_scroll
+                .sync_from_offset(sess.server.scroll_offset());
+        }
+    }
+    let (active_base_row, active_sub_px) = rt.hud.smooth_scroll.visual_row_and_sub_px(cell_h);
+    let cur_scroll_px = rt.hud.smooth_scroll.total_scroll_px(cell_h);
+    let clip_y_min = geom.console_y0;
+    let clip_y_max = geom.console_y0 + scroll_cap * cell_h;
+
+    let (tty_gen, ldisc_rev, prompt_row, max_scroll_rows, cwd_copy, input_copy, cur_char_idx) = {
         let Some(sess) = rt.sessions.get(dir) else {
             return;
         };
@@ -431,10 +444,24 @@ pub(crate) fn draw_console_viewport(
         let draw_pane = |spr: &mut [u32],
                          pane_srv: &tty::TtySessionServer,
                          pane_geom: geometry::HudViewportGeometry,
-                         search_pat: Option<&str>| {
-            let rows = pane_srv.collect_visual_rows(scroll_cap, pane_geom.max_cols);
+                         search_pat: Option<&str>,
+                         base_row: usize,
+                         sub_px: i32| {
+            let want_rows = if sub_px > 0 {
+                scroll_cap + 1
+            } else {
+                scroll_cap
+            };
+            let (rows, total_vis) =
+                pane_srv.collect_visual_rows_window(base_row, want_rows, pane_geom.max_cols);
+            let has_leading = sub_px > 0 && rows.len() > scroll_cap;
             for (row_idx, (line, start_char)) in rows.iter().enumerate() {
-                let y = pane_geom.console_y0 + row_idx * cell_h;
+                let slot_i32 = if has_leading {
+                    row_idx as i32 - 1
+                } else {
+                    row_idx as i32
+                };
+                let y = pane_geom.console_y0 as i32 + slot_i32 * (cell_h as i32) + sub_px;
                 let matched = search_pat
                     .is_some_and(|pat| tty::vim_cmd::smartcase_contains(line.as_str(), pat));
                 if matched {
@@ -447,7 +474,7 @@ pub(crate) fn draw_console_viewport(
                         x
                     };
                     if let Some(hl) = hl_opt {
-                        atlas.draw_tty_line_slice(
+                        atlas.draw_tty_line_slice_clipped(
                             spr,
                             rt.hud.panel_stride_px,
                             rt.hud.panel_w,
@@ -457,13 +484,15 @@ pub(crate) fn draw_console_viewport(
                             pane_geom.max_cols,
                             pane_geom.body_x,
                             y,
+                            clip_y_min,
+                            clip_y_max,
                             light,
                             scale,
                         );
                         continue;
                     }
                 }
-                atlas.draw_tty_line_slice(
+                atlas.draw_tty_line_slice_clipped(
                     spr,
                     rt.hud.panel_stride_px,
                     rt.hud.panel_w,
@@ -473,47 +502,72 @@ pub(crate) fn draw_console_viewport(
                     pane_geom.max_cols,
                     pane_geom.body_x,
                     y,
+                    clip_y_min,
+                    clip_y_max,
                     light,
                     scale,
                 );
             }
-            rows.len()
+            (rows.len(), total_vis)
         };
 
         let spr: &mut [u32] = &mut rt.hud.sprite_overlay_buf;
-        let row_cnt = if let Some(peer_dir) = rt.sessions.vsplit_peer.filter(|_| fullscreen) {
-            let (left_g, right_g, div_x) = geometry::compute_vsplit_panes(geom, cell_w);
-            let lc = draw_pane(spr, tty_srv, left_g, active_search);
-            for r in 0..geom.visible_rows {
-                let y = geom.console_y0 + r * cell_h;
-                atlas.draw_text(
+        let (row_cnt, total_vis) =
+            if let Some(peer_dir) = rt.sessions.vsplit_peer.filter(|_| fullscreen) {
+                let (left_g, right_g, div_x) = geometry::compute_vsplit_panes(geom, cell_w);
+                let left_res = draw_pane(
                     spr,
-                    rt.hud.panel_stride_px,
-                    rt.hud.panel_w,
-                    rt.hud.panel_h,
-                    "│",
-                    div_x,
-                    y,
-                    (208, 128, 72),
-                    false,
-                    light,
-                    scale,
+                    tty_srv,
+                    left_g,
+                    active_search,
+                    active_base_row,
+                    active_sub_px,
                 );
-            }
-            if let Some(peer_sess) = rt.sessions.get(peer_dir) {
-                let _ = draw_pane(spr, &peer_sess.server, right_g, None);
-            }
-            lc
+                for r in 0..geom.visible_rows {
+                    let y = geom.console_y0 + r * cell_h;
+                    atlas.draw_text(
+                        spr,
+                        rt.hud.panel_stride_px,
+                        rt.hud.panel_w,
+                        rt.hud.panel_h,
+                        "│",
+                        div_x,
+                        y,
+                        (208, 128, 72),
+                        false,
+                        light,
+                        scale,
+                    );
+                }
+                if let Some(peer_sess) = rt.sessions.get(peer_dir) {
+                    let _ = draw_pane(
+                        spr,
+                        &peer_sess.server,
+                        right_g,
+                        None,
+                        peer_sess.server.scroll_offset(),
+                        0,
+                    );
+                }
+                left_res
+            } else {
+                draw_pane(
+                    spr,
+                    tty_srv,
+                    geom,
+                    active_search,
+                    active_base_row,
+                    active_sub_px,
+                )
+            };
+        let badge_rows = if active_base_row > 0 || active_sub_px > 0 {
+            rt.hud.smooth_scroll.rounded_rows().max(1)
         } else {
-            draw_pane(spr, tty_srv, geom, active_search)
+            0
         };
-        if tty_srv.scroll_offset() > 0 {
+        if badge_rows > 0 {
             let mut badge_s = alloc::string::String::with_capacity(28);
-            let _ = write!(
-                badge_s,
-                "\x1b[1;33;40m[-{}L]\x1b[0m",
-                tty_srv.scroll_offset()
-            );
+            let _ = write!(badge_s, "\x1b[1;33;40m[-{}L]\x1b[0m", badge_rows);
             let mut tmp = tty::TtySessionServer::new();
             tmp.push_log_str(&badge_s);
             let badge_line = tmp.iter_window_styled_lines(1).next().cloned();
@@ -535,7 +589,7 @@ pub(crate) fn draw_console_viewport(
                 );
             }
         }
-        let pr = if tty_srv.scroll_offset() > 0 {
+        let pr = if badge_rows > 0 {
             scroll_cap
         } else {
             row_cnt.min(scroll_cap)
@@ -544,6 +598,7 @@ pub(crate) fn draw_console_viewport(
             tty_srv.generation,
             tty_srv.ldisc.revision(),
             pr,
+            total_vis.saturating_sub(scroll_cap),
             alloc::string::String::from(sess.cwd.as_str()),
             alloc::string::String::from(tty_srv.ldisc.current_line_str()),
             tty_srv.ldisc.cursor_char_index(),
@@ -636,6 +691,8 @@ pub(crate) fn draw_console_viewport(
     rt.hud.last_drawn_tty_gen = tty_gen;
     rt.hud.last_drawn_ldisc_rev = ldisc_rev;
     rt.hud.last_drawn_vim_rev = rt.sessions.vim_rev();
+    rt.hud.last_drawn_scroll_px = cur_scroll_px;
+    rt.hud.max_scroll_rows = max_scroll_rows;
     rt.hud.rendered_dir = dir;
 }
 
@@ -1399,7 +1456,9 @@ fn apply_shell_action(
             rt.hud.fps_mode = m;
             rt.next_deadline_tsc = 0;
         }
-        crate::shell::ShellAction::Clear => {}
+        crate::shell::ShellAction::Clear => {
+            rt.hud.smooth_scroll.jump_to_bottom();
+        }
         crate::shell::ShellAction::RefreshPanel => {
             rt.hud.refresh_in_place = true;
             rt.hud.panel_rendered_once = false;
@@ -1707,29 +1766,36 @@ pub(crate) fn poll_shell_and_commands(
         }
 
         if !matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Command(_)) {
-            let page_step = scroll_cap.saturating_sub(1).max(1);
+            let page_step = scroll_cap.saturating_sub(1).max(1) as f32;
+            let cols = rt.hud.console_cols.max(1);
+            let max_scroll = rt
+                .sessions
+                .get(active_dir)
+                .map(|s| s.server.total_visual_rows(cols).saturating_sub(scroll_cap))
+                .unwrap_or(rt.hud.max_scroll_rows);
+            rt.hud.max_scroll_rows = max_scroll;
+            let max_s = max_scroll as f32;
             let scrolled = match ev.decoded {
                 crate::input::DecodedKey::PageUp => {
-                    if let Some(sess) = rt.sessions.get_mut(active_dir) {
-                        sess.server.scroll_up(page_step, scroll_cap);
-                    }
+                    rt.hud.smooth_scroll.nudge_lines(page_step, max_s);
                     true
                 }
                 crate::input::DecodedKey::PageDown => {
-                    if let Some(sess) = rt.sessions.get_mut(active_dir) {
-                        sess.server.scroll_down(page_step);
-                    }
+                    rt.hud.smooth_scroll.nudge_lines(-page_step, max_s);
                     true
                 }
                 crate::input::DecodedKey::ScrollLineUp => {
-                    if let Some(sess) = rt.sessions.get_mut(active_dir) {
-                        sess.server.scroll_up(1, scroll_cap);
+                    // Bei Press: sanfter 1-Zeilen-Impuls; beim Gedrückthalten übernimmt
+                    // `SmoothScrollPhysics::set_hold_dir(+1)` die kontinuierliche Beschleunigung
+                    // bis max. 5 Zeilen/s (kein stotternder 30-Hz-Typematic-Sprung).
+                    if ev.action == crate::input::KeyAction::Press {
+                        rt.hud.smooth_scroll.nudge_lines(1.0, max_s);
                     }
                     true
                 }
                 crate::input::DecodedKey::ScrollLineDown => {
-                    if let Some(sess) = rt.sessions.get_mut(active_dir) {
-                        sess.server.scroll_down(1);
+                    if ev.action == crate::input::KeyAction::Press {
+                        rt.hud.smooth_scroll.nudge_lines(-1.0, max_s);
                     }
                     true
                 }
@@ -1751,36 +1817,43 @@ pub(crate) fn poll_shell_and_commands(
                 continue;
             }
             tty::VimKeyOutcome::ScrollLines(delta) => {
-                if let Some(sess) = rt.sessions.get_mut(active_dir) {
-                    if delta > 0 {
-                        sess.server.scroll_up(delta as usize, scroll_cap);
-                    } else {
-                        sess.server.scroll_down((-delta) as usize);
-                    }
-                }
+                let cols = rt.hud.console_cols.max(1);
+                let max_s = rt
+                    .sessions
+                    .get(active_dir)
+                    .map(|s| s.server.total_visual_rows(cols).saturating_sub(scroll_cap))
+                    .unwrap_or(rt.hud.max_scroll_rows);
+                rt.hud.max_scroll_rows = max_s;
+                rt.hud.smooth_scroll.nudge_lines(delta as f32, max_s as f32);
                 continue;
             }
             tty::VimKeyOutcome::ScrollHalfPage(up) => {
-                let half = (scroll_cap / 2).max(1);
-                if let Some(sess) = rt.sessions.get_mut(active_dir) {
-                    if up {
-                        sess.server.scroll_up(half, scroll_cap);
-                    } else {
-                        sess.server.scroll_down(half);
-                    }
-                }
+                let half = (scroll_cap / 2).max(1) as f32;
+                let cols = rt.hud.console_cols.max(1);
+                let max_s = rt
+                    .sessions
+                    .get(active_dir)
+                    .map(|s| s.server.total_visual_rows(cols).saturating_sub(scroll_cap))
+                    .unwrap_or(rt.hud.max_scroll_rows);
+                rt.hud.max_scroll_rows = max_s;
+                let delta = if up { half } else { -half };
+                rt.hud.smooth_scroll.nudge_lines(delta, max_s as f32);
                 continue;
             }
             tty::VimKeyOutcome::ScrollTop => {
-                if let Some(sess) = rt.sessions.get_mut(active_dir) {
-                    sess.server.scroll_to_offset(usize::MAX, scroll_cap);
-                }
+                let cols = rt.hud.console_cols.max(1);
+                let max_s = rt
+                    .sessions
+                    .get(active_dir)
+                    .map(|s| s.server.total_visual_rows(cols).saturating_sub(scroll_cap))
+                    .unwrap_or(rt.hud.max_scroll_rows);
+                rt.hud.max_scroll_rows = max_s;
+                rt.hud.smooth_scroll.scroll_to(max_s as f32, max_s as f32);
                 continue;
             }
             tty::VimKeyOutcome::ScrollBottom => {
-                if let Some(sess) = rt.sessions.get_mut(active_dir) {
-                    sess.server.reset_scroll();
-                }
+                let max_s = rt.hud.max_scroll_rows as f32;
+                rt.hud.smooth_scroll.scroll_to(0.0, max_s);
                 continue;
             }
             tty::VimKeyOutcome::SearchNext(older) => {
@@ -1795,6 +1868,8 @@ pub(crate) fn poll_shell_and_commands(
                         Some(off)
                     });
                     if let Some(off) = found {
+                        let max_s = rt.hud.max_scroll_rows.max(off) as f32;
+                        rt.hud.smooth_scroll.scroll_to(off as f32, max_s);
                         rt.sessions
                             .set_vim_status(alloc::format!("/{pat} [-{off}L]"), false);
                     }
@@ -1869,7 +1944,10 @@ pub(crate) fn poll_shell_and_commands(
                     }
                     continue;
                 }
-                _ => tty_srv.reset_scroll(),
+                _ => {
+                    tty_srv.reset_scroll();
+                    rt.hud.smooth_scroll.jump_to_bottom();
+                }
             }
             match tty_srv.ldisc.apply_decoded_key(ev.decoded) {
                 tty::LdiscEvent::None
@@ -1880,6 +1958,7 @@ pub(crate) fn poll_shell_and_commands(
                 tty::LdiscEvent::Interrupt => serial_write_str("^C\nferrum> "),
                 tty::LdiscEvent::ClearScreen => {
                     tty_srv.clear_scrollback();
+                    rt.hud.smooth_scroll.jump_to_bottom();
                     serial_write_str("\x1b[2J\x1b[Hferrum> ");
                 }
                 tty::LdiscEvent::LineReady(_) => {

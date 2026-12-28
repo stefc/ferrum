@@ -470,6 +470,13 @@ impl TtySessionServer {
         }
     }
 
+    /// Synchronisiert den visuellen Scroll-Offset ohne extra `generation`-Bump
+    /// (für das 120-Hz-Smooth-Scrolling, das bereits pixelgenau über `last_drawn_scroll_px` triggert).
+    #[allow(dead_code)]
+    pub fn set_visual_scroll_offset(&mut self, visual_offset: usize) {
+        self.scroll_offset = visual_offset;
+    }
+
     /// Liefert die letzte nicht-leere Zeile aus dem Scrollback (für Vim `yy` / `:yank`).
     #[allow(dead_code)]
     pub fn last_non_empty_line(&self) -> Option<String> {
@@ -581,6 +588,35 @@ impl TtySessionServer {
         rev_rows.reverse();
         out.append(&mut rev_rows);
         out
+    }
+
+    /// Sammelt bis zu `max_rows` umbrochene visuelle Bildschirmzeilen ab einem exakten
+    /// **visuellen** Zeilen-Versatz `visual_scroll_offset` (über dem unteren Ende) und liefert
+    /// `(sichtbare_zeilen, gesamt_visuelle_zeilen)` für stufenloses Subpixel-Smooth-Scrolling.
+    #[allow(dead_code)]
+    pub fn collect_visual_rows_window(
+        &self,
+        visual_scroll_offset: usize,
+        max_rows: usize,
+        max_cols: usize,
+    ) -> (Vec<(&TtyLine, usize)>, usize) {
+        if max_rows == 0 || max_cols == 0 {
+            return (Vec::new(), 0);
+        }
+        let cur_iter = (!self.current_line.is_empty())
+            .then_some(&self.current_line)
+            .into_iter();
+        let mut all_rows: Vec<(&TtyLine, usize)> = Vec::new();
+        for line in self.scrollback.iter().chain(cur_iter) {
+            let chunks = line.wrapped_row_count(max_cols);
+            for chunk_idx in 0..chunks {
+                all_rows.push((line, chunk_idx * max_cols));
+            }
+        }
+        let total = all_rows.len();
+        let end = total.saturating_sub(visual_scroll_offset.min(total));
+        let start = end.saturating_sub(max_rows);
+        (all_rows[start..end].to_vec(), total)
     }
 
     /// Liefert `max_count` sichtbare Zeilen (Klartext) unter Berücksichtigung von [`Self::scroll_offset`].
@@ -812,6 +848,25 @@ mod tests {
         assert_eq!(srv.scroll_offset(), 5);
         srv.reset_scroll();
         assert_eq!(srv.scroll_offset(), 0);
+
+        // Visuelles Scroll-Fenster (`collect_visual_rows_window`) mit Zeilenumbruch prüfen.
+        let mut wsrv = TtySessionServer::new();
+        wsrv.push_log_str("L0\nL1\nABCDEFGHIJ\nL3\nL4\n");
+        // Bei max_cols = 5 bricht "ABCDEFGHIJ" in 2 visuelle Zeilen ("ABCDE", "FGHIJ") um -> 6 Zeilen total.
+        let (win0, tot) = wsrv.collect_visual_rows_window(0, 3, 5);
+        assert_eq!(tot, 6);
+        assert_eq!(win0.len(), 3);
+        assert_eq!((win0[0].0.as_str(), win0[0].1), ("ABCDEFGHIJ", 5));
+        assert_eq!((win0[1].0.as_str(), win0[1].1), ("L3", 0));
+        assert_eq!((win0[2].0.as_str(), win0[2].1), ("L4", 0));
+
+        // 1 visuelle Zeile hochscrollen + 1 Leading-Row für Subpixel-Interpolation (`max_rows = 4`).
+        let (win1, _) = wsrv.collect_visual_rows_window(1, 4, 5);
+        assert_eq!(win1.len(), 4);
+        assert_eq!((win1[0].0.as_str(), win1[0].1), ("L1", 0));
+        assert_eq!((win1[1].0.as_str(), win1[1].1), ("ABCDEFGHIJ", 0));
+        assert_eq!((win1[2].0.as_str(), win1[2].1), ("ABCDEFGHIJ", 5));
+        assert_eq!((win1[3].0.as_str(), win1[3].1), ("L3", 0));
     }
 
     #[test]

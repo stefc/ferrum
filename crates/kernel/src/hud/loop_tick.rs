@@ -412,6 +412,44 @@ fn step_settled_hud_and_shell(
         return;
     };
 
+    // 120-Hz-Subpixel-Scroll-Physik (`Shift+Up`/`Shift+Down`-Hold bis 5 Zeilen/s + Nachlauf).
+    let scroll_hold = if matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Command(_)) {
+        0
+    } else {
+        rt.input.held_scroll_dir()
+    };
+    rt.hud.smooth_scroll.set_hold_dir(scroll_hold);
+    if rt.hud.smooth_scroll.is_animating() {
+        let dt_s = if rt.hud.last_scroll_tsc != 0 && rt.tsc_hz > 0 {
+            let ticks = now_tsc.wrapping_sub(rt.hud.last_scroll_tsc);
+            (ticks as f64 / rt.tsc_hz as f64) as f32
+        } else {
+            1.0 / 120.0
+        };
+        rt.hud.last_scroll_tsc = now_tsc;
+        let cols = rt.hud.console_cols.max(1);
+        let reserve_cmd = !matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Prompt)
+            || rt.sessions.vim_status().is_some();
+        let sc_cap = rt
+            .hud
+            .console_visible_rows
+            .saturating_sub(if reserve_cmd { 2 } else { 1 })
+            .max(1);
+        let max_s = rt
+            .sessions
+            .get(dir)
+            .map(|s| s.server.total_visual_rows(cols).saturating_sub(sc_cap))
+            .unwrap_or(rt.hud.max_scroll_rows);
+        rt.hud.max_scroll_rows = max_s;
+        rt.hud.smooth_scroll.step(dt_s, max_s as f32);
+        let rounded = rt.hud.smooth_scroll.rounded_rows();
+        if let Some(sess) = rt.sessions.get_mut(dir) {
+            sess.server.set_visual_scroll_offset(rounded);
+        }
+    } else {
+        rt.hud.last_scroll_tsc = 0;
+    }
+
     let (tty_gen, ldisc_rev, cur_char) = match rt.sessions.get(dir) {
         Some(sess) => (
             sess.server.generation,
@@ -425,10 +463,13 @@ fn step_settled_hud_and_shell(
         None => return,
     };
 
+    let cell_h = dispatch::active_atlas(rt.sessions.is_fullscreen()).cell_h();
+    let cur_scroll_px = rt.hud.smooth_scroll.total_scroll_px(cell_h);
     let need_full_band = rt.hud.last_drawn_dir != Some(dir)
         || rt.hud.last_drawn_fullscreen != rt.sessions.is_fullscreen()
         || rt.hud.last_drawn_tty_gen != tty_gen
-        || rt.hud.last_drawn_vim_rev != rt.sessions.vim_rev();
+        || rt.hud.last_drawn_vim_rev != rt.sessions.vim_rev()
+        || rt.hud.last_drawn_scroll_px != cur_scroll_px;
     if need_full_band {
         dispatch::redraw_console_band_in_place(boot_info, rt, dir, row_scratch);
     } else if rt.hud.last_drawn_ldisc_rev != ldisc_rev {

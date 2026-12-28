@@ -24,6 +24,8 @@ pub const fn is_repeatable(decoded: DecodedKey) -> bool {
             | DecodedKey::ArrowRight
             | DecodedKey::PageUp
             | DecodedKey::PageDown
+            | DecodedKey::ScrollLineUp
+            | DecodedKey::ScrollLineDown
     )
 }
 
@@ -131,6 +133,17 @@ impl KeyRepeatEngine {
     pub const fn active_usage(&self) -> Option<u8> {
         self.active_usage
     }
+
+    /// Liefert die aktuell physisch gehaltene wiederholbare Taste (`Press` bis `Release`
+    /// oder Modifier-Wechsel) für kontinuierliche 120-Hz-Scroll-Physik.
+    #[inline]
+    pub const fn active_decoded(&self) -> Option<DecodedKey> {
+        if self.active_usage.is_some() {
+            Some(self.active_decoded)
+        } else {
+            None
+        }
+    }
 }
 
 impl Default for KeyRepeatEngine {
@@ -176,5 +189,24 @@ mod tests {
         assert!(engine.poll_repeat(1000).is_some());
         engine.on_modifier_change(Modifiers::from_raw(MOD_LEFT_SHIFT));
         assert_eq!(engine.poll_repeat(1050), None);
+
+        // Shift+Up (`ScrollLineUp`) ist wiederholbar, meldet `active_decoded` und stoppt
+        // sowohl bei Key-Release als auch beim Loslassen von Shift.
+        let shift = Modifiers::from_raw(MOD_LEFT_SHIFT);
+        engine.on_key_transition(
+            0x52,
+            KeyAction::Press,
+            DecodedKey::ScrollLineUp,
+            shift,
+            2000,
+        );
+        assert_eq!(engine.active_decoded(), Some(DecodedKey::ScrollLineUp));
+        let rev = engine
+            .poll_repeat(2400)
+            .expect("Shift+Up muss nach 400 ms wiederholen");
+        assert_eq!(rev.decoded, DecodedKey::ScrollLineUp);
+        engine.on_modifier_change(none);
+        assert_eq!(engine.active_decoded(), None);
+        assert_eq!(engine.poll_repeat(2500), None);
     }
 }

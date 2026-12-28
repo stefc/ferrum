@@ -364,6 +364,10 @@ pub(crate) struct HudRuntimeState {
     pub(crate) last_drawn_tty_gen: u64,
     pub(crate) last_drawn_ldisc_rev: u64,
     pub(crate) last_drawn_vim_rev: u64,
+    pub(crate) last_drawn_scroll_px: usize,
+    pub(crate) max_scroll_rows: usize,
+    pub(crate) smooth_scroll: crate::hud::scroll::SmoothScrollPhysics,
+    pub(crate) last_scroll_tsc: u64,
     pub(crate) rendered_dir: tty::CompassDir,
     /// Zeitstempel (ms), bis zu dem ein kurzer bernsteinfarbener Hotplug-Pulse im HUD läuft.
     pub(crate) hotplug_pulse_until_ms: u64,
@@ -978,6 +982,11 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).last_drawn_tty_gen).write(0);
         core::ptr::addr_of_mut!((*dst).last_drawn_ldisc_rev).write(0);
         core::ptr::addr_of_mut!((*dst).last_drawn_vim_rev).write(0);
+        core::ptr::addr_of_mut!((*dst).last_drawn_scroll_px).write(0);
+        core::ptr::addr_of_mut!((*dst).max_scroll_rows).write(0);
+        core::ptr::addr_of_mut!((*dst).smooth_scroll)
+            .write(crate::hud::scroll::SmoothScrollPhysics::new());
+        core::ptr::addr_of_mut!((*dst).last_scroll_tsc).write(0);
         core::ptr::addr_of_mut!((*dst).rendered_dir).write(tty::CompassDir::North);
     }
 }
