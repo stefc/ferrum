@@ -253,6 +253,39 @@ struct PreMmResult {
     gpu_probe_early: ferrum_hal::gpu::GpuProbeInfo,
 }
 
+/// Protokolliert die beim Boot aktivierten CPUID-/CR4-Sicherheits-Features (eigenes Stack-Frame).
+#[inline(never)]
+fn log_cpu_security_caps(
+    cpu_caps: &arch::cpu_caps::CpuSecurityCaps,
+    tty_srv: &mut tty::TtySessionServer,
+) {
+    let mut cmsg = StackBuf::<160>::new();
+    let _ = writeln!(
+        cmsg,
+        "[CPU] security: PCID={} INVPCID={} SMEP={} SMAP={} XSAVE={}B tlb={} SYSCALL=on",
+        if arch::cpu_caps::pcide_enabled() {
+            "on"
+        } else {
+            "off"
+        },
+        if cpu_caps.has_invpcid { "yes" } else { "no" },
+        if arch::cpu_caps::smep_enabled() {
+            "on"
+        } else {
+            "off"
+        },
+        if arch::cpu_caps::smap_enabled() {
+            "on"
+        } else {
+            "off"
+        },
+        cpu_caps.xsave_area_bytes,
+        cpu_caps.tlb_strategy().as_str(),
+    );
+    serial_write_str(cmsg.as_str());
+    tty_srv.push_log_str(cmsg.as_str());
+}
+
 /// Führt Bootsteps 6..7 (CPU-Schutz, GDT/TSS/IDT, `mm::init()`) aus, solange noch kein Heap existiert.
 #[inline(never)]
 fn run_pre_mm_steps(
@@ -342,10 +375,12 @@ fn run_pre_mm_steps(
     let gpu_bar0_early = 0u64;
 
     let mm_report = unsafe { mm::init(boot_info, timing.tsc_hz, gpu_bar0_early) };
+    let cpu_caps = unsafe { arch::cpu_caps::init_bsp() };
     services::BOOT_STAGE_TIMELINE
         .lock()
         .record(services::BootStage::MemoryPatWc, read_tsc());
     log_mm_init_report(&mm_report, tty_srv);
+    log_cpu_security_caps(&cpu_caps, tty_srv);
 
     // Eigene Zwischenstufe vor ACPI/APIC/AP1-Bring-up, damit Hardware-Stalls ohne `COM1`
     // eindeutig zwischen `mm::init()` (7) und `ACPI/APIC/SMP` (7b) unterscheidbar sind.

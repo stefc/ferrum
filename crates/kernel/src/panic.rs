@@ -486,12 +486,21 @@ fn halt_forever() -> ! {
     }
 }
 
-/// Behandelt jede CPU-Exception (`0..=31`): Krabbe einfärben, großer Spline-Text,
-/// Serial-Dump, HDA-Stop, Halt.
+/// Behandelt jede unbehandelte Ring-0-CPU-Exception (`0..=31`): Krabbe einfärben, großer
+/// Spline-Text, Serial-Dump, HDA-Stop, Halt.
+///
+/// Ring-3-Prozess-Faults (`CS & 3 == 3`) werden vorab in
+/// [`crate::arch::exceptions::rust_exception_dispatch`] abgefangen und lösen weder
+/// `IN_EXCEPTION` noch diesen 2-Plane-Crash-Screen aus.
 pub fn handle_exception(frame: &ExceptionFrame, cr2: u64) -> ! {
     #[cfg(target_arch = "x86_64")]
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+    if crate::arch::exceptions::is_user_mode_cs(frame.cs) {
+        serial_write_str(
+            "[USER-FAULT-UNHANDLED] Ring-3-Exception ohne aktiven UserFaultHandler!\n",
+        );
     }
     crate::arch::apic::stop_on_crash();
     crate::media_worker::MEDIA_CHANNEL.trigger_crash_freeze();

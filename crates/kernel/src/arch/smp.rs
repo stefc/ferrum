@@ -248,6 +248,9 @@ extern "sysv64" fn ap1_rust_entry() -> ! {
                 options(nostack, preserves_flags)
             );
         }
+        // Per-Core Sicherheits-Features (SMEP/SMAP/PCIDE/FSGSBASE) & SYSCALL-MSRs auf AP1 aktivieren.
+        crate::arch::cpu_caps::init_ap1();
+        crate::arch::syscall::init_ap1();
         crate::arch::apic::enable_ap_lapic();
 
         // AP1-Stack-Grenzen + Sentinel registrieren.
