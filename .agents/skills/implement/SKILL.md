@@ -100,7 +100,7 @@ Starte genau einen autonomen Subagenten (`invoke_subagent` mit `TypeName: "self"
 - **Pflichtlektüre vor dem ersten Edit:**
   - `<wt>/AGENTS.md`
   - `<wt>/.agents/skills/ferrum-hardware-bringup/SKILL.md`
-  - Skill `rust-uefi-qemu-testing` (u. a. Nightly-`PATH` ohne Rustup-Proxy!)
+  - Skill `ferrum-qemu-testing` + globaler Skill `rust-uefi-qemu-testing` (u. a. Nightly-`PATH` ohne Rustup-Proxy!)
   - `<wt>/docs/planning/M<N>.md` und alle Phasenpläne `1..n`
   - relevanter Spezifikations-Kontext laut Plan (z. B. `docs/PROCESS_IPC_SPEC.md`,
     `docs/NVRAM_SPEC.md`, `docs/backlog-plan.md`).

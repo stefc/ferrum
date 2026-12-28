@@ -17,7 +17,7 @@ und dokumentiert abzuschließen, bevor das GitHub-Release über `ferrum-release-
 ## 1. Qualitäts-, Build- & Verifikations-Gates auf `dev`
 
 Alle Gates müssen vor dem Abschlussbericht **grün** sein (in Sandbox mit direktem Rust-Nightly-`PATH`,
-vgl. Skill `rust-uefi-qemu-testing`):
+vgl. Skills `ferrum-qemu-testing` & `rust-uefi-qemu-testing`):
 
 1. **Formatierung, Host-Tests & Clippy-Matrix:**
    - `make check`
