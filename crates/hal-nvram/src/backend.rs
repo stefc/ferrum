@@ -6,11 +6,9 @@ use ferrum_common::{NvramBootHandoff, NvramVarStatus};
 
 #[cfg(feature = "geo")]
 use crate::geo::{cell_center, decode_geo, GeoCoord, GEO_UNKNOWN};
-#[cfg(any(feature = "geo", target_pointer_width = "32"))]
-use crate::VAR_GEO_POSITION_UTF16;
 use crate::{
     boot_config::BOOT_DEFAULT, volume::VOLUME_DEFAULT, EfiGuid, FERRUM_CONFIG_GUID,
-    VAR_BOOT_CONFIG_UTF16, VAR_CHIME_VOLUME_UTF16,
+    VAR_BOOT_CONFIG_UTF16, VAR_CHIME_VOLUME_UTF16, VAR_GEO_POSITION_UTF16,
 };
 #[cfg(feature = "write")]
 use crate::{
@@ -166,11 +164,10 @@ impl<B: NvramReadBackend> NvramReader<B> {
         }
     }
 
-    /// Liest für 32-Bit-EFI vor `ExitBootServices()` die 3 Rohbytes von `GeoPosition`
-    /// ohne `h3o`-Abhängigkeit, da 32-Bit-`RuntimeServices` im 64-Bit-Kernel nicht direkt
-    /// aufrufbar sind.
-    #[cfg(target_pointer_width = "32")]
-    pub fn preload_geo_raw_ia32(&self, handoff: &mut NvramBootHandoff) {
+    /// Liest vor `ExitBootServices()` die 3 Rohbytes von `GeoPosition` ohne `h3o`-Abhängigkeit,
+    /// damit der Kernel beim frühen Boot keinen `EFI_RUNTIME_SERVICES::GetVariable`-Aufruf mehr
+    /// ausführen muss (sowohl auf 32-Bit- als auch auf 64-Bit-Apple-EFI).
+    pub fn preload_geo_raw(&self, handoff: &mut NvramBootHandoff) {
         let mut buf = [0u8; 3];
         let (raw, status) = match self
             .backend
@@ -186,6 +183,12 @@ impl<B: NvramReadBackend> NvramReader<B> {
         handoff.geo_raw = raw;
         handoff.geo_status = status;
         handoff.geo_preloaded = 1;
+    }
+
+    /// Abwärtskompatibler Alias für `preload_geo_raw`.
+    #[cfg(target_pointer_width = "32")]
+    pub fn preload_geo_raw_ia32(&self, handoff: &mut NvramBootHandoff) {
+        self.preload_geo_raw(handoff);
     }
 
     /// Dekodiert eine vom 32-Bit-Bootloader vorab gelesene `GeoPosition` (3 Rohbytes).
@@ -372,7 +375,16 @@ impl<B: NvramWriteBackend> NvramKernelStore<B> {
         self.boot_time_committed = true;
 
         let new_q = encode_boot_time(measured_ms);
-        // Frischer RMW-Read, um zwischenzeitliche Änderungen an den Chime-Bits zu bewahren.
+        let cached_old_q = boot_time_code(self.handoff.persisted_boot_config);
+        // Liegt `new_q` bereits innerhalb der 2-Stufen-Hysterese zum vor `ExitBootServices()`
+        // gelesenen Wert, sparen wir auch den post-EBS-`GetVariable`-Aufruf komplett ein.
+        if update_boot_time(self.handoff.persisted_boot_config, new_q).is_none() {
+            return BootTimeCommitOutcome::SkippedWithinThreshold {
+                old_q: cached_old_q,
+                new_q,
+            };
+        }
+        // Frischer RMW-Read vor echtem Write, um zwischenzeitliche Änderungen an den Chime-Bits zu bewahren.
         let mut fresh = [0u8; 1];
         let persisted_byte = match self
             .backend
@@ -526,7 +538,6 @@ mod tests {
                 buf[0] = v;
                 return Ok(1);
             }
-            #[cfg(feature = "geo")]
             if utf16_eq(name_utf16, &VAR_GEO_POSITION_UTF16) {
                 self.geo_reads.set(self.geo_reads.get() + 1);
                 let Some(g) = self.geo else {

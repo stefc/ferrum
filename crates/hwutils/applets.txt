@@ -1,0 +1,15 @@
+# Signiertes Multi-Entry-Manifest für `hwutils.elf` (`APP1` -> `PT_NOTE`).
+# Format: <applet_name>=<symbol>:<required_caps_hex>:<stack_pages>
+#
+# Capability-Bits (`crates/common/src/uabi.rs`):
+#   0x00000001 = TTY_OUT     0x00008000 = DISCOVERY
+#   0x00040000 = HW_RO       0x00080000 = HW_CTRL
+
+__discover=applet_discover:0x00008000:4
+pci=applet_pci:0x00040001:4
+usb=applet_usb:0x000C0001:4
+lsblk=applet_lsblk:0x00040001:4
+gpt=applet_gpt:0x00040001:4
+blk=applet_blk:0x000C0001:4
+battery=applet_battery:0x00040001:4
+smc=applet_smc:0x00040001:4

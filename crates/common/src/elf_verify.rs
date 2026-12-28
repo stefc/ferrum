@@ -32,7 +32,7 @@ pub const USER_ELF_MIN_VADDR: u64 = 0x0000_0000_0040_0000;
 pub const USER_ELF_MAX_VADDR: u64 = 0x0000_3FFF_FFFF_FFFF;
 
 pub const MAX_LOAD_SEGMENTS: usize = 16;
-pub const MAX_APPLETS: usize = 16;
+pub const MAX_APPLETS: usize = 32;
 
 // ELF64-Konstanten.
 const PT_LOAD: u32 = 1;

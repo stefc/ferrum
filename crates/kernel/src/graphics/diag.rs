@@ -70,7 +70,7 @@ impl MemoryMapSummary {
         {
             return s;
         }
-        let base = boot_info.memory_map_ptr as usize;
+        let base = crate::mm::phys_to_virt(boot_info.memory_map_ptr);
         let desc_size = boot_info.memory_map_desc_size as usize;
         let count = (boot_info.memory_map_len as usize) / desc_size;
         s.descriptors = count;

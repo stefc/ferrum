@@ -9,6 +9,7 @@ description = "Shared no_std types and boot handoff contracts for FerrumOS"
 default = []
 font = []
 splash = ["font"]
+test-sign = []
 
 [lints]
 workspace = true

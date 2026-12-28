@@ -1,9 +1,13 @@
 //! Zweistufiges UEFI-Memory-Reclaim (`EfiLoader*` & `EfiBootServices*`) mit VT-d-Schutz.
 //!
-//! Nach `ExitBootServices()` sind vier UEFI-Speicherklassen zunächst blockiert:
-//! - **Stufe A** ([`RECLAIM_MASK_STAGE_A`]): `EfiLoaderCode` (Typ `1`) und
-//!   `EfiBootServicesCode` (Typ `3`) — unmittelbar nach `mm::reclaim_acpi_memory()`
-//!   sicher rückführbar.
+//! Nach `ExitBootServices()` sind die UEFI-Loader-/BootServices-Klassen wie folgt aufgeteilt:
+//! - **Stufe A** ([`RECLAIM_MASK_STAGE_A`]): ausschließlich `EfiLoaderCode` (Typ `1`) —
+//!   unmittelbar nach `mm::reclaim_acpi_memory()` sicher rückführbar.
+//!   **Apple-EFI-1.10-Invariante (`A1181`..`A1502`, analog Linux `efi_reserve_boot_services`):**
+//!   `EfiBootServicesCode` (Typ `3`) bleibt **permanent reserviert** (`R+NX` in der Direct
+//!   Physical Map, `R+X` in `KERNEL_EFI_PML4`), weil Apple-EFI (insbesondere nach Start über
+//!   den grafischen `Alt`-Startup-Manager, z. B. `A1181` `RIP = 0xBD575A3A`) Runtime-Hooks für
+//!   `GetVariable`/`SetVariable` in Typ-`3`-Seiten belässt.
 //! - **Stufe B** ([`RECLAIM_MASK_STAGE_B`]): `EfiLoaderData` (Typ `2`) und
 //!   `EfiBootServicesData` (Typ `4`) — erst **nach** dem Stopp des One-Shot-Boot-Sounds
 //!   (`SD_CTL.RUN == 0`), da auf Broadwell (`A1502`) aktive `EFI_PCI_IO_PROTOCOL`-
@@ -34,14 +38,15 @@ const SMBIOS_GUARD_BYTES: u64 = 64 * 1024;
 pub const UEFI_TYPE_LOADER_CODE: u32 = 1;
 /// UEFI-Speichertyp: `EfiLoaderData`.
 pub const UEFI_TYPE_LOADER_DATA: u32 = 2;
-/// UEFI-Speichertyp: `EfiBootServicesCode`.
+/// UEFI-Speichertyp: `EfiBootServicesCode` (auf Apple-EFI für Runtime-Hooks reserviert).
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 pub const UEFI_TYPE_BOOT_SERVICES_CODE: u32 = 3;
 /// UEFI-Speichertyp: `EfiBootServicesData`.
 pub const UEFI_TYPE_BOOT_SERVICES_DATA: u32 = 4;
 
-/// Bitmaske für Stufe A: `EfiLoaderCode` (1) + `EfiBootServicesCode` (3).
-pub const RECLAIM_MASK_STAGE_A: u32 =
-    (1u32 << UEFI_TYPE_LOADER_CODE) | (1u32 << UEFI_TYPE_BOOT_SERVICES_CODE);
+/// Bitmaske für Stufe A: ausschließlich `EfiLoaderCode` (1).
+/// `EfiBootServicesCode` (3) bleibt für Apple-EFI-Runtime-Hooks dauerhaft reserviert!
+pub const RECLAIM_MASK_STAGE_A: u32 = 1u32 << UEFI_TYPE_LOADER_CODE;
 
 /// Bitmaske für Stufe B: `EfiLoaderData` (2) + `EfiBootServicesData` (4).
 pub const RECLAIM_MASK_STAGE_B: u32 =
@@ -63,6 +68,7 @@ pub struct ReclaimStats {
 impl ReclaimStats {
     /// Gesamtzahl aller zurückgeführten 4-KiB-Seiten.
     #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn total_pages(&self) -> u64 {
         self.acpi_pages
             .saturating_add(self.boot_code_pages)
@@ -124,8 +130,8 @@ pub(crate) fn try_claim_boot_data_reclaim() -> bool {
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 fn kernel_exclusion_bounds(boot_info: &BootInfo) -> (u64, u64) {
     let layout = super::current_kernel_layout();
-    let link_start = layout.text.start;
-    let link_end = layout.data_bss.end;
+    let link_start = super::kernel_virt_to_phys(layout.text.start);
+    let link_end = super::kernel_virt_to_phys(layout.data_bss.end);
     let start = if boot_info.kernel_load_start != 0 && link_start != 0 {
         boot_info.kernel_load_start.min(link_start)
     } else if boot_info.kernel_load_start != 0 {
@@ -180,7 +186,7 @@ pub(crate) fn collect_exclusions(
     push_aligned(k_start, k_end.saturating_sub(k_start), false);
 
     push_aligned(
-        boot_info as *const BootInfo as u64,
+        super::direct_virt_to_phys(boot_info as *const BootInfo as u64),
         core::mem::size_of::<BootInfo>() as u64,
         false,
     );
@@ -484,7 +490,8 @@ mod tests {
         .align_outward_page();
         ex_a_len += 1;
 
-        // Stufe A: ausschließlich Typ 1 & 3 (oberhalb 1 MiB).
+        // Stufe A: ausschließlich Typ 1 (`EfiLoaderCode`) oberhalb 1 MiB;
+        // Typ 3 (`EfiBootServicesCode`) bleibt für Apple-EFI-Runtime-Hooks geschützt!
         let stage_a_pages = reclaim_uefi_types_into_buddy(
             &mut buddy,
             &raw_mmap,
@@ -494,7 +501,7 @@ mod tests {
             DMA32_LIMIT,
             false,
         );
-        assert_eq!(stage_a_pages, loader_code_pages + bs_code_pages);
+        assert_eq!(stage_a_pages, loader_code_pages);
         assert_eq!(
             buddy.stats().free_pages(),
             free_before_stage_a + stage_a_pages
@@ -558,6 +565,11 @@ mod tests {
             assert!(
                 p < bi.kernel_load_start || p >= bi.kernel_load_end,
                 "leaked kernel page: 0x{p:X}"
+            );
+            // EfiBootServicesCode (Typ 3) muss für Apple-EFI-Runtime-Hooks unangetastet bleiben!
+            assert!(
+                p < bs_code_start || p >= bs_code_start + bs_code_pages * PAGE_SIZE as u64,
+                "leaked EfiBootServicesCode page: 0x{p:X}"
             );
             // RuntimeServicesCode (5), RuntimeServicesData (6), ACPI NVS (10)
             assert!(

@@ -225,3 +225,78 @@ pub unsafe fn load_elf64_segments(
     summary.entry_vaddr = summary.entry_vaddr.wrapping_add(base_offset);
     Ok(summary)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Baut ein minimales synthetisches `ELF64`-Executable (`ET_EXEC`, `EM_X86_64`)
+    /// mit einem `PT_LOAD`-Segment (`p_vaddr`, `p_paddr`, `payload`, `memsz`).
+    fn build_synthetic_elf64(
+        entry_vaddr: u64,
+        p_vaddr: u64,
+        p_paddr: u64,
+        payload: &[u8],
+        memsz: u64,
+    ) -> std::vec::Vec<u8> {
+        let p_offset = 0x1000u64;
+        let mut buf = std::vec![0u8; (p_offset as usize) + payload.len()];
+        // ELF64-Header (64 Bytes)
+        buf[0..4].copy_from_slice(b"\x7FELF");
+        buf[4] = 2; // ELFCLASS64
+        buf[5] = 1; // ELFDATA2LSB
+        buf[6] = 1; // EV_CURRENT
+        buf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        buf[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+        buf[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
+        buf[24..32].copy_from_slice(&entry_vaddr.to_le_bytes()); // e_entry
+        buf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        buf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+        buf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        buf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+
+        // Program Header (56 Bytes ab Offset 64)
+        let ph = &mut buf[64..120];
+        ph[0..4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        ph[4..8].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
+        ph[8..16].copy_from_slice(&p_offset.to_le_bytes());
+        ph[16..24].copy_from_slice(&p_vaddr.to_le_bytes());
+        ph[24..32].copy_from_slice(&p_paddr.to_le_bytes());
+        ph[32..40].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+        ph[40..48].copy_from_slice(&memsz.to_le_bytes());
+        ph[48..56].copy_from_slice(&4096u64.to_le_bytes());
+
+        buf[p_offset as usize..].copy_from_slice(payload);
+        buf
+    }
+
+    #[test]
+    fn loads_higher_half_vaddr_at_low_paddr() {
+        let entry = 0xFFFF_FFFF_8400_0000u64;
+        let vaddr = 0xFFFF_FFFF_8400_0000u64;
+        let paddr = 0x0400_0000u64;
+        let payload = [0x90u8, 0xCC, 0x48, 0x89, 0xE5, 0xC3];
+        let elf = build_synthetic_elf64(entry, vaddr, paddr, &payload, 8192);
+
+        let summary = inspect_elf64(&elf).expect("Higher-Half ELF64 muss valide sein");
+        assert_eq!(summary.entry_vaddr, entry);
+        assert_eq!(summary.virt_load_start, vaddr);
+        assert_eq!(summary.phys_load_start, paddr);
+        assert_eq!(summary.phys_load_end, paddr + 8192);
+        assert_eq!(summary.total_mem_bytes, 8192);
+        assert_eq!(summary.load_segments, 1);
+        assert!(!summary.is_pie);
+
+        // Echtes Kopieren + `.bss`-Nullung in einen Host-Zielpuffer via `base_offset`.
+        let mut target = std::vec![0xAAu8; 8192];
+        let base_offset = (target.as_mut_ptr() as u64).wrapping_sub(paddr);
+        let loaded = unsafe { load_elf64_segments(&elf, base_offset) }
+            .expect("Higher-Half PT_LOAD Kopie muss gelingen");
+        assert_eq!(loaded.phys_load_start, target.as_ptr() as u64);
+        assert_eq!(&target[..payload.len()], &payload);
+        assert!(
+            target[payload.len()..].iter().all(|&b| b == 0),
+            ".bss-Restbytes müssen genullt sein"
+        );
+    }
+}

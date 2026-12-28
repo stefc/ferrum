@@ -1,0 +1,14 @@
+# Signiertes Multi-Entry-Manifest für `procutils.elf` (`APP1` -> `PT_NOTE`).
+# Format: <applet_name>=<symbol>:<required_caps_hex>:<stack_pages>
+#
+# Capability-Bits (`crates/common/src/uabi.rs`):
+#   0x00000001 = TTY_OUT     0x00000008 = SYSINFO_RO  0x00008000 = DISCOVERY
+#   0x00010000 = PROC_RO     0x00020000 = PROC_CTRL
+
+__discover=applet_discover:0x00008000:4
+ps=applet_ps:0x00010001:4
+capls=applet_capls:0x00010001:4
+ipctrace=applet_ipctrace:0x00030001:4
+ipcbench=applet_ipcbench:0x00030001:4
+sched=applet_sched:0x00000009:4
+faulttest=applet_faulttest:0x00000001:4

@@ -188,6 +188,17 @@ impl InputSubsystem {
     pub fn has_pending(&self) -> bool {
         !self.queue.is_empty()
     }
+
+    /// Liefert die aktuell gedrückt gehaltene Zeilen-Scroll-Richtung (`+1` = `Shift+Up`,
+    /// `-1` = `Shift+Down`, `0` = keine Scroll-Taste gehalten).
+    #[inline]
+    pub const fn held_scroll_dir(&self) -> i8 {
+        match self.repeat.active_decoded() {
+            Some(DecodedKey::ScrollLineUp) => 1,
+            Some(DecodedKey::ScrollLineDown) => -1,
+            _ => 0,
+        }
+    }
 }
 
 impl Default for InputSubsystem {

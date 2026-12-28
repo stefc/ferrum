@@ -17,6 +17,22 @@ use crate::mm::buddy::{PhysRegion, PAGE_SIZE};
 
 pub const HUGE_PAGE_2M: u64 = 2 * 1024 * 1024;
 
+/// Basis der Higher-Half Direct Physical Map (`PML4[256]`, deckt `0..512 GiB` RAM/MMIO ab).
+pub const DIRECT_PHYS_MAP_OFFSET: u64 = 0xFFFF_8000_0000_0000;
+/// Virtueller Basis-Offset des Higher-Half-Kernels (`PML4[511]`, `code-model = "kernel"`).
+pub const KERNEL_VIRT_OFFSET: u64 = 0xFFFF_FFFF_8000_0000;
+
+/// Rechnet eine virtuelle Higher-Half-Kernel-Adresse (`>= KERNEL_VIRT_OFFSET`)
+/// zurück in ihre physische Ladeadresse (`AT(ADDR(...) - KERNEL_VIRT_OFFSET)`).
+#[inline]
+pub const fn kernel_virt_to_phys(vaddr: u64) -> u64 {
+    if vaddr >= KERNEL_VIRT_OFFSET {
+        vaddr.wrapping_sub(KERNEL_VIRT_OFFSET)
+    } else {
+        vaddr
+    }
+}
+
 // x86_64 Page-Table-Flags.
 pub const PTE_PRESENT: u64 = 1 << 0;
 pub const PTE_WRITABLE: u64 = 1 << 1;
@@ -212,15 +228,50 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
         }
     }
 
-    /// Prüft, ob eine 4-KiB-Seite bereits mit `PTE_PRESENT` (4K oder 2M) gemappt ist.
+    /// Prüft, ob eine virtuelle 4-KiB-Seite bereits mit `PTE_PRESENT` (4K oder 2M) gemappt ist.
     #[inline]
-    pub fn is_page_mapped(&self, phys: u64) -> bool {
-        self.lookup(phys & !0xFFF).is_some()
+    pub fn is_page_mapped(&self, vaddr: u64) -> bool {
+        self.lookup(vaddr & !0xFFF).is_some()
     }
 
     #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const fn pml4_phys(&self) -> u64 {
         self.pml4_phys
+    }
+
+    /// Liest einen rohen Eintrag aus der Root-`PML4`.
+    #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pml4_entry(&self, idx: usize) -> u64 {
+        self.table_ref(self.pml4_phys).entries[idx]
+    }
+
+    /// Schreibt einen rohen Eintrag in die Root-`PML4`.
+    #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_pml4_entry(&mut self, idx: usize, val: u64) {
+        self.table_mut(self.pml4_phys).entries[idx] = val;
+    }
+
+    /// Kopiert alle Kernel-/Direct-PhysMap-Einträge (`PML4[256..512]`) aus einer
+    /// Master-`PML4`, damit sie physisch dieselben Oberhälften-Untertabellen teilen.
+    pub fn copy_upper_half_from(&mut self, src_pml4_phys: u64) {
+        let mut upper = [0u64; 256];
+        {
+            let src = self.table_ref(src_pml4_phys);
+            upper.copy_from_slice(&src.entries[256..512]);
+        }
+        let dst = self.table_mut(self.pml4_phys);
+        dst.entries[256..512].copy_from_slice(&upper);
+    }
+
+    /// Prüft, ob die komplette Lower Half (`PML4[0..256]`) ungemappt (`0`) ist.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn lower_half_is_empty(&self) -> bool {
+        self.table_ref(self.pml4_phys).entries[..256]
+            .iter()
+            .all(|&e| e == 0)
     }
 
     #[inline]
@@ -247,40 +298,61 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
         Some(f)
     }
 
-    fn ensure_next_table(&mut self, parent_phys: u64, idx: usize) -> Option<u64> {
-        let entry = self.table_mut(parent_phys).entries[idx];
+    fn ensure_next_table(
+        &mut self,
+        parent_phys: u64,
+        idx: usize,
+        propagate_user: bool,
+    ) -> Option<u64> {
+        let mut entry = self.table_mut(parent_phys).entries[idx];
         if (entry & PTE_PRESENT) != 0 {
+            if propagate_user && (entry & PTE_USER) == 0 {
+                entry |= PTE_USER;
+                self.table_mut(parent_phys).entries[idx] = entry;
+            }
             return Some(entry & self.addr_mask);
         }
         let next = self.alloc_zero_table()?;
+        let user_bit = if propagate_user { PTE_USER } else { 0 };
         // Zwischenebenen sind RW + Present ohne NX, damit Blatteinträge die Rechte genau steuern.
         self.table_mut(parent_phys).entries[idx] =
-            (next & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE;
+            (next & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE | user_bit;
         Some(next)
     }
 
-    fn ensure_pt_for_4k(&mut self, pd_phys: u64, pd_idx: usize) -> Option<u64> {
-        let entry = self.table_mut(pd_phys).entries[pd_idx];
+    fn ensure_pt_for_4k(
+        &mut self,
+        pd_phys: u64,
+        pd_idx: usize,
+        propagate_user: bool,
+    ) -> Option<u64> {
+        let mut entry = self.table_mut(pd_phys).entries[pd_idx];
+        let user_bit = if propagate_user { PTE_USER } else { 0 };
         if (entry & PTE_PRESENT) == 0 {
             let pt = self.alloc_zero_table()?;
             self.table_mut(pd_phys).entries[pd_idx] =
-                (pt & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE;
+                (pt & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE | user_bit;
             return Some(pt);
         }
         if (entry & PDE_PS_2M) == 0 {
+            if propagate_user && (entry & PTE_USER) == 0 {
+                entry |= PTE_USER;
+                self.table_mut(pd_phys).entries[pd_idx] = entry;
+            }
             return Some(entry & self.addr_mask);
         }
         // Bestehende 2-MiB-HugePage exakt in 512 × 4-KiB-PTEs splitten (inkl. PAT-Bit 12 -> 7!).
         let pt = self.alloc_zero_table()?;
         let base_phys = entry & self.addr_mask & !(HUGE_PAGE_2M - 1);
-        let kept_flags = entry & (PTE_PRESENT | PTE_WRITABLE | PTE_GLOBAL | PTE_NX);
+        let kept_flags = entry & (PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_GLOBAL | PTE_NX);
         let cache_4k = CacheMode::translate_2m_to_4k(entry);
         let pt_tbl = self.table_mut(pt);
         for (i, slot) in pt_tbl.entries.iter_mut().enumerate() {
             *slot = (base_phys + (i as u64) * PAGE_SIZE as u64) | kept_flags | cache_4k;
         }
+        let pd_user = (entry & PTE_USER) | user_bit;
         self.table_mut(pd_phys).entries[pd_idx] =
-            (pt & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE;
+            (pt & self.addr_mask) | PTE_PRESENT | PTE_WRITABLE | pd_user;
         if self.mapped_2m_pages > 0 {
             self.mapped_2m_pages -= 1;
             self.mapped_4k_pages = self.mapped_4k_pages.saturating_add(512);
@@ -288,48 +360,115 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
         Some(pt)
     }
 
-    /// Mappt eine einzelne 4-KiB-Seite `1:1` (`virt == phys`).
-    pub fn map_4k(&mut self, phys: u64, base_flags: u64, cache: CacheMode) -> Option<()> {
-        let addr = phys & !0xFFF;
-        let i4 = ((addr >> 39) & 0x1FF) as usize;
-        let i3 = ((addr >> 30) & 0x1FF) as usize;
-        let i2 = ((addr >> 21) & 0x1FF) as usize;
-        let i1 = ((addr >> 12) & 0x1FF) as usize;
+    /// Mappt eine einzelne 4-KiB-Seite an eine beliebige virtuelle Adresse `vaddr -> paddr`.
+    pub fn map_4k_at(
+        &mut self,
+        vaddr: u64,
+        paddr: u64,
+        base_flags: u64,
+        cache: CacheMode,
+    ) -> Option<()> {
+        let va = vaddr & !0xFFF;
+        let pa = paddr & !0xFFF;
+        let i4 = ((va >> 39) & 0x1FF) as usize;
+        let i3 = ((va >> 30) & 0x1FF) as usize;
+        let i2 = ((va >> 21) & 0x1FF) as usize;
+        let i1 = ((va >> 12) & 0x1FF) as usize;
+        let prop_user = (base_flags & PTE_USER) != 0;
 
-        let pdpt = self.ensure_next_table(self.pml4_phys, i4)?;
-        let pd = self.ensure_next_table(pdpt, i3)?;
-        let pt = self.ensure_pt_for_4k(pd, i2)?;
+        let pdpt = self.ensure_next_table(self.pml4_phys, i4, prop_user)?;
+        let pd = self.ensure_next_table(pdpt, i3, prop_user)?;
+        let pt = self.ensure_pt_for_4k(pd, i2, prop_user)?;
         let old = self.table_mut(pt).entries[i1];
-        self.table_mut(pt).entries[i1] = (addr & self.addr_mask) | base_flags | cache.to_4k_flags();
+        self.table_mut(pt).entries[i1] = (pa & self.addr_mask) | base_flags | cache.to_4k_flags();
         if (old & PTE_PRESENT) == 0 {
             self.mapped_4k_pages = self.mapped_4k_pages.saturating_add(1);
         }
         Some(())
     }
 
-    /// Mappt eine einzelne 2-MiB-HugePage `1:1` (`virt == phys`).
-    pub fn map_2m(&mut self, phys: u64, base_flags: u64, cache: CacheMode) -> Option<()> {
-        let addr = phys & !(HUGE_PAGE_2M - 1);
-        let i4 = ((addr >> 39) & 0x1FF) as usize;
-        let i3 = ((addr >> 30) & 0x1FF) as usize;
-        let i2 = ((addr >> 21) & 0x1FF) as usize;
+    /// Mappt eine einzelne 2-MiB-HugePage an eine beliebige virtuelle Adresse `vaddr -> paddr`.
+    pub fn map_2m_at(
+        &mut self,
+        vaddr: u64,
+        paddr: u64,
+        base_flags: u64,
+        cache: CacheMode,
+    ) -> Option<()> {
+        let va = vaddr & !(HUGE_PAGE_2M - 1);
+        let pa = paddr & !(HUGE_PAGE_2M - 1);
+        let i4 = ((va >> 39) & 0x1FF) as usize;
+        let i3 = ((va >> 30) & 0x1FF) as usize;
+        let i2 = ((va >> 21) & 0x1FF) as usize;
+        let prop_user = (base_flags & PTE_USER) != 0;
 
-        let pdpt = self.ensure_next_table(self.pml4_phys, i4)?;
-        let pd = self.ensure_next_table(pdpt, i3)?;
+        let pdpt = self.ensure_next_table(self.pml4_phys, i4, prop_user)?;
+        let pd = self.ensure_next_table(pdpt, i3, prop_user)?;
         let old = self.table_mut(pd).entries[i2];
         // Prüfen, ob schon eine 4-KiB-Untertabelle existiert → dann fein granular aktualisieren.
         if (old & PTE_PRESENT) != 0 && (old & PDE_PS_2M) == 0 {
             for k in 0..512 {
-                self.map_4k(addr + k * PAGE_SIZE as u64, base_flags, cache)?;
+                self.map_4k_at(
+                    va.wrapping_add(k * PAGE_SIZE as u64),
+                    pa + k * PAGE_SIZE as u64,
+                    base_flags,
+                    cache,
+                )?;
             }
             return Some(());
         }
         self.table_mut(pd).entries[i2] =
-            (addr & self.addr_mask) | base_flags | PDE_PS_2M | cache.to_2m_flags();
+            (pa & self.addr_mask) | base_flags | PDE_PS_2M | cache.to_2m_flags();
         if (old & PTE_PRESENT) == 0 {
             self.mapped_2m_pages = self.mapped_2m_pages.saturating_add(1);
         }
         Some(())
+    }
+
+    /// Mappt ein physisches Intervall `phys_region` ab virtueller Basis `virt_start`
+    /// (automatische `2-MiB`-HugePages sobald sowohl `vaddr` als auch `paddr` 2-MiB-aligned sind).
+    pub fn map_range_at(
+        &mut self,
+        virt_start: u64,
+        phys_region: PhysRegion,
+        base_flags: u64,
+        cache: CacheMode,
+    ) -> Option<()> {
+        let aligned_phys = phys_region.align_outward_page();
+        if aligned_phys.is_empty() {
+            return Some(());
+        }
+        let delta = phys_region.start.wrapping_sub(aligned_phys.start);
+        let mut cur_v = virt_start.wrapping_sub(delta) & !0xFFF;
+        let mut cur_p = aligned_phys.start;
+        while cur_p < aligned_phys.end {
+            let rem = aligned_phys.end - cur_p;
+            if (cur_v & (HUGE_PAGE_2M - 1)) == 0
+                && (cur_p & (HUGE_PAGE_2M - 1)) == 0
+                && rem >= HUGE_PAGE_2M
+            {
+                self.map_2m_at(cur_v, cur_p, base_flags, cache)?;
+                cur_v = cur_v.wrapping_add(HUGE_PAGE_2M);
+                cur_p += HUGE_PAGE_2M;
+            } else {
+                self.map_4k_at(cur_v, cur_p, base_flags, cache)?;
+                cur_v = cur_v.wrapping_add(PAGE_SIZE as u64);
+                cur_p += PAGE_SIZE as u64;
+            }
+        }
+        Some(())
+    }
+
+    /// Mappt eine einzelne 4-KiB-Seite `1:1` (`virt == phys`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn map_4k(&mut self, phys: u64, base_flags: u64, cache: CacheMode) -> Option<()> {
+        self.map_4k_at(phys, phys, base_flags, cache)
+    }
+
+    /// Mappt eine einzelne 2-MiB-HugePage `1:1` (`virt == phys`).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn map_2m(&mut self, phys: u64, base_flags: u64, cache: CacheMode) -> Option<()> {
+        self.map_2m_at(phys, phys, base_flags, cache)
     }
 
     /// Mappt ein beliebiges Intervall `[start, end)` `1:1` mit automatischen 2-MiB-HugePages.
@@ -339,27 +478,12 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
         base_flags: u64,
         cache: CacheMode,
     ) -> Option<()> {
-        let aligned = region.align_outward_page();
-        if aligned.is_empty() {
-            return Some(());
-        }
-        let mut cur = aligned.start;
-        while cur < aligned.end {
-            let rem = aligned.end - cur;
-            if (cur & (HUGE_PAGE_2M - 1)) == 0 && rem >= HUGE_PAGE_2M {
-                self.map_2m(cur, base_flags, cache)?;
-                cur += HUGE_PAGE_2M;
-            } else {
-                self.map_4k(cur, base_flags, cache)?;
-                cur += PAGE_SIZE as u64;
-            }
-        }
-        Some(())
+        self.map_range_at(region.start, region, base_flags, cache)
     }
 
-    /// Entmappt explizit eine 4-KiB-Seite (z. B. Null-Guard-Page oder Stack-Guard-Page).
-    pub fn unmap_4k(&mut self, phys: u64) -> Option<()> {
-        let addr = phys & !0xFFF;
+    /// Entmappt explizit eine virtuelle 4-KiB-Seite (z. B. Null-Guard-Page oder Stack-Guard-Page).
+    pub fn unmap_4k(&mut self, vaddr: u64) -> Option<()> {
+        let addr = vaddr & !0xFFF;
         let i4 = ((addr >> 39) & 0x1FF) as usize;
         let i3 = ((addr >> 30) & 0x1FF) as usize;
         let i2 = ((addr >> 21) & 0x1FF) as usize;
@@ -379,7 +503,7 @@ impl<F: FnMut() -> Option<u64>> PageTableBuilder<F> {
         if (e2 & PTE_PRESENT) == 0 {
             return Some(());
         }
-        let pt = self.ensure_pt_for_4k(pd, i2)?;
+        let pt = self.ensure_pt_for_4k(pd, i2, false)?;
         self.table_mut(pt).entries[i1] = 0;
         Some(())
     }
@@ -1026,5 +1150,228 @@ mod tests {
             assert_ne!(pair[0], pair[1], "Doppelfreigabe erkannt!");
         }
         assert_eq!(builder.table_ref(pml4_phys).entries[511], hh_entry_before);
+    }
+
+    #[test]
+    fn higher_half_and_direct_physmap_keep_lower_half_empty_and_rwx_zero() {
+        let mut frames: alloc::vec::Vec<TableFrame> =
+            (0..64).map(|_| TableFrame([0u8; PAGE_SIZE])).collect();
+        let fake_phys_start = 0x0010_0000u64;
+        let virt_base = (frames.as_mut_ptr() as usize).wrapping_sub(fake_phys_start as usize);
+        let mut next = 0usize;
+
+        let mut master = PageTableBuilder::new(virt_base, 39, || {
+            if next >= frames.len() {
+                return None;
+            }
+            let p = fake_phys_start + (next * PAGE_SIZE) as u64;
+            next += 1;
+            Some(p)
+        })
+        .unwrap();
+
+        // Direct Physical Map: RAM < 4 GiB + High-RAM >= 4 GiB (`0x1_4000_0000`) + GOP FB (PAT-WC).
+        let high_ram_phys = 0x0000_0001_4000_0000u64;
+        let fb_phys = 0x9000_0000u64;
+        master
+            .map_range_at(
+                DIRECT_PHYS_MAP_OFFSET + 0x0400_0000,
+                PhysRegion::from_start_len(0x0400_0000, HUGE_PAGE_2M),
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        master
+            .map_range_at(
+                DIRECT_PHYS_MAP_OFFSET + high_ram_phys,
+                PhysRegion::from_start_len(high_ram_phys, HUGE_PAGE_2M),
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        master
+            .map_range_at(
+                DIRECT_PHYS_MAP_OFFSET + fb_phys,
+                PhysRegion::from_start_len(fb_phys, HUGE_PAGE_2M),
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wc,
+            )
+            .unwrap();
+
+        // Higher-Half-Kernel @ 0xFFFF_FFFF_8400_0000 -> physisch 0x0400_0000 (strikt W^X).
+        let text_v = KERNEL_VIRT_OFFSET + 0x0400_0000;
+        let rodata_v = KERNEL_VIRT_OFFSET + 0x0400_2000;
+        let data_v = KERNEL_VIRT_OFFSET + 0x0400_4000;
+        let guard_v = KERNEL_VIRT_OFFSET + 0x0400_5000;
+        master
+            .map_range_at(
+                text_v,
+                PhysRegion::from_start_len(kernel_virt_to_phys(text_v), 0x2000),
+                PTE_PRESENT | PTE_GLOBAL,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        master
+            .map_range_at(
+                rodata_v,
+                PhysRegion::from_start_len(kernel_virt_to_phys(rodata_v), 0x2000),
+                PTE_PRESENT | PTE_GLOBAL | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        master
+            .map_range_at(
+                data_v,
+                PhysRegion::from_start_len(kernel_virt_to_phys(data_v), 0x6000),
+                PTE_PRESENT | PTE_WRITABLE | PTE_GLOBAL | PTE_NX,
+                CacheMode::Wb,
+            )
+            .unwrap();
+        master.unmap_4k(guard_v).unwrap();
+
+        // 1. Lower Half (`PML4[0..256]`) muss komplett leer sein!
+        assert!(master.lower_half_is_empty());
+        assert!(master.lookup(0).is_none());
+        assert!(master.lookup(0x0400_0000).is_none());
+
+        // 2. Higher-Half-Kernel W^X & Guard-Page prüfen.
+        let mask = phys_addr_mask(39);
+        let (t_pte, t_2m) = master.lookup(text_v).unwrap();
+        assert!(!t_2m);
+        assert_eq!(t_pte & mask, 0x0400_0000);
+        assert_eq!(t_pte & (PTE_WRITABLE | PTE_NX), 0);
+        let (r_pte, _) = master.lookup(rodata_v).unwrap();
+        assert_eq!(r_pte & PTE_WRITABLE, 0);
+        assert_ne!(r_pte & PTE_NX, 0);
+        let (d_pte, _) = master.lookup(data_v).unwrap();
+        assert_ne!(d_pte & PTE_WRITABLE, 0);
+        assert_ne!(d_pte & PTE_NX, 0);
+        assert!(master.lookup(guard_v).is_none());
+
+        // 3. Direct Physical Map inkl. >4 GiB (`0x1_4000_0000`) & PAT-WC GOP prüfen.
+        let (hi_pde, hi_2m) = master
+            .lookup(DIRECT_PHYS_MAP_OFFSET + high_ram_phys)
+            .unwrap();
+        assert!(hi_2m);
+        assert_eq!(hi_pde & mask, high_ram_phys);
+        assert_ne!(hi_pde & PTE_NX, 0);
+
+        let (fb_pde, fb_2m) = master.lookup(DIRECT_PHYS_MAP_OFFSET + fb_phys).unwrap();
+        assert!(fb_2m);
+        assert_eq!(fb_pde & mask & !(HUGE_PAGE_2M - 1), fb_phys);
+        assert_ne!(fb_pde & PDE_PAT_2M, 0);
+
+        // 4. Null RWX-Seiten in der gesamten Hierarchie.
+        assert_eq!(master.count_rwx_leaf_pages(), 0);
+    }
+
+    #[test]
+    fn efi_pml4_shares_higher_half_and_preserves_efi_runtime_rx() {
+        let mut frames: alloc::vec::Vec<TableFrame> =
+            (0..64).map(|_| TableFrame([0u8; PAGE_SIZE])).collect();
+        let fake_phys_start = 0x0020_0000u64;
+        let virt_base = (frames.as_mut_ptr() as usize).wrapping_sub(fake_phys_start as usize);
+        let mut next = 0usize;
+        let mut alloc = || {
+            if next >= frames.len() {
+                return None;
+            }
+            let p = fake_phys_start + (next * PAGE_SIZE) as u64;
+            next += 1;
+            Some(p)
+        };
+
+        let master_pml4 = {
+            let mut master = PageTableBuilder::new(virt_base, 36, &mut alloc).unwrap();
+            master
+                .map_range_at(
+                    DIRECT_PHYS_MAP_OFFSET + 0x0400_0000,
+                    PhysRegion::from_start_len(0x0400_0000, HUGE_PAGE_2M),
+                    PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                    CacheMode::Wb,
+                )
+                .unwrap();
+            master
+                .map_range_at(
+                    KERNEL_VIRT_OFFSET + 0x0400_0000,
+                    PhysRegion::from_start_len(0x0400_0000, 0x4000),
+                    PTE_PRESENT | PTE_GLOBAL,
+                    CacheMode::Wb,
+                )
+                .unwrap();
+            assert!(master.lower_half_is_empty());
+            master.pml4_phys()
+        };
+
+        let mut efi = PageTableBuilder::new(virt_base, 36, &mut alloc).unwrap();
+        efi.copy_upper_half_from(master_pml4);
+
+        // Lower-Half Identity für EfiBootServicesData (Apple-EFI-1.10-Quirk, z. B. A1278 0x8AAF_3020),
+        // EfiRuntimeServicesData (Typ 6 = RW+NX), überlappende 2-MiB-Region mit eingebettetem
+        // EfiBootServicesCode (Typ 3 = R+X, z. B. A1181 0xBD57_5A3A), EfiRuntimeServicesCode
+        // (Typ 5 = R+X, Pass 2) & AP1 0x8000.
+        let bs_data_phys = 0x8AAF_3000u64;
+        let bs_code_2m_base = 0xBD40_0000u64;
+        let bs_code_phys = 0xBD57_5000u64;
+        let rt_code_phys = 0x08EE_7000u64;
+        let rt_data_phys = 0x7E20_0000u64;
+        efi.map_range(
+            PhysRegion::from_start_len(bs_data_phys, 0x10_000),
+            PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+            CacheMode::Wb,
+        )
+        .unwrap();
+        efi.map_range(
+            PhysRegion::from_start_len(bs_code_2m_base, HUGE_PAGE_2M),
+            PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+            CacheMode::Wb,
+        )
+        .unwrap();
+        efi.map_range(
+            PhysRegion::from_start_len(rt_data_phys, 0x10_000),
+            PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+            CacheMode::Wb,
+        )
+        .unwrap();
+        // Pass 2: Typ 3 & Typ 5 splitten ggf. 2-MiB-RW+NX-Seiten sauber auf striktes R+X (0 RWX!).
+        efi.map_range(
+            PhysRegion::from_start_len(bs_code_phys, 0x4000),
+            PTE_PRESENT,
+            CacheMode::Wb,
+        )
+        .unwrap();
+        efi.map_range(
+            PhysRegion::from_start_len(rt_code_phys, 0x10_000),
+            PTE_PRESENT,
+            CacheMode::Wb,
+        )
+        .unwrap();
+        efi.map_4k(0x8000, PTE_PRESENT, CacheMode::Wb).unwrap();
+        efi.unmap_4k(0).unwrap();
+
+        // Oberhälfte `PML4[256..512]` muss exakt mit `KERNEL_MASTER_PML4` übereinstimmen.
+        let master_ro = PageTableBuilder::from_existing(master_pml4, virt_base, 36, || None);
+        for idx in 256..512 {
+            assert_eq!(efi.pml4_entry(idx), master_ro.pml4_entry(idx));
+        }
+
+        // EfiRuntimeServicesCode & EfiBootServicesCode strikt R+X, Nachbarseiten RW+NX, Null unmapped.
+        let (rc_pte, _) = efi.lookup(rt_code_phys).unwrap();
+        assert_eq!(rc_pte & (PTE_WRITABLE | PTE_NX), 0);
+        let (bc_pte, bc_2m) = efi.lookup(0xBD57_5A3A).unwrap();
+        assert!(!bc_2m);
+        assert_eq!(bc_pte & (PTE_WRITABLE | PTE_NX), 0);
+        let (adj_pte, _) = efi.lookup(0xBD57_4000).unwrap();
+        assert_ne!(adj_pte & PTE_WRITABLE, 0);
+        assert_ne!(adj_pte & PTE_NX, 0);
+        let (bs_pte, _) = efi.lookup(bs_data_phys + 0x20).unwrap();
+        assert_ne!(bs_pte & PTE_WRITABLE, 0);
+        assert_ne!(bs_pte & PTE_NX, 0);
+        let (rd_pte, _) = efi.lookup(rt_data_phys).unwrap();
+        assert_ne!(rd_pte & PTE_WRITABLE, 0);
+        assert_ne!(rd_pte & PTE_NX, 0);
+        assert!(efi.lookup(0).is_none());
+        assert!(master_ro.lower_half_is_empty());
+        assert_eq!(efi.count_rwx_leaf_pages(), 0);
     }
 }

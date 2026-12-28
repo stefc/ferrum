@@ -47,7 +47,7 @@ use sysinfo::{
     read_smbios_info,
 };
 #[cfg(target_pointer_width = "64")]
-use uefi::runtime_set_variable_addr;
+use uefi::{allocate_dma_pages, runtime_set_variable_addr};
 use uefi::{
     allocate_pages_any, allocate_pages_at, color, ensure_graphics_console, ensure_text_console,
     find_acpi_rsdp, find_smbios_table, get_memory_map_raw, locate_gop, poll_boot_key,
@@ -485,6 +485,170 @@ fn encode_utf16_path<const N: usize>(prefix: &str, name: &str) -> [u16; N] {
     out
 }
 
+/// Baut vor `ExitBootServices()` auf 64-Bit-UEFI kompakte Bootstrap-Seitentabellen
+/// strikt unterhalb von `4 GiB` (`ZoneDma32`) mit `2-MiB`-HugePages auf:
+/// - `PML4[0]`: `1:1`-Identity für alle aktiven `1-GiB`-Bereiche (inkl. `0..4 GiB`, UEFI-Map,
+///   Bootloader-Code/Stack, Handoff-Puffer & GOP) für den `mov cr3`-Übergang.
+/// - `PML4[256]`: Direct Physical Map ab `0xFFFF_8000_0000_0000` (teilt dieselbe `PDPT`).
+/// - `PML4[511]` / `PDPT[510]`: Higher-Half-Kernel-Alias `0xFFFF_FFFF_8000_0000 .. +1 GiB`
+///   auf physisch `0..1 GiB` (deckt den Kernel @ `0xFFFF_FFFF_8400_0000` -> `0x0400_0000`).
+///
+/// # Safety
+/// `st.boot_services` muss vor `ExitBootServices()` gültig sein; `mmap_addr` muss auf
+/// einen beschreibbaren Puffer mit `mmap_cap` Bytes zeigen.
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn prepare_bootstrap_higher_half_x64(
+    st: &SystemTable,
+    gop: &GopFramebuffer,
+    anim: &ferrum_common::BootAnimState,
+    audio: &AudioHandoffState,
+    loaded: &elf64::Elf64Summary,
+    bi_addr: u64,
+    mmap_addr: u64,
+    mmap_cap: usize,
+    rsdp_addr: u64,
+    smbios_addr: u64,
+    runtime_services_addr: u64,
+    get_variable_addr: u64,
+    set_variable_addr: u64,
+) -> Option<u64> {
+    const PAGE_P_RW: u64 = 0x03;
+    const PDE_P_RW_PS: u64 = 0x83;
+    const HUGE_2M: u64 = 2 * 1024 * 1024;
+    const GIB: u64 = 1u64 << 30;
+
+    if loaded.phys_load_end > GIB {
+        return None;
+    }
+
+    // `MAXPHYADDR` über `CPUID.80000008H:EAX[7:0]` ermitteln (Fallback `36` Bit = 64 GiB).
+    let max_ext = core::arch::x86_64::__cpuid(0x8000_0000).eax;
+    let max_phys_bits = if max_ext >= 0x8000_0008 {
+        let bits = (core::arch::x86_64::__cpuid(0x8000_0008).eax & 0xFF) as u8;
+        if (36..=52).contains(&bits) {
+            bits
+        } else {
+            36
+        }
+    } else {
+        36
+    };
+    let max_gib = (1u64 << (max_phys_bits - 30)).min(512) as usize;
+    let max_phys_limit = (max_gib as u64) << 30;
+
+    let mut needs_gib = [false; 512];
+    // 0..4 GiB immer mappen (Kernel, <4-GiB-DMA, PCI-MMIO32, GOP32, Boot-Code).
+    for slot in needs_gib.iter_mut().take(4.min(max_gib)) {
+        *slot = true;
+    }
+
+    let mut mark_range = |start: u64, len: u64| {
+        if len == 0 || start >= max_phys_limit {
+            return;
+        }
+        let end = start.saturating_add(len).min(max_phys_limit);
+        if end <= start {
+            return;
+        }
+        let first = (start >> 30) as usize;
+        let last = ((end - 1) >> 30) as usize;
+        for slot in needs_gib
+            .iter_mut()
+            .take(last.min(max_gib - 1) + 1)
+            .skip(first)
+        {
+            *slot = true;
+        }
+    };
+
+    // Vorab-Memory-Map lesen, damit auch RAM/UEFI-Bereiche oberhalb von 4 GiB (z. B. `-m 5G` /
+    // 16-GiB-MacBooks) vollständig in `PML4[0]` und `PML4[256]` abgedeckt sind.
+    if let Ok((map_len, _key, desc_size, _ver)) =
+        unsafe { get_memory_map_raw(st.boot_services, mmap_addr as usize as *mut u8, mmap_cap) }
+    {
+        if desc_size >= 40 {
+            let count = map_len / desc_size;
+            for i in 0..count {
+                let ptr = (mmap_addr as usize + i * desc_size) as *const u8;
+                let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
+                let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
+                if num_pages > 0 {
+                    mark_range(phys_start, num_pages.saturating_mul(4096));
+                }
+            }
+        }
+    }
+
+    // Explizite Sicherheits-Markierungen für alle Handoff-Puffer, MMIO, Code & Stack.
+    let stack_probe: u64 = 0;
+    let cur_rsp = core::ptr::addr_of!(stack_probe) as u64;
+    let cur_rip = try_load_and_jump_kernel as *const () as usize as u64;
+    mark_range(cur_rsp & !0xFFF, 0x10_0000);
+    mark_range(cur_rip & !0xFFF, 0x20_0000);
+    mark_range(gop.info.base, gop.info.size);
+    mark_range(bi_addr, 4096);
+    mark_range(mmap_addr, mmap_cap as u64);
+    mark_range(anim.backbuffer_addr, anim.backbuffer_bytes);
+    mark_range(anim.scratch_addr, anim.scratch_bytes);
+    let sprite_bytes = (anim.logo_sprite_w as u64)
+        .saturating_mul(anim.logo_sprite_h as u64)
+        .saturating_mul(4);
+    mark_range(anim.logo_gear_addr, sprite_bytes);
+    mark_range(anim.logo_crab_addr, sprite_bytes);
+    mark_range(audio.sd_base, 4096);
+    mark_range(audio.pci_bar0, 16 * 1024);
+    mark_range(audio.pcm_phys, audio.ring_total_bytes);
+    mark_range(audio.song_addr, core::mem::size_of::<Song>() as u64);
+    mark_range(rsdp_addr, 4096);
+    mark_range(smbios_addr, 64 * 1024);
+    mark_range(runtime_services_addr, 4096);
+    mark_range(get_variable_addr, 4096);
+    mark_range(set_variable_addr, 4096);
+
+    let pml4_phys = unsafe { allocate_dma_pages(st.boot_services, 1) }?;
+    let pdpt_id_phys = unsafe { allocate_dma_pages(st.boot_services, 1) }?;
+    let pdpt_hh_phys = unsafe { allocate_dma_pages(st.boot_services, 1) }?;
+    if pml4_phys > u32::MAX as u64
+        || pdpt_id_phys > u32::MAX as u64
+        || pdpt_hh_phys > u32::MAX as u64
+    {
+        return None;
+    }
+
+    let pml4 = pml4_phys as usize as *mut u64;
+    let pdpt_id = pdpt_id_phys as usize as *mut u64;
+    let pdpt_hh = pdpt_hh_phys as usize as *mut u64;
+
+    for (gib, &needed) in needs_gib.iter().enumerate().take(max_gib) {
+        if !needed {
+            continue;
+        }
+        let pd_phys = unsafe { allocate_dma_pages(st.boot_services, 1) }?;
+        let pd = pd_phys as usize as *mut u64;
+        let gib_base = (gib as u64) << 30;
+        for j in 0..512usize {
+            let phys = gib_base + (j as u64) * HUGE_2M;
+            unsafe { pd.add(j).write(phys | PDE_P_RW_PS) };
+        }
+        unsafe { pdpt_id.add(gib).write(pd_phys | PAGE_P_RW) };
+        if gib == 0 {
+            // 0xFFFF_FFFF_8000_0000 .. 0xFFFF_FFFF_BFFF_FFFF -> physisch 0..1 GiB.
+            unsafe { pdpt_hh.add(510).write(pd_phys | PAGE_P_RW) };
+        }
+    }
+
+    unsafe {
+        // PML4[0]: 1:1 Identity für den unmittelbaren `mov cr3`-Übergang.
+        pml4.add(0).write(pdpt_id_phys | PAGE_P_RW);
+        // PML4[256]: Direct Physical Map (`0xFFFF_8000_0000_0000 + phys`).
+        pml4.add(256).write(pdpt_id_phys | PAGE_P_RW);
+        // PML4[511]: Higher-Half Kernel (`0xFFFF_FFFF_8000_0000 .. +1 GiB`).
+        pml4.add(511).write(pdpt_hh_phys | PAGE_P_RW);
+    }
+    Some(pml4_phys)
+}
+
 /// Lädt den modellspezifischen ELF64-Kernel vom Boot-Volume (`\EFI\BOOT\<name>` oder `\<name>`),
 /// validiert ihn per `xmas-elf`, lädt alle `PT_LOAD`-Segmente in den Hauptspeicher,
 /// führt `ExitBootServices()` aus und springt zu `kernel_entry(&boot_info)`.
@@ -868,17 +1032,58 @@ unsafe fn try_load_and_jump_kernel(
     #[cfg(target_pointer_width = "32")]
     let (runtime_services_addr, get_variable_addr, set_variable_addr) = (0u64, 0u64, 0u64);
 
-    // 32→64-Bit Long-Mode-Seitentabellen (24 KiB, 2-MiB-HugePages) vor `GetMemoryMap` anlegen.
+    // 32→64-Bit Long-Mode-Seitentabellen (24 KiB, 2-MiB-HugePages) inkl. Direct Physical Map
+    // (`0xFFFF_8000_0000_0000`) & Higher-Half-Kernel-Alias (`0xFFFF_FFFF_8000_0000`) anlegen.
     #[cfg(target_arch = "x86")]
-    let Some(lm_tables) =
-        (unsafe { trampoline32::prepare_identity_pagetables_4g(st.boot_services) })
-    else {
-        return "long-mode pagetable alloc failed";
+    let lm_tables = {
+        let Some(tables) =
+            (unsafe { trampoline32::prepare_identity_pagetables_4g(st.boot_services) })
+        else {
+            return "long-mode pagetable alloc failed";
+        };
+        unsafe { trampoline32::link_direct_physmap_4g(&tables) };
+        let hh_span = loaded.phys_load_end.max(256 * 1024 * 1024);
+        if !unsafe {
+            trampoline32::map_higher_half_alias_2m(
+                st.boot_services,
+                &tables,
+                0xFFFF_FFFF_8000_0000,
+                0,
+                hh_span,
+            )
+        } {
+            return "higher-half alias pagetable alloc failed";
+        }
+        tables
     };
     #[cfg(target_arch = "x86")]
     if loaded.phys_load_end > u32::MAX as u64 || bi_addr > u32::MAX as u64 {
         return "64-bit handoff address above 4 GiB";
     }
+
+    // Auf 64-Bit-UEFI vor `ExitBootServices()` Bootstrap-Higher-Half-Seitentabellen (< 4 GiB)
+    // aufbauen: Identity `0..max_phys` (`PML4[0]`), Direct Physical Map `0xFFFF_8000_0000_0000`
+    // (`PML4[256]`) und Higher-Half-Kernel-Alias `0xFFFF_FFFF_8000_0000..+1 GiB` (`PML4[511]`).
+    #[cfg(target_arch = "x86_64")]
+    let Some(bootstrap_pml4) = (unsafe {
+        prepare_bootstrap_higher_half_x64(
+            st,
+            gop,
+            anim_state,
+            &audio_state,
+            &loaded,
+            bi_addr,
+            mmap_addr,
+            mmap_cap,
+            rsdp_addr,
+            smbios_addr,
+            runtime_services_addr,
+            get_variable_addr,
+            set_variable_addr,
+        )
+    }) else {
+        return "higher-half bootstrap pagetable alloc failed";
+    };
 
     let _ = writeln!(
         boot_log,
@@ -937,6 +1142,13 @@ unsafe fn try_load_and_jump_kernel(
         if (bs.exit_boot_services)(image_handle, map_key) == EFI_SUCCESS {
             #[cfg(target_arch = "x86_64")]
             {
+                unsafe {
+                    core::arch::asm!(
+                        "mov cr3, {pml4}",
+                        pml4 = in(reg) bootstrap_pml4,
+                        options(nostack, preserves_flags),
+                    );
+                }
                 let entry: unsafe extern "sysv64" fn(*const BootInfo) -> ! =
                     unsafe { core::mem::transmute(loaded.entry_vaddr as usize) };
                 unsafe { entry(boot_info_ptr as *const BootInfo) };
@@ -1311,15 +1523,12 @@ pub unsafe extern "efiapi" fn efi_main(
         HardwareTarget::A1278 | HardwareTarget::A1425 | HardwareTarget::A1181
     );
 
-    // Einmaliges Read-Only-Lesen von `BootConfig` und `ChimeVolume`.
-    // Auf 32-Bit-EFI zusätzlich die 3 Rohbytes von `GeoPosition` vor `ExitBootServices`
-    // einlesen (im 64-Bit-Kernel sind 32-Bit-RuntimeServices nicht direkt aufrufbar).
+    // Einmaliges Read-Only-Lesen von `BootConfig`, `ChimeVolume` sowie der 3 Rohbytes von
+    // `GeoPosition` vor `ExitBootServices()` (ohne `h3o`, vermeidet frühe Runtime-NVRAM-Aufrufe).
     let get_var_addr = unsafe { runtime_get_variable_addr(st.runtime_services) };
     let nvram_reader = NvramReader::new(EfiGetVariableReader::new(get_var_addr));
-    #[cfg_attr(not(target_pointer_width = "32"), allow(unused_mut))]
     let mut nvram_handoff = nvram_reader.read_boot_settings();
-    #[cfg(target_pointer_width = "32")]
-    nvram_reader.preload_geo_raw_ia32(&mut nvram_handoff);
+    nvram_reader.preload_geo_raw(&mut nvram_handoff);
 
     let expected_duration_ms =
         decode_boot_time_ms(nvram_handoff.boot_config).unwrap_or(DEFAULT_FIRST_BOOT_EST_MS);

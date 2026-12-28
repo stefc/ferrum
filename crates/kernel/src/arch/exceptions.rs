@@ -120,6 +120,36 @@ pub fn read_cr2() -> u64 {
 /// Signatur eines registrierten Kernel-Exception-Handlers `(frame, cr2) -> !`.
 pub type ExceptionHandlerFn = fn(&ExceptionFrame, u64) -> !;
 
+/// Kompakte Diagnose-Struktur eines isolierten Ring-3-Prozess-Faults (`CS & 3 == 3`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct UserFaultInfo {
+    pub vector: u8,
+    pub _pad: [u8; 7],
+    pub error_code: u64,
+    pub cr2: u64,
+    pub rip: u64,
+    pub rsp: u64,
+    pub rflags: u64,
+}
+
+impl UserFaultInfo {
+    /// Extrahiert die kompakten Fault-Register aus einem `ExceptionFrame` + `CR2`.
+    #[allow(dead_code)]
+    pub const fn from_frame(frame: &ExceptionFrame, cr2: u64) -> Self {
+        Self {
+            vector: frame.vector as u8,
+            _pad: [0; 7],
+            error_code: frame.error_code,
+            cr2,
+            rip: frame.rip,
+            rsp: frame.rsp,
+            rflags: frame.rflags,
+        }
+    }
+}
+
 /// Signatur eines rückkehrfähigen Ring-3-Fault-Handlers `(frame, cr2) -> bool`.
 ///
 /// Gibt `true` zurück, wenn der Fault behandelt bzw. der Zielkontext umgeschaltet wurde
@@ -404,5 +434,16 @@ mod tests {
         assert!(exception_name(13).contains("#GP"));
         assert!(exception_name(8).contains("#DF"));
         assert!(exception_name(3).contains("#BP"));
+    }
+
+    #[test]
+    fn user_mode_cs_detection_and_frame_offset_match_asm() {
+        assert!(is_user_mode_cs(
+            super::super::gdt::USER_CODE_SELECTOR as u64
+        ));
+        assert!(!is_user_mode_cs(
+            super::super::gdt::KERNEL_CODE_SELECTOR as u64
+        ));
+        assert_eq!(core::mem::offset_of!(ExceptionFrame, cs), 144);
     }
 }

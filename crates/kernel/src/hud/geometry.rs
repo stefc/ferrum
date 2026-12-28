@@ -199,8 +199,12 @@ pub(crate) fn clear_prev_panel_on_fb(
     rt: &mut KernelRuntimeState,
     row_scratch: &mut [u32],
 ) {
-    let fb = &boot_info.framebuffer;
-    let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+    let fb = crate::mm::fb_info_virt(&boot_info.framebuffer);
+    let bb_ptr = if rt.anim_state.backbuffer_addr != 0 {
+        crate::mm::phys_to_virt(rt.anim_state.backbuffer_addr) as *const u32
+    } else {
+        core::ptr::null()
+    };
     if bb_ptr.is_null() || fb.base == 0 {
         return;
     }
@@ -212,7 +216,7 @@ pub(crate) fn clear_prev_panel_on_fb(
     let prev = hud.prev_panel_rect;
     hud.prev_panel_rect = unsafe {
         hud.soft_pipe.blit_sprite_rect_2d_ram(
-            fb,
+            &fb,
             backbuffer,
             &hud.sprite_overlay_buf,
             row_scratch,

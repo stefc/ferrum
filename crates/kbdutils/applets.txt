@@ -1,0 +1,6 @@
+# Signiertes Multi-Entry-Manifest für `kbdutils.elf` (`APP1` -> `PT_NOTE`).
+# Capability-Bits (`crates/common/src/uabi.rs`):
+#   0x0001 = TTY_OUT   0x0200 = KBD_RO   0x0400 = KBD_CTRL   0x8000 = DISCOVERY
+
+__discover=applet_discover:0x8000:4
+kbd=applet_kbd:0x0601:6

@@ -142,7 +142,11 @@ pub(crate) fn clear_and_restore_sprite_band(
     let fb = &boot_info.framebuffer;
     let fb_w = fb.width as usize;
     let fb_h = fb.height as usize;
-    let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+    let bb_ptr = if rt.anim_state.backbuffer_addr != 0 {
+        crate::mm::phys_to_virt(rt.anim_state.backbuffer_addr) as *const u32
+    } else {
+        core::ptr::null()
+    };
     if bb_ptr.is_null() || fb.base == 0 || band_h == 0 || band_w == 0 {
         return;
     }
@@ -190,7 +194,11 @@ pub(crate) fn blit_sprite_band_to_fb(
     let fb_w = fb.width as usize;
     let fb_h = fb.height as usize;
     let stride = fb.stride as usize;
-    let fb_ptr = fb.base as *mut u32;
+    let fb_ptr = if fb.base != 0 {
+        crate::mm::phys_to_virt(fb.base) as *mut u32
+    } else {
+        core::ptr::null_mut()
+    };
     if fb_ptr.is_null() {
         return;
     }
@@ -249,7 +257,11 @@ pub(crate) fn render_lock_pulse_rim(
     pulse: f32,
 ) {
     let fb = &boot_info.framebuffer;
-    let fb_ptr = fb.base as *mut u32;
+    let fb_ptr = if fb.base != 0 {
+        crate::mm::phys_to_virt(fb.base) as *mut u32
+    } else {
+        core::ptr::null_mut()
+    };
     let fb_w = fb.width as usize;
     let fb_h = fb.height as usize;
     let stride = fb.stride as usize;

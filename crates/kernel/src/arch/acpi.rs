@@ -310,8 +310,8 @@ unsafe fn map_and_slice<'a>(
     if !map_fn(phys, len as u64) {
         return None;
     }
-    let ptr = phys as usize as *const u8;
-    // SAFETY: Caller garantiert 1:1-lesbares Mapping durch `map_fn`.
+    let ptr = crate::mm::phys_to_virt(phys) as *const u8;
+    // SAFETY: Caller garantiert lesbares Direct-Physical-Map-Mapping durch `map_fn`.
     Some(unsafe { core::slice::from_raw_parts(ptr, len) })
 }
 
@@ -699,7 +699,9 @@ pub fn probe_dmar_live_tes(dmar: &DmarInfo) -> u8 {
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
             {
                 let gsts = unsafe {
-                    core::ptr::read_volatile((unit.reg_base_phys + 0x1C) as usize as *const u32)
+                    core::ptr::read_volatile(
+                        crate::mm::phys_to_virt(unit.reg_base_phys + 0x1C) as *const u32
+                    )
                 };
                 if (gsts & (1u32 << 31)) != 0 {
                     mask |= 1u8 << i;

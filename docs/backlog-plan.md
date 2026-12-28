@@ -18,9 +18,7 @@ NVRAM `BootConfig` (`2,0 s` Bootzeit, `101 fps`, Sound aktiv).
   (`MacBook2,1–4,1`).
 - [ ] **End-to-End-Test auf 32-Bit-EFI (`OVMF32.fd` / `MacBook2,1`):** Verifikation von `BOOTIA32.EFI` → `trampoline32.rs` → `kernel.a1181` inkl.
   GMA-950-`UGA_DRAW` und Pipe-B-Stride.
-- [ ] **Startup-Manager-Label auf `MacBook5,2` (`MB52.0088`, EFI `0x0001000A`):** `.disk_label` / `.disk_label_2x` (auch mit `mattrib +h` und 15
-  reinen Mac-CLUT-Graustufen ohne `0xD5`) werden auf removable FAT32-USB ignoriert → zeigt weiter `"EFI Boot"`. Gegentest mit macOS-`bless --label`
-  bzw. kleinem HFS+-Volume offen.
+- [ ] **Startup-Manager-Label auf `MacBook5,2` (`MB52.0088`, EFI `0x0001000A` — Prio: niedrig):** [`scripts/make-usb-img.sh`](../scripts/make-usb-img.sh) und [`scripts/update-usb-efi.sh`](../scripts/update-usb-efi.sh) legen `.disk_label*` (`+h`) unter `/`, `/EFI/BOOT/` und `/System/Library/CoreServices/` (neben `boot.efi`) ab, womit `A1278`–`A1502` das Label direkt anzeigen. Ein 10-Varianten-Matrix-Test auf echtem `A1181` hat bestätigt, dass die 2009er Firmware jede ungeblesste FAT32-Partition unabhängig von Pfad, `+h` oder `SystemVersion.plist` pauschal mit `"EFI Boot"` beschriftet und `/.disk_label` auf FAT32 nur bei aktivem Port-Blessing (`efi-boot-device`) lädt. *Optionale Idee (niedrige Prio):* Kleine statische Read-Only-`HFS+`-Booter-Partition (~4 MiB mit gesetztem `finderInfo[0]`/`[1]`-Blessing für `boot.efi`, `.VolumeIcon.icns` und `.disk_label*`), während [`crates/boot/src/main.rs`](../crates/boot/src/main.rs) und der Kernel ohne eigenen HFS+-Treiber weiterhin `kernel.a*`, `EFI/FERRUM/*.elf` und `boot.log` von der benachbarten FAT32-Partition nutzen (Trade-off: zweiter `"EFI Boot"`-Eintrag im Mac-Bootmenü, solange `/EFI/BOOT/BOOTX64.EFI` für QEMU/PC-UEFI auf FAT32 bleibt).
 
 ---
 
@@ -260,18 +258,12 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs) (`word_left_boundary`, `word_right_boundary`, inkl. UTF-8-Umlaute und
   Pfadtrenner `/`, `-`, `.`, abgesichert durch Host-Unit-Test `option_arrow_jumps_utf8_words_and_path_segments`).
 - [ ] **Ed25519-Signatur direkt in der Executable als `ELF64`-Note ablegen (`.note.ferrum.sig`):**
-  - Aktuell kapselt [`scripts/pack-kernel.py`](../scripts/pack-kernel.py) die Ed25519-Signatur ausschließlich im äußeren `FRLZ4K\0\x02`-Container
-    (`88 B`-Header); die entpackte bzw. unkomprimierte `ELF64`-Datei selbst trägt ihre Signatur nicht mit sich.
-  - **Zielverhalten:** Die Ed25519-Signatur (`64 B` + Signatur-Metadaten wie Algorithmus-/Key-ID) wird zusätzlich bzw. primär als standardkonforme
-    **`ELF64`-`PT_NOTE`-Section** (z. B. `.note.ferrum.sig`, Owner `"FERRUM"`, `n_type = 0x4652_5349`) direkt in die ausführbare `ELF64`-Datei
-    eingebettet.
-  - **Umsetzungshinweise:**
-    - Signier-Workflow (`scripts/sign-kernel.py` / `scripts/pack-kernel.py`): Signatur über den kanonischen Dateiinhalt bzw. alle ladbaren
-      `PT_LOAD`-Segmente berechnen, während der Note-Payload beim Hashen deterministisch ausgenommen oder auf Nullen gesetzt wird (kein
-      Zirkelschluss).
-    - Verifikations-Workflow in `crates/boot` (`ferrum_common::ed25519`, `#![forbid(unsafe_code)]`): `PT_NOTE`-Parsing mit strengen Bounds-Checks
-      gegen den Public Key (`config/kernel-signing.pub`); Abwärtskompatibilität/Migrationspfad zu `FRLZ4K v2` sowie `Host-Unit-Tests` für manipulierte
-      Segmente, fehlende Note und falsche Key-ID einplanen.
+  - *Teilweise in Milestone M11 (`v0.11.0`) umgesetzt:* Alle 8 Ring-3-Utilities unter `/boot/efi/EFI/FERRUM/*.elf` tragen ihre Ed25519-Signatur
+    (`PT_NOTE` `SIG1` + `APP1`, Owner `"FERRUM"`) bereits direkt im `ELF64`-Binary und werden vom `#![forbid(unsafe_code)]`-Verifier in
+    [`crates/kernel/src/proc/elf_verify.rs`](../crates/kernel/src/proc/elf_verify.rs) geprüft.
+  - *Noch offen für Kernel-Images:* [`scripts/pack-kernel.py`](../scripts/pack-kernel.py) kapselt die Kernel-Signatur weiterhin ausschließlich im
+    äußeren `FRLZ4K\0\x02`-Container (`88 B`-Header); eine optionale `PT_NOTE`-Prüfung direkt im entpackten `kernel.<modell>` (`crates/boot`)
+    bleibt als Folgepunkt offen.
 
 ---
 
@@ -389,3 +381,18 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   [`crates/common/src/splash.rs`](../crates/common/src/splash.rs) ist mit `4.929 LOC` die größte Datei im Repo (`1.984 B` Einzelframes), und die statische Call-Chain ab `_kernel_start` in [`scripts/check-stack-sizes.py`](../scripts/check-stack-sizes.py) erreicht `13.720 / 16.384 B` (`~2,6 KiB` Reserve vor M11-Syscall-Pfaden). *Ziel:* `splash.rs` in Layout/Shader/Animation/Text aufteilen und Top-Frames entlang `run_main_loop -> dispatch_shell_line` um mindestens `2 KiB` absenken.
 - [ ] **`[TD-24]` Abschließende Hardware-Regression auf `A1181`–`A1502` mit `v0.10.118+7886eaa`:**
   Die M10-Post-Test-Fixes für `A1502` (Audio-Handoff ohne Ring-Loop, synchrones Footer-Sprite-Mirroring, `hlt`-Oversleep-Wächter, SMC-`failed_keys_mask`/`BBIN`) und `A1181` (`write_boot_log_opts` ohne Doppel-Flush + NVRAM-Self-Heal von `BootConfig=0x7F`) sind in QEMU (`9/9 PASS`, WAV `block_repeats=0`) verifiziert, auf den vier physischen MacBooks aber noch gegenzutesten. *Ziel:* Hardware-Gegentest inkl. `bootchart`, `battery`, `ptwalk` und `Fn+↑/↓` durchführen und finale Bootzeiten in [`docs/audio-benchmarks.md`](audio-benchmarks.md) nachtragen.
+
+---
+
+## 17. Technische Schulden aus Milestone 11 (Top-5-Tickets, Stand `v0.11.0`)
+
+- [ ] **`[TD-25]` Ring-3-Prozess-Monolith `proc/table.rs` (`1.485 LOC`) & fehlende Timer-Preemption (`Phase A` kooperativ):**
+  [`crates/kernel/src/proc/table.rs`](../crates/kernel/src/proc/table.rs) bündelt Prozess-Allokation, `Parked`-Warm-Pool, ELF-Mapping, Spawn/Reap und IPC-Wartezustände in einer Datei, und Ring-3-Utilities laufen aktuell kooperativ bis `sys_exit` ohne Timer-Preemption gegen CPU-gebundene Endlosschleifen. *Ziel:* Aufteilung in `spawn.rs`/`pool.rs`/`reap.rs` sowie ein präemptiver LAPIC-Timer-Quantum-Cut (z. B. `10 ms`) mit `FXSAVE`/`XSAVE`-Sicherung für langlebige Ring-3-Dienste in M12.
+- [ ] **`[TD-26]` Dauerhafte `EfiBootServicesCode`-Reservierung & `KERNEL_EFI_PML4`-Runtime-Härte auf `A1278`–`A1502`:**
+  Durch den `A1181`-Startup-Manager-Fix (`7ccfd66`) bleibt `EfiBootServicesCode` (Typ `3`) vom Stufe-A-Reclaim ausgenommen und dauerhaft `R+X` in `KERNEL_EFI_PML4` gemappt, weil Apple EFI `0x0001000A` nach `Alt`-Boot aus `SetVariable` in diesen Bereich springt. *Ziel:* Gezielter `nvram`-Schreibtest nach Stufe-B-Reclaim auf `A1278`/`A1425`/`A1502` sowie eine optionale `#PF`-Recovery innerhalb `EfiRuntimeCallGuard` (analog Linux `efi_crash_gracefully_on_page_fault`) für fehlerhafte Firmware-Aufrufe.
+- [ ] **`[TD-27]` Automatisierter QEMU-Tamper-Negativtest für Ed25519-signierte Ring-3-Utilities (`EFI/FERRUM/*.elf`):**
+  [`crates/kernel/src/proc/elf_verify.rs`](../crates/kernel/src/proc/elf_verify.rs) ist über Host-Unit-Tests abgesichert, aber [`scripts/smoke-test-qemu.py`](../scripts/smoke-test-qemu.py) prüft bislang nur den Gut-Fall (`8` signierte Utilities, `36` interaktive Befehle) und noch keinen 1-Bit-Tamper einer `.elf`-Datei auf dem Boot-ESP. *Ziel:* Einen automatisierten QEMU-Negativtest ergänzen, der ein manipuliertes `PT_LOAD`-Byte in `/EFI/FERRUM/coreutils.elf` verlässlich ablehnt (`InvalidSignature`) und sauber ins HUD bootet.
+- [ ] **`[TD-28]` Gekappte `64-KiB`-Stdin-Pipe-Pufferung ohne echtes Streaming/Backpressure:**
+  Die in `shellutils.elf` ausgelagerten Filter (`grep`, `head`, `tail`, `wc`, `xxd`) lesen Pipe-Eingaben über `OP_EXEC_READ_STDIN` aus einem gekappten `64-KiB`-Kernel-Puffer statt über echte Ring-3-`SharedMem`-Ringpuffer mit Backpressure. *Ziel:* Streaming-fähige `SharedMem`-/`Lease`-Pipes für große Dateien (`> 64 KiB`) und Multi-Stage-Pipelines einführen.
+- [ ] **`[TD-29]` Abschließende M11-Hardware-Verifikation auf `A1278`, `A1425` und `A1502`:**
+  Während `A1181` (`MacBook5,2`) auf `v0.11.147+d05ae34` vollständig verifiziert ist (inkl. `Alt`-Startup-Manager-`#PF`-Fix, FAT32-Burst-Boot, Renesas-SMC `battery`/`smc` und allen 8 Ring-3-Utilities), steht der End-to-End-Hardware-Test des finalen M11-Stands (`KERNEL_EFI_PML4`, 8 Ring-3-Utilities, Smooth-Scrolling `Shift+↑/↓`) auf `A1278`, `A1425` und `A1502` noch aus. *Ziel:* Hardware-Gegentest auf allen drei Modellen durchführen und Messwerte in [`docs/audio-benchmarks.md`](audio-benchmarks.md) nachtragen.

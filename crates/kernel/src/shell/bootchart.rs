@@ -7,6 +7,7 @@ use crate::services::{BootStage, BootStageTimeline};
 
 /// Formatiert die [`BootStageTimeline`] als kompaktes ANSI-Balkendiagramm
 /// (`<= 94` sichtbare Spalten) inkl. `kernel_ready_ms` und `ui_settled_ms`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn format_bootchart(tl: &BootStageTimeline, out: &mut String) {
     let mut max_ms = 1u64;
     for stage in BootStage::all() {
@@ -61,6 +62,7 @@ pub fn format_bootchart(tl: &BootStageTimeline, out: &mut String) {
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn save_dmesg_to_vfs(
     raw_path: &str,
     data: &[u8],

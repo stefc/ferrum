@@ -344,66 +344,6 @@ fn cpu_has_dts() -> bool {
     core::arch::x86_64::__cpuid(0).eax >= 6 && (core::arch::x86_64::__cpuid(6).eax & 1) != 0
 }
 
-/// Gibt die `cpuid`-ISA-/Topologie-Übersicht oder Rohwerte für `[leaf [subleaf]]` aus.
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
-pub fn cmd_cpuid(arg: &str, out: &mut String) {
-    let mut parts = arg.split_whitespace();
-    if let Some(leaf_s) = parts.next() {
-        let Some(leaf) = parse_hex_or_dec_u64(leaf_s).and_then(|v| u32::try_from(v).ok()) else {
-            let _ = writeln!(out, "[CPUID] usage: cpuid [leaf [subleaf]]");
-            return;
-        };
-        let sub = parts
-            .next()
-            .and_then(parse_hex_or_dec_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0);
-        let r = core::arch::x86_64::__cpuid_count(leaf, sub);
-        let _ = writeln!(
-            out,
-            "[CPUID] leaf=0x{:08X} sub=0x{:02X}: EAX=0x{:08X} EBX=0x{:08X} ECX=0x{:08X} EDX=0x{:08X}",
-            leaf, sub, r.eax, r.ebx, r.ecx, r.edx
-        );
-        return;
-    }
-    let l0 = core::arch::x86_64::__cpuid(0);
-    let l1 = core::arch::x86_64::__cpuid(1);
-    let l7 = if l0.eax >= 7 {
-        core::arch::x86_64::__cpuid_count(7, 0)
-    } else {
-        core::arch::x86_64::CpuidResult {
-            eax: 0,
-            ebx: 0,
-            ecx: 0,
-            edx: 0,
-        }
-    };
-    let apic_id = (l1.ebx >> 24) & 0xFF;
-    let max_pa = crate::mm::paging::detect_max_phys_bits();
-    let _ = writeln!(
-        out,
-        "[CPUID] max_leaf=0x{:X} APIC_ID={} MAXPHYADDR={}b DTS={}",
-        l0.eax,
-        apic_id,
-        max_pa,
-        cpu_has_dts()
-    );
-    let _ = writeln!(
-        out,
-        "  ISA: SSE2={} SSSE3={} SSE4.1={} AVX={} AVX2={} FMA3={} PCID={} INVPCID={} SMEP={} SMAP={}",
-        (l1.edx >> 26) & 1,
-        (l1.ecx >> 9) & 1,
-        (l1.ecx >> 19) & 1,
-        (l1.ecx >> 28) & 1,
-        (l7.ebx >> 5) & 1,
-        (l1.ecx >> 12) & 1,
-        (l1.ecx >> 17) & 1,
-        (l7.ebx >> 10) & 1,
-        (l7.ebx >> 7) & 1,
-        (l7.ebx >> 20) & 1,
-    );
-}
-
 /// Strikt Read-Only-whitelisted `msr`-Inspektor (`CPUID.06H:EAX[0]` vor `0x19C`/`0x1A2`!).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn cmd_msr(arg: &str, out: &mut String) {
@@ -434,20 +374,6 @@ pub fn cmd_msr(arg: &str, out: &mut String) {
         if let Some(tc) = crate::drivers::smc::read_intel_dts_temp_c() {
             let _ = writeln!(out, "  Intel DTS core temp: {} C", tc);
         }
-    }
-}
-
-/// Parst eine BDF-Angabe `bb:dd.f` (hex).
-pub fn parse_bdf(s: &str) -> Option<(u8, u8, u8)> {
-    let (bus_s, rest) = s.trim().split_once(':')?;
-    let (dev_s, func_s) = rest.split_once('.')?;
-    let bus = u8::from_str_radix(bus_s, 16).ok()?;
-    let dev = u8::from_str_radix(dev_s, 16).ok()?;
-    let func = u8::from_str_radix(func_s, 16).ok()?;
-    if dev < 32 && func < 8 {
-        Some((bus, dev, func))
-    } else {
-        None
     }
 }
 
@@ -615,22 +541,62 @@ pub fn format_battery_report(snap: &SmcSnapshot, out: &mut String) {
         return;
     }
     if !snap.battery_present {
-        let _ = writeln!(out, "[BAT] no battery detected (AC={})", snap.ac_online);
+        let _ = writeln!(
+            out,
+            "[BAT] no battery detected (AC={} | raw: BATP={:?} BBIN={:?} BNum={:?} ACIN={:?} BSIn={:?} fail=0x{:X})",
+            snap.ac_online,
+            snap.raw_batp,
+            snap.raw_bbin,
+            snap.raw_bnum,
+            snap.raw_acin,
+            snap.raw_bsin,
+            snap.failed_keys_mask,
+        );
         return;
     }
+    if snap.remaining_mah.is_none() && snap.full_charge_mah.is_none() && snap.voltage_mv.is_none() {
+        let _ = writeln!(
+            out,
+            "[BAT] present (ac={} charging={}) | B0* SMC keys n/a (raw: BATP={:?} BBIN={:?} BNum={:?} ACIN={:?} BSIn={:?} fail=0x{:X})",
+            snap.ac_online,
+            snap.charging,
+            snap.raw_batp,
+            snap.raw_bbin,
+            snap.raw_bnum,
+            snap.raw_acin,
+            snap.raw_bsin,
+            snap.failed_keys_mask,
+        );
+        return;
+    }
+    let charge = snap
+        .charge_pct
+        .map_or(String::from("n/a"), |v| alloc::format!("{}%", v));
+    let health = snap
+        .health_pct
+        .map_or(String::from("n/a"), |v| alloc::format!("{}%", v));
+    let cycles = snap
+        .cycles
+        .map_or(String::from("n/a"), |v| alloc::format!("{}", v));
+    let volt = snap
+        .voltage_mv
+        .map_or(String::from("n/a"), |v| alloc::format!("{}mV", v));
+    let curr = snap
+        .current_ma
+        .map_or(String::from("n/a"), |v| alloc::format!("{}mA", v));
+    let rem = match (snap.remaining_mah, snap.full_charge_mah) {
+        (Some(r), Some(f)) => alloc::format!("{}/{}mAh", r, f),
+        (Some(r), None) => alloc::format!("{}/n/a mAh", r),
+        (None, Some(f)) => alloc::format!("n/a/{}mAh", f),
+        (None, None) => String::from("n/a"),
+    };
+    let design = snap
+        .design_cap_mah
+        .map_or(String::from("n/a"), |v| alloc::format!("{}mAh", v));
     let _ = writeln!(
         out,
-        "[BAT] charge={}% health={}% ac={} charging={} cycles={} V={}mV I={}mA rem={}/{}mAh (design={}mAh)",
-        snap.charge_pct.unwrap_or(0),
-        snap.health_pct.unwrap_or(0),
-        snap.ac_online,
-        snap.charging,
-        snap.cycles.unwrap_or(0),
-        snap.voltage_mv.unwrap_or(0),
-        snap.current_ma.unwrap_or(0),
-        snap.remaining_mah.unwrap_or(0),
-        snap.full_charge_mah.unwrap_or(0),
-        snap.design_cap_mah.unwrap_or(0),
+        "[BAT] charge={} health={} ac={} charging={} cycles={} V={} I={} rem={} (design={})",
+        charge, health, snap.ac_online, snap.charging, cycles, volt, curr, rem, design,
     );
 }
 
@@ -651,14 +617,19 @@ pub fn format_smc_report(snap: &SmcSnapshot, out: &mut String) {
             let tc0d = snap.cpu_die_temp_c_x10.map_or(String::from("n/a"), |t| {
                 alloc::format!("{}.{} C", t / 10, (t % 10).abs())
             });
+            let fan0 = snap
+                .fan0_rpm
+                .map_or(String::from("n/a"), |r| alloc::format!("{} RPM", r));
             let _ = writeln!(
                 out,
-                "[SMC] read-only OK | TC0P={} TC0D={} Fan0={} RPM AC={} BAT={}",
+                "[SMC] read-only OK | TC0P={} TC0D={} Fan0={} AC={} BAT={} (ok=0x{:X} fail=0x{:X})",
                 tc0p,
                 tc0d,
-                snap.fan0_rpm.unwrap_or(0),
+                fan0,
                 snap.ac_online,
-                snap.battery_present
+                snap.battery_present,
+                snap.succeeded_keys_mask,
+                snap.failed_keys_mask,
             );
         }
     }
@@ -674,7 +645,16 @@ pub fn cmd_xxd_phys(addr: u64, len: usize, out: &mut String) {
     let res = safe_read_phys_range(
         addr,
         capped,
-        |page| walk_page_tables(cr3, page, max_pa, pat, read_phys_u64_live).leaf_present,
+        |page| {
+            walk_page_tables(
+                cr3,
+                crate::mm::phys_to_virt(page) as u64,
+                max_pa,
+                pat,
+                read_phys_u64_live,
+            )
+            .leaf_present
+        },
         |p| unsafe { core::ptr::read_volatile(crate::mm::phys_to_virt(p) as *const u8) },
     );
     match res {
@@ -764,9 +744,9 @@ mod tests {
             read_u64,
         );
         assert!(!w4k.is_2m);
-        // Zwischenebenen von `PageTableBuilder` setzen standardmäßig kein `PTE_USER`,
-        // daher ist das Blatt auf x86_64 erst dann effektiv `U`, wenn alle 4 Ebenen `U` tragen.
-        assert!(!w4k.user);
+        // `PageTableBuilder` propagiert `PTE_USER` auf alle 4 Ebenen (`PML4->PDPT->PD->PT`),
+        // daher ist das Blatt sofort effektiv Ring-3-`U` (`user == true`).
+        assert!(w4k.user);
         assert_ne!(w4k.pte.unwrap() & PTE_USER, 0);
         assert!(w4k.global);
         assert!(!w4k.writable);
@@ -777,25 +757,24 @@ mod tests {
         assert!(s4k.contains("[4K]"));
         assert!(s4k.contains("PAT=WB"));
 
-        // `PTE_USER` auch auf PML4/PDPT/PD setzen -> effektives Ring-3-`U`-Flag = true.
-        for (tbl_phys, idx) in [
-            (builder.pml4_phys(), w4k.pml4_idx),
-            (w4k.pml4e & phys_addr_mask(36), w4k.pdpt_idx),
-            (w4k.pdpte & phys_addr_mask(36), w4k.pd_idx),
-        ] {
-            let p = base.wrapping_add(tbl_phys as usize + idx * 8) as *mut u64;
-            unsafe {
-                *p |= PTE_USER;
-            }
+        // Entfernt man `PTE_USER` auf einer Zwischenebene (`PD`), muss effektives `U` = `false` sein.
+        let pd_entry_ptr = base
+            .wrapping_add((w4k.pdpte & phys_addr_mask(36)) as usize + w4k.pd_idx * 8)
+            as *mut u64;
+        unsafe {
+            *pd_entry_ptr &= !PTE_USER;
         }
-        let w4k_u = walk_page_tables(
+        let w4k_sup = walk_page_tables(
             builder.pml4_phys(),
             0x0040_1000,
             36,
             PAT_MSR_VALUE,
             read_u64,
         );
-        assert!(w4k_u.user);
+        assert!(!w4k_sup.user);
+        unsafe {
+            *pd_entry_ptr |= PTE_USER;
+        }
 
         let wrwx = walk_page_tables(
             builder.pml4_phys(),

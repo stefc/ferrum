@@ -10,8 +10,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
-BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.10.0)}"
-BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.10.0)}"
+BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.11.0)}"
+BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.11.0)}"
 ENSURE_EXFAT_PART="${ENSURE_EXFAT_PART:-1}"
 EXFAT_SIZE_MIB="${EXFAT_SIZE_MIB:-512}"
 EXFAT_PARTLABEL="${EXFAT_PARTLABEL:-FERRUM-TEST}"
@@ -21,6 +21,7 @@ PART="${1:-/dev/sda1}"
 EFI_BIN="${2:-${REPO_ROOT}/target/ferrumOs.efi64}"
 KERNELS_DIR="${3:-${REPO_ROOT}/target/kernels}"
 EFI32_BIN="${4:-${REPO_ROOT}/target/ferrumOs.efi32}"
+USERUTILS_PATH="${5:-${REPO_ROOT}/target/userutils}"
 
 if [[ ! -b "${PART}" ]]; then
   echo "Fehler: Blockgerät '${PART}' existiert nicht." >&2
@@ -106,12 +107,13 @@ sudo rm -f "${MOUNT_DIR}/EFI/BOOT/"*-kernel.img
 sudo cp "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 
-# Falls ein blessed Apple-EFI-Pfad existiert, diesen zwingend synchron halten (verhindert veraltetes boot.efi!).
-if [[ -d "${MOUNT_DIR}/System/Library/CoreServices" ]]; then
-  sudo cp "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
-  sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
-  echo "OK: ${EFI_BIN} -> ${PART}:/System/Library/CoreServices/boot.efi aktualisiert und geprüft."
-fi
+# Klassischer Apple-EFI-Booter-Pfad immer anlegen & synchron halten: ermöglicht auf A1181
+# (`MB52.0088`, EFI `0x0001000A`) die Anzeige von `.disk_label` statt `"EFI Boot"` und verhindert
+# veraltete `boot.efi`-Kopien.
+sudo mkdir -p "${MOUNT_DIR}/System/Library/CoreServices"
+sudo cp "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
+sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
+echo "OK: ${EFI_BIN} -> ${PART}:/System/Library/CoreServices/boot.efi aktualisiert und geprüft."
 
 if [[ -f "${EFI32_BIN}" ]]; then
   sudo cp "${EFI32_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTIA32.EFI"
@@ -126,6 +128,27 @@ for kimg in "${KERNEL_FILES[@]}"; do
   echo "OK: ${base} -> ${PART}:/EFI/BOOT/${base}"
 done
 
+if [[ -d "${USERUTILS_PATH}" ]]; then
+  shopt -s nullglob
+  UTIL_FILES=("${USERUTILS_PATH}"/*.elf)
+  shopt -u nullglob
+  if [[ "${#UTIL_FILES[@]}" -gt 0 ]]; then
+    sudo mkdir -p "${MOUNT_DIR}/EFI/FERRUM"
+    for uelf in "${UTIL_FILES[@]}"; do
+      ubase="$(basename "${uelf}")"
+      sudo cp "${uelf}" "${MOUNT_DIR}/EFI/FERRUM/${ubase}"
+      sudo cmp -s "${uelf}" "${MOUNT_DIR}/EFI/FERRUM/${ubase}"
+      echo "OK: ${ubase} -> ${PART}:/EFI/FERRUM/${ubase} aktualisiert und geprüft."
+    done
+  fi
+elif [[ -f "${USERUTILS_PATH}" ]]; then
+  ubase="$(basename "${USERUTILS_PATH}")"
+  sudo mkdir -p "${MOUNT_DIR}/EFI/FERRUM"
+  sudo cp "${USERUTILS_PATH}" "${MOUNT_DIR}/EFI/FERRUM/${ubase}"
+  sudo cmp -s "${USERUTILS_PATH}" "${MOUNT_DIR}/EFI/FERRUM/${ubase}"
+  echo "OK: ${ubase} -> ${PART}:/EFI/FERRUM/${ubase} aktualisiert und geprüft."
+fi
+
 if [[ -x "${LABEL_SCRIPT}" ]] && \
    (command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1) && \
    command -v python3 >/dev/null 2>&1; then
@@ -133,12 +156,35 @@ if [[ -x "${LABEL_SCRIPT}" ]] && \
   "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${TMP_LBL_DIR}/.disk_label" 1
   "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${TMP_LBL_DIR}/.disk_label_2x" 2
   printf "%s\n" "${BOOT_LABEL_ASCII}" > "${TMP_LBL_DIR}/.disk_label.contentDetails"
-  for lbl in .disk_label .disk_label_2x .disk_label.contentDetails; do
-    sudo cp "${TMP_LBL_DIR}/${lbl}" "${MOUNT_DIR}/EFI/BOOT/${lbl}"
-    sudo cmp -s "${TMP_LBL_DIR}/${lbl}" "${MOUNT_DIR}/EFI/BOOT/${lbl}"
+  LABEL_TARGETS=()
+  for dst_dir in "${MOUNT_DIR}" "${MOUNT_DIR}/EFI/BOOT" "${MOUNT_DIR}/System/Library/CoreServices"; do
+    for lbl in .disk_label .disk_label_2x .disk_label.contentDetails; do
+      sudo cp "${TMP_LBL_DIR}/${lbl}" "${dst_dir}/${lbl}"
+      sudo cmp -s "${TMP_LBL_DIR}/${lbl}" "${dst_dir}/${lbl}"
+      LABEL_TARGETS+=("${dst_dir}/${lbl}")
+    done
   done
+  # FAT32-Hidden-Bit (+h / ATTR_HIDDEN=0x02) analog zu `mattrib +h` direkt über Linux-vfat-ioctl setzen.
+  sudo python3 - "${LABEL_TARGETS[@]}" <<'PY'
+import array, fcntl, os, sys
+
+FAT_IOCTL_GET_ATTRIBUTES = 0x80047210
+FAT_IOCTL_SET_ATTRIBUTES = 0x40047211
+ATTR_HIDDEN = 0x02
+
+for p in sys.argv[1:]:
+    fd = os.open(p, os.O_RDONLY)
+    try:
+        buf = array.array("I", [0])
+        fcntl.ioctl(fd, FAT_IOCTL_GET_ATTRIBUTES, buf, True)
+        if (buf[0] & ATTR_HIDDEN) == 0:
+            buf[0] |= ATTR_HIDDEN
+            fcntl.ioctl(fd, FAT_IOCTL_SET_ATTRIBUTES, buf, False)
+    finally:
+        os.close(fd)
+PY
   rm -rf "${TMP_LBL_DIR}"
-  echo "OK: .disk_label / .disk_label_2x ('${BOOT_LABEL}') aktualisiert und geprüft."
+  echo "OK: .disk_label / .disk_label_2x (+h, '${BOOT_LABEL}') in /, EFI/BOOT und System/Library/CoreServices aktualisiert und geprüft."
 fi
 
 sync

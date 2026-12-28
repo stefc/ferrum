@@ -1,10 +1,12 @@
-//! 64-Bit-GDT und TSS (mit `IST1`-Stack für `#DF`) für FerrumOS.
+//! 64-Bit-GDT und TSS (mit `IST1`-Stack für `#DF` und `RSP0` für Ring-3-Wechsel) für FerrumOS.
 //!
-//! Layout:
+//! Layout (`7 × u64` = `56 B`, `SYSRET`-kompatibel bei `IA32_STAR[63:48] = 0x0010`):
 //! - Selektor `0x00`: Null-Deskriptor
 //! - Selektor `0x08`: Kernel-Code (`CS`, 64-Bit, Ring 0)
 //! - Selektor `0x10`: Kernel-Data (`DS`/`ES`/`SS`, Ring 0)
-//! - Selektor `0x18`: 64-Bit-TSS-Deskriptor (16 Bytes, belegt Einträge 3 und 4)
+//! - Selektor `0x18` (`0x1B` in Ring 3): User-Data (`DS`/`ES`/`SS`, Ring 3, `DPL=3`)
+//! - Selektor `0x20` (`0x23` in Ring 3): User-Code (`CS`, 64-Bit `L=1`, Ring 3, `DPL=3`)
+//! - Selektor `0x28`: 64-Bit-TSS-Deskriptor (`16 B`, belegt Einträge 5 und 6)
 
 use core::mem::size_of;
 
@@ -12,8 +14,14 @@ use core::mem::size_of;
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
 /// Selektor für das Kernel-Data-Segment (Ring 0).
 pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
-/// Selektor für das Task State Segment (TSS).
-pub const TSS_SELECTOR: u16 = 0x18;
+/// Selektor für das User-Data-Segment (Ring 3, `0x18 | RPL 3 = 0x1B`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const USER_DATA_SELECTOR: u16 = 0x18 | 3;
+/// Selektor für das User-Code-Segment (Ring 3, 64-Bit, `0x20 | RPL 3 = 0x23`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const USER_CODE_SELECTOR: u16 = 0x20 | 3;
+/// Selektor für das Task State Segment (TSS, Einträge 5..=6 ab Offset `0x28`).
+pub const TSS_SELECTOR: u16 = 0x28;
 
 /// Größe des dedizierten `#DF`-Interrupt-Stacks (`IST1`, 32 KiB, 16-Byte-aligned).
 const DOUBLE_FAULT_STACK_SIZE: usize = 32 * 1024;
@@ -51,23 +59,31 @@ impl TaskStateSegment {
     }
 }
 
-/// Global Descriptor Table (`5 × u64` = 40 Bytes).
-#[repr(C, align(16))]
+/// Global Descriptor Table (`7 × u64` = `56 Bytes`, `SYSRET`-kompatibel).
+#[repr(C, align(8))]
 pub struct GlobalDescriptorTable {
-    entries: [u64; 5],
+    entries: [u64; 7],
 }
 
 impl GlobalDescriptorTable {
     pub const fn empty() -> Self {
-        Self { entries: [0; 5] }
+        Self { entries: [0; 7] }
     }
 
-    /// Konfiguriert Null-, Kernel-Code-, Kernel-Data- und 16-Byte-TSS-Deskriptor.
+    /// Konfiguriert Null-, Kernel-Code/Data-, User-Data/Code- und 16-Byte-TSS-Deskriptor.
     pub const fn with_tss(tss_base: u64) -> Self {
         let tss_limit = (size_of::<TaskStateSegment>() - 1) as u64;
         let (tss_low, tss_high) = encode_tss_descriptor(tss_base, tss_limit);
         Self {
-            entries: [0, KERNEL_CODE_DESC, KERNEL_DATA_DESC, tss_low, tss_high],
+            entries: [
+                0,
+                KERNEL_CODE_DESC,
+                KERNEL_DATA_DESC,
+                USER_DATA_DESC,
+                USER_CODE_DESC,
+                tss_low,
+                tss_high,
+            ],
         }
     }
 }
@@ -76,6 +92,10 @@ impl GlobalDescriptorTable {
 pub const KERNEL_CODE_DESC: u64 = 0x00AF_9A00_0000_FFFF;
 /// 64-Bit-Kernel-Data-Deskriptor (`P=1, DPL=0, S=1, Type=0x2, G=1, D/B=1`).
 pub const KERNEL_DATA_DESC: u64 = 0x00CF_9200_0000_FFFF;
+/// 64-Bit-User-Data-Deskriptor (`P=1, DPL=3, S=1, Type=0x2, G=1, D/B=1`).
+pub const USER_DATA_DESC: u64 = 0x00CF_F200_0000_FFFF;
+/// 64-Bit-User-Code-Deskriptor (`P=1, DPL=3, S=1, Type=0xA, L=1, G=1`).
+pub const USER_CODE_DESC: u64 = 0x00AF_FA00_0000_FFFF;
 
 /// Kodiert einen 16-Byte-64-Bit-TSS-Systemdeskriptor (`Type = 0x9`, `P = 1`, `DPL = 0`).
 pub const fn encode_tss_descriptor(base: u64, limit: u64) -> (u64, u64) {
@@ -114,7 +134,27 @@ pub fn double_fault_stack_bounds() -> (usize, usize) {
     (bottom, top)
 }
 
-/// Richtet GDT und TSS (inkl. `IST1`-Stack für `#DF`) ein und lädt `GDTR`/`CS`/`DS`/`TR`.
+/// Aktualisiert `TSS.privilege_stack_table[0]` (`RSP0`) auf dem `BSP`, damit Hardware-IRQs
+/// und CPU-Exceptions aus Ring 3 stets auf dem Kernel-Stack des aktiven Prozesses landen.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_kernel_rsp0(rsp0: u64) {
+    unsafe {
+        let pst_ptr = core::ptr::addr_of_mut!(TSS.privilege_stack_table) as *mut u64;
+        core::ptr::write_unaligned(pst_ptr, rsp0);
+    }
+}
+
+/// Liest den aktuell im `BSP`-TSS hinterlegten `RSP0`-Wert.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn kernel_rsp0() -> u64 {
+    unsafe {
+        let pst_ptr = core::ptr::addr_of!(TSS.privilege_stack_table) as *const u64;
+        core::ptr::read_unaligned(pst_ptr)
+    }
+}
+
+/// Richtet GDT und TSS (inkl. `IST1`-Stack für `#DF` und User-Selektoren `0x1B`/`0x23`) ein
+/// und lädt `GDTR`/`CS`/`DS`/`TR`.
 ///
 /// # Safety
 /// Darf nur im Ring-0-Kernel-Modus und bei deaktivierten Interrupts (`cli`) aufgerufen werden.
@@ -150,7 +190,7 @@ pub unsafe fn init() {
             "xor ax, ax",
             "mov fs, ax",
             "mov gs, ax",
-            // TSS-Selektor (0x18) laden.
+            // TSS-Selektor (0x28) laden.
             "ltr {tss:x}",
             gdtr = in(reg) &gdtr,
             cs = const KERNEL_CODE_SELECTOR as u64,
@@ -165,7 +205,7 @@ pub unsafe fn init() {
 #[cfg(not(target_arch = "x86_64"))]
 pub unsafe fn init() {}
 
-/// Richtet eine dedizierte GDT und TSS (inkl. eigenem `32-KiB`-`IST1`-Stack) für `AP1` ein.
+/// Richtet eine dedizierte 7-Einträge-GDT und TSS (inkl. eigenem `32-KiB`-`IST1`-Stack) für `AP1` ein.
 ///
 /// # Safety
 /// Darf ausschließlich auf Kern 1 (`AP1`) bei deaktivierten Interrupts (`cli`) aufgerufen werden.
@@ -223,7 +263,7 @@ mod tests {
 
     #[test]
     fn tss_descriptor_encoding() {
-        let base: u64 = 0x0000_0000_0401_2340;
+        let base: u64 = 0xFFFF_FFFF_8401_2340;
         let limit: u64 = (size_of::<TaskStateSegment>() - 1) as u64;
         let (low, high) = encode_tss_descriptor(base, limit);
         assert_eq!(size_of::<TaskStateSegment>(), 104);
@@ -235,11 +275,38 @@ mod tests {
     }
 
     #[test]
-    fn gdt_contains_expected_selectors() {
-        let gdt = GlobalDescriptorTable::with_tss(0x0400_1000);
+    fn sysret_selector_math_and_tss_at_0x28() {
+        // Intel SDM `IA32_STAR[63:48] = 0x0010`:
+        // 64-Bit-`SYSRET` lädt SS = (STAR[63:48] + 8) | 3 und CS = (STAR[63:48] + 16) | 3.
+        let star_sysret_base: u16 = KERNEL_DATA_SELECTOR;
+        assert_eq!(star_sysret_base, 0x10);
+        assert_eq!((star_sysret_base + 8) | 3, USER_DATA_SELECTOR);
+        assert_eq!((star_sysret_base + 16) | 3, USER_CODE_SELECTOR);
+        assert_eq!(USER_DATA_SELECTOR, 0x1B);
+        assert_eq!(USER_CODE_SELECTOR, 0x23);
+
+        // `SYSCALL` (`IA32_STAR[47:32] = 0x0008`): CS = 0x08, SS = 0x08 + 8 = 0x10.
+        assert_eq!(KERNEL_CODE_SELECTOR, 0x08);
+        assert_eq!(KERNEL_CODE_SELECTOR + 8, KERNEL_DATA_SELECTOR);
+
+        // GDT umfasst 7 Einträge (56 B), TSS sitzt an Selektor 0x28 (Einträge 5..=6).
+        assert_eq!(size_of::<GlobalDescriptorTable>(), 56);
+        assert_eq!(TSS_SELECTOR, 0x28);
+
+        let gdt = GlobalDescriptorTable::with_tss(0xFFFF_FFFF_8400_1000);
         assert_eq!(gdt.entries[0], 0);
         assert_eq!(gdt.entries[1], KERNEL_CODE_DESC);
         assert_eq!(gdt.entries[2], KERNEL_DATA_DESC);
-        assert_ne!(gdt.entries[3], 0);
+        assert_eq!(gdt.entries[3], USER_DATA_DESC);
+        assert_eq!(gdt.entries[4], USER_CODE_DESC);
+        assert_ne!(gdt.entries[5], 0);
+        assert_eq!(gdt.entries[6], 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn kernel_rsp0_roundtrip() {
+        set_kernel_rsp0(0xFFFF_8000_0500_4000);
+        assert_eq!(kernel_rsp0(), 0xFFFF_8000_0500_4000);
+        set_kernel_rsp0(0);
     }
 }

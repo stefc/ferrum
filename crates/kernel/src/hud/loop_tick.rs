@@ -160,10 +160,11 @@ fn step_footer_10hz(
     rt.hud.usable_ram_mib = tel.free_ram_mib;
     let atlas = dispatch::active_atlas(rt.sessions.is_fullscreen());
     let band_buf: &mut [u32] = &mut rt.hud.footer_band_buf;
+    let fb_virt = mm::fb_info_virt(fb);
     let (x_pad, band_y_rel, band_w, band_h) = unsafe {
         graphics::footer::render_telemetry_footer(
             atlas,
-            fb,
+            &fb_virt,
             rt.hud.panel_x,
             rt.hud.panel_y_target,
             rt.hud.panel_w,
@@ -326,7 +327,13 @@ fn step_settled_hud_and_shell(
             }
             crate::sched::KernelJob::RtcSolar1Hz => {
                 rtc_solar_due = true;
+                // 1-Hz-Housekeeper: abgelaufene `Parked`-Prozess-Hüllen (`IDLE_TTL = 5 s`) abräumen.
+                let _ = crate::proc::sched_proc::PROCESS_TABLE
+                    .lock()
+                    .sweep_expired_parked_kernel(now_ms);
                 rt.rtc_now = CmosRtc.read_utc();
+                // Zero-Syscall-`ClockPage` (Seqlock) & IPC-Timeouts im `1-Hz`-Takt aktualisieren.
+                crate::ipc::on_1hz_rtc_tick(read_tsc(), now_ms, rt.rtc_now);
                 rt.local_now = resolve_local_time(
                     rt.rtc_now,
                     rt.geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
@@ -405,6 +412,44 @@ fn step_settled_hud_and_shell(
         return;
     };
 
+    // 120-Hz-Subpixel-Scroll-Physik (`Shift+Up`/`Shift+Down`-Hold bis 5 Zeilen/s + Nachlauf).
+    let scroll_hold = if matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Command(_)) {
+        0
+    } else {
+        rt.input.held_scroll_dir()
+    };
+    rt.hud.smooth_scroll.set_hold_dir(scroll_hold);
+    if rt.hud.smooth_scroll.is_animating() {
+        let dt_s = if rt.hud.last_scroll_tsc != 0 && rt.tsc_hz > 0 {
+            let ticks = now_tsc.wrapping_sub(rt.hud.last_scroll_tsc);
+            (ticks as f64 / rt.tsc_hz as f64) as f32
+        } else {
+            1.0 / 120.0
+        };
+        rt.hud.last_scroll_tsc = now_tsc;
+        let cols = rt.hud.console_cols.max(1);
+        let reserve_cmd = !matches!(rt.sessions.vim_mode, tty::WindowCmdMode::Prompt)
+            || rt.sessions.vim_status().is_some();
+        let sc_cap = rt
+            .hud
+            .console_visible_rows
+            .saturating_sub(if reserve_cmd { 2 } else { 1 })
+            .max(1);
+        let max_s = rt
+            .sessions
+            .get(dir)
+            .map(|s| s.server.total_visual_rows(cols).saturating_sub(sc_cap))
+            .unwrap_or(rt.hud.max_scroll_rows);
+        rt.hud.max_scroll_rows = max_s;
+        rt.hud.smooth_scroll.step(dt_s, max_s as f32);
+        let rounded = rt.hud.smooth_scroll.rounded_rows();
+        if let Some(sess) = rt.sessions.get_mut(dir) {
+            sess.server.set_visual_scroll_offset(rounded);
+        }
+    } else {
+        rt.hud.last_scroll_tsc = 0;
+    }
+
     let (tty_gen, ldisc_rev, cur_char) = match rt.sessions.get(dir) {
         Some(sess) => (
             sess.server.generation,
@@ -418,10 +463,13 @@ fn step_settled_hud_and_shell(
         None => return,
     };
 
+    let cell_h = dispatch::active_atlas(rt.sessions.is_fullscreen()).cell_h();
+    let cur_scroll_px = rt.hud.smooth_scroll.total_scroll_px(cell_h);
     let need_full_band = rt.hud.last_drawn_dir != Some(dir)
         || rt.hud.last_drawn_fullscreen != rt.sessions.is_fullscreen()
         || rt.hud.last_drawn_tty_gen != tty_gen
-        || rt.hud.last_drawn_vim_rev != rt.sessions.vim_rev();
+        || rt.hud.last_drawn_vim_rev != rt.sessions.vim_rev()
+        || rt.hud.last_drawn_scroll_px != cur_scroll_px;
     if need_full_band {
         dispatch::redraw_console_band_in_place(boot_info, rt, dir, row_scratch);
     } else if rt.hud.last_drawn_ldisc_rev != ldisc_rev {
@@ -479,7 +527,11 @@ fn step_phase_c_frame(
     let (now_tsc, fade_elapsed_ms) = timing;
     let fb = &boot_info.framebuffer;
     let bb_len = fb.width as usize * fb.height as usize;
-    let bb_ptr = rt.anim_state.backbuffer_addr as *const u32;
+    let bb_ptr = if rt.anim_state.backbuffer_addr != 0 {
+        mm::phys_to_virt(rt.anim_state.backbuffer_addr) as *const u32
+    } else {
+        core::ptr::null()
+    };
     if bb_ptr.is_null() || fb.base == 0 {
         return;
     }

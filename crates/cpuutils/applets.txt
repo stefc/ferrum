@@ -1,0 +1,11 @@
+# Signiertes Multi-Entry-Manifest für `cpuutils.elf` (`APP1` -> `PT_NOTE`).
+# Format: <applet_name>=<symbol>:<required_caps_hex>:<stack_pages>
+#
+# Capability-Bits (`crates/common/src/uabi.rs`):
+#   0x00000001 = TTY_OUT     0x00008000 = DISCOVERY   0x00100000 = CPU_RO
+
+__discover=applet_discover:0x00008000:4
+cpuid=applet_cpuid:0x00000001:4
+msr=applet_msr:0x00100001:4
+ptwalk=applet_ptwalk:0x00100001:4
+elfinfo=applet_elfinfo:0x00100001:4

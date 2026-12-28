@@ -946,6 +946,56 @@ pub fn shade_acrylic_glyph_cell(
     light: &LightingRig,
     scale: f32,
 ) {
+    shade_acrylic_glyph_cell_clipped(
+        sprite_buf,
+        sprite_stride_px,
+        panel_w,
+        panel_h,
+        atlas,
+        atlas_w,
+        slot_x,
+        slot_y,
+        slot_w,
+        slot_h,
+        dst_x,
+        dst_y,
+        0,
+        panel_h,
+        fg_rgb,
+        bold,
+        light,
+        scale,
+    );
+}
+
+/// Wie [`shade_acrylic_glyph_cell`], clippt jedoch vertikal strikt auf `[clip_y_min..clip_y_max)`
+/// (für pixelgenaues 120-Hz-Subpixel-Smooth-Scrolling ohne Überzeichnen von Header/Prompt).
+#[allow(clippy::too_many_arguments)]
+pub fn shade_acrylic_glyph_cell_clipped(
+    sprite_buf: &mut [u32],
+    sprite_stride_px: usize,
+    panel_w: usize,
+    panel_h: usize,
+    atlas: &[[u8; 2]],
+    atlas_w: usize,
+    slot_x: usize,
+    slot_y: usize,
+    slot_w: usize,
+    slot_h: usize,
+    dst_x: i32,
+    dst_y: i32,
+    clip_y_min: usize,
+    clip_y_max: usize,
+    fg_rgb: (u8, u8, u8),
+    bold: bool,
+    light: &LightingRig,
+    scale: f32,
+) {
+    let y_min_i = clip_y_min as i32;
+    let y_max_u = clip_y_max.min(panel_h);
+    if y_min_i as usize >= y_max_u {
+        return;
+    }
     let key_rgb = SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
     let l = light.dir;
     let h_vec = normalize3(l[0], l[1], l[2] + 1.0);
@@ -977,7 +1027,7 @@ pub fn shade_acrylic_glyph_cell(
 
     for ly in 0..slot_h as i32 {
         let py = dst_y + ly;
-        if py < 0 || py as usize >= panel_h {
+        if py < y_min_i || py as usize >= y_max_u {
             continue;
         }
         let row_dst = py as usize * sprite_stride_px;

@@ -60,10 +60,11 @@ jobs:
       - name: Run host unit tests
         run: make test
 
-      - name: Build UEFI bootloader and signed kernels (release, strict Ed25519 + stack-check)
+      - name: Build UEFI bootloader, signed kernels and Ring-3 userutils (release, strict Ed25519 + stack-check)
         run: |
           REQUIRE_SIGNED=1 make release
           make kernels-release
+          make userutils-release
 
       - name: Cleanup temporary signing key
         if: always()
@@ -75,7 +76,7 @@ jobs:
           EFI_OUT="dist/ferrum-boot.efi"
           IMG_OUT="dist/ferrumos.img"
           cp target/ferrumOs.efi64 "${EFI_OUT}"
-          BOOT_LABEL="${GITHUB_REF_NAME#release/}" ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" target/kernels target/ferrumOs.efi32
+          BOOT_LABEL="${GITHUB_REF_NAME#release/}" ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" target/kernels target/ferrumOs.efi32 target/userutils
           ls -lh dist/
 
       - name: Verify bootable GPT/FAT32 image
@@ -91,6 +92,7 @@ jobs:
           echo "${PARTED_OUT}" | grep -q "esp"
 
           mdir -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/BOOT
+          mdir -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/FERRUM
           mtype -i "${IMG_OUT}@@${PART_OFFSET}" ::/FERRUM.TXT
 
           TMP_DIR="$(mktemp -d)"
@@ -138,6 +140,11 @@ jobs:
               assert ed.ed25519_verify(pub, msg, sig), f"kernel.{k}: Ed25519-Signatur ungueltig!"
               print(f"kernel.{k}: FRLZ4K v2 Ed25519 OK ({len(data)} B)")
           PY
+
+          for u in coreutils shellutils procutils fsutils hwutils cpuutils kbdutils hudutils; do
+            mcopy -i "${IMG_OUT}@@${PART_OFFSET}" "::/EFI/FERRUM/${u}.elf" "${TMP_DIR}/${u}.elf"
+            python3 scripts/sign-user-elf.py --verify "${TMP_DIR}/${u}.elf" --pubkey config/kernel-signing.pub --key-id 1
+          done
 
           dd if="${IMG_OUT}" of="${TMP_DIR}/esp.img" bs=512 skip=2048 count=126976 status=none
           fsck.fat -n "${TMP_DIR}/esp.img"
@@ -208,7 +215,7 @@ jobs:
             Komplettes, geprüftes FerrumOS-Release aus ${{ steps.meta.outputs.source_desc }}.
 
             ### Enthaltene Dateien
-            - `ferrumos.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-Universal-USB-Image** (Dual-EFI `BOOTX64.EFI`/`BOOTIA32.EFI`, signierte Kernel `a1181`..`a1502`, `.VolumeIcon.icns` und `FERRUM.TXT`)
+            - `ferrumos.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-Universal-USB-Image** (Dual-EFI `BOOTX64.EFI`/`BOOTIA32.EFI`, signierte Kernel `a1181`..`a1502`, 8 signierte Ring-3-Utilities `coreutils`/`shellutils`/`procutils`/`fsutils`/`hwutils`/`cpuutils`/`kbdutils`/`hudutils`, `.VolumeIcon.icns` und `FERRUM.TXT`)
             - `ferrum-boot.efi`: Einzelnes 64-Bit-UEFI-Bootloader-Binary (`EFI/BOOT/BOOTX64.EFI`)
             - `SHA256SUMS.txt`: SHA-256-Prüfsummen
 

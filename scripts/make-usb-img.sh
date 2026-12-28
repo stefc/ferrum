@@ -9,8 +9,8 @@ ICON_SRC="${SCRIPT_DIR}/../assets/ferrum.png"
 VOLUME_ICON="${SCRIPT_DIR}/../assets/VolumeIcon.icns"
 ICON_SCRIPT="${SCRIPT_DIR}/make-volume-icon.sh"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
-BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.10.0)}"
-BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.10.0)}"
+BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.11.0)}"
+BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.11.0)}"
 EXFAT_SIZE_MIB="${EXFAT_SIZE_MIB:-0}"
 EXFAT_PARTLABEL="${EXFAT_PARTLABEL:-FERRUM-TEST}"
 EXFAT_LABEL="${EXFAT_LABEL:-FERRUM-DATA}"
@@ -19,6 +19,7 @@ EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
 KERNELS_DIR="${3:-${SCRIPT_DIR}/../target/kernels}"
 EFI32_BIN="${4:-$(dirname "${EFI_BIN}")/ferrumOs.efi32}"
+USERUTILS_PATH="${5:-${SCRIPT_DIR}/../target/userutils}"
 
 if [[ -z "${EFI_BIN}" || -z "${OUT_IMG}" ]]; then
   echo "Verwendung: $0 <ferrumOs.efi64> <output.img> [kernels-dir] [ferrumOs.efi32]" >&2
@@ -69,7 +70,14 @@ truncate -s "${PART_SIZE_MIB}M" "${PART_IMG}"
 mkfs.fat -F 32 -s 1 -n "FERRUMOS" "${PART_IMG}" >/dev/null
 mmd -i "${PART_IMG}" ::/EFI
 mmd -i "${PART_IMG}" ::/EFI/BOOT
+mmd -i "${PART_IMG}" ::/System
+mmd -i "${PART_IMG}" ::/System/Library
+mmd -i "${PART_IMG}" ::/System/Library/CoreServices
 mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/EFI/BOOT/BOOTX64.EFI
+# Klassischer Apple-EFI-Booter-Pfad: sorgt selbst auf älteren Apple-EFIs (A1181 MacBook5,2
+# `MB52.0088`, EFI `0x0001000A`) auf FAT32 dafür, dass der Startup Manager den Stick als
+# natives Apple-Boot-Volume erkennt und `.disk_label` statt `"EFI Boot"` anzeigt!
+mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/System/Library/CoreServices/boot.efi
 HAS_EFI32="nein"
 if [[ -f "${EFI32_BIN}" ]]; then
   mcopy -i "${PART_IMG}" "${EFI32_BIN}" ::/EFI/BOOT/BOOTIA32.EFI
@@ -91,6 +99,26 @@ if [[ "${KERNEL_COUNT}" -eq 0 ]]; then
   exit 1
 fi
 
+# Signierte Ring-3-Utilities (`coreutils.elf`, `fsutils.elf`, `kbdutils.elf`, `hudutils.elf`)
+# unter ::/EFI/FERRUM/ ablegen (unterstützt Verzeichnis oder abwärtskompatible Einzel-ELF-Datei).
+UTIL_COUNT=0
+if [[ -d "${USERUTILS_PATH}" ]]; then
+  shopt -s nullglob
+  UTIL_FILES=("${USERUTILS_PATH}"/*.elf)
+  shopt -u nullglob
+  if [[ "${#UTIL_FILES[@]}" -gt 0 ]]; then
+    mmd -i "${PART_IMG}" ::/EFI/FERRUM
+    for uelf in "${UTIL_FILES[@]}"; do
+      mcopy -i "${PART_IMG}" "${uelf}" "::/EFI/FERRUM/$(basename "${uelf}")"
+      UTIL_COUNT=$((UTIL_COUNT + 1))
+    done
+  fi
+elif [[ -f "${USERUTILS_PATH}" ]]; then
+  mmd -i "${PART_IMG}" ::/EFI/FERRUM
+  mcopy -i "${PART_IMG}" "${USERUTILS_PATH}" "::/EFI/FERRUM/$(basename "${USERUTILS_PATH}")"
+  UTIL_COUNT=1
+fi
+
 # Optional kleine Kennungsdatei mit Version ablegen
 VERSION="unbekannt"
 if [[ -f "${SCRIPT_DIR}/../Cargo.toml" ]]; then
@@ -98,10 +126,11 @@ if [[ -f "${SCRIPT_DIR}/../Cargo.toml" ]]; then
 fi
 INFO_FILE="$(mktemp --tmpdir ferrum-info-XXXXXX.txt)"
 trap 'rm -f "${PART_IMG}" "${INFO_FILE}"' EXIT
-printf "FerrumOS Version: %s\nBootloader64: ferrumOs.efi64 (/EFI/BOOT/BOOTX64.EFI)\nBootloader32: %s\nKernels: %d\n" \
+printf "FerrumOS Version: %s\nBootloader64: ferrumOs.efi64 (/EFI/BOOT/BOOTX64.EFI)\nBootloader32: %s\nKernels: %d\nUserUtils: %d\n" \
   "${VERSION}" \
   "$( [[ "${HAS_EFI32}" == "ja" ]] && echo "ferrumOs.efi32 (/EFI/BOOT/BOOTIA32.EFI)" || echo "nicht enthalten" )" \
-  "${KERNEL_COUNT}" > "${INFO_FILE}"
+  "${KERNEL_COUNT}" \
+  "${UTIL_COUNT}" > "${INFO_FILE}"
 mcopy -i "${PART_IMG}" "${INFO_FILE}" ::/FERRUM.TXT
 
 # Apple-EFI-Startup-Manager-Icon (.VolumeIcon.icns) generieren und ins Root der ESP kopieren
@@ -135,11 +164,16 @@ if [[ -x "${LABEL_SCRIPT}" ]] && \
   "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_1X}" 1
   "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_2X}" 2
   printf "%s\n" "${BOOT_LABEL_ASCII}" > "${LABEL_TXT}"
-  mcopy -i "${PART_IMG}" "${LABEL_1X}" ::/EFI/BOOT/.disk_label
-  mcopy -i "${PART_IMG}" "${LABEL_2X}" ::/EFI/BOOT/.disk_label_2x
-  mcopy -i "${PART_IMG}" "${LABEL_TXT}" ::/EFI/BOOT/.disk_label.contentDetails
+  for dir_prefix in "::" "::/EFI/BOOT" "::/System/Library/CoreServices"; do
+    mcopy -i "${PART_IMG}" "${LABEL_1X}" "${dir_prefix}/.disk_label"
+    mcopy -i "${PART_IMG}" "${LABEL_2X}" "${dir_prefix}/.disk_label_2x"
+    mcopy -i "${PART_IMG}" "${LABEL_TXT}" "${dir_prefix}/.disk_label.contentDetails"
+  done
   if command -v mattrib >/dev/null 2>&1; then
-    mattrib +h -i "${PART_IMG}" ::/EFI/BOOT/.disk_label ::/EFI/BOOT/.disk_label_2x ::/EFI/BOOT/.disk_label.contentDetails
+    mattrib +h -i "${PART_IMG}" \
+      ::/.disk_label ::/.disk_label_2x ::/.disk_label.contentDetails \
+      ::/EFI/BOOT/.disk_label ::/EFI/BOOT/.disk_label_2x ::/EFI/BOOT/.disk_label.contentDetails \
+      ::/System/Library/CoreServices/.disk_label ::/System/Library/CoreServices/.disk_label_2x ::/System/Library/CoreServices/.disk_label.contentDetails
   fi
 fi
 

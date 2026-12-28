@@ -109,10 +109,13 @@ mtype -i target/ferrumos.img@@1048576 ::/FERRUM.TXT
 
 - `::/.VolumeIcon.icns` muss Legacy-Chunks (`it32`, `t8mk` – nötig für ältere Intel-Mac-EFIs)
   **und** PNG-Chunks (`ic07`, `ic08`) enthalten.
-- `::/EFI/BOOT/.disk_label` (`12 px`) und `.disk_label_2x` (`24 px`): Version `0x01`, nur 15 reine
-  Mac-Graustufen ohne `0xD5`, `mattrib +h` gesetzt. Bekannte Grenze: `MacBook5,2` (`MB52.0088`,
-  EFI `0x0001000A`) zeigt auf unblessed FAT32-USB trotz gültigem `.disk_label*` + `+h` weiter
-  `"EFI Boot"`.
+- `.disk_label` (`12 px`), `.disk_label_2x` (`24 px`) und `.disk_label.contentDetails` liegen mit
+  gesetztem FAT-`Hidden`-Attribut (`+h`, `0x02`) an allen drei Apple-EFI-Suchpfaden:
+  `::/` (ESP-Root), `::/EFI/BOOT/` sowie `::/System/Library/CoreServices/` (neben `boot.efi`).
+  Wichtig für `MacBook5,2` (`MB52.0088`, EFI `0x0001000A`): Steckt der Stick in dem per
+  `Ctrl+Enter` (`efi-boot-device`, inkl. `USB(Port,0)`) hinterlegten USB-Port, steht er im
+  Startup-Manager an **1. Stelle** und lädt **`::/.disk_label` aus dem ESP-Root**; auf einem
+  nicht geblessten Port landet FAT32-USB als generischer UEFI-Fallback (`"EFI Boot"`) an 2. Stelle.
 
 ## 5. GOP-Bootscreen, `boot.log`, `<MODELL>-hardware.txt` & Boot-Tasten
 

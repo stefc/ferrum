@@ -6,7 +6,7 @@
   <img src="assets/bootscreen.gif" alt="ϜerrumΩΣ Bootscreen" width="640">
 </p>
 
-> **Status:** Aktive Entwicklung – **Milestone M10 (`v0.10.0`)** erreicht (Dual-EFI, 4 modellspezifische Kernel `A1181`–`A1502`, `AMP light` `AP1`, FAT32 RO / exFAT R/W, „Forge Glass“ 8-Wege-ANSI-TTY-Cockpit & Bare-Metal-Inspektor).  
+> **Status:** Aktive Entwicklung – **Milestone M11 (`v0.11.0`)** erreicht (Dual-EFI, 4 modellspezifische Higher-Half-Kernel `A1181`–`A1502`, `SYSCALL`/`SYSRET`, Capability-IPC, `ClockPage`, 8 Ed25519-signierte Ring-3-Utilities mit `65` Applets per `__discover` & „Forge Glass“ 8-Wege-ANSI-TTY-Cockpit).  
 > **Sprache / Target:** Rust nightly · `no_std` · `x86_64-unknown-uefi` / `i686-unknown-uefi` + `x86_64-unknown-none`
 
 ---
@@ -88,7 +88,7 @@ Der Entwicklungsplan umfasst **14 Sprints à 3 Wochen** (~42 Wochen bei Teilzeit
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt | 8 |
 | **M9** | FAT32 (Read-Only `/boot/efi`) & exFAT (Read/Write `/mnt/data`), Shell, Scrollback, 8 Kompass-ANSI-TTY-Sessions | 9 ✅ |
 | **M10** | M11-Higher-Half-/DMA-Brücke, `hud`-Split, Stack-Sentinel, Single-Pass-Splash, `AMP light` (`AP1`) & Nerd-TTY-Cockpit | 10 ✅ |
-| **M11** | Prozessmodell, signiertes `ELF64` (`PT_NOTE`), Higher-Half-Kernel, `SYSCALL`/`SYSRET`, Capability-IPC & `ClockPage` | 11 |
+| **M11** | Prozessmodell, Higher-Half-Kernel, `SYSCALL`/`SYSRET`, signiertes Ring-3-`ELF64` (`PT_NOTE`), Capability-IPC, `ClockPage` & 8 Ring-3-Utilities (`65` Applets) | 11 ✅ |
 | **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
 | **M13** | Nerd-Font-Terminal mit Farben und Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |

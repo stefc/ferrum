@@ -86,7 +86,7 @@ pub fn reboot(acpi: &AcpiInfo) -> ! {
                     if reg.address != 0 && crate::mm::map_mmio_uc(reg.address, 4096) =>
                 {
                     core::ptr::write_volatile(
-                        reg.address as usize as *mut u8,
+                        crate::mm::phys_to_virt(reg.address) as *mut u8,
                         acpi.fadt.reset_value,
                     );
                     spin_wait(1_000_000);

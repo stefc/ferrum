@@ -6,6 +6,7 @@
 
 pub mod acpi;
 pub mod apic;
+pub mod cpu_caps;
 pub mod exceptions;
 pub mod gdt;
 pub mod idt;
@@ -14,6 +15,7 @@ pub mod pci_irq;
 pub mod pic;
 pub mod power;
 pub mod smp;
+pub mod syscall;
 pub mod timer;
 
 /// Zusammenfassung der M5-Interrupt- und Timer-Initialisierung.
@@ -36,6 +38,7 @@ pub unsafe fn init_protection(handler: exceptions::ExceptionHandlerFn) {
         gdt::init();
         let stubs = exceptions::stub_table();
         idt::init(&stubs);
+        syscall::init_bsp();
     }
 }
 

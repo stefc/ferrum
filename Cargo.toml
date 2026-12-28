@@ -13,10 +13,19 @@ members = [
     "crates/hal-usb",
     "crates/boot",
     "crates/kernel",
+    "crates/user-rt",
+    "crates/coreutils",
+    "crates/shellutils",
+    "crates/procutils",
+    "crates/fsutils",
+    "crates/hwutils",
+    "crates/cpuutils",
+    "crates/kbdutils",
+    "crates/hudutils",
 ]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

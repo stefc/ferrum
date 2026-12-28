@@ -26,7 +26,7 @@ FAT32/exFAT.
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt *(modellspezifische Feature-Flags: `USB-BOT`, `SATA-AHCI`, `PCIe-NVMe`, `MCFG`-ECAM Bus `> 3`, `Apple-APFS`-Write-Guard; QEMU & `A1181`–`A1502` verifiziert)* | 8 ✅ |
 | **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write, per Default `rw`), Auto-Mount `/boot/efi` & `/mnt/data`, Shell (`cd`/`pwd`/`ls`/`cat`), Scrollback, `Tab`-Completion, 8 Kompass-ANSI-TTY-Sessions *(QEMU/OVMF verifiziert; echte MacBook-Hardware für finalen `v0.9.0`-Stand offen)* | 9 ✅ |
 | **M10** | Architektur- & TechDebt-Bereinigung (M11-DMA-/Higher-Half-/Ring-3-Brücke, `hud`-Split, Stack-Sentinel), Bootzeit-Offensive (`3,0–3,9×` schnellerer Single-Pass-Splash, `AMP light` `AP1`), Nerd-TTY-Cockpit (Vim-Normal-Mode, `RPROMPT`, Pipes, `watch`, `:vsplit`, Bare-Metal-Inspektor, SMC/`battery`) & `9/9`-QEMU-Smoke-Matrix *(QEMU `9/9` inkl. `5G`-SMP verifiziert; Gegentest `v0.10.118` auf `A1181`–`A1502` offen)* | 10 ✅ |
-| **M11** | Prozessmodell, signiertes `ELF64` (`PT_NOTE`), Higher-Half-Kernel, `SYSCALL`/`SYSRET`, Capability-IPC & `ClockPage` ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *ersetzt „Boot-Sound (WAV)“, da DDSP-HDA-Chime seit M1–M3 läuft*) | 11 |
+| **M11** | Prozessmodell, Higher-Half-Kernel + Direct Physical Map, `SYSCALL`/`SYSRET`, Ed25519-signiertes Ring-3-`ELF64` (`PT_NOTE` `SIG1`/`APP1`), Capability-IPC + `ClockPage`, 8 Ring-3-Utilities (`65` Applets per `__discover`) & Smooth-Scrolling ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *QEMU `9/9` + `A1181` verifiziert; `A1278`/`A1425`/`A1502` offen*) | 11 ✅ |
 | **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
 | **M13** | Nerd-Font-Terminal mit Farben und Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
@@ -213,21 +213,22 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 
 **Milestone M10:** ✅ **Erreicht** (`v0.10.0`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP verifiziert; Teil-Hardware-Tests `v0.10.116` auf allen 4 MacBooks durchgeführt, abschließender Gegentest `v0.10.118` offen) – Abschlussbericht: [`docs/milestone-10-abschlussbericht.md`](milestone-10-abschlussbericht.md), Buchthemen: [`docs/topics/v0.10.0.md`](topics/v0.10.0.md), Top-5-Tech-Debts `[TD-20]`–`[TD-24]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
-## Sprint 11 – Prozessmodell, ELF64 & Capability-IPC (RFC-001 v1.1, Woche 31–33)
+## Sprint 11 – Prozessmodell, ELF64 & Capability-IPC (RFC-001 v2.0, Woche 31–33, `v0.11.0` auf `dev`) ✅
 
 **Ziel:** Isolierte Ring-3-Prozesse aus Ed25519-signierten `ELF64`-Images mit Higher-Half-Kernel, `SYSCALL`/`SYSRET`, Capability-IPC und Zero-Syscall-`ClockPage` gemäß [`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md).
 
 *(Hinweis: Ersetzt den ursprünglich geplanten Sprint „Audio II: WAV-Boot-Sound“, da der mehrstimmige DDSP-HDA-Boot-Chime bereits seit M1–M3 auf echter Hardware läuft; optionales WAV-Abspielen kann später als reguläres Userspace-/Shell-Werkzeug ergänzt werden.)*
 
-- [ ] Higher-Half-Aktivierung (`0xFFFF_FFFF_8000_0000` + Direct Physical Map `0xFFFF_8000_0000_0000` auf Basis der M10-DMA-Brücke, `PTE_USER`, `rwx_pages == 0`)
-- [ ] GDT-Umbau (`User-Data 0x18`, `User-Code 0x20`, `TSS 0x28`), `SYSCALL`/`SYSRET` (`SWAPGS`, kanonischer `RCX`-Check), CPUID-geprüftes `PCID`/`INVPCID`/`SMEP`/`SMAP`
-- [ ] `#![forbid(unsafe_code)]`-`ELF64`-Verifier (`W^X`, `PT_NOTE` `SIG1`/`APP1` mit `ferrum_common::ed25519`, `32-B`-`AppletEntry`), `VerifiedElf`-Cache & RO-Code-Sharing
-- [ ] `Process` (Slab/Buddy + `alloc_zeroed`-Init), `HandleTable`, `sys_spawn`/`sys_exit`, `FXSAVE`/`XSAVE`-Preemption & Priority Inheritance
-- [ ] 3-stufiges IPC (`CALL`/`RECV`/`REPLY` 40 B, `LeaseDesc` über Direct Physical Map, 64-Bit-Pulses, `SharedMem`) & `ClockPage` (`lfence; rdtsc`)
-- [ ] Referenz-`coreutils.elf` (`mem`, `date`), Microkernel-Introspektion (`ps`, `capls`, `ipctrace`) & `RDTSC`-Benchmarks auf QEMU (`core2duo`, `ivy`, `broadwell`)
+- [x] Higher-Half-Aktivierung (`0xFFFF_FFFF_8000_0000` + Direct Physical Map `0xFFFF_8000_0000_0000` auf Basis der M10-DMA-Brücke, `PTE_USER`, `rwx_pages == 0`, `KERNEL_EFI_PML4`-2-Pass-1:1-Mapping inkl. `EfiBootServicesCode` `R+X`)
+- [x] GDT-Umbau (`User-Data 0x18`, `User-Code 0x20`, `TSS 0x28`), `SYSCALL`/`SYSRET` (`SWAPGS`, kanonischer `RCX`/`RSP`-Check gegen `CVE-2012-0217`), CPUID-geprüftes `PCID`/`INVPCID`/`SMEP`/`SMAP`
+- [x] `#![forbid(unsafe_code)]`-`ELF64`-Verifier (`W^X`, `PT_NOTE` `SIG1`/`APP1` mit `ferrum_common::ed25519`, `32-B`-`AppletEntry`), `VerifiedElf`-Cache & RO-Code-Sharing
+- [x] `Process` (Slab/Buddy + `alloc_zeroed`-Init), `HandleTable`, `Parked`-Warm-Pool, `sys_spawn`/`sys_exit`, `FXSAVE`/`XSAVE`-Sicherung & Priority Inheritance
+- [x] 3-stufiges IPC (`CALL`/`RECV`/`REPLY` 40 B, `LeaseDesc` über Direct Physical Map, 64-Bit-Pulses, `SharedMem`), Pseudo-Inboxes (`SYS`/`VFS`/`HW`/`CPU`/`KBD`/`HUD`) & Zero-Syscall-`ClockPage` (`lfence; rdtsc`)
+- [x] `ferrum-user-rt`-SDK, **8 Ed25519-signierte Ring-3-Utilities (`65` Applets)** mit dynamischem `__discover` & Capability-Firewall (`coreutils`, `shellutils`, `procutils`, `fsutils`, `hwutils`, `cpuutils`, `kbdutils`, `hudutils`), Smooth-Scrolling (`Shift+↑/↓` Hold-Rampe + Trägheit) & `9/9`-QEMU-Matrix inkl. `36` interaktiver Ring-3-Befehle
+- [x] Hardware-Stabilisierung `A1181` (`MacBook5,2`): `64-KiB`-FAT32-Extent-Burst-Reads & EHCI-Fast-Poll gegen `13,4 s` Boot-Regression, Renesas-`H8S/2117`-SMC (`battery`/`smc` live bestätigt), `Alt`-Startup-Manager `#PF 0xBD575A3A`-Fix bestätigt
+- [ ] **Abschließende M11-Hardware-Verifikation auf `A1278`, `A1425` und `A1502`:** End-to-End-Gegentest des finalen M11-Stands (`v0.11.147+`) inkl. `KERNEL_EFI_PML4`, aller 8 Ring-3-Utilities und Smooth-Scrolling (`[TD-29]`)
 
-**Milestone M11:** `coreutils.elf` (`mem` & `date`) läuft isoliert in Ring 3 mit signiertem `ELF64`, Capability-IPC, Leases und Zero-Syscall-`ClockPage`.
-**Risiko:** Higher-Half-Umschaltung auf `BOOTIA32.EFI` (`A1181`) und `A1181` ohne `PCID`/`RDTSCP`. Gegenmaßnahme: M10-Vorstufen-Tests + schrittweise Aktivierung über die QEMU-`core2duo`/`ivy`/`broadwell`-Matrix.
+**Milestone M11:** ✅ **Erreicht** (`v0.11.0`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP & `36` interaktiver Ring-3-Shell-Befehle sowie auf echtem `A1181` verifiziert; abschließender Hardware-Gegentest auf `A1278`/`A1425`/`A1502` offen) – Abschlussbericht: [`docs/milestone-11-abschlussbericht.md`](milestone-11-abschlussbericht.md), Buchthemen: [`docs/topics/v0.11.0.md`](topics/v0.11.0.md), Top-5-Tech-Debts `[TD-25]`–`[TD-29]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
 ## Sprint 12 – Font-Rendering und Terminal I (Woche 34–36)
 

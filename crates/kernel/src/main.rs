@@ -36,10 +36,14 @@ mod hud;
     allow(dead_code, unused_imports)
 )]
 mod input;
+#[allow(dead_code)]
+mod ipc;
 mod media_worker;
 mod mm;
 mod panic;
 mod platform;
+#[allow(dead_code)]
+mod proc;
 mod runtime;
 #[cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code))]
 mod sched;
@@ -73,7 +77,7 @@ use ferrum_hal::audio::AudioOutput;
     feature = "target-a1502"
 ))]
 use ferrum_hal::bus::pci::X86PortPciBus;
-use ferrum_hal::framebuf::{reconstruct_splash_buffers, LinearFramebuffer};
+use ferrum_hal::framebuf::{reconstruct_splash_buffers_with_offset, LinearFramebuffer};
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -185,7 +189,13 @@ fn build_renderer_boxed(
     if !boot_info.has_framebuffer || !anim_state.active {
         return None;
     }
-    let bufs = unsafe { reconstruct_splash_buffers(anim_state, &boot_info.framebuffer) }?;
+    let bufs = unsafe {
+        reconstruct_splash_buffers_with_offset(
+            anim_state,
+            &boot_info.framebuffer,
+            mm::phys_offset(),
+        )
+    }?;
     let r = BootScreenRenderer::from_handoff_slices(
         bufs.backbuffer,
         bufs.scratch,
@@ -210,8 +220,19 @@ fn resume_audio_handoff(
     plat: &mut KernelHalPlatform,
 ) -> Option<(AudioOutput, *mut Song)> {
     let now_tsc = read_tsc();
-    let song_ptr = boot_info.audio.song_addr as *mut Song;
-    let out = AudioOutput::resume_from_handoff(&boot_info.audio, now_tsc)?;
+    let mut handoff = boot_info.audio;
+    if handoff.sd_base != 0 {
+        handoff.sd_base = mm::phys_to_virt(handoff.sd_base) as u64;
+    }
+    if handoff.pcm_phys != 0 {
+        handoff.pcm_phys = mm::phys_to_virt(handoff.pcm_phys) as u64;
+    }
+    let song_ptr = if boot_info.audio.song_addr != 0 {
+        mm::phys_to_virt(boot_info.audio.song_addr) as *mut Song
+    } else {
+        core::ptr::null_mut()
+    };
+    let out = AudioOutput::resume_from_handoff(&handoff, now_tsc)?;
     if song_ptr.is_null() {
         return None;
     }
@@ -236,6 +257,39 @@ struct PreMmResult {
     gpu_probe_early: ferrum_hal::gpu::GpuProbeInfo,
 }
 
+/// Protokolliert die beim Boot aktivierten CPUID-/CR4-Sicherheits-Features (eigenes Stack-Frame).
+#[inline(never)]
+fn log_cpu_security_caps(
+    cpu_caps: &arch::cpu_caps::CpuSecurityCaps,
+    tty_srv: &mut tty::TtySessionServer,
+) {
+    let mut cmsg = StackBuf::<160>::new();
+    let _ = writeln!(
+        cmsg,
+        "[CPU] security: PCID={} INVPCID={} SMEP={} SMAP={} XSAVE={}B tlb={} SYSCALL=on",
+        if arch::cpu_caps::pcide_enabled() {
+            "on"
+        } else {
+            "off"
+        },
+        if cpu_caps.has_invpcid { "yes" } else { "no" },
+        if arch::cpu_caps::smep_enabled() {
+            "on"
+        } else {
+            "off"
+        },
+        if arch::cpu_caps::smap_enabled() {
+            "on"
+        } else {
+            "off"
+        },
+        cpu_caps.xsave_area_bytes,
+        cpu_caps.tlb_strategy().as_str(),
+    );
+    serial_write_str(cmsg.as_str());
+    tty_srv.push_log_str(cmsg.as_str());
+}
+
 /// Führt Bootsteps 6..7 (CPU-Schutz, GDT/TSS/IDT, `mm::init()`) aus, solange noch kein Heap existiert.
 #[inline(never)]
 fn run_pre_mm_steps(
@@ -246,18 +300,23 @@ fn run_pre_mm_steps(
 ) -> PreMmResult {
     let mut anim_state = boot_info.anim;
     let mut early_renderer = if boot_info.has_framebuffer && anim_state.active {
-        unsafe { reconstruct_splash_buffers(&anim_state, &boot_info.framebuffer) }.and_then(
-            |bufs| {
-                BootScreenRenderer::from_handoff_slices(
-                    bufs.backbuffer,
-                    bufs.scratch,
-                    bufs.logo_gear,
-                    bufs.logo_crab,
-                    &boot_info.framebuffer,
-                    ferrum_common::FERRUM_VERSION_LABEL,
-                )
-            },
-        )
+        unsafe {
+            reconstruct_splash_buffers_with_offset(
+                &anim_state,
+                &boot_info.framebuffer,
+                mm::phys_offset(),
+            )
+        }
+        .and_then(|bufs| {
+            BootScreenRenderer::from_handoff_slices(
+                bufs.backbuffer,
+                bufs.scratch,
+                bufs.logo_gear,
+                bufs.logo_crab,
+                &boot_info.framebuffer,
+                ferrum_common::FERRUM_VERSION_LABEL,
+            )
+        })
     } else {
         None
     };
@@ -320,10 +379,12 @@ fn run_pre_mm_steps(
     let gpu_bar0_early = 0u64;
 
     let mm_report = unsafe { mm::init(boot_info, timing.tsc_hz, gpu_bar0_early) };
+    let cpu_caps = unsafe { arch::cpu_caps::init_bsp() };
     services::BOOT_STAGE_TIMELINE
         .lock()
         .record(services::BootStage::MemoryPatWc, read_tsc());
     log_mm_init_report(&mm_report, tty_srv);
+    log_cpu_security_caps(&cpu_caps, tty_srv);
 
     // Eigene Zwischenstufe vor ACPI/APIC/AP1-Bring-up, damit Hardware-Stalls ohne `COM1`
     // eindeutig zwischen `mm::init()` (7) und `ACPI/APIC/SMP` (7b) unterscheidbar sind.
@@ -368,7 +429,7 @@ fn init_acpi_and_runtime(
         let mut rmsg = StackBuf::<128>::new();
         let _ = writeln!(
             rmsg,
-            "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode/BootServicesCode)",
+            "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode; BootServicesCode reserved)",
             reclaimed_code_pages,
             reclaimed_code_pages.saturating_mul(4)
         );
@@ -397,6 +458,7 @@ fn init_acpi_and_runtime(
         serial_write_str("[SMP] Single-Core-Modus (AP1 nicht verfuegbar)\n");
     }
     let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
+    proc::init();
     log_acpi_and_irq_init(
         &acpi_info_tmp,
         reclaimed_acpi_pages,
@@ -424,6 +486,7 @@ fn init_acpi_and_runtime(
     rt.irq_start_tsc = irq_start_tsc;
     rt.boot_irq_offset_ms = boot_irq_offset_ms;
     rt.serial_present = serial_client.present;
+    ipc::init(boot_info.anim.boot_start_tsc, tsc_hz, rt.rtc_now);
     rt.fb_is_wc = log_rtc_nvram_and_mtrr(
         serial_client.present,
         rt.rtc_now,
@@ -495,12 +558,16 @@ fn report_boxed_step(
 pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     serial_write_byte(b'K');
 
+    // Direct Physical Map (`0xFFFF_8000_0000_0000`) sofort aktivieren, bevor
+    // `BootInfo` oder irgendein Handoff-/MMIO-Zeiger dereferenziert wird.
+    mm::set_phys_offset(mm::DIRECT_PHYS_MAP_OFFSET);
+
     if boot_info_ptr.is_null() {
         serial_write_str(" [ERR] boot_info=null\n");
         halt_forever();
     }
 
-    let boot_info = unsafe { &*boot_info_ptr };
+    let boot_info = unsafe { &*(mm::phys_to_virt_if_low(boot_info_ptr as u64) as *const BootInfo) };
     if !boot_info.is_valid() {
         serial_write_str(" [ERR] BootInfo ABI mismatch\n");
         halt_forever();
@@ -529,7 +596,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     };
 
     let mut fb_sink = if boot_info.has_framebuffer {
-        unsafe { LinearFramebuffer::from_info(boot_info.framebuffer) }
+        unsafe { LinearFramebuffer::from_info(mm::fb_info_virt(&boot_info.framebuffer)) }
     } else {
         None
     };

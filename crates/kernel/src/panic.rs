@@ -85,19 +85,30 @@ pub unsafe fn register_context(boot_info: &BootInfo) {
         boot_info.audio.tsc_hz
     };
     unsafe {
+        let lift = |p: u64| {
+            if p != 0 {
+                crate::mm::phys_to_virt_if_low(p) as u64
+            } else {
+                0
+            }
+        };
         CRASH_CTX = CrashContext {
-            framebuffer: boot_info.framebuffer,
+            framebuffer: crate::mm::fb_info_virt(&boot_info.framebuffer),
             has_framebuffer: boot_info.has_framebuffer,
-            backbuffer_addr: boot_info.anim.backbuffer_addr,
-            logo_crab_addr: boot_info.anim.logo_crab_addr,
+            backbuffer_addr: lift(boot_info.anim.backbuffer_addr),
+            logo_crab_addr: lift(boot_info.anim.logo_crab_addr),
             logo_sprite_w: boot_info.anim.logo_sprite_w as usize,
             logo_sprite_h: boot_info.anim.logo_sprite_h as usize,
-            kernel_load_start: boot_info.kernel_load_start,
-            kernel_load_end: boot_info.kernel_load_end,
+            kernel_load_start: boot_info
+                .kernel_load_start
+                .wrapping_add(crate::mm::KERNEL_VIRT_OFFSET),
+            kernel_load_end: boot_info
+                .kernel_load_end
+                .wrapping_add(crate::mm::KERNEL_VIRT_OFFSET),
             boot_start_tsc: boot_info.anim.boot_start_tsc,
             tsc_hz,
             audio_sd_base: if boot_info.audio.active {
-                boot_info.audio.sd_base
+                lift(boot_info.audio.sd_base)
             } else {
                 0
             },
@@ -475,12 +486,21 @@ fn halt_forever() -> ! {
     }
 }
 
-/// Behandelt jede CPU-Exception (`0..=31`): Krabbe einfärben, großer Spline-Text,
-/// Serial-Dump, HDA-Stop, Halt.
+/// Behandelt jede unbehandelte Ring-0-CPU-Exception (`0..=31`): Krabbe einfärben, großer
+/// Spline-Text, Serial-Dump, HDA-Stop, Halt.
+///
+/// Ring-3-Prozess-Faults (`CS & 3 == 3`) werden vorab in
+/// [`crate::arch::exceptions::rust_exception_dispatch`] abgefangen und lösen weder
+/// `IN_EXCEPTION` noch diesen 2-Plane-Crash-Screen aus.
 pub fn handle_exception(frame: &ExceptionFrame, cr2: u64) -> ! {
     #[cfg(target_arch = "x86_64")]
     unsafe {
         core::arch::asm!("cli", options(nomem, nostack, preserves_flags));
+    }
+    if crate::arch::exceptions::is_user_mode_cs(frame.cs) {
+        serial_write_str(
+            "[USER-FAULT-UNHANDLED] Ring-3-Exception ohne aktiven UserFaultHandler!\n",
+        );
     }
     crate::arch::apic::stop_on_crash();
     crate::media_worker::MEDIA_CHANNEL.trigger_crash_freeze();

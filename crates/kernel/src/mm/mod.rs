@@ -17,6 +17,7 @@ pub mod slub;
 pub mod stack_probe;
 pub mod sync;
 
+pub use paging::{kernel_virt_to_phys, DIRECT_PHYS_MAP_OFFSET, KERNEL_VIRT_OFFSET};
 pub use reclaim::ReclaimStats;
 pub use stack_probe::StackWatermark;
 
@@ -65,18 +66,78 @@ static TSC_HZ_CACHED: AtomicU64 = AtomicU64::new(0);
 static HEAP_SELFTEST_OK: AtomicBool = AtomicBool::new(false);
 static STACK_GUARD_START: AtomicU64 = AtomicU64::new(0);
 static STACK_GUARD_END: AtomicU64 = AtomicU64::new(0);
-/// Offset der Direct Physical Map (in M10 = `0`, in M11 Phase 1 = `0xFFFF_8000_0000_0000`).
+/// Offset der Direct Physical Map (`0xFFFF_8000_0000_0000` auf Bare-Metal, `0` in Host-Tests).
 pub static KERNEL_PHYS_OFFSET: AtomicU64 = AtomicU64::new(0);
-/// Physische Adresse der Kernel-/EFI-PML4 mit aktivem Lower-Half-Identity-Mapping
-/// für `EfiRuntimeServicesCode` (Typ 5) und Firmware-Daten (ohne `SetVirtualAddressMap`).
+/// Physische Adresse der `KERNEL_MASTER_PML4` (`< 4 GiB`, `PML4[0..256] == 0`,
+/// `PML4[256]` = Direct Physical Map, `PML4[511]` = Higher-Half-Kernel).
+static KERNEL_MASTER_PML4: AtomicU64 = AtomicU64::new(0);
+/// Physische Adresse der `KERNEL_EFI_PML4` (`< 4 GiB`, teilt `PML4[256..512]` mit
+/// `KERNEL_MASTER_PML4` und ergänzt Lower-Half-Identity für `EfiRuntimeServices*` & `AP1` `0x8000`).
 static KERNEL_EFI_PML4: AtomicU64 = AtomicU64::new(0);
 /// Serialisiert UEFI-Runtime-Aufrufe (`GetVariable`/`SetVariable`) mit `cli` + `CR3`-Guard.
 static EFI_RUNTIME_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+
+/// Setzt den globalen Direct-Physical-Map-Offset (unmittelbar beim Kernel-Eintritt).
+#[inline]
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
+pub fn set_phys_offset(offset: u64) {
+    KERNEL_PHYS_OFFSET.store(offset, Ordering::Release);
+}
+
+/// Liest den aktiven Direct-Physical-Map-Offset (`0xFFFF_8000_0000_0000` auf Bare-Metal).
+#[inline]
+pub fn phys_offset() -> u64 {
+    KERNEL_PHYS_OFFSET.load(Ordering::Relaxed)
+}
 
 /// Übersetzt eine physische Adresse über [`KERNEL_PHYS_OFFSET`] in eine virtuelle CPU-Adresse.
 #[inline]
 pub fn phys_to_virt(phys: u64) -> usize {
     phys.wrapping_add(KERNEL_PHYS_OFFSET.load(Ordering::Relaxed)) as usize
+}
+
+/// Übersetzt `addr` nur dann über [`KERNEL_PHYS_OFFSET`], wenn sie noch nicht in der
+/// Direct Physical Map liegt (nützlich beim initialen Lifting von `BootInfo`).
+#[inline]
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
+pub fn phys_to_virt_if_low(addr: u64) -> usize {
+    let off = KERNEL_PHYS_OFFSET.load(Ordering::Relaxed);
+    if off != 0 && addr != 0 && addr < off {
+        addr.wrapping_add(off) as usize
+    } else {
+        addr as usize
+    }
+}
+
+/// Wandelt eine virtuelle Adresse aus der Direct Physical Map zurück in ihre physische Adresse.
+#[inline]
+pub fn direct_virt_to_phys(addr: u64) -> u64 {
+    let off = KERNEL_PHYS_OFFSET.load(Ordering::Relaxed);
+    if off != 0 && addr >= off && addr < KERNEL_VIRT_OFFSET {
+        addr.wrapping_sub(off)
+    } else {
+        addr
+    }
+}
+
+/// Liefert eine Kopie von [`ferrum_common::FramebufferInfo`], bei der `base` in die
+/// Direct Physical Map gehoben ist (für CPU-/WC-Streaming-Zugriffe; physische `base`
+/// bleibt für MTRR-/Reclaim-Prüfungen unverändert in `BootInfo`).
+#[inline]
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
+pub fn fb_info_virt(fb: &ferrum_common::FramebufferInfo) -> ferrum_common::FramebufferInfo {
+    let mut out = *fb;
+    if out.base != 0 {
+        out.base = phys_to_virt_if_low(out.base) as u64;
+    }
+    out
+}
+
+/// Liefert die physische Adresse der `KERNEL_MASTER_PML4` (`0`, solange Paging inaktiv ist).
+#[inline]
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
+pub fn kernel_master_pml4_phys() -> u64 {
+    KERNEL_MASTER_PML4.load(Ordering::Acquire)
 }
 
 /// Liefert die physische Adresse der `KERNEL_EFI_PML4` (`0`, solange Paging inaktiv ist).
@@ -396,7 +457,7 @@ pub(crate) fn collect_handoff_exclusions(
             .saturating_sub(boot_info.kernel_load_start),
     );
     push_ex(
-        boot_info as *const BootInfo as u64,
+        direct_virt_to_phys(boot_info as *const BootInfo as u64),
         core::mem::size_of::<BootInfo>() as u64,
     );
     push_ex(boot_info.memory_map_ptr, boot_info.memory_map_len);
@@ -423,7 +484,8 @@ pub(crate) fn collect_handoff_exclusions(
     (exclusions, ex_count)
 }
 
-/// Stellt sicher, dass jede 4-KiB-Seite in `[phys_start, phys_start + len)` als
+/// Stellt sicher, dass jede 4-KiB-Seite in `[phys_start, phys_start + len)` in der
+/// Higher-Half Direct Physical Map (`DIRECT_PHYS_MAP_OFFSET + phys`) als
 /// `PTE_PRESENT | PTE_WRITABLE | PTE_NX` (`CacheMode::Wb`) gemappt ist.
 ///
 /// Strikte Lock-Reihenfolge: erst `BUDDY_ALLOC`, dann `PAGING_STATS`.
@@ -447,18 +509,27 @@ pub fn ensure_mapped_wb(phys_start: u64, len: u64) -> bool {
         return false;
     }
 
-    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
-        buddy
-            .alloc_order(0, ZonePolicy::NormalPreferred)
-            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
-    });
+    let phys_off = phys_offset();
+    let master_pml4 = kernel_master_pml4_phys();
+    let root_pml4 = if master_pml4 != 0 {
+        master_pml4
+    } else {
+        pstats.cr3
+    };
+    let mut builder =
+        PageTableBuilder::from_existing(root_pml4, phys_off as usize, pstats.max_phys_bits, || {
+            buddy
+                .alloc_order(0, ZonePolicy::NormalPreferred)
+                .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+        });
 
     let mut changed = false;
     let mut addr = first;
     while addr < end {
-        if !builder.is_page_mapped(addr) {
+        let va = addr.wrapping_add(phys_off);
+        if !builder.is_page_mapped(va) {
             if builder
-                .map_4k(addr, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Wb)
+                .map_4k_at(va, addr, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Wb)
                 .is_none()
             {
                 return false;
@@ -466,6 +537,17 @@ pub fn ensure_mapped_wb(phys_start: u64, len: u64) -> bool {
             changed = true;
         }
         addr = addr.saturating_add(PAGE_SIZE as u64);
+    }
+
+    let efi_pml4 = kernel_efi_pml4_phys();
+    if changed && efi_pml4 != 0 && efi_pml4 != root_pml4 {
+        let mut efi_b = PageTableBuilder::from_existing(
+            efi_pml4,
+            phys_off as usize,
+            pstats.max_phys_bits,
+            || None,
+        );
+        efi_b.copy_upper_half_from(root_pml4);
     }
 
     pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
@@ -476,7 +558,7 @@ pub fn ensure_mapped_wb(phys_start: u64, len: u64) -> bool {
     drop(buddy);
 
     if changed {
-        paging::invlpg_range(phys_start, len);
+        paging::invlpg_range(phys_start.wrapping_add(phys_off), len);
     }
     true
 }
@@ -486,7 +568,8 @@ pub fn ensure_mapped_wb(_phys_start: u64, len: u64) -> bool {
     len == 0
 }
 
-/// Erzwingt für alle 4-KiB-Seiten in `[phys_start, phys_start + len)` ein
+/// Erzwingt für alle 4-KiB-Seiten in `[phys_start, phys_start + len)` in der
+/// Higher-Half Direct Physical Map (`DIRECT_PHYS_MAP_OFFSET + phys`) ein
 /// `PTE_PRESENT | PTE_WRITABLE | PTE_NX`-Mapping mit `CacheMode::Uc` (splittet
 /// vorhandene 2-MiB-WB-HugePages automatisch).
 ///
@@ -511,21 +594,41 @@ pub fn map_mmio_uc(phys_start: u64, len: u64) -> bool {
         return false;
     }
 
-    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
-        buddy
-            .alloc_order(0, ZonePolicy::NormalPreferred)
-            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
-    });
+    let phys_off = phys_offset();
+    let master_pml4 = kernel_master_pml4_phys();
+    let root_pml4 = if master_pml4 != 0 {
+        master_pml4
+    } else {
+        pstats.cr3
+    };
+    let mut builder =
+        PageTableBuilder::from_existing(root_pml4, phys_off as usize, pstats.max_phys_bits, || {
+            buddy
+                .alloc_order(0, ZonePolicy::NormalPreferred)
+                .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+        });
 
     let mut addr = first;
     while addr < end {
+        let va = addr.wrapping_add(phys_off);
         if builder
-            .map_4k(addr, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Uc)
+            .map_4k_at(va, addr, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Uc)
             .is_none()
         {
             return false;
         }
         addr = addr.saturating_add(PAGE_SIZE as u64);
+    }
+
+    let efi_pml4 = kernel_efi_pml4_phys();
+    if efi_pml4 != 0 && efi_pml4 != root_pml4 {
+        let mut efi_b = PageTableBuilder::from_existing(
+            efi_pml4,
+            phys_off as usize,
+            pstats.max_phys_bits,
+            || None,
+        );
+        efi_b.copy_upper_half_from(root_pml4);
     }
 
     pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
@@ -535,7 +638,7 @@ pub fn map_mmio_uc(phys_start: u64, len: u64) -> bool {
     drop(pstats);
     drop(buddy);
 
-    paging::invlpg_range(phys_start, len);
+    paging::invlpg_range(phys_start.wrapping_add(phys_off), len);
     true
 }
 
@@ -544,8 +647,8 @@ pub fn map_mmio_uc(_phys_start: u64, len: u64) -> bool {
     len == 0
 }
 
-/// Hebt das Mapping einer einzelnen `4-KiB`-Seite auf (z. B. `AP1`-Stack-Guard-Page)
-/// und invalidiert ihren TLB-Eintrag.
+/// Hebt das Direct-Physical-Map-Mapping einer einzelnen `4-KiB`-Seite auf
+/// (z. B. `AP1`-Stack-Guard-Page) und invalidiert ihren TLB-Eintrag.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn unmap_4k_guard(phys: u64) -> bool {
     let mut buddy = BUDDY_ALLOC.lock();
@@ -553,18 +656,26 @@ pub fn unmap_4k_guard(phys: u64) -> bool {
     if !pstats.active {
         return false;
     }
-    let page = phys & !0xFFF;
-    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
-        buddy
-            .alloc_order(0, ZonePolicy::NormalPreferred)
-            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
-    });
-    let ok = builder.unmap_4k(page).is_some();
+    let phys_off = phys_offset();
+    let vpage = (phys & !0xFFF).wrapping_add(phys_off);
+    let master_pml4 = kernel_master_pml4_phys();
+    let root_pml4 = if master_pml4 != 0 {
+        master_pml4
+    } else {
+        pstats.cr3
+    };
+    let mut builder =
+        PageTableBuilder::from_existing(root_pml4, phys_off as usize, pstats.max_phys_bits, || {
+            buddy
+                .alloc_order(0, ZonePolicy::NormalPreferred)
+                .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+        });
+    let ok = builder.unmap_4k(vpage).is_some();
     pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
     drop(pstats);
     drop(buddy);
     if ok {
-        paging::invlpg_range(page, PAGE_SIZE as u64);
+        paging::invlpg_range(vpage, PAGE_SIZE as u64);
     }
     ok
 }
@@ -575,7 +686,8 @@ pub fn unmap_4k_guard(_phys: u64) -> bool {
     false
 }
 
-/// Schaltet die `4-KiB`-`AP1`-Trampolin-Seite `< 1 MiB` strikt `W^X`-konform um:
+/// Schaltet die `4-KiB`-`AP1`-Trampolin-Seite `< 1 MiB` in `KERNEL_EFI_PML4` strikt
+/// `W^X`-konform um (`KERNEL_MASTER_PML4` hält `PML4[0..256] == 0` sauber frei!):
 /// - `exec == true`: `PTE_PRESENT` (`R+X`, ohne `W`, ohne `NX` → `0` `RWX`-Pages!).
 /// - `exec == false`: `PTE_PRESENT | PTE_WRITABLE | PTE_NX` (`RW+NX`).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -585,18 +697,26 @@ pub fn set_trampoline_rx(phys: u64, exec: bool) -> bool {
     if !pstats.active {
         return false;
     }
+    let efi_pml4 = kernel_efi_pml4_phys();
+    if efi_pml4 == 0 {
+        return false;
+    }
+    let phys_off = phys_offset();
     let page = phys & !0xFFF;
-    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
-        buddy
-            .alloc_order(0, ZonePolicy::NormalPreferred)
-            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
-    });
+    let mut builder =
+        PageTableBuilder::from_existing(efi_pml4, phys_off as usize, pstats.max_phys_bits, || {
+            buddy
+                .alloc_order(0, ZonePolicy::NormalPreferred)
+                .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+        });
     let flags = if exec {
         PTE_PRESENT
     } else {
         PTE_PRESENT | PTE_WRITABLE | PTE_NX
     };
-    let ok = builder.map_4k(page, flags, CacheMode::Wb).is_some();
+    let ok = builder
+        .map_4k_at(page, page, flags, CacheMode::Wb)
+        .is_some();
     pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
     drop(pstats);
     drop(buddy);
@@ -620,7 +740,11 @@ pub fn set_trampoline_rx(_phys: u64, _exec: bool) -> bool {
 /// `EfiACPIMemoryNVS` (Typ `10`) und `EfiBootServicesData` (Typ `4`) bleiben unberührt.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn reclaim_acpi_memory(boot_info: &BootInfo) -> u64 {
-    let map_base = boot_info.memory_map_ptr as usize;
+    let map_base = if boot_info.memory_map_ptr != 0 {
+        phys_to_virt(boot_info.memory_map_ptr)
+    } else {
+        0
+    };
     let desc_size = boot_info.memory_map_desc_size as usize;
     let desc_count = if map_base != 0 && desc_size >= 40 {
         (boot_info.memory_map_len as usize) / desc_size
@@ -663,7 +787,11 @@ pub fn reclaim_acpi_memory(_boot_info: &BootInfo) -> u64 {
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[inline(never)]
 pub fn reclaim_boot_code_memory(boot_info: &BootInfo) -> u64 {
-    let map_base = boot_info.memory_map_ptr as usize;
+    let map_base = if boot_info.memory_map_ptr != 0 {
+        phys_to_virt(boot_info.memory_map_ptr)
+    } else {
+        0
+    };
     let map_len = boot_info.memory_map_len as usize;
     let desc_size = boot_info.memory_map_desc_size as usize;
     if map_base == 0 || map_len == 0 || desc_size < 40 {
@@ -718,7 +846,11 @@ pub fn reclaim_boot_data_memory_once(boot_info: &BootInfo) -> u64 {
         return 0;
     }
 
-    let map_base = boot_info.memory_map_ptr as usize;
+    let map_base = if boot_info.memory_map_ptr != 0 {
+        phys_to_virt(boot_info.memory_map_ptr)
+    } else {
+        0
+    };
     let map_len = boot_info.memory_map_len as usize;
     let desc_size = boot_info.memory_map_desc_size as usize;
     if map_base == 0 || map_len == 0 || desc_size < 40 {
@@ -835,11 +967,16 @@ pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitRe
 
     // 1. UEFI-Memory-Map einlesen: nur EfiConventionalMemory (Typ 7) in den Buddy!
     //    EfiBootServicesData (Typ 4) bleibt bewusst geschützt (A1502 VT-d-Audio-DMA!).
+    let phys_off = phys_offset();
     let buddy_ok = {
         let mut free_ranges = INIT_FREE_RANGES.lock();
         let mut free_count = 0usize;
 
-        let map_base = boot_info.memory_map_ptr as usize;
+        let map_base = if boot_info.memory_map_ptr != 0 {
+            phys_to_virt(boot_info.memory_map_ptr)
+        } else {
+            0
+        };
         let desc_size = boot_info.memory_map_desc_size as usize;
         let desc_count = if map_base != 0 && desc_size >= 40 {
             (boot_info.memory_map_len as usize) / desc_size
@@ -864,7 +1001,7 @@ pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitRe
         let mut buddy = BUDDY_ALLOC.lock();
         unsafe {
             buddy.init_with_base(
-                0,
+                phys_off as usize,
                 &free_ranges[..free_count],
                 &exclusions[..ex_count],
                 max_phys_limit,
@@ -875,7 +1012,7 @@ pub unsafe fn init(boot_info: &BootInfo, tsc_hz: u64, gpu_bar0: u64) -> MmInitRe
         return MmInitReport::default();
     }
 
-    // 3. 4-Level-Paging aufbauen & aktivieren (inkl. IA32_PAT PA4=WC für GOP-Framebuffer).
+    // 3. 4-Level-Paging aufbauen & aktivieren (Higher-Half + Direct Physical Map + PAT-WC).
     let klayout = current_kernel_layout();
     let paging_stats =
         unsafe { build_and_activate_paging(boot_info, &klayout, max_phys_bits, gpu_bar0) };
@@ -906,26 +1043,18 @@ unsafe fn build_and_activate_paging(
     max_phys_bits: u8,
     gpu_bar0: u64,
 ) -> Option<PagingStats> {
+    let phys_off = phys_offset();
     let mut buddy = BUDDY_ALLOC.lock();
-    // Root-PML4 (`CR3`) zwingend unterhalb von 4 GiB (`ZoneDma32`) anlegen, damit das
-    // 32-Bit-Protected-Mode-Trampolin von `AP1` (`mov cr3, eax`) `CR3` auf 8-/16-GiB-
-    // MacBooks (`A1278`, `A1425`, `A1502`) niemals auf 32 Bit abschneidet!
-    let pml4_phys = buddy.alloc_order(0, ZonePolicy::Dma32Only)?;
-    let mut builder = PageTableBuilder::new_with_pml4(pml4_phys, 0, max_phys_bits, || {
-        buddy
-            .alloc_order(0, ZonePolicy::NormalPreferred)
-            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
-    });
+    // Beide Root-PML4s (`KERNEL_MASTER_PML4` und `KERNEL_EFI_PML4`) zwingend unterhalb
+    // von 4 GiB (`ZoneDma32`) anlegen (`mov cr3, eax` im 32-Bit-AP1-Trampolin!).
+    let master_pml4_phys = buddy.alloc_order(0, ZonePolicy::Dma32Only)?;
+    let efi_pml4_phys = buddy.alloc_order(0, ZonePolicy::Dma32Only)?;
 
-    // Untere 1 MiB (BIOS/EBDA/COM/VGA-Historie) als RW+NX+WB mappen (Null-Page wird später entmappt).
-    builder.map_range(
-        PhysRegion::new(0, 0x0010_0000),
-        PTE_PRESENT | PTE_WRITABLE | PTE_NX,
-        CacheMode::Wb,
-    )?;
-
-    // Kompletten Adressraum aus der UEFI-Memory-Map 1:1 abbilden.
-    let map_base = boot_info.memory_map_ptr as usize;
+    let map_base = if boot_info.memory_map_ptr != 0 {
+        phys_to_virt(boot_info.memory_map_ptr)
+    } else {
+        0
+    };
     let desc_size = boot_info.memory_map_desc_size as usize;
     let desc_count = if map_base != 0 && desc_size >= 40 {
         (boot_info.memory_map_len as usize) / desc_size
@@ -934,138 +1063,304 @@ unsafe fn build_and_activate_paging(
     };
     let max_addr = phys_addr_mask(max_phys_bits).saturating_add(PAGE_SIZE as u64);
 
-    for i in 0..desc_count {
-        let ptr = (map_base + i * desc_size) as *const u8;
-        let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
-        let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
-        let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
-        if num_pages == 0 || phys_start >= max_addr {
-            continue;
-        }
-        let phys_end = phys_start
-            .saturating_add(num_pages.saturating_mul(PAGE_SIZE as u64))
-            .min(max_addr);
-        if phys_end <= phys_start {
-            continue;
-        }
-        let reg = PhysRegion::new(phys_start, phys_end);
-        match mem_type {
-            // EfiRuntimeServicesCode: strikt R+X (kein WRITABLE, kein NX -> 0 RWX-Seiten).
-            5 => {
-                builder.map_range(reg, PTE_PRESENT, CacheMode::Wb)?;
-            }
-            // MMIO & MMIO-PortSpace: Strong Uncacheable (UC) + NX.
-            11 | 12 => {
-                builder.map_range(reg, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Uc)?;
-            }
-            // Alle übrigen RAM-/Loader-/BootServices-/ACPI-/Reserved-Regionen: RW+NX+WB.
-            _ => {
-                builder.map_range(reg, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Wb)?;
-            }
-        }
-    }
+    let (
+        mapped_2m_pages,
+        mapped_4k_pages,
+        mut pt_frames_used,
+        master_rwx,
+        fb_pat_wc_active,
+        stack_guard_unmapped,
+    ) = {
+        let mut builder = PageTableBuilder::new_with_pml4(
+            master_pml4_phys,
+            phys_off as usize,
+            max_phys_bits,
+            || {
+                buddy
+                    .alloc_order(0, ZonePolicy::NormalPreferred)
+                    .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+            },
+        );
 
-    // Sicherheitsnetz: Wichtige Handoff-Bereiche explizit mappen (falls Firmware-Map lückenhaft ist).
-    let mut ensure_rw_wb = |start: u64, len: u64| -> Option<()> {
-        if start != 0 && len != 0 && start < max_addr {
-            let reg = PhysRegion::from_start_len(start, len);
-            builder.map_range(reg, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Wb)?;
-        }
-        Some(())
-    };
-    ensure_rw_wb(
-        boot_info as *const BootInfo as u64,
-        core::mem::size_of::<BootInfo>() as u64,
-    )?;
-    ensure_rw_wb(boot_info.memory_map_ptr, boot_info.memory_map_len)?;
-    ensure_rw_wb(
-        boot_info.anim.backbuffer_addr,
-        boot_info.anim.backbuffer_bytes,
-    )?;
-    ensure_rw_wb(boot_info.anim.scratch_addr, boot_info.anim.scratch_bytes)?;
-    let sprite_bytes = (boot_info.anim.logo_sprite_w as u64)
-        .saturating_mul(boot_info.anim.logo_sprite_h as u64)
-        .saturating_mul(4);
-    ensure_rw_wb(boot_info.anim.logo_gear_addr, sprite_bytes)?;
-    ensure_rw_wb(boot_info.anim.logo_crab_addr, sprite_bytes)?;
-    ensure_rw_wb(boot_info.audio.pcm_phys, boot_info.audio.ring_total_bytes)?;
-    ensure_rw_wb(
-        boot_info.audio.song_addr,
-        core::mem::size_of::<ferrum_common::audio_dt::Song>() as u64,
-    )?;
-    ensure_rw_wb(boot_info.rsdp_addr, PAGE_SIZE as u64)?;
-    ensure_rw_wb(boot_info.smbios_addr, PAGE_SIZE as u64)?;
-
-    // GOP-Framebuffer über IA32_PAT PA4 auf Write-Combining (WC) schalten!
-    let mut fb_pat_wc_active = false;
-    if boot_info.has_framebuffer
-        && boot_info.framebuffer.base != 0
-        && boot_info.framebuffer.size > 0
-    {
-        let fb_reg =
-            PhysRegion::from_start_len(boot_info.framebuffer.base, boot_info.framebuffer.size);
-        builder.map_range(fb_reg, PTE_PRESENT | PTE_WRITABLE | PTE_NX, CacheMode::Wc)?;
-        fb_pat_wc_active = true;
-    }
-
-    // Aktive Device-MMIO-BARs explizit als Strong Uncacheable (UC) absichern.
-    if boot_info.audio.pci_bar0 != 0 {
-        let bar = boot_info.audio.pci_bar0 & !0xFFF;
-        builder.map_range(
-            PhysRegion::from_start_len(bar, 16 * 1024),
+        // 1. Direct Physical Map (`DIRECT_PHYS_MAP_OFFSET + phys`, `PML4[256]`) aufbauen:
+        //    Untere 1 MiB (BIOS/EBDA/AP1-Trampolin) als RW+NX+WB in der Direct Physical Map.
+        builder.map_range_at(
+            phys_off,
+            PhysRegion::new(0, 0x0010_0000),
             PTE_PRESENT | PTE_WRITABLE | PTE_NX,
-            CacheMode::Uc,
+            CacheMode::Wb,
         )?;
-    }
-    if gpu_bar0 != 0 && gpu_bar0 != boot_info.framebuffer.base {
-        let gbar = gpu_bar0 & !0xFFF;
-        // Verhindere Überlappung mit GOP-Framebuffer.
-        let fb_s = boot_info.framebuffer.base;
-        let fb_e = fb_s.saturating_add(boot_info.framebuffer.size);
-        if gbar.saturating_add(4 * 1024 * 1024) <= fb_s || gbar >= fb_e {
-            builder.map_range(
-                PhysRegion::from_start_len(gbar, 4 * 1024 * 1024),
+
+        for i in 0..desc_count {
+            let ptr = (map_base + i * desc_size) as *const u8;
+            let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
+            let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
+            let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
+            if num_pages == 0 || phys_start >= max_addr {
+                continue;
+            }
+            let phys_end = phys_start
+                .saturating_add(num_pages.saturating_mul(PAGE_SIZE as u64))
+                .min(max_addr);
+            if phys_end <= phys_start {
+                continue;
+            }
+            let reg = PhysRegion::new(phys_start, phys_end);
+            let virt_start = phys_start.wrapping_add(phys_off);
+            match mem_type {
+                // In der Direct Physical Map wird Firmware-Code (`EfiBootServicesCode` Typ 3 &
+                // `EfiRuntimeServicesCode` Typ 5) niemals ausgeführt oder überschrieben: strikt R+NX.
+                reclaim::UEFI_TYPE_BOOT_SERVICES_CODE | 5 => {
+                    builder.map_range_at(virt_start, reg, PTE_PRESENT | PTE_NX, CacheMode::Wb)?;
+                }
+                // MMIO & MMIO-PortSpace: Strong Uncacheable (UC) + NX.
+                11 | 12 => {
+                    builder.map_range_at(
+                        virt_start,
+                        reg,
+                        PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                        CacheMode::Uc,
+                    )?;
+                }
+                // Alle übrigen RAM-/Loader-/BootServices-/ACPI-/Reserved-Regionen: RW+NX+WB.
+                _ => {
+                    builder.map_range_at(
+                        virt_start,
+                        reg,
+                        PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                        CacheMode::Wb,
+                    )?;
+                }
+            }
+        }
+
+        // Sicherheitsnetz: Wichtige Handoff-Bereiche explizit in der Direct Physical Map absichern.
+        let mut ensure_rw_wb = |start: u64, len: u64| -> Option<()> {
+            if start != 0 && len != 0 && start < max_addr {
+                let reg = PhysRegion::from_start_len(start, len);
+                builder.map_range_at(
+                    start.wrapping_add(phys_off),
+                    reg,
+                    PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                    CacheMode::Wb,
+                )?;
+            }
+            Some(())
+        };
+        ensure_rw_wb(
+            direct_virt_to_phys(boot_info as *const BootInfo as u64),
+            core::mem::size_of::<BootInfo>() as u64,
+        )?;
+        ensure_rw_wb(boot_info.memory_map_ptr, boot_info.memory_map_len)?;
+        ensure_rw_wb(
+            boot_info.anim.backbuffer_addr,
+            boot_info.anim.backbuffer_bytes,
+        )?;
+        ensure_rw_wb(boot_info.anim.scratch_addr, boot_info.anim.scratch_bytes)?;
+        let sprite_bytes = (boot_info.anim.logo_sprite_w as u64)
+            .saturating_mul(boot_info.anim.logo_sprite_h as u64)
+            .saturating_mul(4);
+        ensure_rw_wb(boot_info.anim.logo_gear_addr, sprite_bytes)?;
+        ensure_rw_wb(boot_info.anim.logo_crab_addr, sprite_bytes)?;
+        ensure_rw_wb(boot_info.audio.pcm_phys, boot_info.audio.ring_total_bytes)?;
+        ensure_rw_wb(
+            boot_info.audio.song_addr,
+            core::mem::size_of::<ferrum_common::audio_dt::Song>() as u64,
+        )?;
+        ensure_rw_wb(boot_info.rsdp_addr, PAGE_SIZE as u64)?;
+        ensure_rw_wb(boot_info.smbios_addr, PAGE_SIZE as u64)?;
+
+        // GOP-Framebuffer über IA32_PAT PA4 auf Write-Combining (WC) in der Direct Physical Map schalten!
+        let mut fb_pat_wc_active = false;
+        if boot_info.has_framebuffer
+            && boot_info.framebuffer.base != 0
+            && boot_info.framebuffer.size > 0
+        {
+            let fb_reg =
+                PhysRegion::from_start_len(boot_info.framebuffer.base, boot_info.framebuffer.size);
+            builder.map_range_at(
+                boot_info.framebuffer.base.wrapping_add(phys_off),
+                fb_reg,
+                PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                CacheMode::Wc,
+            )?;
+            fb_pat_wc_active = true;
+        }
+
+        // Aktive Device-MMIO-BARs explizit als Strong Uncacheable (UC) absichern.
+        if boot_info.audio.pci_bar0 != 0 {
+            let bar = boot_info.audio.pci_bar0 & !0xFFF;
+            builder.map_range_at(
+                bar.wrapping_add(phys_off),
+                PhysRegion::from_start_len(bar, 16 * 1024),
                 PTE_PRESENT | PTE_WRITABLE | PTE_NX,
                 CacheMode::Uc,
             )?;
         }
-    }
-
-    // Kernel-ELF W^X-Härtung (4-KiB-granular).
-    builder.map_range(klayout.text, PTE_PRESENT | PTE_GLOBAL, CacheMode::Wb)?;
-    builder.map_range(
-        klayout.rodata,
-        PTE_PRESENT | PTE_GLOBAL | PTE_NX,
-        CacheMode::Wb,
-    )?;
-    builder.map_range(
-        klayout.data_bss,
-        PTE_PRESENT | PTE_WRITABLE | PTE_GLOBAL | PTE_NX,
-        CacheMode::Wb,
-    )?;
-
-    // Null-Guard-Page (0x0) und Kernel-Stack-Guard-Page explizit entmappen.
-    builder.unmap_4k(0)?;
-    let mut stack_guard_unmapped = false;
-    if !klayout.stack_guard.is_empty() {
-        let mut cur = klayout.stack_guard.start & !0xFFF;
-        while cur < klayout.stack_guard.end {
-            builder.unmap_4k(cur)?;
-            cur += PAGE_SIZE as u64;
+        if gpu_bar0 != 0 && gpu_bar0 != boot_info.framebuffer.base {
+            let gbar = gpu_bar0 & !0xFFF;
+            let fb_s = boot_info.framebuffer.base;
+            let fb_e = fb_s.saturating_add(boot_info.framebuffer.size);
+            if gbar.saturating_add(4 * 1024 * 1024) <= fb_s || gbar >= fb_e {
+                builder.map_range_at(
+                    gbar.wrapping_add(phys_off),
+                    PhysRegion::from_start_len(gbar, 4 * 1024 * 1024),
+                    PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                    CacheMode::Uc,
+                )?;
+            }
         }
-        stack_guard_unmapped = true;
-    }
 
-    let pml4_phys = builder.pml4_phys();
-    let mapped_2m_pages = builder.mapped_2m_pages;
-    let mapped_4k_pages = builder.mapped_4k_pages;
-    let pt_frames_used = builder.pt_frames_used;
-    let rwx_pages = builder.count_rwx_leaf_pages();
+        // 2. Higher-Half-Kernel (`PML4[511]`, 0xFFFF_FFFF_8400_0000 -> physisch 0x0400_0000) strikt W^X!
+        let phys_of = |r: PhysRegion| {
+            PhysRegion::new(kernel_virt_to_phys(r.start), kernel_virt_to_phys(r.end))
+        };
+        builder.map_range_at(
+            klayout.text.start,
+            phys_of(klayout.text),
+            PTE_PRESENT | PTE_GLOBAL,
+            CacheMode::Wb,
+        )?;
+        builder.map_range_at(
+            klayout.rodata.start,
+            phys_of(klayout.rodata),
+            PTE_PRESENT | PTE_GLOBAL | PTE_NX,
+            CacheMode::Wb,
+        )?;
+        builder.map_range_at(
+            klayout.data_bss.start,
+            phys_of(klayout.data_bss),
+            PTE_PRESENT | PTE_WRITABLE | PTE_GLOBAL | PTE_NX,
+            CacheMode::Wb,
+        )?;
+
+        // Kernel-Stack-Guard-Page explizit entmappen (`PML4[0..256]` ist in MASTER ohnehin komplett 0!).
+        let mut stack_guard_unmapped = false;
+        if !klayout.stack_guard.is_empty() {
+            let mut cur = klayout.stack_guard.start & !0xFFF;
+            while cur < klayout.stack_guard.end {
+                builder.unmap_4k(cur)?;
+                cur = cur.wrapping_add(PAGE_SIZE as u64);
+            }
+            stack_guard_unmapped = true;
+        }
+
+        (
+            builder.mapped_2m_pages,
+            builder.mapped_4k_pages,
+            builder.pt_frames_used,
+            builder.count_rwx_leaf_pages(),
+            fb_pat_wc_active,
+            stack_guard_unmapped,
+        )
+    };
+
+    // 3. `KERNEL_EFI_PML4` aufbauen: teilt `PML4[256..512]` mit `KERNEL_MASTER_PML4` und ergänzt
+    //    Lower-Half-Identity ausschließlich für Apple-EFI-Runtime (`GetVariable`/`SetVariable`)
+    //    sowie das frühe `AP1`-Trampolin `0x8000` (Null-Page `0x0` bleibt ungemappt!).
+    let efi_rwx = {
+        let mut efi_builder = PageTableBuilder::new_with_pml4(
+            efi_pml4_phys,
+            phys_off as usize,
+            max_phys_bits,
+            || {
+                buddy
+                    .alloc_order(0, ZonePolicy::NormalPreferred)
+                    .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+            },
+        );
+        efi_builder.copy_upper_half_from(master_pml4_phys);
+
+        // Untere 1 MiB ab 0x1000 (AP1-Trampolin @ 0x8000 & Legacy-Daten, ohne Null-Page 0x0).
+        efi_builder.map_range(
+            PhysRegion::new(PAGE_SIZE as u64, 0x0010_0000),
+            PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+            CacheMode::Wb,
+        )?;
+
+        // Apple-EFI-1.10-Quirk (A1181/A1278/A1425/A1502): `EFI_RUNTIME_SERVICES::{GetVariable,
+        // SetVariable}` greifen nach `ExitBootServices()` nicht nur auf Daten in
+        // `EfiBootServicesData` (Typ 4), `EfiLoaderData` (Typ 2) und `EfiACPIReclaimMemory`
+        // (Typ 9) zu (z. B. A1278 `CR2 = 0x8AAF3020`), sondern führen insbesondere nach Start
+        // über den grafischen Apple-Startup-Manager (`Alt`) auch Runtime-Hooks in
+        // `EfiBootServicesCode` (Typ 3, permanent reserviert!) aus (z. B. A1181
+        // `RIP = 0xBD575A3A`, `Err = 0x11`). Deshalb mappt `KERNEL_EFI_PML4` (nur unter `cli`
+        // im `EfiRuntimeCallGuard` aktiv; `KERNEL_MASTER_PML4` bleibt Lower-Half-leer!) im
+        // 2-Pass-Verfahren sämtliche UEFI-Memory-Map-Regionen 1:1 (Pass 1: Daten/MMIO `NX`,
+        // Pass 2: `EfiBootServicesCode` Typ 3 & `EfiRuntimeServicesCode` Typ 5 strikt `R+X`
+        // → garantiert `rwx_pages == 0`).
+        for i in 0..desc_count {
+            let ptr = (map_base + i * desc_size) as *const u8;
+            let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
+            if mem_type == reclaim::UEFI_TYPE_BOOT_SERVICES_CODE || mem_type == 5 {
+                continue;
+            }
+            let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
+            let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
+            if num_pages == 0 || phys_start >= max_addr {
+                continue;
+            }
+            let phys_end = phys_start
+                .saturating_add(num_pages.saturating_mul(PAGE_SIZE as u64))
+                .min(max_addr);
+            if phys_end <= phys_start {
+                continue;
+            }
+            let reg = PhysRegion::new(phys_start, phys_end);
+            match mem_type {
+                // EfiMemoryMappedIO & PortSpace (SPI-Flash / NVRAM-Controller): RW+NX+UC.
+                11 | 12 => {
+                    efi_builder.map_range(
+                        reg,
+                        PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                        CacheMode::Uc,
+                    )?;
+                }
+                // Alle übrigen RAM-/BootServices-/Loader-/ACPI-/RuntimeData-Regionen: RW+NX+WB.
+                _ => {
+                    efi_builder.map_range(
+                        reg,
+                        PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                        CacheMode::Wb,
+                    )?;
+                }
+            }
+        }
+        // Pass 2: `EfiBootServicesCode` (Typ 3) & `EfiRuntimeServicesCode` (Typ 5) explizit als
+        // strikt `R+X` (ohne `W`, ohne `NX`) drüberlegen, damit kein überlappender 2-MiB-Deskriptor
+        // Firmware-Code auf `NX` (`Err 0x11`) oder `RWX` setzt.
+        for i in 0..desc_count {
+            let ptr = (map_base + i * desc_size) as *const u8;
+            let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
+            if mem_type != reclaim::UEFI_TYPE_BOOT_SERVICES_CODE && mem_type != 5 {
+                continue;
+            }
+            let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
+            let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
+            if num_pages == 0 || phys_start >= max_addr {
+                continue;
+            }
+            let phys_end = phys_start
+                .saturating_add(num_pages.saturating_mul(PAGE_SIZE as u64))
+                .min(max_addr);
+            if phys_end <= phys_start {
+                continue;
+            }
+            let reg = PhysRegion::new(phys_start, phys_end);
+            efi_builder.map_range(reg, PTE_PRESENT, CacheMode::Wb)?;
+        }
+        efi_builder.unmap_4k(0)?;
+        pt_frames_used = pt_frames_used.saturating_add(efi_builder.pt_frames_used);
+        efi_builder.count_rwx_leaf_pages()
+    };
     drop(buddy);
 
-    // EFER.NXE + IA32_PAT + CR3 + CR0.WP scharfschalten!
-    KERNEL_EFI_PML4.store(pml4_phys, Ordering::Release);
-    unsafe { paging::activate_paging(pml4_phys) };
+    let rwx_pages = master_rwx.saturating_add(efi_rwx);
+
+    // EFER.NXE + IA32_PAT + CR3 (`KERNEL_MASTER_PML4`) + CR0.WP scharfschalten!
+    KERNEL_MASTER_PML4.store(master_pml4_phys, Ordering::Release);
+    KERNEL_EFI_PML4.store(efi_pml4_phys, Ordering::Release);
+    unsafe { paging::activate_paging(master_pml4_phys) };
 
     Some(PagingStats {
         active: true,

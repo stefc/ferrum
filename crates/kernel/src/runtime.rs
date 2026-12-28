@@ -364,6 +364,10 @@ pub(crate) struct HudRuntimeState {
     pub(crate) last_drawn_tty_gen: u64,
     pub(crate) last_drawn_ldisc_rev: u64,
     pub(crate) last_drawn_vim_rev: u64,
+    pub(crate) last_drawn_scroll_px: usize,
+    pub(crate) max_scroll_rows: usize,
+    pub(crate) smooth_scroll: crate::hud::scroll::SmoothScrollPhysics,
+    pub(crate) last_scroll_tsc: u64,
     pub(crate) rendered_dir: tty::CompassDir,
     /// Zeitstempel (ms), bis zu dem ein kurzer bernsteinfarbener Hotplug-Pulse im HUD läuft.
     pub(crate) hotplug_pulse_until_ms: u64,
@@ -978,6 +982,11 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).last_drawn_tty_gen).write(0);
         core::ptr::addr_of_mut!((*dst).last_drawn_ldisc_rev).write(0);
         core::ptr::addr_of_mut!((*dst).last_drawn_vim_rev).write(0);
+        core::ptr::addr_of_mut!((*dst).last_drawn_scroll_px).write(0);
+        core::ptr::addr_of_mut!((*dst).max_scroll_rows).write(0);
+        core::ptr::addr_of_mut!((*dst).smooth_scroll)
+            .write(crate::hud::scroll::SmoothScrollPhysics::new());
+        core::ptr::addr_of_mut!((*dst).last_scroll_tsc).write(0);
         core::ptr::addr_of_mut!((*dst).rendered_dir).write(tty::CompassDir::North);
     }
 }
@@ -1033,7 +1042,7 @@ pub(crate) fn init_pci_and_usb(
             if mapped_buses > 0 {
                 let end_bus = seg.start_bus.saturating_add((mapped_buses - 1) as u8);
                 let win = EcamWindow {
-                    base_addr: seg.ecam_phys,
+                    base_addr: mm::phys_to_virt(seg.ecam_phys) as u64,
                     segment: seg.segment,
                     start_bus: seg.start_bus,
                     end_bus,
@@ -1137,6 +1146,21 @@ pub(crate) fn init_pci_and_usb(
         crate::services::BootStage::AutoMount,
         crate::platform::read_tsc(),
     );
+    // M11 Ring-3-Auto-Discovery & Boot-Selbsttest: alle signierten `/boot/efi/EFI/FERRUM/*.elf`
+    // einmalig verifizieren (`VerifiedElfCache`), per `__discover` registrieren und `mem` + `date`
+    // (kalt & Parked-Warm-Rebirth) ausführen.
+    crate::shell::proc_cmds::boot_discover_and_selftest_utilities(
+        &mut rt.vfs,
+        &mut rt.storage,
+        &mut rt.usb,
+        plat,
+        rt.tsc_hz,
+        |line| {
+            serial_write_str(line);
+            tty_srv.push_log_str(line);
+        },
+    );
+    pump_audio();
 
     let mut usb_msg = StackBuf::<192>::new();
     let _ = writeln!(

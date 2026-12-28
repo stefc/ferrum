@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-fsutils"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ed25519-signiertes Multi-Entry Ring-3 Binary fsutils.elf (pwd, cd, ls, cat, cp, mv, stat, mount, umount, df, mkdir, touch, write, rm, rmdir)"
+
+[[bin]]
+name = "fsutils"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrum-user-rt = { path = "../user-rt" }
+
+[lints]
+workspace = true
