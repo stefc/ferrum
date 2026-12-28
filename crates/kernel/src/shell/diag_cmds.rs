@@ -1,10 +1,9 @@
-//! Schlanker Shell-Befehlsdispatcher (`v0.11.0`):
-//! - Leitet sämtliche per `__discover` registrierten Ring-3-Befehle (`coreutils`, `fsutils`,
-//!   `kbdutils`, `hudutils`) direkt **ohne `run`** über `ActiveShellContextGuard` +
-//!   `Phase-A`-`KernelService`-Gateways („Pseudo-Inboxes“) in Ring 3 aus.
-//! - Behält ausschließlich privilegierte Ring-0-Builtins, Bus-/Hardware-Inspektoren und
-//!   Kernel-Traps (`utils`, `run`, `ps`, `capls`, `ipctrace`, `ipcbench`, `pci`, `usb`,
-//!   `lsblk`, `gpt`, `blk`, `ptwalk`, `cpuid`, `msr`, `xxd`, `elfinfo`, `battery`, `smc`, `trap`).
+//! Minimaler Ring-0-Shell-Befehlsdispatcher (`v0.11.0`, 8 Ring-3-Utilities):
+//! - Leitet **sämtliche** per `__discover` registrierten Ring-3-Befehle (`coreutils`, `shellutils`,
+//!   `procutils`, `fsutils`, `hwutils`, `cpuutils`, `kbdutils`, `hudutils`) direkt **ohne `run`**
+//!   über `ActiveShellContextGuard` + `Phase-A`-`KernelService`-Gateways („Pseudo-Inboxes“) aus.
+//! - Behält in Ring 0 ausschließlich `run` und `trap bp|panic|gp|pf` (neben `watch`,
+//!   Dateiumleitungen `>`/`>>` und Vim-`:`-Befehlen in `hud/dispatch.rs`) — **ohne** Ring-0-Fallback.
 
 use alloc::string::String;
 use core::fmt::Write;
@@ -190,115 +189,6 @@ fn execute_registered_ring3_command<F: FnMut(&str)>(
     }
 }
 
-/// Ausgelagerter Bare-Metal-Inspektor-Dispatch (schützt den Stack-Frame von `execute_command`).
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn try_execute_inspect_command(
-    cmd: &str,
-    pci_bus: &crate::mm::sync::IrqSpinLock<ferrum_hal::bus::pci::HybridPciBus>,
-    smc_snapshot: &crate::drivers::smc::SmcSnapshot,
-    tsc_hz: u64,
-    vfs: &mut crate::fs::VfsState,
-    storage: &mut crate::drivers::storage::BlockSubsystem,
-    usb_sub: &mut crate::drivers::usb::UsbSubsystem,
-    plat: &mut dyn ferrum_common::HalPlatform,
-    tty_srv: &mut TtySessionServer,
-    emit: &mut impl FnMut(&mut TtySessionServer, &str),
-) -> bool {
-    let mut out = String::new();
-    if cmd == "battery" {
-        crate::shell::inspect_cmds::format_battery_report(smc_snapshot, &mut out);
-        emit(tty_srv, &out);
-        return true;
-    }
-    if cmd == "smc" {
-        crate::shell::inspect_cmds::format_smc_report(smc_snapshot, &mut out);
-        emit(tty_srv, &out);
-        return true;
-    }
-    if cmd == "cpuid" || cmd.starts_with("cpuid ") {
-        let arg = cmd.strip_prefix("cpuid").unwrap_or("").trim();
-        crate::shell::inspect_cmds::cmd_cpuid(arg, &mut out);
-        emit(tty_srv, &out);
-        return true;
-    }
-    if cmd == "msr" || cmd.starts_with("msr ") {
-        let arg = cmd.strip_prefix("msr").unwrap_or("").trim();
-        crate::shell::inspect_cmds::cmd_msr(arg, &mut out);
-        emit(tty_srv, &out);
-        return true;
-    }
-    if let Some(arg) = cmd.strip_prefix("ptwalk ") {
-        crate::shell::inspect_cmds::cmd_ptwalk(arg.trim(), &mut out);
-        emit(tty_srv, &out);
-        return true;
-    }
-    if let Some(arg) = cmd.strip_prefix("pci --dump ") {
-        let mut parts = arg.split_whitespace();
-        let Some(bdf_s) = parts.next() else {
-            emit(tty_srv, "[PCI] usage: pci --dump <bb:dd.f> [--ext]\n");
-            return true;
-        };
-        let ext = parts.any(|t| t == "--ext");
-        let Some((b, d, f)) = crate::shell::inspect_cmds::parse_bdf(bdf_s) else {
-            emit(tty_srv, "[PCI] invalid BDF (expected bb:dd.f)\n");
-            return true;
-        };
-        let guard = pci_bus.lock();
-        crate::shell::inspect_cmds::format_pci_config_dump(&*guard, b, d, f, ext, &mut out);
-        drop(guard);
-        emit(tty_srv, &out);
-        return true;
-    }
-    if let Some(arg) = cmd.strip_prefix("elfinfo ") {
-        let target = vfs.resolve(arg.trim());
-        let meta = match vfs.stat_path(&target, storage, usb_sub, plat) {
-            Ok(m) => m,
-            Err(e) => {
-                let _ = writeln!(out, "[ELF] {}: {}", target, e.as_str());
-                emit(tty_srv, &out);
-                return true;
-            }
-        };
-        if meta.size > 4 * 1024 * 1024 {
-            emit(tty_srv, "[ELF] file exceeds 4 MiB inspector cap\n");
-            return true;
-        }
-        let mut buf = alloc::vec![0u8; meta.size as usize];
-        let mut off = 0u64;
-        while off < meta.size {
-            let want = (meta.size - off).min(4096) as usize;
-            match vfs.read_file_range(
-                &target,
-                off,
-                &mut buf[off as usize..off as usize + want],
-                storage,
-                usb_sub,
-                plat,
-            ) {
-                Ok(0) => break,
-                Ok(n) => off += n as u64,
-                Err(e) => {
-                    let _ = writeln!(out, "[ELF] read {}: {}", target, e.as_str());
-                    emit(tty_srv, &out);
-                    return true;
-                }
-            }
-        }
-        buf.truncate(off as usize);
-        crate::shell::inspect_cmds::format_elfinfo(
-            &target,
-            &buf,
-            &ferrum_common::EMBEDDED_USER_ELF_SIGNING_PUBKEY,
-            tsc_hz,
-            &mut out,
-        );
-        emit(tty_srv, &out);
-        return true;
-    }
-    false
-}
-
 /// Führt eine Befehlszeile aus und gibt die Ausgabe über `serial_write_str` (ASCII `FerrumOS`) aus.
 #[cold]
 #[inline(never)]
@@ -344,275 +234,16 @@ pub fn execute_command<F: FnMut(&str)>(
         return execute_registered_ring3_command(&reg_cmd, verb, args, ctx, &mut serial_write_str);
     }
 
-    let ShellContext {
-        tsc_hz,
-        pci_devs,
-        pci_used_ecam,
-        pci_bus,
-        smc_snapshot,
-        usb_sub,
-        storage,
-        vfs,
-        plat,
-        tty_srv,
-        ..
-    } = ctx;
-    let tsc_hz = *tsc_hz;
-    let pci_devs = *pci_devs;
-    let pci_used_ecam = *pci_used_ecam;
-    let pci_bus = *pci_bus;
-    let smc_snapshot = *smc_snapshot;
-    let tty_srv: &mut TtySessionServer = tty_srv;
-
+    // 3. Einziges verbleibendes Ring-0-Hardware-Builtin: Kernel-Traps (`trap bp|panic|gp|pf`).
     let mut emit_msg = |srv: &mut TtySessionServer, s: &str| {
         serial_write_str(s);
         srv.push_log_str(s);
     };
 
-    if try_execute_inspect_command(
-        cmd,
-        pci_bus,
-        smc_snapshot,
-        tsc_hz,
-        vfs,
-        storage,
-        usb_sub,
-        *plat,
-        tty_srv,
-        &mut emit_msg,
-    ) {
-        return ShellAction::None;
-    }
-
-    let mut out = String::with_capacity(256);
     match cmd {
-        "lsblk" | "disks" => {
-            crate::drivers::storage::format_lsblk(storage, &mut out);
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "pci" | "lspci" => {
-            use ferrum_hal::bus::pci_ids::{
-                class_short_name, lookup_device_name, vendor_short_name,
-            };
-            let _ = writeln!(
-                out,
-                "[PCI] {} functions (bus mode={}):",
-                pci_devs.len(),
-                if pci_used_ecam {
-                    "MCFG-ECAM"
-                } else {
-                    "Port-0xCF8"
-                }
-            );
-            for d in pci_devs {
-                let name = lookup_device_name(d.vendor_id, d.device_id)
-                    .unwrap_or_else(|| class_short_name(d.class, d.subclass, d.prog_if));
-                let _ = writeln!(
-                    out,
-                    "  {:04X}:{:02X}:{:02X}.{} {:04X}:{:04X} [{:02X}{:02X}:{:02X}] {} {} (BAR0=0x{:X}{})",
-                    d.bdf.seg,
-                    d.bdf.bus,
-                    d.bdf.dev,
-                    d.bdf.func,
-                    d.vendor_id,
-                    d.device_id,
-                    d.class,
-                    d.subclass,
-                    d.prog_if,
-                    vendor_short_name(d.vendor_id),
-                    name,
-                    d.bars[0].base_u64(),
-                    if d.bar_sizing_skipped { ", RO" } else { "" }
-                );
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "pci -v" | "lspci -v" => {
-            use ferrum_hal::bus::pci_ids::{class_short_name, lookup_device_name};
-            use ferrum_hal::bus::pci_scan::PciBar;
-            let _ = writeln!(
-                out,
-                "[PCI -v] {} functions ({}):",
-                pci_devs.len(),
-                if pci_used_ecam {
-                    "MCFG-ECAM"
-                } else {
-                    "Port-0xCF8"
-                }
-            );
-            for d in pci_devs {
-                let name = lookup_device_name(d.vendor_id, d.device_id)
-                    .unwrap_or_else(|| class_short_name(d.class, d.subclass, d.prog_if));
-                let _ = writeln!(
-                    out,
-                    "  {:02X}:{:02X}.{} {:04X}:{:04X} {} cmd=0x{:04X} pin={} line={} caps=[PM:{} MSI:{} MSIX:{} PCIe:{}]",
-                    d.bdf.bus,
-                    d.bdf.dev,
-                    d.bdf.func,
-                    d.vendor_id,
-                    d.device_id,
-                    name,
-                    d.command,
-                    d.irq_pin,
-                    d.irq_line,
-                    d.caps.pm.map_or("no", |_| "yes"),
-                    d.caps.msi.map_or("no", |m| if m.is_64bit { "64b" } else { "32b" }),
-                    d.caps.msix.map_or("no", |_| "yes"),
-                    d.caps.pcie.map_or("no", |_| "yes"),
-                );
-                for (bi, bar) in d.bars.iter().enumerate() {
-                    match *bar {
-                        PciBar::None => {}
-                        PciBar::Io { base, size } => {
-                            let _ =
-                                writeln!(out, "    BAR{}: I/O 0x{:X} (size={} B)", bi, base, size);
-                        }
-                        PciBar::Mem32 {
-                            base,
-                            size,
-                            prefetchable,
-                        } => {
-                            let _ = writeln!(
-                                out,
-                                "    BAR{}: Mem32 0x{:X} (size={} B, pref={})",
-                                bi, base, size, prefetchable
-                            );
-                        }
-                        PciBar::Mem64 {
-                            base,
-                            size,
-                            prefetchable,
-                        } => {
-                            let _ = writeln!(
-                                out,
-                                "    BAR{}: Mem64 0x{:X} (size={} B, pref={})",
-                                bi, base, size, prefetchable
-                            );
-                        }
-                    }
-                }
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "usb" | "lsusb" => {
-            let _ = writeln!(
-                out,
-                "[USB] {} controller(s), {} enumerated device(s):",
-                usb_sub.controllers.len(),
-                usb_sub.total_devices()
-            );
-            for (ci, hc) in usb_sub.controllers.iter().enumerate() {
-                let irq_str = match hc.irq.mode {
-                    crate::arch::pci_irq::PciIrqMode::Msi { vector } => {
-                        alloc::format!(
-                            "MSI 0x{:02X} (hits={})",
-                            vector,
-                            crate::arch::irq::pci_irq_count(vector)
-                        )
-                    }
-                    crate::arch::pci_irq::PciIrqMode::MsiX { vector } => {
-                        alloc::format!(
-                            "MSIX 0x{:02X} (hits={})",
-                            vector,
-                            crate::arch::irq::pci_irq_count(vector)
-                        )
-                    }
-                    crate::arch::pci_irq::PciIrqMode::IoApicGsi { gsi, vector, .. } => {
-                        alloc::format!(
-                            "GSI {}->0x{:02X} (hits={})",
-                            gsi,
-                            vector,
-                            crate::arch::irq::pci_irq_count(vector)
-                        )
-                    }
-                    crate::arch::pci_irq::PciIrqMode::PolledFallback => {
-                        alloc::string::String::from("polled")
-                    }
-                    crate::arch::pci_irq::PciIrqMode::None => alloc::string::String::from("none"),
-                };
-                let _ = writeln!(
-                    out,
-                    "  HC{} {} [{:02X}:{:02X}.{}] {:04X}:{:04X} BAR0=0x{:X} ports={} irq={} (handoffs={} fail={})",
-                    ci,
-                    hc.kind.as_str(),
-                    hc.bdf.bus,
-                    hc.bdf.dev,
-                    hc.bdf.func,
-                    hc.vendor_id,
-                    hc.device_id,
-                    hc.mmio_base,
-                    hc.controller.as_controller().port_count(),
-                    irq_str,
-                    hc.inventory.companion_handoffs,
-                    hc.inventory.failed_ports,
-                );
-                for d in hc.inventory.as_slice() {
-                    let mut rbuf = [0u8; 24];
-                    let rpath = crate::drivers::usb::format_route_path(d.route, &mut rbuf);
-                    let kbd_tag = if usb_sub.is_bound_keyboard(ci, d.address) {
-                        " [KBD]"
-                    } else {
-                        ""
-                    };
-                    let _ = writeln!(
-                        out,
-                        "    {} -> Addr {} [{}] {:04X}:{:04X} {} mps={}{} tt=A{}:P{} | '{}' '{}'",
-                        rpath,
-                        d.address,
-                        d.speed.as_str(),
-                        d.vendor_id,
-                        d.product_id,
-                        d.iface_class.as_str(),
-                        d.max_packet0,
-                        kbd_tag,
-                        d.route.tt_hub_addr,
-                        d.route.tt_port,
-                        d.manufacturer_str(),
-                        d.product_str()
-                    );
-                }
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "usb --ports" => {
-            for (ci, hc) in usb_sub.controllers.iter().enumerate() {
-                let c = hc.controller.as_controller();
-                let _ = writeln!(
-                    out,
-                    "[USB] HC{} {} ({} ports):",
-                    ci,
-                    hc.kind.as_str(),
-                    c.port_count()
-                );
-                for p in 1..=c.port_count() {
-                    let st = c.port_status(p);
-                    let _ = writeln!(
-                        out,
-                        "  P{}: conn={} en={} pwr={} rst={} owner_comp={} speed={:?}",
-                        p,
-                        st.connected,
-                        st.enabled,
-                        st.powered,
-                        st.reset,
-                        st.owner_companion,
-                        st.speed_hint
-                    );
-                }
-            }
-            emit_msg(tty_srv, out.as_str());
-            ShellAction::None
-        }
-        "usb --rescan" => {
-            emit_msg(tty_srv, "[USB] Triggering live root-port rescan...\n");
-            ShellAction::RescanUsb
-        }
         "trap bp" => {
             emit_msg(
-                tty_srv,
+                ctx.tty_srv,
                 "[TRAP] Triggering #BP (blue 256x256 cursor crab)...\n",
             );
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -623,14 +254,14 @@ pub fn execute_command<F: FnMut(&str)>(
         }
         "trap panic" => {
             emit_msg(
-                tty_srv,
+                ctx.tty_srv,
                 "[TRAP] Triggering panic! (yellow 256x256 cursor crab)...\n",
             );
             panic!("Manueller TTY-Befehl: trap panic");
         }
         "trap gp" => {
             emit_msg(
-                tty_srv,
+                ctx.tty_srv,
                 "[TRAP] Triggering #GP (purple 256x256 cursor crab)...\n",
             );
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -642,7 +273,7 @@ pub fn execute_command<F: FnMut(&str)>(
         }
         "trap pf" => {
             emit_msg(
-                tty_srv,
+                ctx.tty_srv,
                 "[TRAP] Triggering #PF NULL-GUARD (purple 256x256 cursor crab)...\n",
             );
             #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -653,52 +284,13 @@ pub fn execute_command<F: FnMut(&str)>(
             ShellAction::None
         }
         _ => {
-            if let Some(arg) = cmd.strip_prefix("gpt ") {
-                crate::drivers::storage::format_gpt(storage, arg.trim(), &mut out);
-                emit_msg(tty_srv, out.as_str());
-                return ShellAction::None;
-            }
-            if let Some(arg) = cmd.strip_prefix("blk read ") {
-                let mut parts = arg.split_whitespace();
-                if let (Some(spec), Some(lba_s)) = (parts.next(), parts.next()) {
-                    if let Ok(lba) = lba_s.parse::<u64>() {
-                        let cnt = parts
-                            .next()
-                            .and_then(|s| s.parse::<u64>().ok())
-                            .unwrap_or(1);
-                        crate::drivers::storage::cmd_read_hex(
-                            storage, usb_sub, spec, lba, cnt, *plat, &mut out,
-                        );
-                        emit_msg(tty_srv, out.as_str());
-                        return ShellAction::None;
-                    }
-                }
-            }
-            if let Some(arg) = cmd.strip_prefix("blk unlock-test ") {
-                crate::drivers::storage::cmd_unlock_test(storage, arg.trim(), &mut out);
-                emit_msg(tty_srv, out.as_str());
-                return ShellAction::None;
-            }
-            if let Some(arg) = cmd.strip_prefix("blk test-write ") {
-                let mut parts = arg.split_whitespace();
-                if let Some(spec) = parts.next() {
-                    let lba = parts
-                        .next()
-                        .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or(0);
-                    crate::drivers::storage::cmd_test_write(
-                        storage, usb_sub, spec, lba, *plat, &mut out,
-                    );
-                    emit_msg(tty_srv, out.as_str());
-                    return ShellAction::None;
-                }
-            }
+            let mut out = String::with_capacity(cmd.len() + 48);
             let _ = writeln!(
                 out,
                 "[ERR] Unknown command: '{}' (try 'help' or 'utils')",
                 cmd
             );
-            emit_msg(tty_srv, out.as_str());
+            emit_msg(ctx.tty_srv, out.as_str());
             ShellAction::None
         }
     }

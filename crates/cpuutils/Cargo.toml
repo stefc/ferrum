@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-cpuutils"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ed25519-signiertes Multi-Entry Ring-3 Binary cpuutils.elf (cpuid nativ in Ring 3, msr, ptwalk, elfinfo)"
+
+[[bin]]
+name = "cpuutils"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrum-user-rt = { path = "../user-rt" }
+
+[lints]
+workspace = true

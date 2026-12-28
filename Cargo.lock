@@ -29,6 +29,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-cpuutils"
+version = "0.11.0"
+dependencies = [
+ "ferrum-user-rt",
+]
+
+[[package]]
 name = "ferrum-fsutils"
 version = "0.11.0"
 dependencies = [
@@ -112,6 +119,13 @@ dependencies = [
 
 [[package]]
 name = "ferrum-hudutils"
+version = "0.11.0"
+dependencies = [
+ "ferrum-user-rt",
+]
+
+[[package]]
+name = "ferrum-hwutils"
 version = "0.11.0"
 dependencies = [
  "ferrum-user-rt",

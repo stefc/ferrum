@@ -18,6 +18,8 @@ members = [
     "crates/shellutils",
     "crates/procutils",
     "crates/fsutils",
+    "crates/hwutils",
+    "crates/cpuutils",
     "crates/kbdutils",
     "crates/hudutils",
 ]

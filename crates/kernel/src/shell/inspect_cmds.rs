@@ -344,66 +344,6 @@ fn cpu_has_dts() -> bool {
     core::arch::x86_64::__cpuid(0).eax >= 6 && (core::arch::x86_64::__cpuid(6).eax & 1) != 0
 }
 
-/// Gibt die `cpuid`-ISA-/Topologie-Übersicht oder Rohwerte für `[leaf [subleaf]]` aus.
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
-pub fn cmd_cpuid(arg: &str, out: &mut String) {
-    let mut parts = arg.split_whitespace();
-    if let Some(leaf_s) = parts.next() {
-        let Some(leaf) = parse_hex_or_dec_u64(leaf_s).and_then(|v| u32::try_from(v).ok()) else {
-            let _ = writeln!(out, "[CPUID] usage: cpuid [leaf [subleaf]]");
-            return;
-        };
-        let sub = parts
-            .next()
-            .and_then(parse_hex_or_dec_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0);
-        let r = core::arch::x86_64::__cpuid_count(leaf, sub);
-        let _ = writeln!(
-            out,
-            "[CPUID] leaf=0x{:08X} sub=0x{:02X}: EAX=0x{:08X} EBX=0x{:08X} ECX=0x{:08X} EDX=0x{:08X}",
-            leaf, sub, r.eax, r.ebx, r.ecx, r.edx
-        );
-        return;
-    }
-    let l0 = core::arch::x86_64::__cpuid(0);
-    let l1 = core::arch::x86_64::__cpuid(1);
-    let l7 = if l0.eax >= 7 {
-        core::arch::x86_64::__cpuid_count(7, 0)
-    } else {
-        core::arch::x86_64::CpuidResult {
-            eax: 0,
-            ebx: 0,
-            ecx: 0,
-            edx: 0,
-        }
-    };
-    let apic_id = (l1.ebx >> 24) & 0xFF;
-    let max_pa = crate::mm::paging::detect_max_phys_bits();
-    let _ = writeln!(
-        out,
-        "[CPUID] max_leaf=0x{:X} APIC_ID={} MAXPHYADDR={}b DTS={}",
-        l0.eax,
-        apic_id,
-        max_pa,
-        cpu_has_dts()
-    );
-    let _ = writeln!(
-        out,
-        "  ISA: SSE2={} SSSE3={} SSE4.1={} AVX={} AVX2={} FMA3={} PCID={} INVPCID={} SMEP={} SMAP={}",
-        (l1.edx >> 26) & 1,
-        (l1.ecx >> 9) & 1,
-        (l1.ecx >> 19) & 1,
-        (l1.ecx >> 28) & 1,
-        (l7.ebx >> 5) & 1,
-        (l1.ecx >> 12) & 1,
-        (l1.ecx >> 17) & 1,
-        (l7.ebx >> 10) & 1,
-        (l7.ebx >> 7) & 1,
-        (l7.ebx >> 20) & 1,
-    );
-}
-
 /// Strikt Read-Only-whitelisted `msr`-Inspektor (`CPUID.06H:EAX[0]` vor `0x19C`/`0x1A2`!).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn cmd_msr(arg: &str, out: &mut String) {
@@ -434,20 +374,6 @@ pub fn cmd_msr(arg: &str, out: &mut String) {
         if let Some(tc) = crate::drivers::smc::read_intel_dts_temp_c() {
             let _ = writeln!(out, "  Intel DTS core temp: {} C", tc);
         }
-    }
-}
-
-/// Parst eine BDF-Angabe `bb:dd.f` (hex).
-pub fn parse_bdf(s: &str) -> Option<(u8, u8, u8)> {
-    let (bus_s, rest) = s.trim().split_once(':')?;
-    let (dev_s, func_s) = rest.split_once('.')?;
-    let bus = u8::from_str_radix(bus_s, 16).ok()?;
-    let dev = u8::from_str_radix(dev_s, 16).ok()?;
-    let func = u8::from_str_radix(func_s, 16).ok()?;
-    if dev < 32 && func < 8 {
-        Some((bus, dev, func))
-    } else {
-        None
     }
 }
 

@@ -32,27 +32,14 @@ use crate::proc::handle::{Errno, KernelServiceKind, RIGHT_READ, RIGHT_WRITE};
 use crate::proc::table::LeaseDesc;
 use crate::shell::registry::COMMAND_REGISTRY;
 
-/// Statische Beschreibungen der verbleibenden Ring-0-Builtins & Hardware-Inspektoren für `help`.
+/// Statische Beschreibungen des minimalen Ring-0-Shell-Kerns für `help`.
 pub const RING0_HELP_ENTRIES: &[(CommandCategory, &str, &str)] = &[
-    (CommandCategory::Proc, "run", "run <cmd|util applet> [args]"),
-    (CommandCategory::Core, "watch", "watch [ms] <cmd>"),
-    (CommandCategory::Other, "pci", "pci | lspci [-v]"),
     (
         CommandCategory::Other,
-        "usb",
-        "usb | lsusb | --ports | --rescan",
+        "run",
+        "run <cmd|util applet> [args]",
     ),
-    (CommandCategory::Other, "lsblk", "lsblk | disks | gpt <dev>"),
-    (
-        CommandCategory::Other,
-        "blk",
-        "blk read|unlock-test|test-write",
-    ),
-    (CommandCategory::Other, "ptwalk", "ptwalk <0xVA>"),
-    (CommandCategory::Other, "cpuid", "cpuid [leaf [sub]]"),
-    (CommandCategory::Other, "msr", "msr [name|0xHEX]"),
-    (CommandCategory::Other, "elfinfo", "elfinfo <pfad>"),
-    (CommandCategory::Other, "battery", "battery | smc"),
+    (CommandCategory::Other, "watch", "watch [ms] <cmd>"),
     (CommandCategory::Other, "trap", "trap bp|panic|gp|pf"),
 ];
 

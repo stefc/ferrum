@@ -29,12 +29,9 @@ pub const MAX_REGISTERED_COMMANDS: usize = 96;
 /// Obergrenze registrierter Utility-ELFs.
 pub const MAX_REGISTERED_UTILITIES: usize = 16;
 
-/// Geschützte Ring-0-Builtins und Hardware-Inspektoren, die niemals per `discovery`
-/// überlagert werden dürfen (sortiert für `binary_search`).
-pub const RING0_BUILTIN_COMMANDS: &[&str] = &[
-    "battery", "blk", "cpuid", "disks", "elfinfo", "gpt", "lsblk", "lspci", "lsusb", "msr", "pci",
-    "ptwalk", "run", "smc", "trap", "usb", "watch",
-];
+/// Ausschließlich der minimale Ring-0-Kern (`run`, `trap`, `watch`), der niemals per
+/// `discovery` überlagert werden darf (sortiert für `binary_search`).
+pub const RING0_BUILTIN_COMMANDS: &[&str] = &["run", "trap", "watch"];
 
 /// Prüft, ob `name` ein geschützter Ring-0-Builtin- oder Hardware-Inspektor-Befehl ist.
 #[inline]
