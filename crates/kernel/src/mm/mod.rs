@@ -1277,9 +1277,20 @@ unsafe fn build_and_activate_paging(
             CacheMode::Wb,
         )?;
 
+        // Apple-EFI-1.10-Quirk (A1278/A1425/A1502/A1181): `EFI_RUNTIME_SERVICES::{GetVariable,
+        // SetVariable}` dereferenzieren nach `ExitBootServices()` auch Daten in Regionen, die
+        // die Firmware als `EfiBootServicesData` (Typ 4), `EfiLoaderData` (Typ 2) oder
+        // `EfiACPIReclaimMemory` (Typ 9) gemeldet hat (z. B. A1278 `CR2 = 0x8AAF3020` aus
+        // `RIP = 0x08EE7109`). Deshalb mappt `KERNEL_EFI_PML4` (nur unter `cli` im
+        // `EfiRuntimeCallGuard` aktiv; `KERNEL_MASTER_PML4` bleibt Lower-Half-leer!) im
+        // 2-Pass-Verfahren sämtliche UEFI-Memory-Map-Regionen 1:1 (Pass 1: Daten/MMIO `NX`,
+        // Pass 2: `EfiRuntimeServicesCode` Typ 5 strikt `R+X` → garantiert `rwx_pages == 0`).
         for i in 0..desc_count {
             let ptr = (map_base + i * desc_size) as *const u8;
             let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
+            if mem_type == 5 {
+                continue;
+            }
             let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
             let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
             if num_pages == 0 || phys_start >= max_addr {
@@ -1293,18 +1304,6 @@ unsafe fn build_and_activate_paging(
             }
             let reg = PhysRegion::new(phys_start, phys_end);
             match mem_type {
-                // EfiRuntimeServicesCode: strikt R+X (`0` RWX-Pages!).
-                5 => {
-                    efi_builder.map_range(reg, PTE_PRESENT, CacheMode::Wb)?;
-                }
-                // EfiReservedMemoryType, EfiRuntimeServicesData, EfiACPIMemoryNVS: RW+NX+WB.
-                0 | 6 | 10 => {
-                    efi_builder.map_range(
-                        reg,
-                        PTE_PRESENT | PTE_WRITABLE | PTE_NX,
-                        CacheMode::Wb,
-                    )?;
-                }
                 // EfiMemoryMappedIO & PortSpace (SPI-Flash / NVRAM-Controller): RW+NX+UC.
                 11 | 12 => {
                     efi_builder.map_range(
@@ -1313,8 +1312,37 @@ unsafe fn build_and_activate_paging(
                         CacheMode::Uc,
                     )?;
                 }
-                _ => {}
+                // Alle übrigen RAM-/BootServices-/Loader-/ACPI-/RuntimeData-Regionen: RW+NX+WB.
+                _ => {
+                    efi_builder.map_range(
+                        reg,
+                        PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+                        CacheMode::Wb,
+                    )?;
+                }
             }
+        }
+        // Pass 2: `EfiRuntimeServicesCode` (Typ 5) explizit als strikt `R+X` (ohne `W`, ohne `NX`)
+        // drüberlegen, damit kein überlappender Deskriptor Runtime-Code auf `NX` oder `RWX` setzt.
+        for i in 0..desc_count {
+            let ptr = (map_base + i * desc_size) as *const u8;
+            let mem_type = unsafe { (ptr as *const u32).read_unaligned() };
+            if mem_type != 5 {
+                continue;
+            }
+            let phys_start = unsafe { (ptr.add(8) as *const u64).read_unaligned() };
+            let num_pages = unsafe { (ptr.add(24) as *const u64).read_unaligned() };
+            if num_pages == 0 || phys_start >= max_addr {
+                continue;
+            }
+            let phys_end = phys_start
+                .saturating_add(num_pages.saturating_mul(PAGE_SIZE as u64))
+                .min(max_addr);
+            if phys_end <= phys_start {
+                continue;
+            }
+            let reg = PhysRegion::new(phys_start, phys_end);
+            efi_builder.map_range(reg, PTE_PRESENT, CacheMode::Wb)?;
         }
         efi_builder.unmap_4k(0)?;
         pt_frames_used = pt_frames_used.saturating_add(efi_builder.pt_frames_used);

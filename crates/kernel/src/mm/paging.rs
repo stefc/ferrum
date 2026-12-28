@@ -1306,18 +1306,26 @@ mod tests {
         let mut efi = PageTableBuilder::new(virt_base, 36, &mut alloc).unwrap();
         efi.copy_upper_half_from(master_pml4);
 
-        // Lower-Half Identity für EfiRuntimeServicesCode (Typ 5 = R+X), Data (Typ 6 = RW+NX) & AP1 0x8000.
-        let rt_code_phys = 0x7E00_0000u64;
+        // Lower-Half Identity für EfiBootServicesData (Apple-EFI-1.10-Quirk, z. B. A1278 0x8AAF_3020),
+        // EfiRuntimeServicesData (Typ 6 = RW+NX), EfiRuntimeServicesCode (Typ 5 = R+X, Pass 2) & AP1 0x8000.
+        let bs_data_phys = 0x8AAF_3000u64;
+        let rt_code_phys = 0x08EE_7000u64;
         let rt_data_phys = 0x7E20_0000u64;
         efi.map_range(
-            PhysRegion::from_start_len(rt_code_phys, 0x10_000),
-            PTE_PRESENT,
+            PhysRegion::from_start_len(bs_data_phys, 0x10_000),
+            PTE_PRESENT | PTE_WRITABLE | PTE_NX,
             CacheMode::Wb,
         )
         .unwrap();
         efi.map_range(
             PhysRegion::from_start_len(rt_data_phys, 0x10_000),
             PTE_PRESENT | PTE_WRITABLE | PTE_NX,
+            CacheMode::Wb,
+        )
+        .unwrap();
+        efi.map_range(
+            PhysRegion::from_start_len(rt_code_phys, 0x10_000),
+            PTE_PRESENT,
             CacheMode::Wb,
         )
         .unwrap();
@@ -1330,13 +1338,17 @@ mod tests {
             assert_eq!(efi.pml4_entry(idx), master_ro.pml4_entry(idx));
         }
 
-        // EfiRuntimeServicesCode ist strikt R+X, EfiRuntimeServicesData RW+NX, Null unmapped.
+        // EfiRuntimeServicesCode ist strikt R+X, BootServicesData & RuntimeData RW+NX, Null unmapped.
         let (rc_pte, _) = efi.lookup(rt_code_phys).unwrap();
         assert_eq!(rc_pte & (PTE_WRITABLE | PTE_NX), 0);
+        let (bs_pte, _) = efi.lookup(bs_data_phys + 0x20).unwrap();
+        assert_ne!(bs_pte & PTE_WRITABLE, 0);
+        assert_ne!(bs_pte & PTE_NX, 0);
         let (rd_pte, _) = efi.lookup(rt_data_phys).unwrap();
         assert_ne!(rd_pte & PTE_WRITABLE, 0);
         assert_ne!(rd_pte & PTE_NX, 0);
         assert!(efi.lookup(0).is_none());
+        assert!(master_ro.lower_half_is_empty());
         assert_eq!(efi.count_rwx_leaf_pages(), 0);
     }
 }
