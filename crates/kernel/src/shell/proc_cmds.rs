@@ -35,7 +35,11 @@ use crate::proc::sched_proc::{run_process_sync, Ring3RunOutcome, PROCESS_TABLE};
 use crate::proc::table::{ProcessSummary, SpawnRequest};
 use crate::shell::registry::{RegisteredCommand, RegisteredUtility, COMMAND_REGISTRY};
 
-/// Standardpfad des signierten Multi-Entry-Ring-3-Binaries auf der Boot-ESP.
+/// Standardverzeichnis signierter Multi-Entry-Ring-3-Utilities auf der Boot-ESP.
+pub const FERRUM_UTILS_ESP_DIR: &str = "/boot/efi/EFI/FERRUM";
+
+/// Standardpfad von `coreutils.elf` (für Kompatibilitäts-Abfragen).
+#[allow(dead_code)]
 pub const COREUTILS_ESP_PATH: &str = "/boot/efi/EFI/FERRUM/coreutils.elf";
 
 /// Gecachte [`ElfObjectId`] von `coreutils.elf` (`0` = noch nicht geladen).
@@ -623,8 +627,10 @@ pub fn format_utils_table(
     }
 }
 
-/// Lädt `/boot/efi/EFI/FERRUM/coreutils.elf` einmalig beim Boot, prüft die Ed25519-Signatur
-/// via `VerifiedElfCache` und führt den Ring-3-Boot-Selbsttest (`mem`, `date` kalt + `date` warm) aus.
+/// Lädt beim Boot alle `*.elf`-Utilities aus `/boot/efi/EFI/FERRUM/` in deterministischer
+/// Reihenfolge, prüft für jedes Binary die Ed25519-Signatur & `W^X`-Segmente via
+/// `VerifiedElfCache`, führt jeweils `__discover` mit exklusivem `CAP_DISCOVERY` aus und
+/// startet anschließend den kompakten Ring-3-Boot-Selbsttest (`mem`, `date` kalt + `date` warm).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -632,7 +638,7 @@ pub fn format_utils_table(
     feature = "target-a1502"
 ))]
 #[inline(never)]
-pub fn boot_load_and_selftest_coreutils<F: FnMut(&str)>(
+pub fn boot_discover_and_selftest_utilities<F: FnMut(&str)>(
     vfs: &mut crate::fs::VfsState,
     storage: &mut crate::drivers::storage::BlockSubsystem,
     usb: &mut crate::drivers::usb::UsbSubsystem,
@@ -641,102 +647,202 @@ pub fn boot_load_and_selftest_coreutils<F: FnMut(&str)>(
     mut emit: F,
 ) {
     let mut line = String::new();
-    let meta = match vfs.stat_path(COREUTILS_ESP_PATH, storage, usb, plat) {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = writeln!(
-                line,
-                "[PROC-ERR] coreutils.elf fehlt unter {} ({}) — Ring-3-Boot-Selbsttest uebersprungen",
-                COREUTILS_ESP_PATH,
-                e.as_str()
-            );
-            emit(&line);
-            return;
-        }
-    };
-    if meta.size == 0 || meta.size > 2 * 1024 * 1024 {
+    let mut entries = Vec::new();
+    if let Err(e) = vfs.read_dir(FERRUM_UTILS_ESP_DIR, storage, usb, plat, &mut entries) {
         let _ = writeln!(
             line,
-            "[PROC-ERR] coreutils.elf ungueltige Groesse {} B",
-            meta.size
+            "[PROC-ERR] {} nicht lesbar ({}) — Ring-3-Auto-Discovery uebersprungen",
+            FERRUM_UTILS_ESP_DIR,
+            e.as_str()
         );
         emit(&line);
         return;
     }
 
-    let mut buf = Vec::new();
-    if buf.try_reserve_exact(meta.size as usize).is_err() {
-        emit("[PROC-ERR] OOM beim Laden von coreutils.elf\n");
+    let mut elf_files: Vec<String> = entries
+        .into_iter()
+        .filter(|e| {
+            e.kind == ferrum_hal::fs::FsNodeKind::File
+                && !e.name.starts_with('.')
+                && e.name.to_ascii_lowercase().ends_with(".elf")
+        })
+        .map(|e| e.name)
+        .collect();
+    // Deterministische Reihenfolge (`coreutils.elf`, `fsutils.elf`, `hudutils.elf`, `kbdutils.elf`),
+    // ohne `sort_by_key` (`driftsort_main` = 4 KiB Stack!).
+    elf_files.sort_unstable_by_key(|a| a.to_ascii_lowercase());
+
+    if elf_files.is_empty() {
+        let _ = writeln!(
+            line,
+            "[PROC-ERR] Keine *.elf unter {} gefunden — Ring-3-Auto-Discovery leer",
+            FERRUM_UTILS_ESP_DIR
+        );
+        emit(&line);
         return;
     }
-    buf.resize(meta.size as usize, 0);
-    let mut off = 0u64;
-    while off < meta.size {
-        let want = (meta.size - off).min(4096) as usize;
-        match vfs.read_file_range(
-            COREUTILS_ESP_PATH,
-            off,
-            &mut buf[off as usize..off as usize + want],
-            storage,
-            usb,
-            plat,
-        ) {
-            Ok(0) => break,
-            Ok(n) => off += n as u64,
+
+    let mut total_utils = 0usize;
+    let mut total_cmds = 0usize;
+
+    for fname in &elf_files {
+        let fname_low = fname.to_ascii_lowercase();
+        let util_name = fname_low.strip_suffix(".elf").unwrap_or(&fname_low);
+        let full_path = alloc::format!("{}/{}", FERRUM_UTILS_ESP_DIR, fname);
+
+        line.clear();
+        let meta = match vfs.stat_path(&full_path, storage, usb, plat) {
+            Ok(m) => m,
             Err(e) => {
                 let _ = writeln!(
                     line,
-                    "[PROC-ERR] coreutils.elf Lesefehler bei off={}: {}",
-                    off,
+                    "[PROC-ERR] {} stat fehlgeschlagen ({})",
+                    full_path,
                     e.as_str()
                 );
                 emit(&line);
-                return;
+                continue;
             }
-        }
-    }
-    buf.truncate(off as usize);
-
-    let t0 = crate::platform::read_tsc();
-    let elf_id = match verify_and_cache_elf(
-        &buf,
-        &ferrum_common::EMBEDDED_USER_ELF_SIGNING_PUBKEY,
-        ferrum_common::uelf::DEFAULT_USER_ELF_KEY_ID,
-    ) {
-        Ok(id) => id,
-        Err(e) => {
-            let reason = match e {
-                ElfCacheError::Verify(ve) => ve.as_str(),
-                ElfCacheError::OutOfMemory => "OutOfMemory",
-                ElfCacheError::CacheFull => "CacheFull",
-                ElfCacheError::InvalidObject => "InvalidObject",
-            };
+        };
+        if meta.size == 0 || meta.size > 2 * 1024 * 1024 {
             let _ = writeln!(
                 line,
-                "[PROC-ERR] coreutils.elf Signatur-/W^X-Verifikation fehlgeschlagen: {} ({} B)",
-                reason,
-                buf.len()
+                "[PROC-ERR] {} ungueltige Groesse {} B",
+                fname_low, meta.size
             );
             emit(&line);
-            return;
+            continue;
         }
-    };
-    let verify_us = ticks_to_us(crate::platform::read_tsc().wrapping_sub(t0), tsc_hz);
-    COREUTILS_ELF_ID.store(elf_id.0, Ordering::Release);
-    let _ = discover_utility_elf(elf_id, "coreutils", COREUTILS_ESP_PATH, buf.len());
 
-    let applet_cnt = lookup_verified_elf(elf_id)
-        .map(|o| o.applets.len())
-        .unwrap_or(0);
+        let mut buf = Vec::new();
+        if buf.try_reserve_exact(meta.size as usize).is_err() {
+            let _ = writeln!(line, "[PROC-ERR] OOM beim Laden von {}", fname_low);
+            emit(&line);
+            continue;
+        }
+        buf.resize(meta.size as usize, 0);
+        let mut off = 0u64;
+        let mut read_err = None;
+        while off < meta.size {
+            let want = (meta.size - off).min(4096) as usize;
+            match vfs.read_file_range(
+                &full_path,
+                off,
+                &mut buf[off as usize..off as usize + want],
+                storage,
+                usb,
+                plat,
+            ) {
+                Ok(0) => break,
+                Ok(n) => off += n as u64,
+                Err(e) => {
+                    read_err = Some(e);
+                    break;
+                }
+            }
+        }
+        if let Some(e) = read_err {
+            let _ = writeln!(
+                line,
+                "[PROC-ERR] {} Lesefehler bei off={}: {}",
+                fname_low,
+                off,
+                e.as_str()
+            );
+            emit(&line);
+            continue;
+        }
+        buf.truncate(off as usize);
+
+        let t0 = crate::platform::read_tsc();
+        let elf_id = match verify_and_cache_elf(
+            &buf,
+            &ferrum_common::EMBEDDED_USER_ELF_SIGNING_PUBKEY,
+            ferrum_common::uelf::DEFAULT_USER_ELF_KEY_ID,
+        ) {
+            Ok(id) => id,
+            Err(e) => {
+                let reason = match e {
+                    ElfCacheError::Verify(ve) => ve.as_str(),
+                    ElfCacheError::OutOfMemory => "OutOfMemory",
+                    ElfCacheError::CacheFull => "CacheFull",
+                    ElfCacheError::InvalidObject => "InvalidObject",
+                };
+                let _ = writeln!(
+                    line,
+                    "[PROC-ERR] {} Signatur-/W^X-Verifikation fehlgeschlagen: {} ({} B)",
+                    fname_low,
+                    reason,
+                    buf.len()
+                );
+                emit(&line);
+                continue;
+            }
+        };
+        let verify_us = ticks_to_us(crate::platform::read_tsc().wrapping_sub(t0), tsc_hz);
+        if util_name == "coreutils" {
+            COREUTILS_ELF_ID.store(elf_id.0, Ordering::Release);
+        }
+
+        let (reg_cnt, rej_cnt) =
+            match discover_utility_elf(elf_id, util_name, &full_path, buf.len()) {
+                Ok(counts) => counts,
+                Err(e) => {
+                    let _ = writeln!(
+                        line,
+                        "[PROC-ERR] {} __discover fehlgeschlagen: {}",
+                        fname_low, e
+                    );
+                    emit(&line);
+                    continue;
+                }
+            };
+
+        total_utils += 1;
+        total_cmds += reg_cnt;
+
+        let applet_cnt = lookup_verified_elf(elf_id)
+            .map(|o| o.applets.len())
+            .unwrap_or(0);
+        if rej_cnt > 0 {
+            let _ = writeln!(
+                line,
+                "[PROC] {} verified ({} B, {} applets, {} cmds, {} rejected, {} us, key_id={})",
+                fname_low,
+                buf.len(),
+                applet_cnt,
+                reg_cnt,
+                rej_cnt,
+                verify_us,
+                ferrum_common::uelf::DEFAULT_USER_ELF_KEY_ID
+            );
+        } else {
+            let _ = writeln!(
+                line,
+                "[PROC] {} verified ({} B, {} applets, {} cmds, {} us, key_id={})",
+                fname_low,
+                buf.len(),
+                applet_cnt,
+                reg_cnt,
+                verify_us,
+                ferrum_common::uelf::DEFAULT_USER_ELF_KEY_ID
+            );
+        }
+        emit(&line);
+    }
+
+    line.clear();
     let _ = writeln!(
         line,
-        "[PROC] coreutils.elf verified ({} B, {} applets, {} us, key_id={})",
-        buf.len(),
-        applet_cnt,
-        verify_us,
-        ferrum_common::uelf::DEFAULT_USER_ELF_KEY_ID
+        "[PROC] discovered {} utilities ({} commands) from {}/",
+        total_utils, total_cmds, FERRUM_UTILS_ESP_DIR
     );
     emit(&line);
+
+    if coreutils_elf_id().is_none() {
+        emit("[PROC-ERR] coreutils.elf nicht geladen — Ring-3-Selbsttest uebersprungen\n");
+        return;
+    }
 
     // Ring-3-Boot-Selbsttest: `mem` (kalt), `date` (kalt), `date` (warm aus Parked-Pool!).
     let mem_res = run_coreutils_applet("mem", true);
@@ -771,6 +877,106 @@ pub fn boot_load_and_selftest_coreutils<F: FnMut(&str)>(
         }
     }
     emit(&line);
+}
+
+/// Führt `run <cmd|util applet> [args...]` mit aktivem `ActiveShellContextGuard` aus
+/// (liefert `(formatierter Output, PendingShellAction)`).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+pub fn execute_run_command(rest: &str, cwd: &str, tsc_hz: u64) -> (String, PendingShellAction) {
+    let mut out = String::new();
+    if rest.is_empty() {
+        let _ = writeln!(out, "[RUN] usage: run <cmd|util applet> [args...]");
+        return (out, PendingShellAction::None);
+    }
+    let mut parts = rest.splitn(3, char::is_whitespace);
+    let tok0 = parts.next().unwrap_or("").trim();
+    let tok1 = parts.next().map(str::trim).unwrap_or("");
+    let tok2 = parts.next().map(str::trim).unwrap_or("");
+
+    let run_res = if let Some(util) = COMMAND_REGISTRY.lock().lookup_utility(tok0) {
+        if tok1.is_empty() {
+            Err("usage: run <utility> <applet> [args...]")
+        } else if let Some(elf_obj) = lookup_verified_elf(util.elf_id) {
+            if let Some((idx, entry)) = elf_obj.find_applet_by_name(tok1) {
+                let caps = entry.required_caps & !CAP_BIT_DISCOVERY;
+                run_elf_applet_with_args(
+                    util.elf_id,
+                    idx as u16,
+                    caps,
+                    tok1,
+                    tok2,
+                    cwd,
+                    true,
+                    false,
+                )
+            } else {
+                Err("unbekanntes Applet im Utility")
+            }
+        } else {
+            Err("Utility-ELF nicht im Cache")
+        }
+    } else if let Some(reg_cmd) = COMMAND_REGISTRY.lock().lookup(tok0) {
+        let args_tail = rest.strip_prefix(tok0).unwrap_or("").trim();
+        run_elf_applet_with_args(
+            reg_cmd.elf_id,
+            reg_cmd.applet_idx,
+            reg_cmd.effective_caps,
+            tok0,
+            args_tail,
+            cwd,
+            true,
+            false,
+        )
+    } else {
+        run_coreutils_applet(tok0, false).map(|(o, c, dt)| (o, c, PendingShellAction::None, dt))
+    };
+
+    let label = if tok1.is_empty() { tok0 } else { tok1 };
+    let mut action = PendingShellAction::None;
+    match run_res {
+        Ok((Ring3RunOutcome::Exited(code), captured, act, ticks)) => {
+            action = act;
+            if !captured.is_empty() {
+                out.push_str(&captured);
+                if !captured.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            let _ = writeln!(
+                out,
+                "[PROC] '{}' exited with code={} ({} us)",
+                label,
+                code,
+                ticks_to_us(ticks, tsc_hz)
+            );
+        }
+        Ok((Ring3RunOutcome::Faulted(fi), captured, _, ticks)) => {
+            if !captured.is_empty() {
+                out.push_str(&captured);
+                if !captured.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            let _ = writeln!(
+                out,
+                "[PROC] '{}' isolated Ring-3 fault: vec={} err=0x{:X} cr2=0x{:X} rip=0x{:X} ({} us, 0 kernel impact)",
+                label,
+                fi.vector,
+                fi.error_code,
+                fi.cr2,
+                fi.rip,
+                ticks_to_us(ticks, tsc_hz)
+            );
+        }
+        Ok((Ring3RunOutcome::NotRunnable, _, _, _)) => {
+            let _ = writeln!(out, "[PROC] '{}' nicht ausfuehrbar", label);
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[PROC] run '{}': {}", rest, e);
+        }
+    }
+    (out, action)
 }
 
 #[inline]
@@ -871,105 +1077,6 @@ pub fn try_execute_proc_command(cmd: &str, tsc_hz: u64, out: &mut String) -> boo
                     (ring.snapshot_vec(), ring.total_events)
                 };
                 format_ipctrace_ring(enabled, &snap, snap.len(), total, tsc_hz, out);
-            }
-        }
-        return true;
-    }
-
-    if cmd == "run" || cmd.starts_with("run ") {
-        let rest = cmd.strip_prefix("run").unwrap_or("").trim();
-        if rest.is_empty() {
-            let _ = writeln!(out, "[RUN] usage: run <cmd|util applet> [args...]");
-            return true;
-        }
-        let mut parts = rest.splitn(3, char::is_whitespace);
-        let tok0 = parts.next().unwrap_or("").trim();
-        let tok1 = parts.next().map(str::trim).unwrap_or("");
-        let tok2 = parts.next().map(str::trim).unwrap_or("");
-
-        // 1. Prüfen, ob tok0 ein registriertes Utility (`run <util> <applet> [args]`) ist.
-        let run_res = if let Some(util) = COMMAND_REGISTRY.lock().lookup_utility(tok0) {
-            if tok1.is_empty() {
-                Err("usage: run <utility> <applet> [args...]")
-            } else if let Some(elf_obj) = lookup_verified_elf(util.elf_id) {
-                if let Some((idx, entry)) = elf_obj.find_applet_by_name(tok1) {
-                    let caps = entry.required_caps & !CAP_BIT_DISCOVERY;
-                    run_elf_applet_with_args(
-                        util.elf_id,
-                        idx as u16,
-                        caps,
-                        tok1,
-                        tok2,
-                        "/",
-                        true,
-                        false,
-                    )
-                    .map(|(o, c, _, dt)| (o, c, dt))
-                } else {
-                    Err("unbekanntes Applet im Utility")
-                }
-            } else {
-                Err("Utility-ELF nicht im Cache")
-            }
-        } else if let Some(reg_cmd) = COMMAND_REGISTRY.lock().lookup(tok0) {
-            // 2. Registrierter Ring-3-Befehl (`run <cmd> [args...]`)
-            let args_tail = rest.strip_prefix(tok0).unwrap_or("").trim();
-            run_elf_applet_with_args(
-                reg_cmd.elf_id,
-                reg_cmd.applet_idx,
-                reg_cmd.effective_caps,
-                tok0,
-                args_tail,
-                "/",
-                true,
-                false,
-            )
-            .map(|(o, c, _, dt)| (o, c, dt))
-        } else {
-            // 3. Abwärtskompatibles Legacy-Applet aus `coreutils.elf` (`run mem|date|faulttest`)
-            run_coreutils_applet(tok0, false)
-        };
-
-        let label = if tok1.is_empty() { tok0 } else { tok1 };
-        match run_res {
-            Ok((Ring3RunOutcome::Exited(code), captured, ticks)) => {
-                if !captured.is_empty() {
-                    out.push_str(&captured);
-                    if !captured.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
-                let _ = writeln!(
-                    out,
-                    "[PROC] '{}' exited with code={} ({} us)",
-                    label,
-                    code,
-                    ticks_to_us(ticks, tsc_hz)
-                );
-            }
-            Ok((Ring3RunOutcome::Faulted(fi), captured, ticks)) => {
-                if !captured.is_empty() {
-                    out.push_str(&captured);
-                    if !captured.ends_with('\n') {
-                        out.push('\n');
-                    }
-                }
-                let _ = writeln!(
-                    out,
-                    "[PROC] '{}' isolated Ring-3 fault: vec={} err=0x{:X} cr2=0x{:X} rip=0x{:X} ({} us, 0 kernel impact)",
-                    label,
-                    fi.vector,
-                    fi.error_code,
-                    fi.cr2,
-                    fi.rip,
-                    ticks_to_us(ticks, tsc_hz)
-                );
-            }
-            Ok((Ring3RunOutcome::NotRunnable, _, _)) => {
-                let _ = writeln!(out, "[PROC] '{}' nicht ausfuehrbar", label);
-            }
-            Err(e) => {
-                let _ = writeln!(out, "[PROC] run '{}': {}", rest, e);
             }
         }
         return true;

@@ -20,9 +20,15 @@ CARGO_FLAGS       := $(if $(filter release,$(PROFILE)),--release,)
 BOOT_FEATURES     := $(if $(filter 1,$(REQUIRE_SIGNED)),--features require-signed-kernel,)
 ESP_DIR           := target/esp
 KERNELS_DIR       := target/kernels
-COREUTILS_DIR     := target/coreutils
+USERUTILS_DIR     := target/userutils
 COREUTILS_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/coreutils
-COREUTILS_SIGNED  := $(COREUTILS_DIR)/coreutils.elf
+FSUTILS_RAW       := target/$(USER_SSE2_NAME)/$(PROFILE)/fsutils
+KBDUTILS_RAW      := target/$(USER_SSE2_NAME)/$(PROFILE)/kbdutils
+HUDUTILS_RAW      := target/$(USER_SSE2_NAME)/$(PROFILE)/hudutils
+COREUTILS_SIGNED  := $(USERUTILS_DIR)/coreutils.elf
+FSUTILS_SIGNED    := $(USERUTILS_DIR)/fsutils.elf
+KBDUTILS_SIGNED   := $(USERUTILS_DIR)/kbdutils.elf
+HUDUTILS_SIGNED   := $(USERUTILS_DIR)/hudutils.elf
 DEV_USER_KEY_PFX  := target/dev-keys/user-signing
 USER_SIGN_KEY     := $(if $(FERRUM_SIGNING_KEY),$(FERRUM_SIGNING_KEY),$(DEV_USER_KEY_PFX).key)
 USER_SIGN_PUB_ENV := $(if $(FERRUM_SIGNING_KEY),,FERRUM_USER_ELF_PUBKEY=$(CURDIR)/$(DEV_USER_KEY_PFX).pub)
@@ -34,7 +40,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release user-signing-key coreutils coreutils-release kernels kernels-release stack-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
+.PHONY: help build release user-signing-key coreutils coreutils-release userutils userutils-release kernels kernels-release stack-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -70,7 +76,7 @@ user-signing-key:
 	fi
 
 coreutils: user-signing-key
-	mkdir -p $(COREUTILS_DIR)
+	mkdir -p $(USERUTILS_DIR)
 	cargo build -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(COREUTILS_RAW) -o $(COREUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
@@ -78,6 +84,24 @@ coreutils: user-signing-key
 
 coreutils-release:
 	$(MAKE) PROFILE=release coreutils
+
+userutils: coreutils
+	mkdir -p $(USERUTILS_DIR)
+	cargo build -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(FSUTILS_RAW) -o $(FSUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/fsutils/applets.txt
+	cargo build -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(KBDUTILS_RAW) -o $(KBDUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/kbdutils/applets.txt
+	cargo build -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(HUDUTILS_RAW) -o $(HUDUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/hudutils/applets.txt
+
+userutils-release:
+	$(MAKE) PROFILE=release userutils
 
 kernels: user-signing-key
 	mkdir -p $(KERNELS_DIR)
@@ -98,27 +122,27 @@ kernels-release:
 	$(MAKE) PROFILE=release kernels
 	$(MAKE) stack-check
 
-esp: build kernels coreutils
+esp: build kernels userutils
 	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
 	cp $(EFI32_NAMED) $(EFI32_DEST)
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
-	cp $(COREUTILS_SIGNED) $(ESP_DIR)/EFI/FERRUM/coreutils.elf
+	cp $(USERUTILS_DIR)/*.elf $(ESP_DIR)/EFI/FERRUM/
 
-esp-release: release kernels-release coreutils-release
+esp-release: release kernels-release userutils-release
 	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
 	cp $(EFI32_NAMED) $(EFI32_DEST)
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
-	cp $(COREUTILS_SIGNED) $(ESP_DIR)/EFI/FERRUM/coreutils.elf
+	cp $(USERUTILS_DIR)/*.elf $(ESP_DIR)/EFI/FERRUM/
 
-image: build kernels coreutils
-	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(COREUTILS_SIGNED)
+image: build kernels userutils
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(USERUTILS_DIR)
 
-image-release: release kernels-release coreutils-release
-	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(COREUTILS_SIGNED)
+image-release: release kernels-release userutils-release
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(USERUTILS_DIR)
 
 run: esp-release
 	./scripts/run-qemu.sh $(ESP_DIR)
@@ -198,6 +222,9 @@ check:
 	cargo check -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD)
 	cargo check -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD)
 	cargo check -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 
 fmt:
 	cargo fmt --all
@@ -239,6 +266,9 @@ clippy:
 	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
 	cargo clippy -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 
 clean:
 	cargo clean

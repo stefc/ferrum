@@ -346,11 +346,32 @@ pub fn execute_command<F: FnMut(&str)>(
         return ShellAction::None;
     }
 
-    // 1. Direkter Ring-3-Utility-Dispatch ohne `run` für alle per `__discover` gemeldeten Befehle!
     let (verb, args) = match cmd.split_once(char::is_whitespace) {
         Some((v, r)) => (v, r.trim()),
         None => (cmd, ""),
     };
+
+    // 1. Expliziter `run <cmd|util applet> [args...]`-Start mit aktivem `ActiveShellContextGuard`!
+    if verb == "run" {
+        let cwd = String::from(ctx.vfs.cwd());
+        let tsc_hz = ctx.tsc_hz;
+        let (out_str, pending_act) = {
+            // SAFETY: `ctx` wird erst nach dem Drop von `_guard` wieder berührt.
+            let _guard = unsafe { ActiveShellContextGuard::enter(ctx) };
+            crate::shell::proc_cmds::execute_run_command(args, &cwd, tsc_hz)
+        };
+        let act = translate_pending_action(pending_act);
+        if matches!(act, ShellAction::Clear) {
+            serial_write_str("\x1b[2J\x1b[H");
+        }
+        if !out_str.is_empty() {
+            serial_write_str(&out_str);
+            ctx.tty_srv.push_log_str(&out_str);
+        }
+        return act;
+    }
+
+    // 2. Direkter Ring-3-Utility-Dispatch ohne `run` für alle per `__discover` gemeldeten Befehle!
     if let Some(reg_cmd) = crate::shell::registry::COMMAND_REGISTRY.lock().lookup(verb) {
         return execute_registered_ring3_command(&reg_cmd, verb, args, ctx, &mut serial_write_str);
     }

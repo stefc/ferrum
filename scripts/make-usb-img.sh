@@ -19,7 +19,7 @@ EFI_BIN="${1:-}"
 OUT_IMG="${2:-}"
 KERNELS_DIR="${3:-${SCRIPT_DIR}/../target/kernels}"
 EFI32_BIN="${4:-$(dirname "${EFI_BIN}")/ferrumOs.efi32}"
-COREUTILS_BIN="${5:-${SCRIPT_DIR}/../target/coreutils/coreutils.elf}"
+USERUTILS_PATH="${5:-${SCRIPT_DIR}/../target/userutils}"
 
 if [[ -z "${EFI_BIN}" || -z "${OUT_IMG}" ]]; then
   echo "Verwendung: $0 <ferrumOs.efi64> <output.img> [kernels-dir] [ferrumOs.efi32]" >&2
@@ -92,10 +92,24 @@ if [[ "${KERNEL_COUNT}" -eq 0 ]]; then
   exit 1
 fi
 
-# Signiertes Ring-3-Binary `coreutils.elf` unter ::/EFI/FERRUM/ ablegen (M11).
-if [[ -f "${COREUTILS_BIN}" ]]; then
+# Signierte Ring-3-Utilities (`coreutils.elf`, `fsutils.elf`, `kbdutils.elf`, `hudutils.elf`)
+# unter ::/EFI/FERRUM/ ablegen (unterstützt Verzeichnis oder abwärtskompatible Einzel-ELF-Datei).
+UTIL_COUNT=0
+if [[ -d "${USERUTILS_PATH}" ]]; then
+  shopt -s nullglob
+  UTIL_FILES=("${USERUTILS_PATH}"/*.elf)
+  shopt -u nullglob
+  if [[ "${#UTIL_FILES[@]}" -gt 0 ]]; then
+    mmd -i "${PART_IMG}" ::/EFI/FERRUM
+    for uelf in "${UTIL_FILES[@]}"; do
+      mcopy -i "${PART_IMG}" "${uelf}" "::/EFI/FERRUM/$(basename "${uelf}")"
+      UTIL_COUNT=$((UTIL_COUNT + 1))
+    done
+  fi
+elif [[ -f "${USERUTILS_PATH}" ]]; then
   mmd -i "${PART_IMG}" ::/EFI/FERRUM
-  mcopy -i "${PART_IMG}" "${COREUTILS_BIN}" ::/EFI/FERRUM/coreutils.elf
+  mcopy -i "${PART_IMG}" "${USERUTILS_PATH}" "::/EFI/FERRUM/$(basename "${USERUTILS_PATH}")"
+  UTIL_COUNT=1
 fi
 
 # Optional kleine Kennungsdatei mit Version ablegen
@@ -105,10 +119,11 @@ if [[ -f "${SCRIPT_DIR}/../Cargo.toml" ]]; then
 fi
 INFO_FILE="$(mktemp --tmpdir ferrum-info-XXXXXX.txt)"
 trap 'rm -f "${PART_IMG}" "${INFO_FILE}"' EXIT
-printf "FerrumOS Version: %s\nBootloader64: ferrumOs.efi64 (/EFI/BOOT/BOOTX64.EFI)\nBootloader32: %s\nKernels: %d\n" \
+printf "FerrumOS Version: %s\nBootloader64: ferrumOs.efi64 (/EFI/BOOT/BOOTX64.EFI)\nBootloader32: %s\nKernels: %d\nUserUtils: %d\n" \
   "${VERSION}" \
   "$( [[ "${HAS_EFI32}" == "ja" ]] && echo "ferrumOs.efi32 (/EFI/BOOT/BOOTIA32.EFI)" || echo "nicht enthalten" )" \
-  "${KERNEL_COUNT}" > "${INFO_FILE}"
+  "${KERNEL_COUNT}" \
+  "${UTIL_COUNT}" > "${INFO_FILE}"
 mcopy -i "${PART_IMG}" "${INFO_FILE}" ::/FERRUM.TXT
 
 # Apple-EFI-Startup-Manager-Icon (.VolumeIcon.icns) generieren und ins Root der ESP kopieren

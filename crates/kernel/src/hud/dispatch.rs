@@ -1269,6 +1269,7 @@ fn apply_pipe_and_redirect(
             return 1;
         }
     } else if let Some(sess) = rt.sessions.get_mut(dir) {
+        serial_write_str(&filtered);
         sess.server.push_log_str(&filtered);
     }
     0
@@ -1340,7 +1341,11 @@ fn exec_shell_cmd_into_session(
         now_ms,
         tty_srv: target_srv,
     };
-    let res = crate::shell::execute_command(trimmed_base, &mut ctx, serial_write_str);
+    let res = crate::shell::execute_command(trimmed_base, &mut ctx, |s: &str| {
+        if !use_capture {
+            serial_write_str(s);
+        }
+    });
     if let Some(cap) = sink_srv {
         for line in cap.iter_recent_lines(512) {
             captured_buf.push_str(line);

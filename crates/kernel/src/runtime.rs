@@ -1137,9 +1137,10 @@ pub(crate) fn init_pci_and_usb(
         crate::services::BootStage::AutoMount,
         crate::platform::read_tsc(),
     );
-    // M11 Ring-3-Boot-Selbsttest: signiertes `/boot/efi/EFI/FERRUM/coreutils.elf` einmalig
-    // verifizieren (`VerifiedElfCache`) und `mem` + `date` (kalt & Parked-Warm-Rebirth) ausführen.
-    crate::shell::proc_cmds::boot_load_and_selftest_coreutils(
+    // M11 Ring-3-Auto-Discovery & Boot-Selbsttest: alle signierten `/boot/efi/EFI/FERRUM/*.elf`
+    // einmalig verifizieren (`VerifiedElfCache`), per `__discover` registrieren und `mem` + `date`
+    // (kalt & Parked-Warm-Rebirth) ausführen.
+    crate::shell::proc_cmds::boot_discover_and_selftest_utilities(
         &mut rt.vfs,
         &mut rt.storage,
         &mut rt.usb,
