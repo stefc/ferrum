@@ -147,17 +147,19 @@ kernels-release:
 	$(MAKE) stack-check
 
 esp: build kernels userutils
-	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM
+	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM $(ESP_DIR)/System/Library/CoreServices
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
+	cp $(EFI_NAMED) $(ESP_DIR)/System/Library/CoreServices/boot.efi
 	cp $(EFI32_NAMED) $(EFI32_DEST)
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 	cp $(USERUTILS_DIR)/*.elf $(ESP_DIR)/EFI/FERRUM/
 
 esp-release: release kernels-release userutils-release
-	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM
+	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM $(ESP_DIR)/System/Library/CoreServices
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
+	cp $(EFI_NAMED) $(ESP_DIR)/System/Library/CoreServices/boot.efi
 	cp $(EFI32_NAMED) $(EFI32_DEST)
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 	cp $(USERUTILS_DIR)/*.elf $(ESP_DIR)/EFI/FERRUM/

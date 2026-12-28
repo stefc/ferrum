@@ -109,10 +109,11 @@ mtype -i target/ferrumos.img@@1048576 ::/FERRUM.TXT
 
 - `::/.VolumeIcon.icns` muss Legacy-Chunks (`it32`, `t8mk` – nötig für ältere Intel-Mac-EFIs)
   **und** PNG-Chunks (`ic07`, `ic08`) enthalten.
-- `::/EFI/BOOT/.disk_label` (`12 px`) und `.disk_label_2x` (`24 px`): Version `0x01`, nur 15 reine
-  Mac-Graustufen ohne `0xD5`, `mattrib +h` gesetzt. Bekannte Grenze: `MacBook5,2` (`MB52.0088`,
-  EFI `0x0001000A`) zeigt auf unblessed FAT32-USB trotz gültigem `.disk_label*` + `+h` weiter
-  `"EFI Boot"`.
+- `::/EFI/BOOT/.disk_label` (`12 px`) und `.disk_label_2x` (`24 px`) **sowie** unter
+  `::/System/Library/CoreServices/` neben `boot.efi`: Version `0x01`, nur 15 reine
+  Mac-Graustufen ohne `0xD5`, `mattrib +h` gesetzt. Wichtig für `MacBook5,2` (`MB52.0088`,
+  EFI `0x0001000A`): Nur mit `/System/Library/CoreServices/boot.efi` + dortigem `.disk_label*`
+  rendert der A1181-Startup-Manager auf FAT32 das eigene `ϜerrumΩΣ`-Label statt `"EFI Boot"`.
 
 ## 5. GOP-Bootscreen, `boot.log`, `<MODELL>-hardware.txt` & Boot-Tasten
 

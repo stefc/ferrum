@@ -70,7 +70,14 @@ truncate -s "${PART_SIZE_MIB}M" "${PART_IMG}"
 mkfs.fat -F 32 -s 1 -n "FERRUMOS" "${PART_IMG}" >/dev/null
 mmd -i "${PART_IMG}" ::/EFI
 mmd -i "${PART_IMG}" ::/EFI/BOOT
+mmd -i "${PART_IMG}" ::/System
+mmd -i "${PART_IMG}" ::/System/Library
+mmd -i "${PART_IMG}" ::/System/Library/CoreServices
 mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/EFI/BOOT/BOOTX64.EFI
+# Klassischer Apple-EFI-Booter-Pfad: sorgt selbst auf älteren Apple-EFIs (A1181 MacBook5,2
+# `MB52.0088`, EFI `0x0001000A`) auf FAT32 dafür, dass der Startup Manager den Stick als
+# natives Apple-Boot-Volume erkennt und `.disk_label` statt `"EFI Boot"` anzeigt!
+mcopy -i "${PART_IMG}" "${EFI_BIN}" ::/System/Library/CoreServices/boot.efi
 HAS_EFI32="nein"
 if [[ -f "${EFI32_BIN}" ]]; then
   mcopy -i "${PART_IMG}" "${EFI32_BIN}" ::/EFI/BOOT/BOOTIA32.EFI
@@ -160,8 +167,13 @@ if [[ -x "${LABEL_SCRIPT}" ]] && \
   mcopy -i "${PART_IMG}" "${LABEL_1X}" ::/EFI/BOOT/.disk_label
   mcopy -i "${PART_IMG}" "${LABEL_2X}" ::/EFI/BOOT/.disk_label_2x
   mcopy -i "${PART_IMG}" "${LABEL_TXT}" ::/EFI/BOOT/.disk_label.contentDetails
+  mcopy -i "${PART_IMG}" "${LABEL_1X}" ::/System/Library/CoreServices/.disk_label
+  mcopy -i "${PART_IMG}" "${LABEL_2X}" ::/System/Library/CoreServices/.disk_label_2x
+  mcopy -i "${PART_IMG}" "${LABEL_TXT}" ::/System/Library/CoreServices/.disk_label.contentDetails
   if command -v mattrib >/dev/null 2>&1; then
-    mattrib +h -i "${PART_IMG}" ::/EFI/BOOT/.disk_label ::/EFI/BOOT/.disk_label_2x ::/EFI/BOOT/.disk_label.contentDetails
+    mattrib +h -i "${PART_IMG}" \
+      ::/EFI/BOOT/.disk_label ::/EFI/BOOT/.disk_label_2x ::/EFI/BOOT/.disk_label.contentDetails \
+      ::/System/Library/CoreServices/.disk_label ::/System/Library/CoreServices/.disk_label_2x ::/System/Library/CoreServices/.disk_label.contentDetails
   fi
 fi
 

@@ -107,12 +107,13 @@ sudo rm -f "${MOUNT_DIR}/EFI/BOOT/"*-kernel.img
 sudo cp "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTX64.EFI"
 
-# Falls ein blessed Apple-EFI-Pfad existiert, diesen zwingend synchron halten (verhindert veraltetes boot.efi!).
-if [[ -d "${MOUNT_DIR}/System/Library/CoreServices" ]]; then
-  sudo cp "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
-  sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
-  echo "OK: ${EFI_BIN} -> ${PART}:/System/Library/CoreServices/boot.efi aktualisiert und geprüft."
-fi
+# Klassischer Apple-EFI-Booter-Pfad immer anlegen & synchron halten: ermöglicht auf A1181
+# (`MB52.0088`, EFI `0x0001000A`) die Anzeige von `.disk_label` statt `"EFI Boot"` und verhindert
+# veraltete `boot.efi`-Kopien.
+sudo mkdir -p "${MOUNT_DIR}/System/Library/CoreServices"
+sudo cp "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
+sudo cmp -s "${EFI_BIN}" "${MOUNT_DIR}/System/Library/CoreServices/boot.efi"
+echo "OK: ${EFI_BIN} -> ${PART}:/System/Library/CoreServices/boot.efi aktualisiert und geprüft."
 
 if [[ -f "${EFI32_BIN}" ]]; then
   sudo cp "${EFI32_BIN}" "${MOUNT_DIR}/EFI/BOOT/BOOTIA32.EFI"
@@ -158,9 +159,11 @@ if [[ -x "${LABEL_SCRIPT}" ]] && \
   for lbl in .disk_label .disk_label_2x .disk_label.contentDetails; do
     sudo cp "${TMP_LBL_DIR}/${lbl}" "${MOUNT_DIR}/EFI/BOOT/${lbl}"
     sudo cmp -s "${TMP_LBL_DIR}/${lbl}" "${MOUNT_DIR}/EFI/BOOT/${lbl}"
+    sudo cp "${TMP_LBL_DIR}/${lbl}" "${MOUNT_DIR}/System/Library/CoreServices/${lbl}"
+    sudo cmp -s "${TMP_LBL_DIR}/${lbl}" "${MOUNT_DIR}/System/Library/CoreServices/${lbl}"
   done
   rm -rf "${TMP_LBL_DIR}"
-  echo "OK: .disk_label / .disk_label_2x ('${BOOT_LABEL}') aktualisiert und geprüft."
+  echo "OK: .disk_label / .disk_label_2x ('${BOOT_LABEL}') in EFI/BOOT und System/Library/CoreServices aktualisiert und geprüft."
 fi
 
 sync
