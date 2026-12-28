@@ -278,6 +278,8 @@ fn step_settled_hud_and_shell(
         }
     }
 
+    let mut footer_due = false;
+    let mut rtc_solar_due = false;
     while let Some((handle, job)) = rt.sched.next_ready(now_ms) {
         let t0 = read_tsc();
         match job {
@@ -313,13 +315,47 @@ fn step_settled_hud_and_shell(
                     }
                 }
             }
-            crate::sched::KernelJob::HudFooter10Hz
-            | crate::sched::KernelJob::RtcSolar1Hz
-            | crate::sched::KernelJob::Custom(_) => {}
+            crate::sched::KernelJob::HudFooter10Hz => {
+                footer_due = true;
+                if let Some(dir) = rt.sessions.active_dir() {
+                    if rt.hud.panel_rendered_once
+                        && matches!(
+                            rt.hud.slide_phase,
+                            SlidePhase::Idle | SlidePhase::LockPulse { .. }
+                        )
+                    {
+                        step_footer_10hz(
+                            boot_info,
+                            rt,
+                            dir,
+                            row_scratch,
+                            read_tsc(),
+                            audio_ctx.is_some(),
+                        );
+                    }
+                }
+            }
+            crate::sched::KernelJob::RtcSolar1Hz => {
+                rtc_solar_due = true;
+                rt.rtc_now = CmosRtc.read_utc();
+                rt.local_now = resolve_local_time(
+                    rt.rtc_now,
+                    rt.geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
+                );
+                rt.solar_state = rt.solar_cache.get_or_compute(
+                    rt.rtc_now.year,
+                    rt.rtc_now.month,
+                    rt.rtc_now.day,
+                    rt.geo_info.raw_bytes,
+                    rt.geo_info.coord.map(|c| (c.lat_deg, c.lng_deg)),
+                );
+            }
+            crate::sched::KernelJob::Custom(_) => {}
         }
         rt.sched
             .record_duration(handle, read_tsc().wrapping_sub(t0), rt.tsc_hz);
     }
+    let _ = (footer_due, rtc_solar_due);
 
     dispatch::poll_shell_and_commands(boot_info, rt, audio_ctx, plat, row_scratch, now_tsc, now_ms);
 
@@ -570,6 +606,26 @@ fn pace_frame(
         }
         let hlt_thresh_ticks = ((tsc_hz as u128).saturating_mul(1_500) / 1_000_000) as u64;
         loop {
+            let pci_pending =
+                arch::irq::PCI_IRQ_PENDING.load(core::sync::atomic::Ordering::Acquire) != 0;
+            #[cfg(any(
+                feature = "target-a1181",
+                feature = "target-a1278",
+                feature = "target-a1425",
+                feature = "target-a1502"
+            ))]
+            let input_pending = rt.input.has_pending();
+            #[cfg(not(any(
+                feature = "target-a1181",
+                feature = "target-a1278",
+                feature = "target-a1425",
+                feature = "target-a1502"
+            )))]
+            let input_pending = false;
+            if crate::hud::pacing::should_break_out_of_pace(pci_pending, input_pending, false) {
+                // Sofortiger Input-/PCI-IRQ-Breakout (`< 1 ms` Reaktionszeit, `[PERF-04]`).
+                break;
+            }
             let rem = rt.next_deadline_tsc.wrapping_sub(read_tsc());
             if rem >= (1u64 << 63) {
                 break;

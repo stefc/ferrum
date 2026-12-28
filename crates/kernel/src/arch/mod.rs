@@ -13,6 +13,7 @@ pub mod irq;
 pub mod pci_irq;
 pub mod pic;
 pub mod power;
+pub mod smp;
 pub mod timer;
 
 /// Zusammenfassung der M5-Interrupt- und Timer-Initialisierung.
@@ -20,6 +21,7 @@ pub mod timer;
 pub struct InterruptInitInfo {
     pub apic: apic::ApicInitInfo,
     pub timer: timer::TimerInfo,
+    pub ap1_online: bool,
 }
 
 /// Initialisiert 64-Bit-GDT, TSS (`IST1`-Stack für `#DF`) und IDT (`0..=31`).
@@ -58,10 +60,18 @@ pub unsafe fn init_interrupts_and_timer(acpi: &acpi::AcpiInfo, tsc_hz: u64) -> I
         pic::remap_and_disable();
         irq::register_irq_handlers();
         let apic_info = apic::init_lapic_and_ioapic(acpi);
+        // INIT-IPI für AP1 überlappt kostenneutral mit dem 10-ms-HPET-Kalibrierfenster (`[PERF-03]`).
+        let ap1_target = smp::begin_ap1_init(acpi, apic_info.lapic_id);
         let timer_info = timer::init_and_start(acpi, tsc_hz);
+        let ap1_online = if let Some(ap_id) = ap1_target {
+            smp::finish_ap1_sipi(ap_id, tsc_hz)
+        } else {
+            false
+        };
         InterruptInitInfo {
             apic: apic_info,
             timer: timer_info,
+            ap1_online,
         }
     }
 }

@@ -1,0 +1,406 @@
+//! Asymmetrisches `AP1`-Bring-up (`AMP light`, Phase 4 / `[PERF-03]`).
+//!
+//! - Kompaktes `16 -> 32 -> 64-Bit`-Trampolin (`0` AVX/VEX/SSE4.1-Instruktionen — sicher auf
+//!   `A1181` Core 2 Duo!).
+//! - Überlappt die laut Intel-MP-Spec geforderte `10-ms`-`INIT`-Wartezeit direkt mit dem
+//!   `10-ms`-HPET-Kalibrierfenster in [`crate::arch::timer::init_and_start`].
+//! - Aktiviert auf `AP1` dieselbe Sicherheits-/Speicherkonfiguration wie auf `BSP`:
+//!   eigene `GDT_AP1` + `TSS_AP1` (`IST1`), gemeinsame `IDT`, identisches `CR3`,
+//!   `CR0.WP`, `IA32_EFER.NXE`, `IA32_PAT = 0x0007_0501_0007_0406` (per-logical-core!),
+//!   `SSE2` immer und `CR4.OSXSAVE` + `XCR0 |= 0x7` strikt nach `CPUID.01H:ECX[26,28]`.
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::arch::acpi::AcpiInfo;
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const AP_TRAMPOLINE_FALLBACK_PHYS: u64 = 0x8000;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const AP_STACK_SIZE: usize = 16 * 1024;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const IA32_PAT_MSR: u32 = 0x277;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const IA32_PAT_FERRUM_WC: u64 = 0x0007_0501_0007_0406;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const IA32_EFER_MSR: u32 = 0xC000_0080;
+
+static AP1_ONLINE: AtomicBool = AtomicBool::new(false);
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static AP1_APIC_ID: AtomicU64 = AtomicU64::new(u64::MAX);
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static AP1_STACK_BOTTOM_SAVE: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static AP1_STACK_TOP_SAVE: AtomicU64 = AtomicU64::new(0);
+
+/// Meldet `true`, sobald `AP1` erfolgreich gebootet wurde.
+#[cfg_attr(not(test), allow(dead_code))]
+#[inline]
+pub fn is_ap1_online() -> bool {
+    AP1_ONLINE.load(Ordering::Acquire)
+}
+
+/// Liefert die erste aktivierte, vom `BSP` verschiedene Local-APIC-ID aus der `MADT`.
+pub fn find_second_cpu_apic_id(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
+    let n = acpi.cpu_count.min(acpi.cpus.len());
+    for cpu in &acpi.cpus[..n] {
+        if cpu.enabled && cpu.apic_id != bsp_apic_id {
+            return Some(cpu.apic_id);
+        }
+    }
+    None
+}
+
+// Reines Baseline-x86-Trampolin (`16 -> 32 -> 64-Bit`) ohne jegliche SIMD-/AVX-/SSE4.1-Opcodes.
+// Wird vor dem `SIPI` auf eine `4-KiB`-Seite `< 1 MiB` kopiert und dort gepatcht.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+core::arch::global_asm!(
+    ".section .text.ap_trampoline, \"ax\"",
+    ".global ap_tramp_start",
+    ".global ap_tramp_pm32_patch",
+    ".global ap_tramp_pm32",
+    ".global ap_tramp_ebx_patch",
+    ".global ap_tramp_lm64_patch",
+    ".global ap_tramp_lm64",
+    ".global ap_tramp_end",
+    ".code16",
+    "ap_tramp_start:",
+    "cli",
+    "cld",
+    "mov ax, cs",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov ss, ax",
+    "mov sp, 0x0FF0",
+    "lgdt [0x0220]",
+    "mov eax, cr0",
+    "or eax, 1",
+    "mov cr0, eax",
+    // data32 ljmp 0x08:(tramp_phys + pm32_off)
+    ".byte 0x66, 0xEA",
+    "ap_tramp_pm32_patch:",
+    ".long 0",
+    ".word 0x0008",
+    ".code32",
+    "ap_tramp_pm32:",
+    "mov ax, 0x10",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov ss, ax",
+    "mov fs, ax",
+    "mov gs, ax",
+    // mov ebx, tramp_phys
+    ".byte 0xBB",
+    "ap_tramp_ebx_patch:",
+    ".long 0",
+    "mov eax, cr4",
+    "or eax, 0x20", // CR4.PAE = 1
+    "mov cr4, eax",
+    "mov eax, [ebx + 0x180]", // gemeinsames CR3 (32-Bit-Basis < 4 GiB)
+    "mov cr3, eax",
+    "mov ecx, 0xC0000080", // IA32_EFER
+    "rdmsr",
+    "or eax, 0x0900", // LME (8) | NXE (11)
+    "wrmsr",
+    "mov eax, cr0",
+    "or eax, 0x80010000", // PG (31) | WP (16)
+    "mov cr0, eax",
+    "lgdt [ebx + 0x260]",
+    // ljmp 0x08:(tramp_phys + lm64_off)
+    ".byte 0xEA",
+    "ap_tramp_lm64_patch:",
+    ".long 0",
+    ".word 0x0008",
+    ".code64",
+    "ap_tramp_lm64:",
+    "mov ax, 0x10",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov ss, ax",
+    "xor eax, eax",
+    "mov fs, ax",
+    "mov gs, ax",
+    "mov ebx, ebx",
+    "mov rsp, [rbx + 0x188]", // ap_stack_top
+    "and rsp, -16",
+    "mov rax, [rbx + 0x190]", // ap1_rust_entry
+    "jmp rax",
+    "ap_tramp_end:",
+    ".code64",
+);
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+extern "C" {
+    static ap_tramp_start: u8;
+    static ap_tramp_pm32_patch: u8;
+    static ap_tramp_pm32: u8;
+    static ap_tramp_ebx_patch: u8;
+    static ap_tramp_lm64_patch: u8;
+    static ap_tramp_lm64: u8;
+    static ap_tramp_end: u8;
+}
+
+/// Rust-Einstiegspunkt auf Kern 1 (`AP1`) unmittelbar nach dem `16->64-Bit`-Trampolin.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+extern "sysv64" fn ap1_rust_entry() -> ! {
+    unsafe {
+        crate::arch::gdt::init_ap1();
+        crate::arch::idt::load_existing();
+
+        // IA32_PAT ist ein per-logical-processor MSR (zwingend für PA4=WC auf AP1!).
+        let pat_lo = IA32_PAT_FERRUM_WC as u32;
+        let pat_hi = (IA32_PAT_FERRUM_WC >> 32) as u32;
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") IA32_PAT_MSR,
+            in("eax") pat_lo,
+            in("edx") pat_hi,
+            options(nomem, nostack, preserves_flags)
+        );
+
+        // EFER.NXE sicherstellen (falls Firmware zurückgesetzt hat).
+        let efer_lo: u32;
+        let efer_hi: u32;
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") IA32_EFER_MSR,
+            out("eax") efer_lo,
+            out("edx") efer_hi,
+            options(nomem, nostack, preserves_flags)
+        );
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") IA32_EFER_MSR,
+            in("eax") (efer_lo | (1 << 11)),
+            in("edx") efer_hi,
+            options(nomem, nostack, preserves_flags)
+        );
+
+        // CR0: WP=1, EM=0, MP=1; CR4: OSFXSR=1, OSXMMEXCPT=1 (SSE2 immer aktiv).
+        let mut cr0: u64;
+        let mut cr4: u64;
+        core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        cr0 = (cr0 | (1 << 16) | (1 << 1)) & !(1 << 2);
+        core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
+
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        cr4 |= (1 << 9) | (1 << 10);
+
+        // Strikte CPUID-Weiche für Core-2-Duo-Sicherheit (`A1181`):
+        // CR4.OSXSAVE + XCR0 |= 0x7 NUR dann, wenn XSAVE (Bit 26) UND AVX (Bit 28) gemeldet sind!
+        let cpuid_ecx: u32;
+        core::arch::asm!(
+            "push rbx",
+            "mov eax, 1",
+            "xor ecx, ecx",
+            "cpuid",
+            "pop rbx",
+            out("ecx") cpuid_ecx,
+            out("eax") _,
+            out("edx") _,
+            options(nomem, preserves_flags)
+        );
+        let has_xsave_avx = (cpuid_ecx & ((1 << 26) | (1 << 28))) == ((1 << 26) | (1 << 28));
+        if has_xsave_avx {
+            cr4 |= 1 << 18; // CR4.OSXSAVE
+            core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+            let xlo: u32;
+            let xhi: u32;
+            core::arch::asm!(
+                "xor ecx, ecx",
+                "xgetbv",
+                out("eax") xlo,
+                out("edx") xhi,
+                out("ecx") _,
+                options(nomem, nostack, preserves_flags)
+            );
+            let new_xlo = xlo | 0x7;
+            core::arch::asm!(
+                "xor ecx, ecx",
+                "xsetbv",
+                in("eax") new_xlo,
+                in("edx") xhi,
+                out("ecx") _,
+                options(nomem, nostack, preserves_flags)
+            );
+        } else {
+            core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+        }
+
+        crate::arch::apic::enable_ap_lapic();
+
+        // AP1-Stack-Grenzen + Sentinel registrieren.
+        let sb = AP1_STACK_BOTTOM_SAVE.load(Ordering::Acquire);
+        let st = AP1_STACK_TOP_SAVE.load(Ordering::Acquire);
+        if sb != 0 && st > sb {
+            crate::mm::stack_probe::register_ap1_stack_bounds(sb, st);
+            let rsp: usize;
+            core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags));
+            if rsp > (sb as usize).saturating_add(128) && rsp <= st as usize {
+                crate::mm::stack_probe::fill_sentinel_range(sb as usize, rsp - 128);
+            }
+        }
+    }
+
+    AP1_ONLINE.store(true, Ordering::Release);
+    crate::media_worker::MEDIA_CHANNEL.mark_ap1_online();
+    crate::media_worker::ap1_main_loop()
+}
+
+/// Bereitet das `AP1`-Trampolin `< 1 MiB` und den guard-geschützten `16-KiB`-Stack vor
+/// und sendet sofort das `INIT`-IPI (sodass die `10-ms`-Wartezeit mit der HPET-Kalibrierung
+/// überlappt!). Liefert `Some(ap1_apic_id)` bei gestartetem Bring-up.
+///
+/// # Safety
+/// Darf nur einmalig auf `BSP` bei `cli` nach `mm::init()` und `apic::init_lapic_and_ioapic()`
+/// aufgerufen werden.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u8) -> Option<u8> {
+    let ap_id = find_second_cpu_apic_id(acpi, bsp_apic_id)?;
+
+    // 8 Seiten (32 KiB) holen: Seite 0 = ungemappte Guard-Page, Seiten 1..5 = 16-KiB-AP1-Stack.
+    let stack_block = crate::mm::alloc_pages(8)?;
+    let guard_phys = stack_block;
+    let stack_bottom = stack_block + 4096;
+    let stack_top = stack_bottom + AP_STACK_SIZE as u64;
+    if !crate::mm::unmap_4k_guard(guard_phys) {
+        crate::mm::free_pages(stack_block, 8);
+        return None;
+    }
+    AP1_STACK_BOTTOM_SAVE.store(stack_bottom, Ordering::Release);
+    AP1_STACK_TOP_SAVE.store(stack_top, Ordering::Release);
+
+    let tramp_phys = AP_TRAMPOLINE_FALLBACK_PHYS;
+    let start_ptr = core::ptr::addr_of!(ap_tramp_start);
+    let end_ptr = core::ptr::addr_of!(ap_tramp_end);
+    let len = (end_ptr as usize).saturating_sub(start_ptr as usize);
+    if len == 0 || len > 0x180 {
+        return None;
+    }
+
+    let cr3: u64;
+    unsafe {
+        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+    }
+
+    unsafe {
+        // Gesamte 4-KiB-Trampolin-Seite nullen und Code kopieren.
+        core::ptr::write_bytes(tramp_phys as usize as *mut u8, 0, 4096);
+        core::ptr::copy_nonoverlapping(start_ptr, tramp_phys as usize as *mut u8, len);
+
+        let pm32_off = (core::ptr::addr_of!(ap_tramp_pm32) as usize) - (start_ptr as usize);
+        let lm64_off = (core::ptr::addr_of!(ap_tramp_lm64) as usize) - (start_ptr as usize);
+        let pm32_patch_off =
+            (core::ptr::addr_of!(ap_tramp_pm32_patch) as usize) - (start_ptr as usize);
+        let ebx_patch_off =
+            (core::ptr::addr_of!(ap_tramp_ebx_patch) as usize) - (start_ptr as usize);
+        let lm64_patch_off =
+            (core::ptr::addr_of!(ap_tramp_lm64_patch) as usize) - (start_ptr as usize);
+
+        core::ptr::write_unaligned(
+            (tramp_phys as usize + pm32_patch_off) as *mut u32,
+            (tramp_phys as u32) + (pm32_off as u32),
+        );
+        core::ptr::write_unaligned(
+            (tramp_phys as usize + ebx_patch_off) as *mut u32,
+            tramp_phys as u32,
+        );
+        core::ptr::write_unaligned(
+            (tramp_phys as usize + lm64_patch_off) as *mut u32,
+            (tramp_phys as u32) + (lm64_off as u32),
+        );
+
+        // Parameterblock bei +0x180
+        core::ptr::write_unaligned((tramp_phys as usize + 0x180) as *mut u64, cr3);
+        core::ptr::write_unaligned((tramp_phys as usize + 0x188) as *mut u64, stack_top);
+        core::ptr::write_unaligned(
+            (tramp_phys as usize + 0x190) as *mut u64,
+            ap1_rust_entry as *const () as usize as u64,
+        );
+
+        // GDT32 @ +0x200, GDTR32 @ +0x220
+        let gdt32: [u64; 3] = [0, 0x00CF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF];
+        core::ptr::copy_nonoverlapping(
+            gdt32.as_ptr() as *const u8,
+            (tramp_phys as usize + 0x200) as *mut u8,
+            24,
+        );
+        core::ptr::write_unaligned((tramp_phys as usize + 0x220) as *mut u16, 23);
+        core::ptr::write_unaligned(
+            (tramp_phys as usize + 0x222) as *mut u32,
+            (tramp_phys as u32) + 0x200,
+        );
+
+        // GDT64 @ +0x240, GDTR64 @ +0x260
+        let gdt64: [u64; 3] = [0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF];
+        core::ptr::copy_nonoverlapping(
+            gdt64.as_ptr() as *const u8,
+            (tramp_phys as usize + 0x240) as *mut u8,
+            24,
+        );
+        core::ptr::write_unaligned((tramp_phys as usize + 0x260) as *mut u16, 23);
+        core::ptr::write_unaligned(
+            (tramp_phys as usize + 0x262) as *mut u64,
+            tramp_phys + 0x240,
+        );
+
+        core::sync::atomic::fence(Ordering::SeqCst);
+        crate::arch::apic::send_init_ipi(ap_id);
+    }
+
+    AP1_APIC_ID.store(ap_id as u64, Ordering::Release);
+    Some(ap_id)
+}
+
+/// Sendet nach der überlappten `10-ms`-Kalibrierung `SIPI`, `200 µs`, `SIPI` und wartet kurz
+/// auf `AP1_ONLINE`.
+///
+/// # Safety
+/// Erfordert einen vorangehenden erfolgreichen Aufruf von [`begin_ap1_init`].
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn finish_ap1_sipi(ap_id: u8, tsc_hz: u64) -> bool {
+    let vec = (AP_TRAMPOLINE_FALLBACK_PHYS >> 12) as u8;
+    let stall_ticks_200us = (tsc_hz / 5_000).max(50_000);
+    let wait_limit_ticks = (tsc_hz / 40).max(10_000_000); // max. 25 ms
+
+    unsafe { crate::arch::apic::send_sipi(ap_id, vec) };
+    let t0 = unsafe { core::arch::x86_64::_rdtsc() };
+    while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) < stall_ticks_200us {
+        if AP1_ONLINE.load(Ordering::Acquire) {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    if !AP1_ONLINE.load(Ordering::Acquire) {
+        unsafe { crate::arch::apic::send_sipi(ap_id, vec) };
+    }
+    let tw = unsafe { core::arch::x86_64::_rdtsc() };
+    while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(tw) < wait_limit_ticks {
+        if AP1_ONLINE.load(Ordering::Acquire) {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    AP1_ONLINE.load(Ordering::Acquire)
+}
+
+/// Host-No-Op-Stub für [`begin_ap1_init`].
+///
+/// # Safety
+/// Keine Vorbedingungen auf Host-Plattformen.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub unsafe fn begin_ap1_init(_acpi: &AcpiInfo, _bsp_apic_id: u8) -> Option<u8> {
+    None
+}
+
+/// Host-No-Op-Stub für [`finish_ap1_sipi`].
+///
+/// # Safety
+/// Keine Vorbedingungen auf Host-Plattformen.
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub unsafe fn finish_ap1_sipi(_ap_id: u8, _tsc_hz: u64) -> bool {
+    false
+}

@@ -36,6 +36,7 @@ mod hud;
     allow(dead_code, unused_imports)
 )]
 mod input;
+mod media_worker;
 mod mm;
 mod panic;
 mod platform;
@@ -372,6 +373,17 @@ fn init_acpi_and_runtime(
     services::BOOT_STAGE_TIMELINE
         .lock()
         .record(services::BootStage::AcpiIrq, read_tsc());
+    if irq_init.ap1_online {
+        let scale = if boot_info.framebuffer.height >= 1200 {
+            2.0f32
+        } else {
+            1.0f32
+        };
+        media_worker::MEDIA_CHANNEL.request_atlas_prebake(scale);
+        serial_write_str("[SMP] AP1 online – paralleles GLYPH_ATLAS-Prebake gestartet\n");
+    } else {
+        serial_write_str("[SMP] Single-Core-Modus (AP1 nicht verfuegbar)\n");
+    }
     let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
     log_acpi_and_irq_init(
         &acpi_info_tmp,
@@ -586,6 +598,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     services::BOOT_STAGE_TIMELINE
         .lock()
         .record(services::BootStage::KernelReady, read_tsc());
+
+    // Exklusive Framebuffer-Besitzübergabe von AP1 zurück an BSP vor HUD-Start.
+    media_worker::wait_handover_to_bsp();
 
     // ---- Bootstep 9 (M3/M4): Forge Glass Console & Echtzeit-Übergang ----
     report_boxed_step(

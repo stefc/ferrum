@@ -35,6 +35,10 @@ const LAPIC_DFR: usize = 0x0E0;
 const LAPIC_SVR: usize = 0x0F0;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const LAPIC_ESR: usize = 0x280;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const LAPIC_ICR_LO: usize = 0x300;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const LAPIC_ICR_HI: usize = 0x310;
 const LAPIC_LVT_TIMER: usize = 0x320;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const LAPIC_LVT_THERMAL: usize = 0x330;
@@ -166,6 +170,98 @@ pub fn stop_on_crash() {
     unsafe {
         let cur = lapic_read(base, LAPIC_LVT_TIMER);
         lapic_write(base, LAPIC_LVT_TIMER, cur | LVT_MASKED);
+    }
+}
+
+/// Aktiviert den Local APIC eines Sekundärkerns (`AP1`) ohne Timer-/LVT-Interrupts.
+///
+/// # Safety
+/// Darf nur auf `AP1` aufgerufen werden, nachdem `BSP` [`LAPIC_MMIO_BASE`] gemappt hat.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn enable_ap_lapic() {
+    let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let msr = unsafe { rdmsr(MSR_IA32_APIC_BASE) };
+    if (msr & APIC_BASE_ENABLE) == 0 && (msr & APIC_BASE_EXTD_X2APIC) == 0 {
+        unsafe { wrmsr(MSR_IA32_APIC_BASE, msr | APIC_BASE_ENABLE) };
+    }
+    unsafe {
+        lapic_write(base, LAPIC_TPR, 0);
+        lapic_write(base, LAPIC_LVT_TIMER, LVT_MASKED);
+        lapic_write(base, LAPIC_LVT_THERMAL, LVT_MASKED);
+        lapic_write(base, LAPIC_LVT_PERF, LVT_MASKED);
+        lapic_write(base, LAPIC_LVT_LINT0, LVT_MASKED);
+        lapic_write(base, LAPIC_LVT_LINT1, LVT_MASKED);
+        lapic_write(base, LAPIC_SVR, SVR_ENABLE | (VEC_APIC_SPURIOUS as u32));
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline]
+unsafe fn wait_icr_idle(base: u64) {
+    for _ in 0..100_000 {
+        if (unsafe { lapic_read(base, LAPIC_ICR_LO) } & (1 << 12)) == 0 {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Sendet ein `INIT`-IPI (`assert + level`) an `target_apic_id` (`AP1`-Bring-up / Crash-Stop).
+///
+/// # Safety
+/// Erfordert ein aktives xAPIC-MMIO-Mapping via [`init_lapic_and_ioapic`].
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn send_init_ipi(target_apic_id: u8) {
+    let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    unsafe {
+        wait_icr_idle(base);
+        lapic_write(base, LAPIC_ICR_HI, (target_apic_id as u32) << 24);
+        // Delivery Mode = INIT (101b << 8 = 0x500), Level = Assert (1 << 14), Trigger = Level (1 << 15)
+        lapic_write(base, LAPIC_ICR_LO, 0x0000_C500);
+        wait_icr_idle(base);
+    }
+}
+
+/// Sendet ein `SIPI` (`Startup IPI`) mit `4-KiB`-Seitenvektor `vector` an `target_apic_id`.
+///
+/// # Safety
+/// Vorher muss ein `INIT`-IPI gesendet und `10 ms` gewartet worden sein.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn send_sipi(target_apic_id: u8, vector: u8) {
+    let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    unsafe {
+        wait_icr_idle(base);
+        lapic_write(base, LAPIC_ICR_HI, (target_apic_id as u32) << 24);
+        // Delivery Mode = Start-Up (110b << 8 = 0x600)
+        lapic_write(base, LAPIC_ICR_LO, 0x0000_0600 | (vector as u32));
+        wait_icr_idle(base);
+    }
+}
+
+/// Sendet ein `INIT`-De-assert- bzw. Crash-Freeze-IPI an alle anderen Kerne (`All Excluding Self`).
+pub fn broadcast_crash_stop_others() {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    {
+        let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
+        if base == 0 {
+            return;
+        }
+        unsafe {
+            wait_icr_idle(base);
+            // Shorthand = All Excluding Self (11b << 18 = 0x000C_0000), Delivery Mode = NMI (0x400)?
+            // INIT (0x500) mit Assert stoppt AP1 zuverlässig, ohne NMI-Rekursion im Crash-Handler.
+            lapic_write(base, LAPIC_ICR_LO, 0x000C_4500);
+            wait_icr_idle(base);
+        }
     }
 }
 

@@ -178,9 +178,9 @@ def compute_heaviest_call_chain(
     visiting.remove(root)
     total = own + best_sub
     path = [root] + best_path
-    # Nur zyklenfreie Teilbäume cachen, damit back-edge-beschnittene Knoten korrekt bleiben.
-    if cycles == 0:
-        memo[root] = (total, path)
+    # Memoisierung auch bei beschnittenen Zyklen, um exponentielles Backtracking
+    # über Formatierungs-/Panic-Graphen in großen Release-Binaries zu vermeiden.
+    memo[root] = (total, path)
     return total, path, cycles
 
 

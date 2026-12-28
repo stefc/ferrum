@@ -544,6 +544,37 @@ pub fn map_mmio_uc(_phys_start: u64, len: u64) -> bool {
     len == 0
 }
 
+/// Hebt das Mapping einer einzelnen `4-KiB`-Seite auf (z. B. `AP1`-Stack-Guard-Page)
+/// und invalidiert ihren TLB-Eintrag.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn unmap_4k_guard(phys: u64) -> bool {
+    let mut buddy = BUDDY_ALLOC.lock();
+    let mut pstats = PAGING_STATS.lock();
+    if !pstats.active {
+        return false;
+    }
+    let page = phys & !0xFFF;
+    let mut builder = PageTableBuilder::from_existing(pstats.cr3, 0, pstats.max_phys_bits, || {
+        buddy
+            .alloc_order(0, ZonePolicy::NormalPreferred)
+            .or_else(|| buddy.alloc_order(0, ZonePolicy::Dma32Only))
+    });
+    let ok = builder.unmap_4k(page).is_some();
+    pstats.pt_frames_used = pstats.pt_frames_used.saturating_add(builder.pt_frames_used);
+    drop(pstats);
+    drop(buddy);
+    if ok {
+        paging::invlpg_range(page, PAGE_SIZE as u64);
+    }
+    ok
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub fn unmap_4k_guard(_phys: u64) -> bool {
+    false
+}
+
 /// Führt ausschließlich `EfiACPIReclaimMemory` (UEFI-Typ `9`) dem `BuddyAllocator` zu.
 ///
 /// # Safety

@@ -9,6 +9,7 @@ pub mod geometry;
 pub mod glass;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod loop_tick;
+pub mod pacing;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod transition;
 

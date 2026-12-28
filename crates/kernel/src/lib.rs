@@ -33,6 +33,7 @@ pub mod graphics;
 )]
 pub mod hud;
 pub mod input;
+pub mod media_worker;
 pub mod mm;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[allow(dead_code)]
