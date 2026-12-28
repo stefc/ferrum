@@ -176,5 +176,7 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.txt | head -n 40
   `grep -E '\t...'` nutzen; in der SSE4.1-Regex **`pextr[bdq]`** statt `pextr[bwdq]` sowie keine
   SSE2-Opcodes wie `pminub`/`pmaxub` aufnehmen, da `pextrw`/`pminub`/`pmaxub` SSE2 sind).
 - Bei SMP-, Paging- oder Treiber-Änderungen: `make test-qemu-smoke`
-  (`python3 scripts/smoke-test-qemu.py --image target/ferrumos.img`) muss alle `8/8` Fälle
-  (`-smp 2` und `-smp 1` über `a1278`, `a1502` `512B`/`4096B` und `a1181` `core2duo`) bestehen.
+  (`python3 scripts/smoke-test-qemu.py --image target/ferrumos.img`) muss alle `9/9` Fälle
+  (`-smp 2` und `-smp 1` über `a1278`, `a1502` `512B`/`4096B` und `a1181` `core2duo` **sowie**
+  den `> 4 GiB`-High-RAM-Fall `a1278 (High-RAM 5G ZoneNormal + AP1) -smp 2`; auf Low-RAM-CI-Hosts
+  `< 6 GiB MemAvailable` automatisch übersprungen) bestehen.
