@@ -22,11 +22,19 @@ ESP_DIR           := target/esp
 KERNELS_DIR       := target/kernels
 USERUTILS_DIR     := target/userutils
 COREUTILS_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/coreutils
+SHELLUTILS_RAW    := target/$(USER_SSE2_NAME)/$(PROFILE)/shellutils
+PROCUTILS_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/procutils
 FSUTILS_RAW       := target/$(USER_SSE2_NAME)/$(PROFILE)/fsutils
+HWUTILS_RAW       := target/$(USER_SSE2_NAME)/$(PROFILE)/hwutils
+CPUUTILS_RAW      := target/$(USER_SSE2_NAME)/$(PROFILE)/cpuutils
 KBDUTILS_RAW      := target/$(USER_SSE2_NAME)/$(PROFILE)/kbdutils
 HUDUTILS_RAW      := target/$(USER_SSE2_NAME)/$(PROFILE)/hudutils
 COREUTILS_SIGNED  := $(USERUTILS_DIR)/coreutils.elf
+SHELLUTILS_SIGNED := $(USERUTILS_DIR)/shellutils.elf
+PROCUTILS_SIGNED  := $(USERUTILS_DIR)/procutils.elf
 FSUTILS_SIGNED    := $(USERUTILS_DIR)/fsutils.elf
+HWUTILS_SIGNED    := $(USERUTILS_DIR)/hwutils.elf
+CPUUTILS_SIGNED   := $(USERUTILS_DIR)/cpuutils.elf
 KBDUTILS_SIGNED   := $(USERUTILS_DIR)/kbdutils.elf
 HUDUTILS_SIGNED   := $(USERUTILS_DIR)/hudutils.elf
 DEV_USER_KEY_PFX  := target/dev-keys/user-signing
@@ -87,10 +95,26 @@ coreutils-release:
 
 userutils: coreutils
 	mkdir -p $(USERUTILS_DIR)
+	cargo build -p ferrum-shellutils --bin shellutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(SHELLUTILS_RAW) -o $(SHELLUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/shellutils/applets.txt
+	cargo build -p ferrum-procutils --bin procutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(PROCUTILS_RAW) -o $(PROCUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/procutils/applets.txt
 	cargo build -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(FSUTILS_RAW) -o $(FSUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/fsutils/applets.txt
+	cargo build -p ferrum-hwutils --bin hwutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(HWUTILS_RAW) -o $(HWUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/hwutils/applets.txt
+	cargo build -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(CPUUTILS_RAW) -o $(CPUUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/cpuutils/applets.txt
 	cargo build -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(KBDUTILS_RAW) -o $(KBDUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
@@ -222,7 +246,11 @@ check:
 	cargo check -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD)
 	cargo check -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD)
 	cargo check -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-shellutils --bin shellutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-procutils --bin procutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 	cargo check -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-hwutils --bin hwutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 	cargo check -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 	cargo check -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 
@@ -266,7 +294,11 @@ clippy:
 	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
 	cargo clippy -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-shellutils --bin shellutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-procutils --bin procutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-hwutils --bin hwutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 

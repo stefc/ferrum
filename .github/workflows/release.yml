@@ -141,7 +141,7 @@ jobs:
               print(f"kernel.{k}: FRLZ4K v2 Ed25519 OK ({len(data)} B)")
           PY
 
-          for u in coreutils fsutils kbdutils hudutils; do
+          for u in coreutils shellutils procutils fsutils hwutils cpuutils kbdutils hudutils; do
             mcopy -i "${IMG_OUT}@@${PART_OFFSET}" "::/EFI/FERRUM/${u}.elf" "${TMP_DIR}/${u}.elf"
             python3 scripts/sign-user-elf.py --verify "${TMP_DIR}/${u}.elf" --pubkey config/kernel-signing.pub --key-id 1
           done
@@ -215,7 +215,7 @@ jobs:
             Komplettes, geprüftes FerrumOS-Release aus ${{ steps.meta.outputs.source_desc }}.
 
             ### Enthaltene Dateien
-            - `ferrumos.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-Universal-USB-Image** (Dual-EFI `BOOTX64.EFI`/`BOOTIA32.EFI`, signierte Kernel `a1181`..`a1502`, signierte Ring-3-Utilities `coreutils`/`fsutils`/`kbdutils`/`hudutils`, `.VolumeIcon.icns` und `FERRUM.TXT`)
+            - `ferrumos.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-Universal-USB-Image** (Dual-EFI `BOOTX64.EFI`/`BOOTIA32.EFI`, signierte Kernel `a1181`..`a1502`, 8 signierte Ring-3-Utilities `coreutils`/`shellutils`/`procutils`/`fsutils`/`hwutils`/`cpuutils`/`kbdutils`/`hudutils`, `.VolumeIcon.icns` und `FERRUM.TXT`)
             - `ferrum-boot.efi`: Einzelnes 64-Bit-UEFI-Bootloader-Binary (`EFI/BOOT/BOOTX64.EFI`)
             - `SHA256SUMS.txt`: SHA-256-Prüfsummen
 
