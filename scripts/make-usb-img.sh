@@ -164,14 +164,14 @@ if [[ -x "${LABEL_SCRIPT}" ]] && \
   "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_1X}" 1
   "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_2X}" 2
   printf "%s\n" "${BOOT_LABEL_ASCII}" > "${LABEL_TXT}"
-  mcopy -i "${PART_IMG}" "${LABEL_1X}" ::/EFI/BOOT/.disk_label
-  mcopy -i "${PART_IMG}" "${LABEL_2X}" ::/EFI/BOOT/.disk_label_2x
-  mcopy -i "${PART_IMG}" "${LABEL_TXT}" ::/EFI/BOOT/.disk_label.contentDetails
-  mcopy -i "${PART_IMG}" "${LABEL_1X}" ::/System/Library/CoreServices/.disk_label
-  mcopy -i "${PART_IMG}" "${LABEL_2X}" ::/System/Library/CoreServices/.disk_label_2x
-  mcopy -i "${PART_IMG}" "${LABEL_TXT}" ::/System/Library/CoreServices/.disk_label.contentDetails
+  for dir_prefix in "::" "::/EFI/BOOT" "::/System/Library/CoreServices"; do
+    mcopy -i "${PART_IMG}" "${LABEL_1X}" "${dir_prefix}/.disk_label"
+    mcopy -i "${PART_IMG}" "${LABEL_2X}" "${dir_prefix}/.disk_label_2x"
+    mcopy -i "${PART_IMG}" "${LABEL_TXT}" "${dir_prefix}/.disk_label.contentDetails"
+  done
   if command -v mattrib >/dev/null 2>&1; then
     mattrib +h -i "${PART_IMG}" \
+      ::/.disk_label ::/.disk_label_2x ::/.disk_label.contentDetails \
       ::/EFI/BOOT/.disk_label ::/EFI/BOOT/.disk_label_2x ::/EFI/BOOT/.disk_label.contentDetails \
       ::/System/Library/CoreServices/.disk_label ::/System/Library/CoreServices/.disk_label_2x ::/System/Library/CoreServices/.disk_label.contentDetails
   fi
