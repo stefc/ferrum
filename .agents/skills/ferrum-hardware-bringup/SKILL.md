@@ -51,6 +51,12 @@ Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf ec
 - **QEMU-`-smbios`- & Image-Pfad-Stolpersteine:** In `-smbios`-Argumenten müssen Kommas in
   Apple-Modellstrings verdoppelt werden (`MacBookPro9,,2`, `MacBookPro12,,1`, `MacBook5,,2`).
   Beim Prüfen von `target/ferrumos.img` per `mcopy` liegen `.disk_label*` unter `::/EFI/BOOT/`.
+- **Automatisierte SMP-Smoke-Matrix (`make test-qemu-smoke`):** Nach Änderungen an `arch/smp.rs`,
+  `mm/paging.rs`, `arch/gdt.rs` oder Treiber-Bindungen `python3 scripts/smoke-test-qemu.py --image target/ferrumos.img`
+  ausführen (`a1278` `AHCI+xHCI+EHCI+FAT32/exFAT`, `a1502` `NVMe 512B/4096B Bus04`, `a1181`
+  `core2duo TCG + OHCI`, jeweils `-smp 2` und `-smp 1`). Typische `AP1`-Falle: Trampolin-Seite
+  `0x8000` mit `EFER.NXE=1` temporär auf `R+X` setzen (GDT-Accessed-Bit `0x9B`/`0x93` vorab setzen!)
+  und `CR4.OSFXSR`/`OSXSAVE`/`XCR0` in reinem Integer-`global_asm!` vor dem ersten Rust-Prolog aktivieren.
 
 ## 3. On-Screen „Flight-Recorder“ (MacBooks haben kein `COM1`!)
 
