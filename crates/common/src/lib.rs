@@ -21,7 +21,8 @@ pub mod boot_mod;
 pub mod drv_ipc;
 pub mod ed25519;
 pub mod elf_verify;
-pub mod fgf;
+#[cfg(feature = "tier1")]
+pub use ferrum_font as fgf;
 #[cfg(feature = "font")]
 pub mod font;
 pub mod kimg;

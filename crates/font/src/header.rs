@@ -5,7 +5,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::kimg::crc32_ieee;
+use crate::crc32::crc32_ieee;
 
 /// Magische 4-Byte-Signatur (`\x89FGF`).
 pub const FGF_MAGIC: [u8; 4] = [0x89, b'F', b'G', b'F'];

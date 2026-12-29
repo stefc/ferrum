@@ -1,0 +1,18 @@
+[package]
+name = "ferrum-font"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Freestanding no_std FGF v1.0 tiered vector font decoder and rasterizer"
+keywords = ["font", "fgf", "no-std", "vector", "rasterizer"]
+categories = ["no-std", "graphics"]
+
+[features]
+default = ["tier1"]
+tier0 = []
+tier1 = ["tier0"]
+tier2 = ["tier1"]
+tier3 = ["tier2"]
+
+[lints]
+workspace = true

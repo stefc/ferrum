@@ -228,6 +228,9 @@ test-qemu-smoke: image-release
 	python3 scripts/smoke-test-qemu.py --image $(IMG_OUT)
 
 test:
+	cargo test -p ferrum-font --no-default-features --features tier1
+	cargo test -p ferrum-font --no-default-features --features tier2
+	cargo test -p ferrum-font --no-default-features --features tier3
 	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
 	cargo test -p ferrum-user-rt --features alloc
 	cargo test -p ferrum-boot --lib
@@ -265,6 +268,10 @@ test:
 
 check:
 	cargo fmt --all -- --check
+	cargo check -p ferrum-font --no-default-features --features tier0
+	cargo check -p ferrum-font --no-default-features --features tier1
+	cargo check -p ferrum-font --no-default-features --features tier2
+	cargo check -p ferrum-font --no-default-features --features tier3
 	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
 	cargo check -p ferrum-common --features splash
 	cargo check -p ferrum-hal-nvram --no-default-features
@@ -314,6 +321,10 @@ fmt:
 	cargo fmt --all
 
 clippy:
+	cargo clippy -p ferrum-font --no-default-features --features tier0 -- -D warnings
+	cargo clippy -p ferrum-font --no-default-features --features tier1 -- -D warnings
+	cargo clippy -p ferrum-font --no-default-features --features tier2 -- -D warnings
+	cargo clippy -p ferrum-font --no-default-features --features tier3 -- -D warnings
 	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -- -D warnings
 	cargo clippy -p ferrum-user-rt --features alloc -- -D warnings
 	cargo clippy -p ferrum-common --features splash -- -D warnings

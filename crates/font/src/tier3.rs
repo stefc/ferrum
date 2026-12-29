@@ -17,13 +17,19 @@ use super::bitstream::{
 };
 use super::header::{
     find_glyph_index, validate_directory_sorted, ExtChunkIter, FgfError, FgfHeader, GlyphDirEntry,
-    EXT_TAG_COLR, EXT_TAG_HINT, EXT_TAG_KERN_LIGA, EXT_TAG_METRICS, OP_A, OP_CALL, OP_CIRC,
-    OP_CLOTHOID, OP_CR, OP_EA, OP_HV, OP_L, OP_LP, OP_M, OP_Q, OP_RQ, OP_STROKE, OP_SYM, OP_WAVE,
-    OP_Z,
+    EXT_TAG_HINT, EXT_TAG_KERN_LIGA, EXT_TAG_METRICS, OP_A, OP_CALL, OP_CIRC, OP_CR, OP_EA, OP_HV,
+    OP_L, OP_LP, OP_M, OP_Q, OP_STROKE, OP_SYM, OP_Z,
 };
+#[cfg(any(feature = "tier3", test))]
+use super::header::{EXT_TAG_COLR, OP_CLOTHOID, OP_RQ, OP_WAVE};
 
-/// Höchster von [`KernelFgfDecoder`] unterstützter Conformance-Tier (`Tier 3 Large`).
+/// Höchster von [`KernelFgfDecoder`] unterstützter Conformance-Tier (`Tier 3 Large` mit Feature
+/// `tier3`, bzw. `Tier 2 Medium` bei reinem `tier2`).
+#[cfg(any(feature = "tier3", test))]
 pub const KERNEL_DECODER_MAX_TIER: u8 = 3;
+/// Höchster von [`KernelFgfDecoder`] unterstützter Conformance-Tier (`Tier 2 Medium`).
+#[cfg(not(any(feature = "tier3", test)))]
+pub const KERNEL_DECODER_MAX_TIER: u8 = 2;
 
 /// Maximale Anzahl gespeicherter Double-Width-GIDs aus `EXT_METRICS`.
 pub const MAX_DOUBLE_WIDTH_GIDS: usize = 64;
@@ -260,6 +266,7 @@ impl<'a> KernelFgfDecoder<'a> {
         let mut double_width_count = 0usize;
         let mut ligatures = [FgfLigature::default(); MAX_LIGATURES];
         let mut ligature_count = 0usize;
+        #[cfg_attr(not(any(feature = "tier3", test)), allow(unused_mut))]
         let mut colr_chunk: Option<&'a [u8]> = None;
 
         let ext_bytes = &raw[header.ext_offset()..header.dir_offset()];
@@ -312,45 +319,44 @@ impl<'a> KernelFgfDecoder<'a> {
                         }
                     }
                 }
-                EXT_TAG_KERN_LIGA => {
-                    if chunk.payload.len() >= 4 {
-                        let kern_cnt =
-                            u16::from_le_bytes([chunk.payload[0], chunk.payload[1]]) as usize;
-                        let liga_cnt =
-                            u16::from_le_bytes([chunk.payload[2], chunk.payload[3]]) as usize;
-                        let mut off = 4 + kern_cnt.saturating_mul(6);
-                        for _ in 0..liga_cnt.min(MAX_LIGATURES) {
-                            if off + 12 <= chunk.payload.len() {
-                                let seq_len = chunk.payload[off];
-                                let target_gid = u16::from_le_bytes([
-                                    chunk.payload[off + 2],
-                                    chunk.payload[off + 3],
-                                ]);
-                                let cp0 = u32::from_le_bytes([
-                                    chunk.payload[off + 4],
-                                    chunk.payload[off + 5],
-                                    chunk.payload[off + 6],
-                                    chunk.payload[off + 7],
-                                ]);
-                                let cp1 = u32::from_le_bytes([
-                                    chunk.payload[off + 8],
-                                    chunk.payload[off + 9],
-                                    chunk.payload[off + 10],
-                                    chunk.payload[off + 11],
-                                ]);
-                                if seq_len == 2 {
-                                    ligatures[ligature_count] = FgfLigature {
-                                        cp0,
-                                        cp1,
-                                        target_gid,
-                                    };
-                                    ligature_count += 1;
-                                }
-                                off += 12;
+                EXT_TAG_KERN_LIGA if chunk.payload.len() >= 4 => {
+                    let kern_cnt =
+                        u16::from_le_bytes([chunk.payload[0], chunk.payload[1]]) as usize;
+                    let liga_cnt =
+                        u16::from_le_bytes([chunk.payload[2], chunk.payload[3]]) as usize;
+                    let mut off = 4 + kern_cnt.saturating_mul(6);
+                    for _ in 0..liga_cnt.min(MAX_LIGATURES) {
+                        if off + 12 <= chunk.payload.len() {
+                            let seq_len = chunk.payload[off];
+                            let target_gid = u16::from_le_bytes([
+                                chunk.payload[off + 2],
+                                chunk.payload[off + 3],
+                            ]);
+                            let cp0 = u32::from_le_bytes([
+                                chunk.payload[off + 4],
+                                chunk.payload[off + 5],
+                                chunk.payload[off + 6],
+                                chunk.payload[off + 7],
+                            ]);
+                            let cp1 = u32::from_le_bytes([
+                                chunk.payload[off + 8],
+                                chunk.payload[off + 9],
+                                chunk.payload[off + 10],
+                                chunk.payload[off + 11],
+                            ]);
+                            if seq_len == 2 {
+                                ligatures[ligature_count] = FgfLigature {
+                                    cp0,
+                                    cp1,
+                                    target_gid,
+                                };
+                                ligature_count += 1;
                             }
+                            off += 12;
                         }
                     }
                 }
+                #[cfg(any(feature = "tier3", test))]
                 EXT_TAG_COLR => {
                     colr_chunk = Some(chunk.payload);
                 }
@@ -862,6 +868,7 @@ impl<'a> KernelFgfDecoder<'a> {
                     cx = ex;
                     cy = ey;
                 }
+                #[cfg(any(feature = "tier3", test))]
                 OP_RQ => {
                     let qcx = br.read_coord(self.header.coord_fmt)? as f32;
                     let qcy = br.read_coord(self.header.coord_fmt)? as f32;
@@ -1111,6 +1118,7 @@ impl<'a> KernelFgfDecoder<'a> {
                     cx = px;
                     cy = py;
                 }
+                #[cfg(any(feature = "tier3", test))]
                 OP_CLOTHOID => {
                     let ex = br.read_coord(self.header.coord_fmt)? as f32;
                     let ey = br.read_coord(self.header.coord_fmt)? as f32;
@@ -1120,6 +1128,7 @@ impl<'a> KernelFgfDecoder<'a> {
                     cx = ex;
                     cy = ey;
                 }
+                #[cfg(any(feature = "tier3", test))]
                 OP_WAVE => {
                     let ex = br.read_coord(self.header.coord_fmt)? as f32;
                     let ey = br.read_coord(self.header.coord_fmt)? as f32;

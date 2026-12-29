@@ -7,23 +7,34 @@
 //! - [`KernelFgfDecoder`]: `Tier 2/3 Medium/Large`, `I12_EM`/`I16_EM`, `LP`, `CR`, `EA`, `SUBR`/`CALL`,
 //!   `EXT_METRICS` (Double-Width), `EXT_HINT`, `EXT_KERN_LIGA`, `EXT_COLR`.
 
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 pub mod bitstream;
+pub mod crc32;
 pub mod header;
+#[cfg(any(feature = "tier1", test))]
 pub mod raster;
+#[cfg(any(feature = "tier1", test))]
 pub mod tier1;
+#[cfg(any(feature = "tier2", test))]
 pub mod tier3;
 
 pub use bitstream::{
     BitReader, MAX_CALL_DEPTH, MAX_DERIVE_DEPTH, MAX_OPCODES_PER_GLYPH, MAX_SEGMENTS_PER_GLYPH,
 };
+pub use crc32::crc32_ieee;
 pub use header::{
     ExtChunk, ExtChunkIter, FgfError, FgfHeader, GlyphDirEntry, EXT_TAG_ANCHOR, EXT_TAG_COLR,
     EXT_TAG_HINT, EXT_TAG_KERN_LIGA, EXT_TAG_METRICS, EXT_TAG_UVS_ITAL, EXT_TAG_VAR, FGF_MAGIC,
 };
-pub use raster::{dist_sq_seg_q4, rasterize_edges_winding, rasterize_segments_sdf_q4};
+#[cfg(any(feature = "tier2", test))]
+pub use raster::rasterize_edges_winding;
+#[cfg(any(feature = "tier1", test))]
+pub use raster::{dist_sq_seg_q4, rasterize_segments_sdf_q4};
+#[cfg(any(feature = "tier1", test))]
 pub use tier1::{BootFgfDecoder, BootGlyphEval, SegQ4, BOOT_DECODER_MAX_TIER};
+#[cfg(any(feature = "tier2", test))]
 pub use tier3::{
     FgfEdgeF32, FgfHintData, FgfLigature, FgfStyleReq, KernelFgfDecoder, KernelGlyphEval,
     KERNEL_DECODER_MAX_TIER,
@@ -32,7 +43,7 @@ pub use tier3::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kimg::crc32_ieee;
+    use crate::crc32::crc32_ieee;
     use std::vec::Vec;
 
     /// Hilfsfunktion zum Erzeugen kleiner synthetischer `FGF v1.0`-Dateien in Host-Tests.

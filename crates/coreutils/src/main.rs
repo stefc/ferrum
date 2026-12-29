@@ -930,6 +930,7 @@ pub extern "C" fn applet_bootchart() -> ! {
     } else {
         let _ = writeln!(out, "n/a");
     }
+    let _ = out.flush_stdout();
     let mut prev_ms = 0u64;
     const BAR_W: usize = 40;
     const SUB_TOTAL: u128 = (BAR_W * 8) as u128;
@@ -976,25 +977,37 @@ pub extern "C" fn applet_bootchart() -> ! {
                 ms,
                 delta,
             );
+            let mut colored = false;
             for cell in 0..BAR_W {
                 let c0 = cell * 8;
                 let c1 = c0 + 8;
                 if end_sub <= c0 || start_sub >= c1 {
+                    if colored {
+                        let _ = write!(out, "\x1b[0m");
+                        colored = false;
+                    }
                     let _ = write!(out, "░");
                 } else {
+                    if !colored {
+                        let _ = write!(out, "\x1b[38;5;{}m", color);
+                        colored = true;
+                    }
                     let lo = start_sub.max(c0);
                     let hi = end_sub.min(c1);
                     let eighths = (hi - lo).clamp(1, 8);
-                    let _ = write!(out, "\x1b[38;5;{}m{}\x1b[0m", color, EIGHTHS[eighths - 1]);
+                    let _ = write!(out, "{}", EIGHTHS[eighths - 1]);
                 }
+            }
+            if colored {
+                let _ = write!(out, "\x1b[0m");
             }
             let _ = writeln!(out, "│");
         }
+        let _ = out.flush_stdout();
         if ms > prev_ms {
             prev_ms = ms;
         }
     }
-    let _ = out.flush_stdout();
     sys_exit(0)
 }
 

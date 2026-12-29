@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 use super::tier1::SegQ4;
+#[cfg(any(feature = "tier2", test))]
 use super::tier3::FgfEdgeF32;
 
 /// Berechnet den quadrierten Abstand `(1/16 px)²` eines Punkts `(px, py)` zum Segment `seg`.
@@ -94,6 +95,7 @@ pub fn rasterize_segments_sdf_q4(
 
 /// Rastert geschlossene `FgfEdgeF32`-Konturen (Non-Zero Winding) und optionale `stroke_r > 0`-Kanten
 /// mit `4×`-Subpixel-AA in einen 8-Bit-Coverage-Puffer (`width * height`).
+#[cfg(any(feature = "tier2", test))]
 #[allow(clippy::too_many_arguments)]
 pub fn rasterize_edges_winding(
     edges: &[FgfEdgeF32],

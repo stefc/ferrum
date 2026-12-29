@@ -8,8 +8,14 @@ description = "Shared no_std types and boot handoff contracts for FerrumOS"
 [features]
 default = []
 font = []
-splash = ["font"]
+tier1 = ["dep:ferrum-font", "ferrum-font/tier1"]
+tier2 = ["tier1", "ferrum-font/tier2"]
+tier3 = ["tier2", "ferrum-font/tier3"]
+splash = ["font", "tier1"]
 test-sign = []
+
+[dependencies]
+ferrum-font = { path = "../font", default-features = false, optional = true }
 
 [lints]
 workspace = true

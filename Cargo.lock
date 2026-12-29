@@ -22,6 +22,7 @@ name = "ferrum-boot"
 version = "0.13.0"
 dependencies = [
  "ferrum-common",
+ "ferrum-font",
  "ferrum-hal",
  "xmas-elf",
 ]
@@ -29,6 +30,9 @@ dependencies = [
 [[package]]
 name = "ferrum-common"
 version = "0.13.0"
+dependencies = [
+ "ferrum-font",
+]
 
 [[package]]
 name = "ferrum-coreutils"
@@ -43,6 +47,10 @@ version = "0.13.0"
 dependencies = [
  "ferrum-user-rt",
 ]
+
+[[package]]
+name = "ferrum-font"
+version = "0.13.0"
 
 [[package]]
 name = "ferrum-fsutils"
@@ -152,6 +160,7 @@ name = "ferrum-kernel"
 version = "0.13.0"
 dependencies = [
  "ferrum-common",
+ "ferrum-font",
  "ferrum-hal",
 ]
 

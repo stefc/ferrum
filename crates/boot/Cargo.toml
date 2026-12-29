@@ -16,7 +16,8 @@ default = []
 require-signed-kernel = []
 
 [dependencies]
-ferrum-common = { path = "../common", features = ["splash"] }
+ferrum-common = { path = "../common", features = ["splash", "tier1"] }
+ferrum-font = { path = "../font", default-features = false, features = ["tier1"] }
 ferrum-hal = { path = "../hal", features = ["hw-all", "nvram-read", "clock"] }
 xmas-elf = "0.10.0"
 
