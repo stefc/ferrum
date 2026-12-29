@@ -199,6 +199,8 @@ name = "ferrum-vfs-server"
 version = "0.12.0"
 dependencies = [
  "ferrum-common",
+ "ferrum-hal-fs",
+ "ferrum-hal-storage",
  "ferrum-user-rt",
 ]
 

@@ -13,10 +13,10 @@ bench = false
 
 [features]
 default = []
-target-a1181 = ["ferrum-hal/gpu-softpipe", "ferrum-hal/storage-usb", "ferrum-hal/storage-ahci", "ferrum-hal/fs-fat32", "ferrum-hal/fs-exfat"]
-target-a1278 = ["ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7", "ferrum-hal/storage-usb", "ferrum-hal/storage-ahci", "ferrum-hal/fs-fat32", "ferrum-hal/fs-exfat"]
-target-a1425 = ["ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7", "ferrum-hal/storage-usb", "ferrum-hal/storage-ahci", "ferrum-hal/fs-fat32", "ferrum-hal/fs-exfat"]
-target-a1502 = ["ferrum-hal/gpu-softpipe", "ferrum-hal/storage-usb", "ferrum-hal/storage-nvme", "ferrum-hal/fs-fat32", "ferrum-hal/fs-exfat"]
+target-a1181 = ["ferrum-hal/gpu-softpipe"]
+target-a1278 = ["ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7"]
+target-a1425 = ["ferrum-hal/gpu-softpipe", "ferrum-hal/gpu-intel-gen7"]
+target-a1502 = ["ferrum-hal/gpu-softpipe"]
 heap-zero-on-free = []
 
 [dependencies]

@@ -279,11 +279,10 @@ fn step_settled_hud_and_shell(
             }
             crate::sched::KernelJob::UsbHotplugCheck => {
                 if drivers::usb::check_root_hotplug_nonblocking(&mut rt.usb) {
-                    let detached =
-                        drivers::storage::detach_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
-                    let _ = rt.vfs.unmount_disk_ids(&detached);
                     let total = drivers::usb::rescan_ports(&mut rt.usb, plat);
-                    drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+                    let detached =
+                        drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+                    let _ = rt.vfs.unmount_disk_ids(&detached);
                     let mut hmsg = StackBuf::<96>::new();
                     let _ = writeln!(
                         hmsg,

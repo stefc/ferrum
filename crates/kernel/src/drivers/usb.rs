@@ -8,12 +8,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use ferrum_common::drv_ipc::{
-    UsbBotDevWire, UsbCtrlSpecWire, UsbDiagSnapshot, UsbHidTransitionWire, MAX_USB_BOT_DEVICES,
-    MAX_USB_DRV_CONTROLLERS, MAX_USB_HID_BATCH, OP_USB_ACK_IRQ, OP_USB_BOOT_SUMMARY,
-    OP_USB_BOT_LIST, OP_USB_BOT_SCSI_CMD, OP_USB_CHECK_HOTPLUG, OP_USB_DIAG_SNAPSHOT,
-    OP_USB_FORMAT_INFO, OP_USB_INIT_CONTROLLERS, OP_USB_POLL_HID, OP_USB_RESCAN,
+    UsbCtrlSpecWire, UsbDiagSnapshot, UsbHidTransitionWire, MAX_USB_DRV_CONTROLLERS,
+    MAX_USB_HID_BATCH, OP_USB_ACK_IRQ, OP_USB_BOOT_SUMMARY, OP_USB_CHECK_HOTPLUG,
+    OP_USB_DIAG_SNAPSHOT, OP_USB_FORMAT_INFO, OP_USB_INIT_CONTROLLERS, OP_USB_POLL_HID,
+    OP_USB_RESCAN,
 };
-use ferrum_common::uabi::DRV_XFER_SHMEM_BYTES;
 use ferrum_common::HalPlatform;
 use ferrum_hal::bus::pci::HybridPciBus;
 use ferrum_hal::bus::pci_scan::PciDeviceInfo;
@@ -24,9 +23,7 @@ use crate::ipc::driver_rpc::{call_service_rpc, call_service_words};
 use crate::ipc::pci_cap::encode_bdf;
 use crate::mm::sync::IrqSpinLock;
 use crate::proc::handle::{HandleEntry, RIGHT_READ, RIGHT_WRITE};
-use crate::proc::supervisor::{
-    register_post_respawn_hook, spawn_and_start_service, ServiceId, SUPERVISOR,
-};
+use crate::proc::supervisor::{spawn_and_start_service, ServiceId, SUPERVISOR};
 
 const PCI_CLASS_SERIAL_BUS: u8 = 0x0C;
 const PCI_SUBCLASS_USB: u8 = 0x03;
@@ -98,72 +95,6 @@ impl UsbSubsystem {
             _ => String::from("[USB] usb-drv.elf nicht erreichbar\n"),
         }
     }
-
-    /// Listet alle im Ring-3-`usb-drv.elf` geöffneten USB-Mass-Storage-BOT-Geräte auf.
-    pub fn list_bot_devices(&self) -> Vec<UsbBotDevWire> {
-        let mut buf = alloc::vec![0u8; MAX_USB_BOT_DEVICES * UsbBotDevWire::SIZE];
-        let mut out = Vec::new();
-        if let Ok(rep) = call_service_rpc(
-            ServiceId::Usb,
-            OP_USB_BOT_LIST,
-            [0, 0, 0, 0, 0],
-            &[],
-            Some(&mut buf),
-        ) {
-            if rep.status == 0 {
-                let cnt = (rep.words[0] as usize).min(MAX_USB_BOT_DEVICES);
-                for i in 0..cnt {
-                    let off = i * UsbBotDevWire::SIZE;
-                    if let Some(d) = UsbBotDevWire::from_le_bytes(&buf[off..]) {
-                        out.push(d);
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// Führt ein SCSI-BOT-Kommando (bis `64 KiB`) über `usb-drv.elf` in Ring 3 aus.
-    pub fn execute_bot_scsi_cmd(
-        &mut self,
-        bot_idx: u16,
-        cdb: &[u8],
-        data: &mut [u8],
-        dir_in: bool,
-    ) -> Result<(), (u8, u32)> {
-        if data.len() > DRV_XFER_SHMEM_BYTES || cdb.len() > 16 {
-            return Err((0xFF, 0));
-        }
-        let mut cdb_pad = [0u8; 16];
-        cdb_pad[..cdb.len()].copy_from_slice(cdb);
-        let cdb_lo = u64::from_le_bytes([
-            cdb_pad[0], cdb_pad[1], cdb_pad[2], cdb_pad[3], cdb_pad[4], cdb_pad[5], cdb_pad[6],
-            cdb_pad[7],
-        ]);
-        let cdb_hi = u64::from_le_bytes([
-            cdb_pad[8],
-            cdb_pad[9],
-            cdb_pad[10],
-            cdb_pad[11],
-            cdb_pad[12],
-            cdb_pad[13],
-            cdb_pad[14],
-            cdb_pad[15],
-        ]);
-        let w0 = (bot_idx as u64) | ((u64::from(dir_in)) << 16);
-        let words = [w0, data.len() as u64, cdb_lo, cdb_hi, cdb.len() as u64];
-
-        let res = if dir_in {
-            call_service_rpc(ServiceId::Usb, OP_USB_BOT_SCSI_CMD, words, &[], Some(data))
-        } else {
-            call_service_rpc(ServiceId::Usb, OP_USB_BOT_SCSI_CMD, words, data, None)
-        };
-        match res {
-            Ok(rep) if rep.status == 0 => Ok(()),
-            Ok(rep) => Err((rep.words[0] as u8, rep.words[1] as u32)),
-            Err(_) => Err((0xFE, 0)),
-        }
-    }
 }
 
 /// Filtert alle PCI-USB-Host-Controller (`Class 0x0C / Subclass 0x03`) und sortiert
@@ -207,14 +138,11 @@ fn send_init_controllers_rpc(specs: &[UsbCtrlSpecWire]) -> Option<(usize, usize,
     ))
 }
 
-/// Automatischer Post-Respawn-Hook für `drvkill usb`: re-initialisiert alle delegierten
-/// USB-Controller sofort im frisch gestarteten `usb-drv.elf`!
-pub fn on_service_respawned(svc: ServiceId) {
-    if svc == ServiceId::Usb {
-        let specs = SAVED_USB_SPECS.lock().clone();
-        if !specs.is_empty() {
-            let _ = send_init_controllers_rpc(&specs);
-        }
+/// Re-initialisiert alle delegierten USB-Controller im frisch gestarteten `usb-drv.elf` (`drvkill usb`).
+pub fn reinit_after_respawn() {
+    let specs = SAVED_USB_SPECS.lock().clone();
+    if !specs.is_empty() {
+        let _ = send_init_controllers_rpc(&specs);
     }
 }
 
@@ -228,7 +156,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
     _plat: &mut P,
     mut pump_audio: F,
 ) -> UsbSubsystem {
-    register_post_respawn_hook(on_service_respawned);
+    crate::drivers::register_driver_respawn_hooks();
 
     let mut sub = UsbSubsystem::empty();
     let usb_devs = sort_usb_controllers(devices);

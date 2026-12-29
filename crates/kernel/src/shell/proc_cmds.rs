@@ -833,11 +833,12 @@ pub fn boot_discover_and_selftest_utilities<F: FnMut(&str)>(
     let mut elf_files: Vec<String> = entries
         .into_iter()
         .filter(|e| {
-            e.kind == ferrum_hal::fs::FsNodeKind::File
-                && !e.name.starts_with('.')
-                && e.name.to_ascii_lowercase().ends_with(".elf")
+            let name = e.name_str();
+            e.kind == ferrum_common::uabi_wire::VFS_KIND_FILE
+                && !name.starts_with('.')
+                && name.to_ascii_lowercase().ends_with(".elf")
         })
-        .map(|e| e.name)
+        .map(|e| String::from(e.name_str()))
         .collect();
     // Deterministische Reihenfolge (`coreutils.elf`, `fsutils.elf`, `hudutils.elf`, `kbdutils.elf`),
     // ohne `sort_by_key` (`driftsort_main` = 4 KiB Stack!).

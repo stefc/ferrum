@@ -1544,11 +1544,10 @@ fn apply_shell_action(
             rt.hud.panel_rendered_once = false;
         }
         crate::shell::ShellAction::RescanUsb => {
-            let detached =
-                drivers::storage::detach_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
-            let um = rt.vfs.unmount_disk_ids(&detached);
             let total = drivers::usb::rescan_ports(&mut rt.usb, plat);
-            drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+            let detached =
+                drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+            let um = rt.vfs.unmount_disk_ids(&detached);
             let mut msg = StackBuf::<112>::new();
             let _ = writeln!(
                 msg,

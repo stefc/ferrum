@@ -55,7 +55,7 @@ pub fn format_bootchart(tl: &BootStageTimeline, out: &mut String) {
 }
 
 /// Speichert den Kernel-`dmesg`-Puffer strikt nur auf beschreibbare `exFAT`-Mounts
-/// (lehnt `/boot/efi` / `FAT32` explizit mit [`ferrum_hal::fs::FsError::ReadOnlyFilesystem`] ab!).
+/// (lehnt `/boot/efi` / `FAT32` explizit mit [`crate::fs::VfsErr::ReadOnlyFilesystem`] ab!).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -70,10 +70,10 @@ pub fn save_dmesg_to_vfs(
     storage: &mut crate::drivers::storage::BlockSubsystem,
     usb: &mut crate::drivers::usb::UsbSubsystem,
     plat: &mut dyn ferrum_common::HalPlatform,
-) -> Result<usize, ferrum_hal::fs::FsError> {
+) -> Result<usize, crate::fs::VfsErr> {
     let canonical = crate::fs::path::resolve_canonical_path(vfs.cwd(), raw_path);
     if canonical == "/boot/efi" || canonical.starts_with("/boot/efi/") {
-        return Err(ferrum_hal::fs::FsError::ReadOnlyFilesystem);
+        return Err(crate::fs::VfsErr::ReadOnlyFilesystem);
     }
     vfs.write_file(&canonical, data, storage, usb, plat)?;
     Ok(data.len())
@@ -170,7 +170,7 @@ mod tests {
                 &mut usb,
                 &mut plat
             ),
-            Err(ferrum_hal::fs::FsError::ReadOnlyFilesystem)
+            Err(crate::fs::VfsErr::ReadOnlyFilesystem)
         );
 
         // 2. Relativer Pfad unter /boot/efi wird nach Kanonisierung ebenfalls abgelehnt.
@@ -184,7 +184,7 @@ mod tests {
                 &mut usb,
                 &mut plat
             ),
-            Err(ferrum_hal::fs::FsError::ReadOnlyFilesystem)
+            Err(crate::fs::VfsErr::ReadOnlyFilesystem)
         );
         vfs.set_cwd(String::from("/"));
 
@@ -198,7 +198,7 @@ mod tests {
                 &mut usb,
                 &mut plat
             ),
-            Err(ferrum_hal::fs::FsError::ReadOnlyMount)
+            Err(crate::fs::VfsErr::ReadOnlyMount)
         );
     }
 }
