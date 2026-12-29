@@ -89,8 +89,8 @@ Der Entwicklungsplan umfasst **14 Sprints à 3 Wochen** (~42 Wochen bei Teilzeit
 | **M9** | FAT32 (Read-Only `/boot/efi`) & exFAT (Read/Write `/mnt/data`), Shell, Scrollback, 8 Kompass-ANSI-TTY-Sessions | 9 ✅ |
 | **M10** | M11-Higher-Half-/DMA-Brücke, `hud`-Split, Stack-Sentinel, Single-Pass-Splash, `AMP light` (`AP1`) & Nerd-TTY-Cockpit | 10 ✅ |
 | **M11** | Prozessmodell, Higher-Half-Kernel, `SYSCALL`/`SYSRET`, signiertes Ring-3-`ELF64` (`PT_NOTE`), Capability-IPC, `ClockPage` & 8 Ring-3-Utilities (`65` Applets) | 11 ✅ |
-| **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
-| **M13** | Nerd-Font-Terminal mit Farben und Shell-Prompt | 13 |
+| **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`MMIO`, `IRQ`-Pulses, `DmaMem`, `VT-d`, Supervisor-Restart) | 12 |
+| **M13** | Nerd-Font-Terminalemulator mit Font-Rendering, Escape-Sequenzen, Farben & Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
 
 ### Ausblick nach v1.0
@@ -327,7 +327,7 @@ Die vier Workspace-Skills unter `.agents/skills/` bilden den gesamten FerrumOS-M
 
 ## Architektur-Einordnung: ϜerrumΩΣ im Vergleich zu Linux, macOS & Windows
 
-Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten zweiphasigen Microkernel-Architektur (`Phase A` ab Milestone M11 für hardwarefreie Prozesse/Server, `Phase B` nach `v1.0` für Ring-3-Bus-/DMA-Treiber) steht ϜerrumΩΣ näher an modernen 3.-Generations-Microkerneln wie **QNX Neutrino**, **seL4**, **Oxide Hubris** und **Fuchsia (Zircon)** als an den historisch gewachsenen Kernel-Designs der 1980er und 1990er Jahre:
+Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten zweiphasigen Microkernel-Architektur (`Phase A` ab Milestone M11 für hardwarefreie Prozesse/Utilities, `Phase B` in **Milestone M12** für Ring-3-Bus-/DMA-Treiber) steht ϜerrumΩΣ näher an modernen 3.-Generations-Microkerneln wie **QNX Neutrino**, **seL4**, **Oxide Hubris** und **Fuchsia (Zircon)** als an den historisch gewachsenen Kernel-Designs der 1980er und 1990er Jahre:
 
 | Dimension | Linux (`v6.x`) | macOS (`XNU`) | Windows (`NT`) | **ϜerrumΩΣ (Zielausbau `Phase A + B`)** |
 |---|---|---|---|---|
@@ -354,7 +354,33 @@ Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten
 
 ### Gesamturteil
 
-Als universeller Desktop- oder Server-Ersatz will und kann ϜerrumΩΣ nicht mit Jahrzehnten an Treiber- und Ökosystem-Arbeit konkurrieren. **Als fokussierter, hardwarenaher Rust-Microkernel für eine klar definierte MacBook-Plattform ist die Architektur jedoch hervorragend aufgestellt:** Sie vereint von Tag 1 an genau jene Prinzipien – winziger, auditierbarer Ring-0-Kern (`< 150 KiB`), strikte Capability-Isolation, `< 1 µs` Register-IPC und `< 3 µs` Warm-Spawning –, die etablierte Systeme heute über `DriverKit`, `UMDF` oder punktuelle Rust-Module erst nachträglich einführen. Welche Baustellen nach `v1.0` (insbesondere `Phase B` und Laptop-Power-Management) gezielt nachgezogen werden, ist im Ausblick von [`docs/roadmap.md`](docs/roadmap.md) festgehalten.
+Als universeller Desktop- oder Server-Ersatz will und kann ϜerrumΩΣ nicht mit Jahrzehnten an Treiber- und Ökosystem-Arbeit konkurrieren. **Als fokussierter, hardwarenaher Rust-Microkernel für eine klar definierte MacBook-Plattform ist die Architektur jedoch hervorragend aufgestellt:** Sie vereint von Tag 1 an genau jene Prinzipien – winziger, auditierbarer Ring-0-Kern (`< 150 KiB`), strikte Capability-Isolation, `< 1 µs` Register-IPC und `< 3 µs` Warm-Spawning –, die etablierte Systeme heute über `DriverKit`, `UMDF` oder punktuelle Rust-Module erst nachträglich einführen. Mit Milestone M12 (`Phase B`) wandern nun auch die Hardwaretreiber vor `v1.0` nach Ring 3; welche weiteren Ausbaustufen nach `v1.0` (z. B. Universal-Kernel und Laptop-Power-Management) folgen, ist im Ausblick von [`docs/roadmap.md`](docs/roadmap.md) festgehalten.
+
+---
+
+## Standortbestimmung: Ist-Stand (`v0.11.0`) im Vergleich zu QNX Neutrino
+
+Während der obige Vergleich den Zielausbau (`Phase A + B`) gegenüber monolithischen bzw. hybriden Desktop-Kerneln betrachtet, lohnt sich für den **aktuell erreichten Implementierungsstand (Milestone M11 / `v0.11.0`, Microkernel `Phase A`)** der direkte Abgleich mit dem klassischen Echtzeit-Microkernel **QNX Neutrino (`procnto`)**. Aktuell steht ϜerrumΩΣ dabei auf dem Niveau eines **„Hybrid-Microkernels auf halber Strecke“**: Die IPC- und Sicherheits-DNA ist bereits nah an QNX (und in Teilen moderner), während User-Space-Treiber, präemptives Ring-3-Scheduling und Self-Healing im direkt anschließenden **Milestone M12 (`Phase B`)** folgen.
+
+| Dimension | QNX Neutrino (Referenz) | **ϜerrumΩΣ (Ist-Stand `v0.11.0` / `Phase A`)** | Reifegrad vs. QNX |
+|---|---|---|---|
+| **IPC-Mechanik** | Synchrones `MsgSend` / `MsgReceive` / `MsgReply`, Multipart-IOVs, asynchrone Pulses, Shared Memory | 3-stufiges IPC (`CALL` / `RECV` / `REPLY` mit `40 B` Register-Payload), `LeaseDesc` über Direct Physical Map, `O(1)` 64-Bit-Pulses, `SharedMem` ([`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md)) | **~80 %** (inkl. Zero-Syscall-`ClockPage` analog zur QNX-`syspage`) |
+| **Priority Inversion** | Vollständige transitive Priority Inheritance über Threads & Server-Ketten | Transitive Priority Inheritance entlang aktiver `Call`/`Reply`-Ketten (bis Tiefe `4`) + einmalige `ReplyCap`s & `WouldDeadlock`-Erkennung | **~65 %** (Mechanik aktiv, noch ohne Multi-Thread-Server-Pools) |
+| **Isolation & Security** | MMU-Prozessisolation, Abilities/Pathspace, C-Codebasis, Safety-zertifiziert (`ISO 26262 ASIL D`) | `#![no_std]` Rust, eigene 4-Level-`PML4` + `PCID`/`SMEP`/`SMAP`, striktes `W^X` (`rwx_pages == 0`), **0 Ambient Authority** (`32`-Slot-Capability-Tabelle), `#![forbid(unsafe_code)]`-ELF64-Verifier mit **Ed25519-Signaturpflicht** | **Konzeptionell moderner** (Hubris-inspiriert), natürlich ohne formale Safety-Zertifizierung |
+| **Treiber-Architektur** | **Reiner Microkernel:** PCI, USB (`devu-*`), Block/FS (`devb-*`), Audio, Netzwerk & Grafik laufen als isolierte, im Betrieb **neustartbare Ring-3-Prozesse** (+ IOMMU) | **Noch Hybrid (`Phase A`):** Die 8 Utilities (`~65–70` Befehle) laufen isoliert in Ring 3; USB, AHCI/NVMe, FAT32/exFAT, HDA-Audio & Grafik verbleiben noch **in Ring 0** hinter 14 Capability-Gateways ([`crates/kernel/src/ipc/gateways/mod.rs`](crates/kernel/src/ipc/gateways/mod.rs)) | **~20 %** *(größter Abstand: ein Treiber-Crash betrifft in `Phase A` noch Ring 0)* |
+| **Scheduling & SMP** | Voll präemptiver, tickless Hard-Real-Time-SMP-Scheduler auf allen Kernen, POSIX-Threads (`pthread`), Adaptive Partitioning | `1000-Hz`-`CoopScheduler` in Ring 0, synchrones Ring-3-Ausführen mit `50 ms` Slice-Limit ([`crates/kernel/src/proc/sched_proc.rs`](crates/kernel/src/proc/sched_proc.rs)) + `ParkedPool` (`8` warme Hüllen); `AP1` nur als Boot-Helfer (`AMP light`), danach `hlt` | **~25 %** (noch kein paralleles Multi-Core-Preemptive-Multitasking / keine Threads pro Prozess) |
+| **System-Umfang** | Vollständiges POSIX-RTOS, Dynamic Linker, `io-pkt`-Netzwerkstack, Multi-Window-Compositor (`screen`) | Bewusst **kein POSIX** (`fork`, `/proc`-Textparsing vermieden), statische SSE2-ELFs, Nerd-TTY-Cockpit (8 Kompass-Sessions), noch kein Netzwerk/Window-Manager | Bewusst anderer Fokus (schlankes MacBook-Bare-Metal-System statt generisches POSIX-RTOS) |
+
+### Was gegenüber QNX bereits steht – und was bis `Phase B` noch fehlt
+
+1. **Bereits erreicht (`Phase A`, ~75 % des IPC- & Capability-Fundaments):**
+   - Das heapfreie Rendezvous-IPC-Herz (`CALL`/`RECV`/`REPLY` + Leases + Pulses + Priority Inheritance) läuft produktiv in Rust.
+   - Hubris-inspirierte Capabilities, Ed25519-signierte Multi-Entry-ELFs und der `Parked`-Warm-Pool vermeiden klassische QNX-/POSIX-Kosten (`fork`/`exec`, Dynamic Linking, globale `/dev`-Pfad-Auflösung).
+   - Alle regulären Shell-Befehle und Pipe-Filter (`grep`, `wc`, `xxd`, `cpuid`, `ls`, …) laufen isoliert in Ring 3 – verifiziert in der `9/9`-QEMU-Smoke-Matrix sowie auf echter `A1181`-Hardware *(der abschließende M11-Hardware-Gegentest auf `A1278`, `A1425` und `A1502` ist laut [`docs/milestone-11-abschlussbericht.md`](docs/milestone-11-abschlussbericht.md) noch offen)*.
+2. **Noch offen zum vollwertigen Echtzeit-Microkernel (Fokus für Milestone M12 / `Phase B`, aktuell ~25–30 % Gesamtreife vs. QNX):**
+   - **Ring-3-Hardwaretreiber & `VT-d` (M12):** Auslagerung von USB, AHCI/NVMe, Dateisystemen und Audio aus Ring 0 über MMIO-BAR-Capabilities, IRQ-zu-Pulse-Forwarding, `ZoneDma32`-Puffer und Intel `VT-d` (vgl. Sprint 12 in [`docs/roadmap.md`](docs/roadmap.md)), damit fehlerhafte Treiber per Supervisor ohne Reboot neu gestartet werden können.
+   - **Präemptives Multi-Core-SMP & Hintergrund-Daemons:** Übergang von synchron angestoßenen Ring-3-Kurzläufern zu dauerhaft parallel über alle CPU-Kerne verteilten Ring-3-Resource-Managern.
+   - **Harte Echtzeit-Schranken (WCET):** Trotz Zero-SIMD-IRQ-Fastpaths und `< 1 ms` Input-Breakout ist der Kernel (noch) nicht auf garantierte Worst-Case-Interrupt-Sperrzeiten im einstelligen Mikrosekundenbereich ausgelegt.
 
 ---
 

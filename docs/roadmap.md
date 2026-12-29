@@ -27,8 +27,8 @@ FAT32/exFAT.
 | **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write, per Default `rw`), Auto-Mount `/boot/efi` & `/mnt/data`, Shell (`cd`/`pwd`/`ls`/`cat`), Scrollback, `Tab`-Completion, 8 Kompass-ANSI-TTY-Sessions *(QEMU/OVMF verifiziert; echte MacBook-Hardware für finalen `v0.9.0`-Stand offen)* | 9 ✅ |
 | **M10** | Architektur- & TechDebt-Bereinigung (M11-DMA-/Higher-Half-/Ring-3-Brücke, `hud`-Split, Stack-Sentinel), Bootzeit-Offensive (`3,0–3,9×` schnellerer Single-Pass-Splash, `AMP light` `AP1`), Nerd-TTY-Cockpit (Vim-Normal-Mode, `RPROMPT`, Pipes, `watch`, `:vsplit`, Bare-Metal-Inspektor, SMC/`battery`) & `9/9`-QEMU-Smoke-Matrix *(QEMU `9/9` inkl. `5G`-SMP verifiziert; Gegentest `v0.10.118` auf `A1181`–`A1502` offen)* | 10 ✅ |
 | **M11** | Prozessmodell, Higher-Half-Kernel + Direct Physical Map, `SYSCALL`/`SYSRET`, Ed25519-signiertes Ring-3-`ELF64` (`PT_NOTE` `SIG1`/`APP1`), Capability-IPC + `ClockPage`, 8 Ring-3-Utilities (`65` Applets per `__discover`) & Smooth-Scrolling ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *QEMU `9/9` + `A1181` verifiziert; `A1278`/`A1425`/`A1502` offen*) | 11 ✅ |
-| **M12** | Terminalemulator mit Font-Rendering läuft | 12 |
-| **M13** | Nerd-Font-Terminal mit Farben und Shell-Prompt | 13 |
+| **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`MMIO`/`IRQ`-Pulses/`DmaMem`/`VT-d`, präemptive Ring-3-Server & Supervisor-Restart) | 12 |
+| **M13** | Nerd-Font-Terminalemulator mit Font-Rendering, `vte`-Escape-Sequenzen, Truecolor & Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
 
 ---
@@ -230,29 +230,29 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 
 **Milestone M11:** ✅ **Erreicht** (`v0.11.0`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP & `36` interaktiver Ring-3-Shell-Befehle sowie auf echtem `A1181` verifiziert; abschließender Hardware-Gegentest auf `A1278`/`A1425`/`A1502` offen) – Abschlussbericht: [`docs/milestone-11-abschlussbericht.md`](milestone-11-abschlussbericht.md), Buchthemen: [`docs/topics/v0.11.0.md`](topics/v0.11.0.md), Top-5-Tech-Debts `[TD-25]`–`[TD-29]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
-## Sprint 12 – Font-Rendering und Terminal I (Woche 34–36)
+## Sprint 12 – Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (Woche 34–36)
 
-**Ziel:** Text im Zellraster wird sauber dargestellt.
+**Ziel:** Hardwarenahe Bus-, Storage-, Dateisystem- und USB-Treiber aus Ring 0 in isolierte, präemptiv geschedulte und per Supervisor neustartbare Ring-3-Prozesse überführen ([`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md) §10.2).
 
-- [ ] TTF laden (`fontdue` oder `ab_glyph`), Glyphen rastern und cachen
-- [ ] Monospace-Zellraster, Cursor, Scrolling
-- [ ] Escape-Sequenzen mit der Crate `vte` (Cursor-Bewegung, Löschen)
-- [ ] Eingabe von Tastatur ins Terminal
-- [ ] Performance: nur geänderte Zellen neu zeichnen
+- [ ] Präemptives Ring-3-Scheduling (LAPIC-Timer-Quantum-Cut mit `FXSAVE`/`XSAVE`-Sicherung, Aufbrechen von `proc/table.rs` `[TD-25]`) & Supervisor-Recovery (`Faulted` → `PeerDead` → Treiber-Neustart ohne System-Reboot)
+- [ ] Device-MMIO-Capabilities (`UC`/`WC`): gerätegebundene PCI-BAR-Seiten (`PTE_PCD`) sicher über `sys_mem_map` in Ring-3-Treiber mappen
+- [ ] IRQ-zu-Pulse-Forwarding (`KernelService::IrqControl`): Zero-SIMD-ISR-Stubs (`0x40..=0x4F`) maskieren Level-`INTx` vor `LAPIC EOI`, senden `O(1)`-Pulses an den Treiber-Prozess und demaskieren nach Quittierung
+- [ ] DMA-Capabilities (`DmaMem` in `ZoneDma32` inkl. `dma_phys`) & eigene Ring-0-Intel-`VT-d`-Domänen (`DMAR`) zur Hardware-DMA-Isolation auf `A1278`–`A1502` (Direkt-DMA-Fallback auf `A1181` ohne IOMMU)
+- [ ] Auslagerung von USB (`usb-drv.elf`: `xHCI`/`EHCI`/`OHCI` + HID), Massenspeicher (`storage-drv.elf`: `AHCI`/`NVMe`/`USB-BOT`), VFS/Dateisystemen (`vfs-server.elf`: `FAT32`/`exFAT`) und Laufzeit-Audio (`audio-drv.elf`) in Ed25519-signierte Ring-3-Server + Rückbau des Ring-0-Treiber-Codes
 
-**Milestone M12:** Terminal mit Fließtext und Cursor läuft flüssig.
+**Milestone M12:** USB-, Storage- und Dateisystem-Treiber laufen isoliert in Ring 3 und überleben gezielte Prozess-Faults durch Supervisor-Neustart.
 
-## Sprint 13 – Terminal II und Shell-Gerüst (Woche 37–39)
+## Sprint 13 – Font-Rendering, Nerd-Font-Terminal & Shell-Gerüst (Woche 37–39)
 
-**Ziel:** Nerd Font, Farben, Prompt.
+**Ziel:** Vollwertiger Nerd-Font-Terminalemulator im Zellraster mit ANSI-/Escape-Sequenzen, Farben und farbigem Shell-Prompt.
 
-- [ ] Nerd Font laden, Icons im Private-Use-Bereich testen
-- [ ] Doppelt breite Zeichen, Font-Fallback
-- [ ] 16/256-Farben und Truecolor, Textattribute (fett, invertiert)
-- [ ] Scrollback-Puffer
-- [ ] Shell-Schleife: Prompt, Zeileneingabe, Historie, Befehlsparser
+- [ ] Font-Rendering & Nerd Font laden (Glyphen inkl. Private-Use-Icons rastern und cachen, doppelt breite Zeichen, Font-Fallback)
+- [ ] Monospace-Zellraster, Cursor, Scrolling & Dirty-Cell-Rendering (nur geänderte Zellen neu zeichnen)
+- [ ] Escape-Sequenzen (z. B. `vte`: Cursor-Bewegung, Löschen), 16/256-Farben, Truecolor und Textattribute (fett, invertiert)
+- [ ] Scrollback-Puffer & Tastatureingabe ins Terminal
+- [ ] Shell-Schleife: farbiger Nerd-Font-Prompt mit Icons, Zeileneingabe, Historie, Befehlsparser
 
-**Milestone M13:** Nerd-Font-Prompt mit Farben und Icons wird korrekt dargestellt.
+**Milestone M13:** Nerd-Font-Terminal mit Fließtext, Cursor, Farben, Icons und Shell-Prompt läuft flüssig.
 
 ## Sprint 14 – Basis-Befehle und Release v1.0 (Woche 40–42)
 
@@ -265,13 +265,13 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 - [ ] Dokumentation: Bauen, Booten, Hardware-Hinweise
 - [ ] Pufferzeit für liegen gebliebene Aufgaben
 
-**Milestone M14:** Release **v1.0** – Boot mit Bild und Sound, Terminal, Shell, FAT.
+**Milestone M14:** Release **v1.0** – Boot mit Bild und Sound, Ring-3-Treiber-Microkernel, Nerd-Font-Terminal, Shell, FAT32/exFAT.
 
 ---
 
 ## Ausblick nach v1.0
 
-1. **Microkernel `Phase B` – Ring-3-Hardware-/DMA-Treiber, Intel `VT-d` & Universal-Kernel ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md) §10.2):** Auslagerung von USB (`xHCI`/`EHCI`/`OHCI`), Massenspeicher (`AHCI`/`NVMe`/`USB-BOT`), Laufzeit-HDA-Audio und Display-/NIC-Treibern in isolierte, per Supervisor neustartbare Ring-3-Prozesse (`UC`-MMIO-BAR-Capabilities, `IrqControl`-Pulse-Forwarding, `ZoneDma32`-`DmaMem`, eigene `VT-d`-Domänen auf `A1278`–`A1708`) sowie Zusammenführung der 4 modellspezifischen Kernel zu einem einzigen universellen `< 100-KiB`-Ring-0-Microkernel.
+1. **Universeller `< 100-KiB`-Ring-0-Microkernel ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md) §10.3):** Zusammenführung der 4 modellspezifischen Kernel (`kernel.a1181`..`kernel.a1502`) nach Abschluss der M12-Treiber-Auslagerung (`Phase B`) zu einem einzigen universellen Ring-0-Microkernel mit dynamischer Modell-Treiberladung im Userspace.
 2. **Laptop-Power-, Thermal- & Standby-Management (Akkulaufzeit & Alltagstauglichkeit):** Tiefe CPU-Idle-States (`C-States` / `MWAIT`), dynamische Takt- und Spannungsskalierung (`Intel SpeedStep` / `P-States` / `HWP`), aktive SMC-Lüfter-/Thermal-Regelung, Display-Backlight-Steuerung sowie Deckel-Standby (`ACPI S3` Suspend-to-RAM / Wakeup).
 3. **IPv6-Only Lokale MacBook-Vernetzung ([`NETWORK_SPEC.md`](NETWORK_SPEC.md)):** Stufenweiser Bring-up über `virtio-net` und Gigabit-/USB-Ethernet (`BCM57765`/USB-LAN), danach Bluetooth/BLE-Discovery (`6LoWPAN`) und interner WLAN-Chip (`2,4/5 GHz`) mit Zero-Copy-`PacketLease`-Ringen.
 4. **Intel-HD-Grafik, Hardware-Display-Planes & Target `A1708` ([`hardware-targets.md`](hardware-targets.md)):** Natives Mode-Setting, Hardware-Sprite-/Cursor-Planes (inkl. `ARGB8888` Universal Planes auf Skylake/Kaby Lake), Ausdehnung auf das **MacBook Pro `A1708`** (USB-C, NVMe) und später optionale GPU-Beschleunigung.

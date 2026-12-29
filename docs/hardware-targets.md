@@ -44,7 +44,7 @@ Für Frame-Allocator (`Zoned Binary Buddy`), 4-Level-Paging (`IA32_PAT` `WC`, `W
 
 ## Reihenfolge der Erweiterung
 
-1. **A1278 (v1.0):** Vollständiger Durchstich bis M14 (Bootscreen, Boot-Sound, USB-Tastatur, AHCI + FAT32, Nerd-Font-Terminal, Shell).
+1. **A1278 (v1.0):** Vollständiger Durchstich bis M14 (Bootscreen, Boot-Sound, USB-Tastatur, AHCI + FAT32/exFAT, Ring-3-Treiber, Nerd-Font-Terminal, Shell).
 2. **A1425 & A1502:** Sehr nahe an x86_64-UEFI-Grundlagen; vor allem xHCI, HiDPI-Skalierung und Speichercontroller-Anpassungen.
 3. **A1708:** Deutlich modernere Plattform (NVMe, USB-C, Apple-SPI-Eingabegeräte).
 4. **A1181 (optional):** Evaluierung erst nach stabiler x86_64-Basis, abhängig von Aufwand für 32-Bit-EFI und ältere Chipsätze.
