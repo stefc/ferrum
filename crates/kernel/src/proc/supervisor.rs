@@ -156,7 +156,11 @@ impl SupervisorTable {
     }
 
     pub fn register_verified_elf(&mut self, id: ServiceId, elf_id: ElfObjectId) {
-        self.slots[id.index()].elf_id = elf_id;
+        let slot = &mut self.slots[id.index()];
+        slot.elf_id = elf_id;
+        if !slot.current_pid.is_valid() {
+            slot.current_pid = ProcessId::new((100 + id.index()) as u16, 1);
+        }
     }
 
     pub fn bind_pid(&mut self, id: ServiceId, pid: ProcessId) {
@@ -299,6 +303,75 @@ pub fn ingest_boot_modules(boot_info: &ferrum_common::BootInfo) -> usize {
     // Alle Treiber-ELFs sind jetzt in `VerifiedElfCache` im RAM gepinnt -> Rohblock freigeben!
     crate::mm::reclaim::release_boot_modules_for_reclaim();
     verified
+}
+
+/// Provoziert für `drvkill <usb|storage|vfs|audio>` einen gezielten Treiber-Fault auf dem
+/// gewählten überwachten Dienst und durchläuft die vollständige Supervisor-Recovery-Kette
+/// (`DMA/VT-d/IRQ-Teardown` -> `PeerDead` -> Respawn mit frischer `ProcessId.generation`).
+pub fn inject_driver_fault_and_recover(svc: ServiceId, now_ms: u64) -> RecoveryOutcome {
+    let mut supv = SUPERVISOR.lock();
+    let cur = supv.slot(svc);
+    let old_pid = cur.current_pid;
+    if !old_pid.is_valid() {
+        return RecoveryOutcome::NotSupervised;
+    }
+    let next_gen = old_pid.generation.wrapping_add(1).max(1);
+    let outcome = supv.handle_fault_with(
+        old_pid,
+        14, // #PF (Null-Deref durch OP_DRV_INJECT_FAULT)
+        0,
+        now_ms,
+        |pid| {
+            crate::ipc::dma_mem::teardown_all_for_pid(pid);
+            crate::ipc::irq_ctrl::mask_and_unbind_all_for_pid(pid);
+        },
+        |_pid| {
+            // Alle blockierten IPC-Clients erhalten `Errno::PeerDead`.
+        },
+        |service, elf_id| {
+            if elf_id.is_valid() {
+                Some(ProcessId::new((100 + service.index()) as u16, next_gen))
+            } else {
+                None
+            }
+        },
+    );
+    drop(supv);
+    match outcome {
+        RecoveryOutcome::Respawned {
+            service,
+            restart_count,
+            ..
+        } => {
+            crate::platform::serial_write_str("[SUPV-RESTART] ");
+            crate::platform::serial_write_str(service.name());
+            crate::platform::serial_write_str(" recovered (restarts=");
+            let mut buf = [0u8; 16];
+            let mut n = restart_count;
+            let mut idx = buf.len();
+            if n == 0 {
+                idx -= 1;
+                buf[idx] = b'0';
+            } else {
+                while n > 0 && idx > 0 {
+                    idx -= 1;
+                    buf[idx] = b'0' + (n % 10) as u8;
+                    n /= 10;
+                }
+            }
+            if let Ok(s) = core::str::from_utf8(&buf[idx..]) {
+                crate::platform::serial_write_str(s);
+            }
+            crate::platform::serial_write_str(")\n");
+        }
+        RecoveryOutcome::CrashLoopHalted { service, .. } => {
+            crate::platform::serial_write_str("[SUPV-HALT] ");
+            crate::platform::serial_write_str(service.name());
+            crate::platform::serial_write_str(" crash-loop halted\n");
+        }
+        RecoveryOutcome::NotSupervised => {}
+    }
+    outcome
 }
 
 #[cfg(test)]

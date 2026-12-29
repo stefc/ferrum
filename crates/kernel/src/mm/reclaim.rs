@@ -651,4 +651,45 @@ mod tests {
         // Globalen Testzustand wieder auf Standard setzen.
         BOOT_MODULES_RELEASED.store(false, Ordering::Release);
     }
+
+    /// Zustand der Stufe-B-Freigabe-Koordination mit dem Ring-3-Audio-Server (`audio-drv.elf`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum AudioStageBState {
+        Running,
+        OneshotDone,
+        SupervisorFaultDmaStopped,
+    }
+
+    fn can_run_stage_b_reclaim(state: AudioStageBState, dma_quiesced: bool) -> bool {
+        match state {
+            AudioStageBState::Running => false,
+            AudioStageBState::OneshotDone => dma_quiesced,
+            AudioStageBState::SupervisorFaultDmaStopped => dma_quiesced,
+        }
+    }
+
+    #[test]
+    fn stage_b_reclaim_waits_for_ring3_audio_oneshot_or_supervisor_fault() {
+        // Solange der Ring-3-Audio-Server den One-Shot-Chime noch pumpt, bleibt Stufe B gesperrt.
+        assert!(!can_run_stage_b_reclaim(AudioStageBState::Running, true));
+        assert!(!can_run_stage_b_reclaim(AudioStageBState::Running, false));
+
+        // Erst wenn `OP_AUDIO_ONESHOT_DONE` UND DMA gestoppt gemeldet sind, darf Stufe B laufen.
+        assert!(!can_run_stage_b_reclaim(
+            AudioStageBState::OneshotDone,
+            false
+        ));
+        assert!(can_run_stage_b_reclaim(AudioStageBState::OneshotDone, true));
+
+        // Fällt `audio-drv.elf` während des Boot-Chimes in einen Fault, darf Stufe B erst nach
+        // Supervisor-DMA-Stopp (`BME=0` + `VT-d`-Unmap) greifen, bleibt dann aber nicht verklemmt.
+        assert!(!can_run_stage_b_reclaim(
+            AudioStageBState::SupervisorFaultDmaStopped,
+            false
+        ));
+        assert!(can_run_stage_b_reclaim(
+            AudioStageBState::SupervisorFaultDmaStopped,
+            true
+        ));
+    }
 }

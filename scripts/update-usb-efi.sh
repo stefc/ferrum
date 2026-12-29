@@ -149,6 +149,22 @@ elif [[ -f "${USERUTILS_PATH}" ]]; then
   echo "OK: ${ubase} -> ${PART}:/EFI/FERRUM/${ubase} aktualisiert und geprüft."
 fi
 
+DRIVERS_DIR="${REPO_ROOT}/target/drivers"
+if [[ -d "${DRIVERS_DIR}" ]]; then
+  shopt -s nullglob
+  DRV_FILES=("${DRIVERS_DIR}"/*.elf)
+  shopt -u nullglob
+  if [[ "${#DRV_FILES[@]}" -gt 0 ]]; then
+    sudo mkdir -p "${MOUNT_DIR}/EFI/FERRUM/DRV"
+    for delf in "${DRV_FILES[@]}"; do
+      dbase="$(basename "${delf}")"
+      sudo cp "${delf}" "${MOUNT_DIR}/EFI/FERRUM/DRV/${dbase}"
+      sudo cmp -s "${delf}" "${MOUNT_DIR}/EFI/FERRUM/DRV/${dbase}"
+      echo "OK: ${dbase} -> ${PART}:/EFI/FERRUM/DRV/${dbase} aktualisiert und geprüft."
+    done
+  fi
+fi
+
 if [[ -x "${LABEL_SCRIPT}" ]] && \
    (command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1) && \
    command -v python3 >/dev/null 2>&1; then

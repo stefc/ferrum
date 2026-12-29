@@ -28,6 +28,8 @@ STORAGE_DRV_RAW   := target/$(USER_SSE2_NAME)/$(PROFILE)/storage-drv
 STORAGE_DRV_SIGNED:= $(DRIVERS_DIR)/storage-drv.elf
 VFS_SRV_RAW       := target/$(USER_SSE2_NAME)/$(PROFILE)/vfs-server
 VFS_SRV_SIGNED    := $(DRIVERS_DIR)/vfs-server.elf
+AUDIO_DRV_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/audio-drv
+AUDIO_DRV_SIGNED  := $(DRIVERS_DIR)/audio-drv.elf
 COREUTILS_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/coreutils
 SHELLUTILS_RAW    := target/$(USER_SSE2_NAME)/$(PROFILE)/shellutils
 PROCUTILS_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/procutils
@@ -148,6 +150,10 @@ drivers: user-signing-key
 	python3 scripts/sign-user-elf.py $(VFS_SRV_RAW) -o $(VFS_SRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/vfs-server/applets.txt
+	cargo build -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(AUDIO_DRV_RAW) -o $(AUDIO_DRV_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/audio-drv/applets.txt
 
 drivers-release:
 	$(MAKE) PROFILE=release drivers
@@ -239,6 +245,7 @@ test:
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1278
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1502
+	cargo test -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv --lib
 
 check:
 	cargo fmt --all -- --check

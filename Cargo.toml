@@ -25,6 +25,7 @@ members = [
     "crates/usb-drv",
     "crates/storage-drv",
     "crates/vfs-server",
+    "crates/audio-drv",
 ]
 
 [workspace.package]

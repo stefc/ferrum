@@ -17,8 +17,8 @@ use ferrum_user_rt::syscall::{
 };
 use ferrum_user_rt::uabi::{
     CommandCategory, CommandDescriptor, CompletionKind, CAP_BIT_PROC_CTRL, CAP_BIT_PROC_RO,
-    CAP_BIT_SYSINFO_RO, CAP_BIT_TTY_OUT, CMD_FLAG_ALIAS, OP_PROC_CAPLS, OP_PROC_IPCBENCH,
-    OP_PROC_IPCTRACE, OP_PROC_IPCTRACE_CTRL, OP_PROC_PS, OP_SYS_SCHED,
+    CAP_BIT_SYSINFO_RO, CAP_BIT_TTY_OUT, CMD_FLAG_ALIAS, OP_PROC_CAPLS, OP_PROC_DRVKILL,
+    OP_PROC_IPCBENCH, OP_PROC_IPCTRACE, OP_PROC_IPCTRACE_CTRL, OP_PROC_PS, OP_SYS_SCHED,
 };
 
 #[panic_handler]
@@ -28,7 +28,7 @@ fn panic(_info: &PanicInfo) -> ! {
 
 #[used]
 #[link_section = ".rodata.applets_keep"]
-static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 7] = [
+static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 8] = [
     applet_discover,
     applet_ps,
     applet_capls,
@@ -36,6 +36,7 @@ static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 7] = [
     applet_ipcbench,
     applet_sched,
     applet_faulttest,
+    applet_drvkill,
 ];
 
 const CAPS_PROC_RO: u32 = CAP_BIT_TTY_OUT | CAP_BIT_PROC_RO;
@@ -112,6 +113,16 @@ static PROC_COMMANDS: &[CommandDescriptor] = &[
         CAP_BIT_TTY_OUT,
         "faulttest",
         "",
+    ),
+    CommandDescriptor::new(
+        "drvkill",
+        7,
+        CommandCategory::Proc,
+        CompletionKind::Subcommands,
+        0,
+        CAPS_PROC_CTRL,
+        "drvkill <usb|storage|vfs|audio>",
+        "usb|storage|vfs|audio",
     ),
 ];
 
@@ -253,4 +264,29 @@ pub extern "C" fn applet_faulttest() -> ! {
         );
     }
     sys_exit(v as i64)
+}
+
+/// Applet `7 = "drvkill"`: triggert einen gezielten Fault + Supervisor-Neustart auf einem Ring-3-Treiber.
+#[no_mangle]
+pub extern "C" fn applet_drvkill() -> ! {
+    let args = ExecArgsBuf::fetch();
+    let trimmed = args.args().trim();
+    let svc_id: u64 = match trimmed {
+        "usb" | "usb-drv" => 0,
+        "storage" | "storage-drv" => 1,
+        "vfs" | "vfs-server" => 2,
+        "audio" | "audio-drv" => 3,
+        _ => {
+            let mut out = BufWriter::<128>::new();
+            let _ = writeln!(out, "[DRVKILL] usage: drvkill <usb|storage|vfs|audio>");
+            let _ = out.flush_stdout();
+            sys_exit(1)
+        }
+    };
+    sys_exit(stream_gateway_text(
+        CAP_PROC,
+        OP_PROC_DRVKILL,
+        [svc_id, 0],
+        1,
+    ))
 }

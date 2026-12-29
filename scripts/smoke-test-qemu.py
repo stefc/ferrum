@@ -679,6 +679,59 @@ def main() -> int:
             )
         )
 
+        # 5) A1278 Live-Supervisor-Fault-Recovery-Matrix (M12 Phase 6):
+        #    Prüft Preload aller 4 Treiber-ELFs (`usb-drv`, `storage-drv`, `vfs-server`, `audio-drv`)
+        #    und unterbrechungsfreien Supervisor-Neustart per `drvkill` ohne System-Reboot!
+        v_drv = tmp / "vars-a1278-drvkill.fd"
+        b_drv = tmp / "boot-a1278-drvkill.img"
+        shutil.copy2(ovmf_vars_src, v_drv)
+        shutil.copy2(img, b_drv)
+        c_drv = base_cmd(v_drv, None, 2, kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-drive",
+            f"id=sata0,file={disk_sata},format=raw,if=none",
+            "-device",
+            "ide-hd,drive=sata0,bus=ide.0",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+            "-drive",
+            f"if=none,id=bootusb,format=raw,file={b_drv}",
+            "-device",
+            "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+        ]
+        drv_markers = [
+            "[KERNEL]",
+            "[BOOTMOD] verified usb-drv.elf",
+            "[BOOTMOD] verified storage-drv.elf",
+            "[BOOTMOD] verified vfs-server.elf",
+            "[BOOTMOD] verified audio-drv.elf",
+            "/boot/efi",
+            *ring3_markers,
+        ]
+        drvkill_cmds: list[tuple[str, list[str]]] = [
+            ("drvkill usb", ["[SUPV-RESTART] usb-drv", "restarts=1"]),
+            ("drvkill storage", ["[SUPV-RESTART] storage-drv", "restarts=1"]),
+            ("drvkill vfs", ["[SUPV-RESTART] vfs-server", "restarts=1"]),
+            ("drvkill audio", ["[SUPV-RESTART] audio-drv", "restarts=1"]),
+            ("ls /boot/efi", ["EFI", "FERRUM"]),
+            ("lsblk", ["SATA-AHCI", "USB-BOT", "EFI-SYS"]),
+            ("usb", ["xHCI"]),
+            ("ps", ["[PS]"]),
+        ]
+        cases.append(
+            (
+                "a1278_drvkill (Supervisor Fault-Recovery + 4 Ring-3 Drivers) -smp 2",
+                c_drv,
+                drv_markers,
+                max(args.timeout, 25.0),
+                ["[PROC-ERR]", "[SUPV-HALT]"],
+                drvkill_cmds,
+            )
+        )
+
         failed = 0
         for name, cmd, markers, to_s, forbidden, interactive in cases:
             ok, msg = run_case(name, cmd, markers, to_s, forbidden, interactive)

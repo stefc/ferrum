@@ -149,6 +149,7 @@ pub const OP_PROC_CAPLS: u16 = 0x0002;
 pub const OP_PROC_IPCTRACE: u16 = 0x0003;
 pub const OP_PROC_IPCTRACE_CTRL: u16 = 0x0010;
 pub const OP_PROC_IPCBENCH: u16 = 0x0011;
+pub const OP_PROC_DRVKILL: u16 = 0x0012;
 
 /// `HwGateway` (Slot `13`): PCI/USB/Storage/GPT/SMC (`RIGHT_READ`) sowie Rescan/Blk-Test (`RIGHT_WRITE`).
 pub const OP_HW_PCI: u16 = 0x0001;
