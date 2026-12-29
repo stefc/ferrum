@@ -1063,6 +1063,7 @@ pub(crate) fn init_pci_and_usb(
     tmp.truncate(n_funcs);
     rt.pci_devs = tmp;
     rt.pci_used_ecam = used_ecam;
+    crate::ipc::pci_cap::register_ecam_pci_bus(ecam_bus.clone());
     *rt.pci_bus.lock() = ecam_bus;
     rt.dmar_live_tes_mask = arch::acpi::probe_dmar_live_tes(&rt.acpi_info.dmar);
     crate::services::BOOT_STAGE_TIMELINE.lock().record(

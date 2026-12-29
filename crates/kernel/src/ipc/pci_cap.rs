@@ -123,7 +123,18 @@ pub fn dispatch_pci_device_op<B: PciConfigBus>(
     }
 }
 
-/// Bare-Metal-Einstiegspunkt für `HandleEntry::PciDevice` über den aktiven PCI-Bus.
+/// Globale ECAM-fähige `HybridPciBus`-Kopie für Ring-3-`PciDevice`-RPCs (inkl. Bus `04` NVMe!).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static KERNEL_PCI_BUS: crate::mm::sync::IrqSpinLock<ferrum_hal::bus::pci::HybridPciBus> =
+    crate::mm::sync::IrqSpinLock::new(ferrum_hal::bus::pci::HybridPciBus::new());
+
+/// Registriert die beim PCI-Scan aufgebaute `MCFG-ECAM`-Konfiguration für `PciDevice`-RPCs.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn register_ecam_pci_bus(bus: ferrum_hal::bus::pci::HybridPciBus) {
+    *KERNEL_PCI_BUS.lock() = bus;
+}
+
+/// Bare-Metal-Einstiegspunkt für `HandleEntry::PciDevice` über den aktiven PCI-/ECAM-Bus.
 pub fn dispatch_pci_device_kernel(
     bdf: u16,
     class_code: u32,
@@ -134,9 +145,9 @@ pub fn dispatch_pci_device_kernel(
 ) -> Result<[u64; 5], Errno> {
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     {
-        let mut bus = ferrum_hal::bus::pci::X86PortPciBus;
+        let mut bus = KERNEL_PCI_BUS.lock();
         dispatch_pci_device_op(
-            &mut bus,
+            &mut *bus,
             bdf,
             class_code,
             allowed_bars_mask,

@@ -9,14 +9,16 @@
 //! 3. **User-PTE-Unmap** (via `unmap_all_dynamic` / `MEM_MAP_FLAG_UNMAP`),
 //! 4. **`buddy::free_pages`** (erst jetzt sichere Rückgabe der Frames an `ZoneDma32`!).
 
-use ferrum_common::uabi::{OP_DMA_ALLOC, OP_DMA_FREE, OP_DMA_QUERY};
+use ferrum_common::uabi::{
+    OP_DMA_ALLOC, OP_DMA_ALLOC_MAPPED, OP_DMA_FREE, OP_DMA_FREE_BY_ID, OP_DMA_QUERY,
+};
 
 use crate::mm::buddy::DMA32_LIMIT;
 use crate::mm::sync::IrqSpinLock;
 use crate::proc::handle::{Errno, HandleEntry, ProcessId, RIGHT_READ, RIGHT_WRITE};
 
-/// Maximale Anzahl gleichzeitig aktiver `DmaMem`-Objekte im System.
-pub const MAX_DMA_MEM_OBJECTS: usize = 64;
+/// Maximale Anzahl gleichzeitig aktiver `DmaMem`-Objekte im System (`xHCI+EHCI+OHCI+AHCI+NVMe`).
+pub const MAX_DMA_MEM_OBJECTS: usize = 192;
 
 /// Maximale Seitenanzahl pro einzelner `DmaMem`-Allokation (`Order 10` = `1024` Seiten = `4 MiB`).
 pub const MAX_DMA_MEM_PAGES: usize = 1024;
@@ -29,6 +31,7 @@ pub struct DmaMemObject {
     pub domain_id: u16,
     pub bdf: u16,
     pub phys_base: u64,
+    pub user_vaddr: u64,
     pub page_count: usize,
     pub active: bool,
 }
@@ -54,6 +57,7 @@ impl DmaMemTable {
                 domain_id: 0,
                 bdf: 0,
                 phys_base: 0,
+                user_vaddr: 0,
                 page_count: 0,
                 active: false,
             }; MAX_DMA_MEM_OBJECTS],
@@ -129,11 +133,23 @@ impl DmaMemTable {
             domain_id,
             bdf,
             phys_base,
+            user_vaddr: 0,
             page_count,
             active: true,
         };
         self.slots[slot_idx] = obj;
         Ok(obj)
+    }
+
+    /// Speichert die zu einem `DmaMemObject` gemappte User-VA (für `OP_DMA_ALLOC_MAPPED`/`OP_DMA_FREE_BY_ID`).
+    pub fn set_user_vaddr(&mut self, dma_id: u32, owner: ProcessId, va: u64) {
+        if let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|s| s.active && s.id == dma_id && s.owner == owner)
+        {
+            slot.user_vaddr = va;
+        }
     }
 
     /// Gibt eine einzelne `DmaMem`-Allokation in strikter Reihenfolge frei:
@@ -322,6 +338,125 @@ pub fn dispatch_dma_pool(
                     None => return Err(Errno::InvalidHandle),
                 }
             };
+            DMA_MEM_TABLE.lock().free_one_with(
+                caller,
+                dma_id,
+                crate::mm::vtd::unmap_domain_range,
+                hw_free_dma32,
+            )?;
+            Ok([1, 0, 0, 0, 0])
+        }
+        OP_DMA_ALLOC_MAPPED => {
+            if (rights & RIGHT_WRITE) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            let pages = words[0] as usize;
+            let obj = DMA_MEM_TABLE.lock().alloc_with(
+                caller,
+                domain_id,
+                bdf,
+                pages,
+                max_pages as usize,
+                hw_alloc_dma32_zeroed,
+                hw_free_dma32,
+                crate::mm::vtd::map_domain_range,
+            )?;
+            // Direkt in die User-`PML4` mappen ohne einen `HandleTable`-Slot zu verbrauchen!
+            let max_pa = crate::mm::paging::detect_max_phys_bits();
+            let mut backend = crate::proc::elf_cache::KernelFrameBackend;
+            let map_res: Result<u64, Errno> = {
+                let mut tbl = crate::proc::sched_proc::PROCESS_TABLE.lock();
+                let p = tbl.get_mut(caller).ok_or(Errno::InvalidHandle)?;
+                let vaddr = crate::ipc::shmem::choose_dyn_vaddr(&p.dyn_mappings, 0, pages)?;
+                let pte_flags = crate::mm::paging::PTE_PRESENT
+                    | crate::mm::paging::PTE_USER
+                    | crate::mm::paging::PTE_WRITABLE
+                    | crate::mm::paging::PTE_NX;
+                for i in 0..pages {
+                    let va = vaddr + (i as u64) * 4096;
+                    let pa = obj.phys_base + (i as u64) * 4096;
+                    if !crate::proc::table::map_user_4k(
+                        p.pml4_phys,
+                        va,
+                        pa,
+                        pte_flags,
+                        max_pa,
+                        &mut backend,
+                    ) {
+                        for j in 0..i {
+                            let _ = crate::proc::table::unmap_user_4k(
+                                p.pml4_phys,
+                                vaddr + (j as u64) * 4096,
+                                max_pa,
+                                &backend,
+                            );
+                        }
+                        return Err(Errno::OutOfMemory);
+                    }
+                    crate::arch::cpu_caps::tlb_flush_vaddr(p.pcid, va);
+                }
+                p.dyn_mappings.push(crate::proc::table::DynamicMapping {
+                    vaddr,
+                    page_count: pages,
+                    writable: true,
+                    kind: crate::proc::table::DynamicMappingKind::DmaBuffer,
+                });
+                Ok(vaddr)
+            };
+            let user_va = match map_res {
+                Ok(va) => va,
+                Err(e) => {
+                    let _ = DMA_MEM_TABLE.lock().free_one_with(
+                        caller,
+                        obj.id,
+                        crate::mm::vtd::unmap_domain_range,
+                        hw_free_dma32,
+                    );
+                    return Err(e);
+                }
+            };
+            DMA_MEM_TABLE.lock().set_user_vaddr(obj.id, caller, user_va);
+            Ok([
+                obj.id as u64,
+                obj.phys_base,
+                user_va,
+                obj.page_count as u64,
+                0,
+            ])
+        }
+        OP_DMA_FREE_BY_ID => {
+            if (rights & RIGHT_WRITE) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            let dma_id = words[0] as u32;
+            let user_va = {
+                let d = DMA_MEM_TABLE.lock();
+                let obj = d.get(dma_id).ok_or(Errno::InvalidHandle)?;
+                if obj.owner != caller {
+                    return Err(Errno::InvalidHandle);
+                }
+                obj.user_vaddr
+            };
+            if user_va != 0 {
+                let max_pa = crate::mm::paging::detect_max_phys_bits();
+                let backend = crate::proc::elf_cache::KernelFrameBackend;
+                let mut tbl = crate::proc::sched_proc::PROCESS_TABLE.lock();
+                if let Some(p) = tbl.get_mut(caller) {
+                    if let Some(pos) = p.dyn_mappings.iter().position(|dm| dm.vaddr == user_va) {
+                        let dm = p.dyn_mappings.remove(pos);
+                        for pg in 0..dm.page_count {
+                            let va = dm.vaddr + (pg as u64) * 4096;
+                            let _ = crate::proc::table::unmap_user_4k(
+                                p.pml4_phys,
+                                va,
+                                max_pa,
+                                &backend,
+                            );
+                            crate::arch::cpu_caps::tlb_flush_vaddr(p.pcid, va);
+                        }
+                    }
+                }
+            }
             DMA_MEM_TABLE.lock().free_one_with(
                 caller,
                 dma_id,

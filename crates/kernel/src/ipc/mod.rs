@@ -9,6 +9,7 @@
 
 pub mod clock_page;
 pub mod dma_mem;
+pub mod driver_rpc;
 pub mod gateways;
 pub mod irq_ctrl;
 pub mod lease;
@@ -455,6 +456,47 @@ fn dispatch_sys_call(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> Sy
             );
             SyscallReturnMode::SysretUser
         }
+        HandleEntry::HeapPool { max_pages, rights } => {
+            let res = if packed.op_code == ferrum_common::uabi::OP_HEAP_ALLOC_PAGES {
+                let max_pa = crate::mm::paging::detect_max_phys_bits();
+                let mut backend = KernelFrameBackend;
+                shmem::handle_heap_alloc_pages(
+                    &mut PROCESS_TABLE.lock(),
+                    caller,
+                    max_pages,
+                    rights,
+                    words[0] as usize,
+                    max_pa,
+                    &mut backend,
+                )
+            } else {
+                Err(Errno::InvalidArgs)
+            };
+            let status = match res {
+                Ok(rep) => {
+                    frame.rax = 0;
+                    frame.rsi = rep[0];
+                    frame.rdx = rep[1];
+                    frame.r10 = rep[2];
+                    frame.r8 = rep[3];
+                    frame.r9 = rep[4];
+                    0i64
+                }
+                Err(e) => {
+                    frame.rax = e.as_u64();
+                    e as i64
+                }
+            };
+            services::record_trace(
+                services::IpcTraceKind::Call,
+                caller,
+                max_pages,
+                packed.op_code,
+                status,
+                crate::platform::read_tsc().wrapping_sub(t0),
+            );
+            SyscallReturnMode::SysretUser
+        }
         _ => {
             frame.rax = Errno::InvalidHandle.as_u64();
             SyscallReturnMode::SysretUser
@@ -530,7 +572,9 @@ fn dispatch_sys_recv(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> Sy
                 switch_active_user_process(caller, next_pid, frame)
                     .unwrap_or(SyscallReturnMode::SysretUser)
             } else if is_daemon {
-                // Dauerhafter Daemon bleibt `RecvBlocked` und gibt diese CPU frei!
+                // Dauerhafter Daemon bleibt `RecvBlocked`, sichert FPU und gibt diese CPU frei!
+                crate::proc::sched_proc::save_current_user_fpu();
+                crate::proc::sched_proc::restore_kernel_address_space();
                 crate::proc::sched_proc::populate_ring0_return_frame(frame, 0)
             } else {
                 frame.rax = Errno::Timeout.as_u64();
@@ -548,6 +592,43 @@ fn dispatch_sys_reply(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> S
     let reply_handle = frame.rdi as u32;
     let status = frame.rsi as i64;
     let words = [frame.rdx, frame.r10, frame.r8, frame.r9, 0];
+
+    // Fastpath: Antwort auf ein synchrones Ring-0-Treiber-RPC (`ProcessId::KERNEL_RPC`).
+    // Der Server läuft danach direkt weiter bis zu seinem nächsten `sys_recv`, damit er
+    // sauber in `RecvBlocked` parkt und ggf. noch `Ready` Subserver zu Ende laufen lässt.
+    let is_kernel_rpc = {
+        let mut tbl = PROCESS_TABLE.lock();
+        if let Some(srv) = tbl.get_mut(caller) {
+            if matches!(
+                srv.handles.get(reply_handle),
+                Some(HandleEntry::ReplyCap { client, .. }) if *client == ProcessId::KERNEL_RPC
+            ) {
+                let _ = srv.handles.take(reply_handle);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if is_kernel_rpc {
+        crate::proc::sched_proc::store_kernel_rpc_reply(
+            status,
+            [words[0], words[1], words[2], words[3]],
+        );
+        services::record_trace(
+            services::IpcTraceKind::Reply,
+            caller,
+            ProcessId::KERNEL_RPC.pack(),
+            0,
+            status,
+            crate::platform::read_tsc().wrapping_sub(t0),
+        );
+        frame.rax = 0;
+        return SyscallReturnMode::SysretUser;
+    }
+
     let res = {
         let mut tbl = PROCESS_TABLE.lock();
         if let Some(p) = tbl.get_mut(caller) {

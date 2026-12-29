@@ -297,6 +297,31 @@ pub const OP_DMA_ALLOC: u16 = 0x0301;
 pub const OP_DMA_FREE: u16 = 0x0302;
 /// `DmaPool`-RPC: Liefert `(dma_phys, pages, domain_id)` zu einem `DmaMem`-Handle.
 pub const OP_DMA_QUERY: u16 = 0x0303;
+/// `DmaPool`-RPC: Alloziert `ZoneDma32`-Seiten, mappt in `VT-d` UND direkt in User-`PML4` (ohne Handle-Verbrauch).
+/// Antwort: `[dma_id, dma_phys, user_vaddr, pages, 0]`.
+pub const OP_DMA_ALLOC_MAPPED: u16 = 0x0304;
+/// `DmaPool`-RPC: Entmappt User-`PML4` + `VT-d` + gibt `ZoneDma32`-Frames anhand `dma_id` frei.
+pub const OP_DMA_FREE_BY_ID: u16 = 0x0305;
+
+/// `HeapPool`-RPC: Alloziert und mappt `words[0]` anonyme RW+NX-4-KiB-Seiten im User-Heap-Fenster.
+/// Antwort: `[user_vaddr, mapped_pages, total_used_pages, max_pages, 0]`.
+pub const OP_HEAP_ALLOC_PAGES: u16 = 0x0310;
+
+/// Feste Capability-Slots für Ring-3-Treiber-Server (`usb-drv`, `storage-drv`, `vfs-server`, `audio-drv`).
+pub const CAP_DRV_HEAP_POOL: u32 = 15;
+pub const CAP_DRV_DMA_POOL: u32 = 16;
+pub const CAP_DRV_XFER_SHMEM: u32 = 17;
+pub const CAP_DRV_PEER_SHMEM: u32 = 18;
+pub const CAP_DRV_PEER_EP: u32 = 19;
+/// Ab Slot `20` (`20..32`) liegen gerätespezifische Hardware-Capabilities (`PciDevice`, `DeviceMmio`, `IrqControl`).
+pub const CAP_DRV_HW_BASE: u32 = 20;
+
+/// Größe eines Treiber-`SharedMem`-Transferfensters (`16` Seiten = `64 KiB` für Block-/VFS-Bursts).
+pub const DRV_XFER_SHMEM_PAGES: usize = 16;
+pub const DRV_XFER_SHMEM_BYTES: usize = DRV_XFER_SHMEM_PAGES * 4096;
+
+/// Einheitlicher Test-Fault-Opcode für `drvkill <usb|storage|vfs|audio>` auf allen 4 Ring-3-Treibern.
+pub const OP_DRV_INJECT_FAULT_COMMON: u16 = 0x00FF;
 
 const _: () = {
     assert!(core::mem::size_of::<CommandDescriptor>() == 128);

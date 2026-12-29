@@ -316,6 +316,16 @@ pub fn format_capls_entries(pid: ProcessId, entries: &[(u32, HandleEntry)], out:
                     dma_id
                 );
             }
+            HandleEntry::HeapPool { max_pages, .. } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> max={}pg",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    max_pages
+                );
+            }
             HandleEntry::Empty => {}
         }
     }

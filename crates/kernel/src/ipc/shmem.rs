@@ -24,7 +24,7 @@ use crate::proc::table::{
 pub const MAX_DEVICE_MMIO_PAGES: u32 = 4096;
 
 /// Maximale Anzahl gleichzeitiger RAM-`SharedMem`-Objekte.
-pub const MAX_SHMEM_OBJECTS: usize = 16;
+pub const MAX_SHMEM_OBJECTS: usize = 24;
 
 /// `sys_mem_map`-Flag: Bereich wieder entmappen statt einblenden.
 pub const MEM_MAP_FLAG_UNMAP: u64 = 1 << 0;
@@ -36,6 +36,58 @@ pub const MEM_MAP_FLAG_WRITE: u64 = 1 << 1;
 pub struct SharedMemObject {
     pub id: MemObjectId,
     pub frames: Vec<u64>,
+}
+
+impl SharedMemObject {
+    /// Gesamtgröße des Objekts in Bytes.
+    #[inline]
+    pub fn byte_len(&self) -> usize {
+        self.frames.len() * 4096
+    }
+
+    /// Schreibt `src` ab `offset` über `backend.phys_to_virt` in die Frames dieses Objekts.
+    pub fn write_bytes<B: FrameBackend>(&self, offset: usize, src: &[u8], backend: &B) -> usize {
+        let cap = self.byte_len();
+        if offset >= cap || src.is_empty() {
+            return 0;
+        }
+        let to_copy = src.len().min(cap - offset);
+        let mut done = 0usize;
+        while done < to_copy {
+            let pos = offset + done;
+            let page_idx = pos / 4096;
+            let page_off = pos % 4096;
+            let chunk = (4096 - page_off).min(to_copy - done);
+            let dst = (backend.phys_to_virt(self.frames[page_idx]) + page_off) as *mut u8;
+            unsafe {
+                core::ptr::copy_nonoverlapping(src.as_ptr().add(done), dst, chunk);
+            }
+            done += chunk;
+        }
+        to_copy
+    }
+
+    /// Liest ab `offset` Bytes in `dst` über `backend.phys_to_virt` aus den Frames dieses Objekts.
+    pub fn read_bytes<B: FrameBackend>(&self, offset: usize, dst: &mut [u8], backend: &B) -> usize {
+        let cap = self.byte_len();
+        if offset >= cap || dst.is_empty() {
+            return 0;
+        }
+        let to_copy = dst.len().min(cap - offset);
+        let mut done = 0usize;
+        while done < to_copy {
+            let pos = offset + done;
+            let page_idx = pos / 4096;
+            let page_off = pos % 4096;
+            let chunk = (4096 - page_off).min(to_copy - done);
+            let src = (backend.phys_to_virt(self.frames[page_idx]) + page_off) as *const u8;
+            unsafe {
+                core::ptr::copy_nonoverlapping(src, dst.as_mut_ptr().add(done), chunk);
+            }
+            done += chunk;
+        }
+        to_copy
+    }
 }
 
 /// Globale `SharedMem`-Verwaltung (Phase A: regulärer RAM).
@@ -101,7 +153,7 @@ impl SharedMemTable {
 pub static SHMEM_TABLE: IrqSpinLock<SharedMemTable> = IrqSpinLock::new(SharedMemTable::new());
 
 /// Wählt eine freie 4-KiB-aligned Basisadresse in `USER_DYN_MAP_START..=USER_DYN_MAP_END`.
-fn choose_dyn_vaddr(
+pub(crate) fn choose_dyn_vaddr(
     existing: &[DynamicMapping],
     hint_vaddr: u64,
     page_count: usize,
@@ -130,9 +182,22 @@ fn choose_dyn_vaddr(
         return Ok(hint_vaddr);
     }
 
-    // Deterministischer Auto-Slot ab `USER_DYN_MAP_START` mit 1 Guard-Page Abstand.
+    // Schneller Fastpath: direkt hinter dem höchsten bestehenden Mapping (+ 1 Guard-Page).
+    let max_end = existing
+        .iter()
+        .map(|dm| dm.vaddr.saturating_add((dm.page_count as u64) * 4096))
+        .max();
+    if let Some(hi) = max_end {
+        if let Some(cand) = hi.checked_add(4096) {
+            if !overlaps(cand) {
+                return Ok(cand);
+            }
+        }
+    }
+
+    // Deterministischer Scan ab `USER_DYN_MAP_START` mit 1 Guard-Page Abstand.
     let mut cand = USER_DYN_MAP_START;
-    for _ in 0..64 {
+    for _ in 0..512 {
         if !overlaps(cand) {
             return Ok(cand);
         }
@@ -141,6 +206,76 @@ fn choose_dyn_vaddr(
             .ok_or(Errno::OutOfMemory)?;
     }
     Err(Errno::OutOfMemory)
+}
+
+/// Bedient `OP_HEAP_ALLOC_PAGES` auf einem `HandleEntry::HeapPool`-Handle:
+/// alloziert `page_count` genullte 4-KiB-Seiten, mappt sie `RW+NX` im User-Heap-Fenster
+/// (`USER_HEAP_START..=USER_HEAP_END`) und verfolgt sie im PCB für leakfreien Teardown.
+pub fn handle_heap_alloc_pages<B: FrameBackend>(
+    table: &mut ProcessTable,
+    caller_pid: ProcessId,
+    max_pages: u32,
+    rights: u16,
+    page_count: usize,
+    max_phys_bits: u8,
+    backend: &mut B,
+) -> Result<[u64; 5], Errno> {
+    if (rights & RIGHT_WRITE) == 0 {
+        return Err(Errno::InvalidHandle);
+    }
+    if page_count == 0 || page_count > 1024 {
+        return Err(Errno::InvalidArgs);
+    }
+    let p = table.get_mut(caller_pid).ok_or(Errno::InvalidHandle)?;
+    if p.heap_frames.len().saturating_add(page_count) > max_pages as usize {
+        return Err(Errno::OutOfMemory);
+    }
+    let base_va = p.heap_next_vaddr;
+    let span = (page_count as u64)
+        .checked_mul(4096)
+        .ok_or(Errno::InvalidArgs)?;
+    let end_va = base_va.checked_add(span).ok_or(Errno::OutOfMemory)?;
+    if base_va < crate::proc::table::USER_HEAP_START || end_va > crate::proc::table::USER_HEAP_END {
+        return Err(Errno::OutOfMemory);
+    }
+    if p.heap_frames.try_reserve(page_count).is_err() {
+        return Err(Errno::OutOfMemory);
+    }
+
+    let pte_flags = PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_NX;
+    for i in 0..page_count {
+        let Some(phys) = backend.alloc_zeroed_frame() else {
+            // Vollständiges Rollback bei OOM!
+            for _ in 0..i {
+                if let Some((va, f)) = p.heap_frames.pop() {
+                    let _ = unmap_user_4k(p.pml4_phys, va, max_phys_bits, backend);
+                    backend.free_frame(f);
+                }
+            }
+            return Err(Errno::OutOfMemory);
+        };
+        let va = base_va + (i as u64) * 4096;
+        if !map_user_4k(p.pml4_phys, va, phys, pte_flags, max_phys_bits, backend) {
+            backend.free_frame(phys);
+            for _ in 0..i {
+                if let Some((uva, f)) = p.heap_frames.pop() {
+                    let _ = unmap_user_4k(p.pml4_phys, uva, max_phys_bits, backend);
+                    backend.free_frame(f);
+                }
+            }
+            return Err(Errno::OutOfMemory);
+        }
+        p.heap_frames.push((va, phys));
+        crate::arch::cpu_caps::tlb_flush_vaddr(p.pcid, va);
+    }
+    p.heap_next_vaddr = end_va;
+    Ok([
+        base_va,
+        page_count as u64,
+        p.heap_frames.len() as u64,
+        max_pages as u64,
+        0,
+    ])
 }
 
 /// Führt `sys_mem_map(mem_or_kpage_handle, hint_vaddr, flags)` (Nr. `8`) aus.
@@ -645,5 +780,81 @@ mod tests {
                 .any(|&p| p == bar_phys || p == bar_phys + 4096),
             "BAR-Adressen duerfen niemals an Buddy freigegeben werden!"
         );
+    }
+
+    #[test]
+    fn heap_pool_alloc_maps_rw_nx_enforces_quota_and_frees_all_frames_on_teardown() {
+        let mut backend = TrackingBackend::new(64);
+        let mut cache = VerifiedElfCache::new();
+        let (pubk, elf) = build_tiny_signed_elf();
+        let elf_id = cache
+            .verify_and_insert(&elf, &pubk, 1, &mut backend)
+            .expect("elf ok");
+        let elf_arc = cache.get(elf_id).unwrap();
+
+        let mut pt = ProcessTable::new();
+        let pid = pt
+            .spawn(
+                SpawnRequest {
+                    elf: elf_arc,
+                    applet_idx: 0,
+                    base_priority: 20,
+                    stack_pages_override: Some(1),
+                    supervisor: None,
+                    has_supervisor_ctrl: false,
+                },
+                &mut backend,
+            )
+            .expect("spawn ok");
+
+        // 4 Seiten alloziieren (Quota = 6 Seiten).
+        let rep = handle_heap_alloc_pages(
+            &mut pt,
+            pid,
+            6,
+            RIGHT_READ | RIGHT_WRITE,
+            4,
+            39,
+            &mut backend,
+        )
+        .expect("heap alloc 4 pages");
+        let base_va = rep[0];
+        assert_eq!(base_va, crate::proc::table::USER_HEAP_START);
+        assert_eq!(rep[1], 4);
+        assert_eq!(rep[2], 4);
+
+        let pml4 = pt.get(pid).unwrap().pml4_phys;
+        let w = walk_user_pte(pml4, base_va, 39, &backend).expect("heap pte mapped");
+        assert!(w.user && w.writable && !w.executable);
+
+        // Quota-Überschreitung (4 + 3 > 6) muss mit OutOfMemory abgewiesen werden.
+        assert_eq!(
+            handle_heap_alloc_pages(
+                &mut pt,
+                pid,
+                6,
+                RIGHT_READ | RIGHT_WRITE,
+                3,
+                39,
+                &mut backend,
+            ),
+            Err(Errno::OutOfMemory)
+        );
+
+        // Teardown gibt alle 4 Heap-Frames sauber an den Buddy zurück!
+        let heap_phys: Vec<u64> = pt
+            .get(pid)
+            .unwrap()
+            .heap_frames
+            .iter()
+            .map(|&(_, p)| p)
+            .collect();
+        pt.teardown_slot(pid.slot as usize, &mut backend);
+        for hp in heap_phys {
+            assert!(
+                backend.freed_addrs.contains(&hp),
+                "Heap-Frame 0x{hp:X} muss beim Teardown freigegeben werden"
+            );
+        }
     }
 }

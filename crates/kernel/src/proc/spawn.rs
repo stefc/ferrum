@@ -288,6 +288,9 @@ impl ProcessTable {
                 proc_box.quantum_subticks_left =
                     crate::proc::sched::mlfq::quantum_subticks_for_prio(req.base_priority);
                 proc_box.in_runqueue = false;
+                proc_box.has_started = false;
+                proc_box.flags = 0;
+                proc_box.heap_next_vaddr = crate::proc::table::USER_HEAP_START;
                 proc_box.supervisor = req.supervisor;
                 proc_box.has_supervisor_ctrl = req.has_supervisor_ctrl;
                 proc_box.parked_deadline_ms = 0;
@@ -464,6 +467,7 @@ impl ProcessTable {
         proc_box.quantum_subticks_left =
             crate::proc::sched::mlfq::quantum_subticks_for_prio(req.base_priority);
         proc_box.in_runqueue = false;
+        proc_box.has_started = false;
         proc_box.pml4_phys = pml4_phys;
         proc_box.pcid = pcid;
         proc_box.applet_idx = req.applet_idx;

@@ -6,7 +6,7 @@
 //! - `alloc_dma_region(pages)` / `free_dma_region` nutzen das `DmaPool`-Handle (`OP_DMA_ALLOC` /
 //!   `OP_DMA_FREE`) kombiniert mit `sys_mem_map(DmaMem)` in `ZoneDma32` (`VT-d`-isoliert).
 
-use ferrum_common::uabi::{OP_DMA_ALLOC, OP_DMA_FREE};
+use ferrum_common::uabi::{OP_DMA_ALLOC_MAPPED, OP_DMA_FREE_BY_ID};
 use ferrum_common::{DmaAllocation, HalPlatform};
 
 use crate::clock::{read_tsc_serialized, ClockPageReader};
@@ -15,10 +15,10 @@ use crate::syscall::{
 };
 
 /// Maximale Anzahl gemappter MMIO-BAR-Fenster pro Ring-3-Treiber.
-pub const MAX_USER_MMIO_BARS: usize = 8;
+pub const MAX_USER_MMIO_BARS: usize = 12;
 
 /// Maximale Anzahl gleichzeitig verfolgter `DmaAllocation`s pro Ring-3-Treiber.
-pub const MAX_USER_DMA_TRACKED: usize = 64;
+pub const MAX_USER_DMA_TRACKED: usize = 192;
 
 /// Registriertes MMIO-BAR-Fenster (`bar_phys -> user_virt`, strikt begrenzt auf `byte_len`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,13 +29,13 @@ pub struct UserMmioBar {
     pub active: bool,
 }
 
-/// Verfolgte DMA-Allokation (verknüpft `user_virt`, `dma_phys` und `dma_handle` für `free`).
+/// Verfolgte DMA-Allokation (verknüpft `user_virt`, `dma_phys` und `dma_id` für `free`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct TrackedDma {
     user_virt: usize,
     dma_phys: u64,
     pages: usize,
-    dma_handle: u32,
+    dma_id: u32,
     active: bool,
 }
 
@@ -66,7 +66,7 @@ impl UserHalPlatform {
                 user_virt: 0,
                 dma_phys: 0,
                 pages: 0,
-                dma_handle: 0,
+                dma_id: 0,
                 active: false,
             }; MAX_USER_DMA_TRACKED],
         }
@@ -84,6 +84,30 @@ impl UserHalPlatform {
             phys_base,
             user_virt,
             byte_len,
+            active: true,
+        };
+        true
+    }
+
+    /// Registriert einen bereits vorab gemappten physischen Puffer (z. B. Audio-Handoff-Ring/Song)
+    /// für `phys_to_virt`-Übersetzungen ohne `OP_DMA_FREE` beim Aufräumen.
+    pub fn register_pre_mapped_dma(
+        &mut self,
+        dma_phys: u64,
+        user_virt: usize,
+        pages: usize,
+    ) -> bool {
+        if dma_phys == 0 || user_virt == 0 || pages == 0 {
+            return false;
+        }
+        let Some(slot) = self.dmas.iter_mut().find(|d| !d.active) else {
+            return false;
+        };
+        *slot = TrackedDma {
+            user_virt,
+            dma_phys,
+            pages,
+            dma_id: 0,
             active: true,
         };
         true
@@ -194,29 +218,23 @@ impl HalPlatform for UserHalPlatform {
         let slot_idx = self.dmas.iter().position(|d| !d.active)?;
         let rep = sys_call_words(
             self.dma_pool_handle,
-            OP_DMA_ALLOC,
+            OP_DMA_ALLOC_MAPPED,
             [pages as u64, 0, 0, 0, 0],
         );
         if rep.status != 0 {
             return None;
         }
-        let dma_handle = rep.words[0] as u32;
+        let dma_id = rep.words[0] as u32;
         let dma_phys = rep.words[1];
-        let va_raw = sys_mem_map(dma_handle, 0, MEM_MAP_FLAG_WRITE);
-        if va_raw <= 0 {
-            let _ = sys_call_words(
-                self.dma_pool_handle,
-                OP_DMA_FREE,
-                [dma_handle as u64, 0, 0, 0, 0],
-            );
+        let user_va = rep.words[2];
+        if dma_id == 0 || dma_phys == 0 || user_va == 0 {
             return None;
         }
-        let user_va = va_raw as u64;
         self.dmas[slot_idx] = TrackedDma {
             user_virt: user_va as usize,
             dma_phys,
             pages,
-            dma_handle,
+            dma_id,
             active: true,
         };
         Some((user_va, dma_phys))
@@ -237,11 +255,13 @@ impl HalPlatform for UserHalPlatform {
             .iter_mut()
             .find(|d| d.active && (d.dma_phys == dma_addr || d.user_virt as u64 == cpu_addr))
         {
-            let va = slot.user_virt as u64;
-            let h = slot.dma_handle;
+            let dma_id = slot.dma_id;
             slot.active = false;
-            let _ = sys_mem_map(h, va, MEM_MAP_FLAG_UNMAP);
-            let _ = sys_call_words(self.dma_pool_handle, OP_DMA_FREE, [h as u64, 0, 0, 0, 0]);
+            let _ = sys_call_words(
+                self.dma_pool_handle,
+                OP_DMA_FREE_BY_ID,
+                [dma_id as u64, 0, 0, 0, 0],
+            );
         }
     }
 

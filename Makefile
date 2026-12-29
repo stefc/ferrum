@@ -14,6 +14,7 @@ USER_SSE2_TARGET  := targets/x86_64-unknown-none-user-sse2.json
 USER_SSE2_NAME    := x86_64-unknown-none-user-sse2
 BUILD_STD         := -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem
 USER_BUILD_STD    := -Z json-target-spec -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem
+DRIVER_BUILD_STD  := -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem
 PROFILE           ?= debug
 REQUIRE_SIGNED    ?= 0
 CARGO_FLAGS       := $(if $(filter release,$(PROFILE)),--release,)
@@ -138,19 +139,19 @@ userutils-release:
 
 drivers: user-signing-key
 	mkdir -p $(DRIVERS_DIR)
-	cargo build -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(USB_DRV_RAW) -o $(USB_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/usb-drv/applets.txt
-	cargo build -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(STORAGE_DRV_RAW) -o $(STORAGE_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/storage-drv/applets.txt
-	cargo build -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(VFS_SRV_RAW) -o $(VFS_SRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/vfs-server/applets.txt
-	cargo build -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(AUDIO_DRV_RAW) -o $(AUDIO_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/audio-drv/applets.txt
@@ -214,6 +215,7 @@ test-qemu-smoke: image-release
 
 test:
 	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
+	cargo test -p ferrum-user-rt --features alloc
 	cargo test -p ferrum-boot --lib
 	cargo test -p ferrum-common --features splash
 	cargo test -p ferrum-hal-nvram --no-default-features
@@ -295,6 +297,7 @@ fmt:
 
 clippy:
 	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -- -D warnings
+	cargo clippy -p ferrum-user-rt --features alloc -- -D warnings
 	cargo clippy -p ferrum-common --features splash -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features --features "write,geo" -- -D warnings
