@@ -418,6 +418,53 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Reboot (vgl. `[TD-26]` [#49](https://github.com/stefc/ferrum/issues/49)). Vollständiger Detailplan:
   [`docs/research/install-applet-plan.md`](research/install-applet-plan.md) (Visualisierung:
   [`assets/install-applet-sequence.png`](../assets/install-applet-sequence.png)).
+- [ ] **`[UX-15]` `fsutils`-Applet `mkfs.exfat` (GPT-Volume mit `exFAT` & Label formatieren,
+  POSIX-Standardstruktur
+  & ausführliche Ordner-Doku, Aufwand `M`):** ([#64](https://github.com/stefc/ferrum/issues/64))
+  Aktuell bietet [`crates/fsutils/applets.txt`](../crates/fsutils/applets.txt) `15` Dateisystem-Applets
+  (`pwd`..`rmdir`) und [`crates/hal-fs/src/exfat/`](../crates/hal-fs/src/exfat) einen
+  Read/Write-exFAT-Treiber,
+  aber noch kein Werkzeug, um eine GPT-Partition direkt unter ϜerrumΩΣ mit `exFAT`, Volume-Label und der
+  minimalen POSIX-Grundstruktur zu formatieren. *Ziel:* Ein neues Ring-3-Applet **`mkfs.exfat`**
+  (`mkfs.exfat -L <label> <partition>`, `CAP_BIT_VFS_ADMIN` in `fsutils.elf`, gespeist von einem
+  Cleanroom-`#![no_std]`-Formatter `crates/hal-fs/src/exfat/format.rs` mit Main-/Backup-Boot-Region,
+  `BootChecksum`, Allocation-Bitmap `0x81`, Up-Case `0x82` und `<= 11`-Zeichen-UTF-16LE-Label `0x83`)
+  formatiert gezielt entsperrte GPT-Datenpartitionen (`512 B` & `4Kn`) und legt anschließend per sofortigem
+  Self-Mount die realen Standard-Verzeichnisse **`boot/efi`**, **`bin/`**, **`etc/`**, **`root/`**,
+  **`var/log/`** und **`mnt/`** an (ohne Pseudo-Verzeichnisse wie `/dev`, `/tmp`, `/run`, `/sys` auf Platte zu
+  schreiben). Die doppelte `WPROT`-Schranke
+  ([`crates/storage-drv/src/wprot.rs`](../crates/storage-drv/src/wprot.rs))
+  blockiert weiterhin ausnahmslos `Apple-APFS`, `Apple-HFS+`, `Apple-CoreStorage`, `Apple-Boot` und
+  `EFI-System` (`ERRNO_WRITE_PROTECTED`), während ein Unmount-Check, LBA-Anzeige und interaktive
+  Partitionsnamen-Bestätigung versehentliches Formatieren ausschließen (dient zugleich als wiederverwendbare
+  Basis für `[UX-14]` / [#62](https://github.com/stefc/ferrum/issues/62)). Ergänzend entsteht eine
+  ausführliche
+  Verzeichnisbaum-Dokumentation (`docs/arch/filesystem-hierarchy.md`, verlinkt in `README.md` und `[UX-11]`),
+  die Zweck, Rechte, typische Inhalte und Abgrenzung zu virtuellen Pseudo-Verzeichnissen für jeden einzelnen
+  Ordner beschreibt; Host-Unit-Tests, `WPROT`-Negativtests und `fsck.exfat` im QEMU-Dual-Partition-Lauf
+  sichern
+  die Konformität ab (Detailplan: [`docs/research/mkfs-exfat-plan.md`](research/mkfs-exfat-plan.md)).
+- [ ] **`[UX-16]` `gpt`-Tool um Anlegen & Löschen von GPT-Partitionen erweitern (`sgdisk`-analog,
+  SSD-Installationsvorbereitung, Aufwand `M`):** ([#65](https://github.com/stefc/ferrum/issues/65))
+  Aktuell ist das Ring-3-Applet `gpt` in `hwutils.elf`
+  ([`crates/hwutils/src/main.rs`](../crates/hwutils/src/main.rs), Capability `0x00040001`) rein lesend und
+  [`crates/hal-storage/src/gpt.rs`](../crates/hal-storage/src/gpt.rs) bietet zwar einen IEEE-CRC32-geprüften
+  GPT-Parser für `512 B` und `4Kn`, aber noch keinen GPT-Writer zum Erzeugen oder Entfernen von Partitionen.
+  *Ziel:* Das `gpt`-Tool wird im Cleanroom-Entwurf analog zum Linux-Werkzeug `sgdisk` um Schreib- und
+  Prüfoperationen erweitert (`-p` Druck samt Lückenanzeige, `-v` Integritätsprüfung, `-n <nr>:<start>:<ende>`
+  zum Anlegen mit `1-MiB`-Alignment sowie `+512M`/`+1G`-Größen, `-d <nr>` zum Löschen, `-c <nr>:<name>` zum
+  Umbenennen, `-t <nr>:<typ>` für Typ-GUIDs wie `0700`/`8300`/`ef00`/`ferrum` sowie `--dry-run`), sodass eine
+  Ziel-SSD direkt unter ϜerrumΩΣ für die Installation vorbereitet werden kann. Schreibende Operationen laufen
+  ausschließlich über neue, durch `CAP_BIT_HW_CTRL` geschützte `storage-drv.elf`-Opcodes und ein neues
+  `#![no_std]`-Modul `crates/hal-storage/src/gpt_write.rs`, das Backup- vor Primary-GPT-Header/Entry-Array mit
+  frischem IEEE-CRC32 und `flush_disk()` atomar fortschreibt, eine Live-Re-Probe anstößt und per harter
+  `WPROT`-Schranke ([`crates/storage-drv/src/wprot.rs`](../crates/storage-drv/src/wprot.rs)) das Löschen,
+  Überschreiben oder Verändern von `Apple-APFS`-, `Apple-HFS+`-, `Apple-CoreStorage`-, `Apple-Boot`-,
+  `EFI-System`-, gemounteten oder Boot-USB-Partitionen kategorisch blockiert. Damit schließt das Ticket die
+  Vorbereitungskette vor `mkfs.exfat` (`[UX-15]` / [#64](https://github.com/stefc/ferrum/issues/64)) und dem
+  SSD-Installer (`[UX-14]` / [#62](https://github.com/stefc/ferrum/issues/62)), abgesichert durch
+  Host-Unit-Tests für `512 B`/`4Kn`, `WPROT`-Negativtests sowie QEMU-Roundtrip-Prüfungen mit `sgdisk -v`
+  (Detailplan: [`docs/research/gpt-partition-edit-plan.md`](research/gpt-partition-edit-plan.md)).
 - [ ] **Vollständiges Terminal (`M13`):** ([#26](https://github.com/stefc/ferrum/issues/26))
   VT100-/ANSI-Escape-Sequenzen (`vte`), Truecolor, Attribute und Nerd-Font-Private-Use-Glyphen jenseits von
   ASCII `0x20..=0x7E` samt Dirty-Cell-Rendering integrieren.
