@@ -272,6 +272,31 @@ pub struct ExecArgsHeader {
     pub _reserved: u32,
 }
 
+// --- Microkernel Phase B: Hardware-Capability Op-Codes (`PciDevice`, `IrqControl`, `DmaPool`) ---
+
+/// `PciDevice`-RPC: 32-Bit-Config-Space-Read (Offset `0..4096`, 4-Byte-aligned).
+pub const OP_PCI_READ_CFG32: u16 = 0x0101;
+/// `PciDevice`-RPC: Sicherer `COMMAND`-Write (`BME`/`MSE`/`INTX_DISABLE`; Display `class 0x03` geschützt!).
+pub const OP_PCI_WRITE_CMD_SAFE: u16 = 0x0102;
+/// `PciDevice`-RPC: MSI / MSI-X / Legacy-INTx-Aktivierung über Ring-0-Router.
+pub const OP_PCI_ENABLE_MSI_OR_INTX: u16 = 0x0103;
+/// `PciDevice`-RPC: Read-Only-BAR-Abfrage (`bar_idx` in `allowed_bars_mask`).
+pub const OP_PCI_QUERY_BAR: u16 = 0x0104;
+
+/// `IrqControl`-RPC: Bindet `(endpoint_handle, pulse_bit)` an den IRQ-Vektor.
+pub const OP_IRQ_BIND_PULSE: u16 = 0x0201;
+/// `IrqControl`-RPC: Quittiert Level-`INTx` und demaskiert den I/O-APIC-Pin unter `IOAPIC_LOCK`.
+pub const OP_IRQ_ACK: u16 = 0x0202;
+/// `IrqControl`-RPC: Maskiert den IRQ-Vektor explizit.
+pub const OP_IRQ_MASK: u16 = 0x0203;
+
+/// `DmaPool`-RPC: Alloziert physisch zusammenhängende `ZoneDma32`-Seiten (`Order 0..=10`) + VT-d-Mapping.
+pub const OP_DMA_ALLOC: u16 = 0x0301;
+/// `DmaPool`-RPC: Gibt eine `DmaMem`-Allokation (`VT-d`-Unmap + `IOTLB`-Flush → Buddy-Free) frei.
+pub const OP_DMA_FREE: u16 = 0x0302;
+/// `DmaPool`-RPC: Liefert `(dma_phys, pages, domain_id)` zu einem `DmaMem`-Handle.
+pub const OP_DMA_QUERY: u16 = 0x0303;
+
 const _: () = {
     assert!(core::mem::size_of::<CommandDescriptor>() == 128);
     assert!(core::mem::align_of::<CommandDescriptor>() == 4);

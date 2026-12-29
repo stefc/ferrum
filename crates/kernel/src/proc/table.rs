@@ -78,12 +78,24 @@ impl ProcessState {
     }
 }
 
+/// Art eines dynamischen `sys_mem_map`-Bereichs.
+///
+/// **Hardware-Invariante (`[TD-31]`):** Physische PCI-BAR-Seiten (`DeviceMmioBar`) dürfen beim
+/// Unmap/Teardown **niemals** an `buddy::free_frame` zurückgegeben werden!
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicMappingKind {
+    RamSharedOrKernelPage = 0,
+    DeviceMmioBar = 1,
+}
+
 /// Verfolgt dynamische `sys_mem_map`-Bereiche eines Prozesses zum vollständigen Unmap beim Parken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DynamicMapping {
     pub vaddr: u64,
     pub page_count: usize,
     pub writable: bool,
+    pub kind: DynamicMappingKind,
 }
 
 /// Ergebnis eines 4-Level-User-PTE-Walks (verwendet von `sys_lease_io` für `SMAP`-sicheres Kopieren).

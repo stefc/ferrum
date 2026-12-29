@@ -234,6 +234,61 @@ pub fn format_capls_entries(pid: ProcessId, entries: &[(u32, HandleEntry)], out:
                     token
                 );
             }
+            HandleEntry::DeviceMmio {
+                bdf,
+                bar_idx,
+                cache_wc,
+                base_phys,
+                page_count,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> bdf=0x{:04x} bar{} 0x{:X} ({}pg {})",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    bdf,
+                    bar_idx,
+                    base_phys,
+                    page_count,
+                    if cache_wc { "WC" } else { "UC" }
+                );
+            }
+            HandleEntry::PciDevice {
+                bdf,
+                class_code,
+                allowed_bars_mask,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> bdf=0x{:04x} class=0x{:06x} bars=0x{:02x}",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    bdf,
+                    class_code,
+                    allowed_bars_mask
+                );
+            }
+            HandleEntry::IrqControl {
+                vector,
+                bdf,
+                level_triggered,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> vec=0x{:02x} bdf=0x{:04x} {}",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    vector,
+                    bdf,
+                    if level_triggered { "level" } else { "edge" }
+                );
+            }
             HandleEntry::Empty => {}
         }
     }

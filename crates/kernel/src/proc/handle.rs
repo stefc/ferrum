@@ -214,6 +214,29 @@ pub enum HandleEntry {
     ProcessControl {
         target: ProcessId,
     },
+    /// Geräte- und BAR-grenzengeprüfte MMIO-Capability (`UC` oder `PAT-WC`, Phase B).
+    DeviceMmio {
+        bdf: u16,
+        bar_idx: u8,
+        cache_wc: bool,
+        base_phys: u64,
+        page_count: u32,
+        rights: u16,
+    },
+    /// BDF-isolierte PCI-Config-Space-Capability (`Phase B`).
+    PciDevice {
+        bdf: u16,
+        class_code: u32,
+        allowed_bars_mask: u8,
+        rights: u16,
+    },
+    /// Zero-SIMD-IRQ-zu-Pulse-Capability (`0x40..=0x4F`, `Phase B`).
+    IrqControl {
+        vector: u8,
+        bdf: u16,
+        level_triggered: bool,
+        rights: u16,
+    },
 }
 
 impl HandleEntry {
@@ -231,7 +254,10 @@ impl HandleEntry {
             | Self::KernelService { rights, .. }
             | Self::SharedMem { rights, .. }
             | Self::ReadOnlyKernelPage { rights, .. }
-            | Self::VerifiedElf { rights, .. } => rights,
+            | Self::VerifiedElf { rights, .. }
+            | Self::DeviceMmio { rights, .. }
+            | Self::PciDevice { rights, .. }
+            | Self::IrqControl { rights, .. } => rights,
             Self::ReplyCap { .. } => RIGHT_CALL,
             Self::ProcessControl { .. } => RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
         }
@@ -321,6 +347,67 @@ impl HandleEntry {
                 }
                 Ok(Self::ProcessControl { target })
             }
+            Self::DeviceMmio {
+                bdf,
+                bar_idx,
+                cache_wc,
+                base_phys,
+                page_count,
+                rights,
+            } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::DeviceMmio {
+                    bdf,
+                    bar_idx,
+                    cache_wc,
+                    base_phys,
+                    page_count,
+                    rights: rights & requested_rights,
+                })
+            }
+            Self::PciDevice {
+                bdf,
+                class_code,
+                allowed_bars_mask,
+                rights,
+            } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::PciDevice {
+                    bdf,
+                    class_code,
+                    allowed_bars_mask,
+                    rights: rights & requested_rights,
+                })
+            }
+            Self::IrqControl {
+                vector,
+                bdf,
+                level_triggered,
+                rights,
+            } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::IrqControl {
+                    vector,
+                    bdf,
+                    level_triggered,
+                    rights: rights & requested_rights,
+                })
+            }
         }
     }
 
@@ -335,6 +422,9 @@ impl HandleEntry {
             Self::ReadOnlyKernelPage { .. } => "RoKernelPage",
             Self::VerifiedElf { .. } => "VerifiedElf",
             Self::ProcessControl { .. } => "ProcControl",
+            Self::DeviceMmio { .. } => "DeviceMmio",
+            Self::PciDevice { .. } => "PciDevice",
+            Self::IrqControl { .. } => "IrqControl",
         }
     }
 }

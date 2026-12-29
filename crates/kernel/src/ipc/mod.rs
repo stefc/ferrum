@@ -9,7 +9,9 @@
 
 pub mod clock_page;
 pub mod gateways;
+pub mod irq_ctrl;
 pub mod lease;
+pub mod pci_cap;
 pub mod pulse;
 pub mod services;
 pub mod shmem;
@@ -306,6 +308,84 @@ fn dispatch_sys_call(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> Sy
                     SyscallReturnMode::SysretUser
                 }
             }
+        }
+        HandleEntry::PciDevice {
+            bdf,
+            class_code,
+            allowed_bars_mask,
+            rights,
+        } => {
+            let res = pci_cap::dispatch_pci_device_kernel(
+                bdf,
+                class_code,
+                allowed_bars_mask,
+                rights,
+                packed.op_code,
+                words,
+            );
+            let status = match res {
+                Ok(rep) => {
+                    frame.rax = 0;
+                    frame.rsi = rep[0];
+                    frame.rdx = rep[1];
+                    frame.r10 = rep[2];
+                    frame.r8 = rep[3];
+                    frame.r9 = rep[4];
+                    0i64
+                }
+                Err(e) => {
+                    frame.rax = e.as_u64();
+                    e as i64
+                }
+            };
+            services::record_trace(
+                services::IpcTraceKind::Call,
+                caller,
+                bdf as u32,
+                packed.op_code,
+                status,
+                crate::platform::read_tsc().wrapping_sub(t0),
+            );
+            SyscallReturnMode::SysretUser
+        }
+        HandleEntry::IrqControl {
+            vector,
+            level_triggered,
+            rights,
+            ..
+        } => {
+            let res = irq_ctrl::dispatch_irq_control(
+                caller,
+                vector,
+                level_triggered,
+                rights,
+                packed.op_code,
+                words,
+            );
+            let status = match res {
+                Ok(rep) => {
+                    frame.rax = 0;
+                    frame.rsi = rep[0];
+                    frame.rdx = rep[1];
+                    frame.r10 = rep[2];
+                    frame.r8 = rep[3];
+                    frame.r9 = rep[4];
+                    0i64
+                }
+                Err(e) => {
+                    frame.rax = e.as_u64();
+                    e as i64
+                }
+            };
+            services::record_trace(
+                services::IpcTraceKind::Call,
+                caller,
+                vector as u32,
+                packed.op_code,
+                status,
+                crate::platform::read_tsc().wrapping_sub(t0),
+            );
+            SyscallReturnMode::SysretUser
         }
         _ => {
             frame.rax = Errno::InvalidHandle.as_u64();
