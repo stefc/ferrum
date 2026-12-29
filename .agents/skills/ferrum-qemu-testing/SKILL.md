@@ -36,6 +36,10 @@ make image-release
 - **Host-Clippy für `ferrum-kernel`:** Auf dem Host immer `--lib` angeben
   (`cargo clippy -p ferrum-kernel --lib -- -D warnings`), nicht `--bin` (ohne Bare-Metal-Target
   fehlt `#[global_allocator]`).
+- **Stale-`OUT_DIR`-Schutz nach `git checkout` / A/B-Benchmarks:** Nach einem Branch- oder
+  Commit-Wechsel in einem warmen Worktree prüfen, dass der eingebettete Versions-Hash (`version`)
+  mit `HEAD` übereinstimmt — andernfalls neben dem Textstring zusätzlich die `kernel.a*`-Größen
+  gegen den erwarteten Commit abgleichen (oder `build.rs`-Output gezielt neu erzeugen).
 
 ## 2. GPT/FAT32-Image (`scripts/make-usb-img.sh`)
 
@@ -173,13 +177,19 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.txt | head -n 40
 - Bei Kernel-Builds: ELF64-Audio-Isolation (`realtek` nur in `kernel.a1181`, `intel-hda` nur in
   `kernel.a1278`/`kernel.a1425`, `cirrus` nur in `kernel.a1502`) und für `BOOTIA32.EFI` +
   `target/x86_64-unknown-none-core2/release/ferrum-kernel` per `/usr/bin/llvm-objdump -d` +
-  Python-Regex prüfen, dass **0** AVX/VEX/SSE4.1-Instruktionen vorliegen (in `kernel.a1181` sind
+  Python-Regex prüfen, dass **0** AVX/VEX/SSE4.1-Instruktionen vorliegen (für `LZCNT`/`TZCNT`
+  **AT&T-Suffix-Regex `\b(lzcnt|tzcnt)[bwlq]?\b`** nutzen, da `llvm-objdump` z. B. `tzcntl` ausgibt,
+  und neue Module explizit gegen vorbestehende Altlast prüfen; in `kernel.a1181` sind
   seit M10 **`4`** `CPUID`/`OSXSAVE`-geschützte `xgetbv`/`xsetbv` erwartet: `2` in `ap1_asm_entry`
   und `2` aus dem in `graphics::diag` / `diag_cmds` ge-inlineten Check; kein POSIX
   `grep -E '\t...'` nutzen; in der SSE4.1-Regex **`pextr[bdq]`** statt `pextr[bwdq]` sowie keine
   SSE2-Opcodes wie `pminub`/`pmaxub` aufnehmen, da `pextrw`/`pminub`/`pmaxub` SSE2 sind).
 - Bei SMP-, Paging- oder Treiber-Änderungen: `make test-qemu-smoke`
-  (`python3 scripts/smoke-test-qemu.py --image target/ferrumos.img`) muss alle `9/9` Fälle
-  (`-smp 2` und `-smp 1` über `a1278`, `a1502` `512B`/`4096B` und `a1181` `core2duo` **sowie**
-  den `> 4 GiB`-High-RAM-Fall `a1278 (High-RAM 5G ZoneNormal + AP1) -smp 2`; auf Low-RAM-CI-Hosts
-  `< 6 GiB MemAvailable` automatisch übersprungen) bestehen.
+  (`python3 scripts/smoke-test-qemu.py --image target/ferrumos.img`) muss alle `10/10` Fälle
+  (`-smp 2`, `-smp 1` und **`-smp 4,cores=2,threads=2` HT** über `a1278`, `a1502` `512B`/`4096B`
+  und `a1181` `core2duo` **sowie** den `> 4 GiB`-High-RAM-Fall `a1278 (High-RAM 5G ZoneNormal + AP1) -smp 2`;
+  auf Low-RAM-CI-Hosts `< 6 GiB MemAvailable` automatisch übersprungen) bestehen.
+- **Smoke-Coverage für neue Befehle & Eviction-/Fault-Pfade:** Jedes neue Shell-, Diagnose- oder
+  Benchmark-Kommando (`bootchart`, `ipcbench`, `run schedtest`, `faulttest`, …) sowie jeder neue
+  Pool-/Eviction-Pfad (`shrink_parked_oom` → Spawn → Exit) muss mindestens einmal im
+  automatisierten QEMU-Lauf ausgeführt werden (verhindert stille Regressionen wie `#18`).

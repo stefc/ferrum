@@ -58,6 +58,11 @@ bereits in der Planungs- und QEMU-Phase abzufangen.
    - **`ARAT` & Idle-States:** Vor Schlafzuständen jenseits `C1` zwingend `CPUID.06H:EAX[2]` (`ARAT`) prüfen (`A1181` ohne `ARAT` → nur `STI; HLT`, sonst stoppt der Local-APIC-Timer!).
    - **Hyper-Threading (`2C/4T` auf `A1278`..`A1708`):** SMT-Siblings über `CPUID.0BH` (`01H`/`04H`-Fallback auf `A1181`) statt starrer APIC-ID-XOR-Masken ermitteln, Prozesse per Core-Spreading zuerst auf freie physische Kerne verteilen (`idle_phys` vor `idle_logical`), Spinlocks mit `PAUSE` versehen und TLB-Shootdowns pro logischem HT-Thread adressieren.
    - **APIC & FPU:** Voraktiviertes `x2APIC` (`IA32_APIC_BASE.EXTD` auf `A1502`/`A1708`) neben `xAPIC`-MMIO abfangen; `FXSAVE64` (`512 B`, `A1181`) strikt von `XSAVE`/`XSAVEOPT` (`CPUID.0DH`, `align(64)`) trennen.
+   - **Paralleles Multi-AP-Bring-up:** `INIT-SIPI-SIPI`-Wartezeiten für `AP2..AP_{N-1}` auf `2C/4T`-Systemen nach Möglichkeit überlappen statt sequenziell abzuwarten (verhindert `+80..120 ms` `stage9_ms`-Aufschlag).
+7. **Ring-3-Total-Isolation, `TSS.rsp0`-Stack-Vertrag & Eviction-Tests (bei `proc/`/`ipc/`/`irq/`/`syscall/`):**
+   - **Kein Fallthrough-Crash bei `CS & 3 == 3`:** Ein Ring-3-Fault darf niemals über `return false` in `panic::handle_exception` eskalieren (`#18`). Rücksprung-/Fault-Kontexte (`RING0_RETURN_CTX`, `KERNEL_FPU_SAVE`) gehören **per-CPU bzw. auf einen Nesting-Stack**, niemals in einen einzelnen globalen `static mut`-Slot.
+   - **Exklusiver Interrupt-Stack (`TSS.rsp0` / `PerCpu.kernel_rsp`):** Jedes Ring-3-Eintritts-Trampolin (inkl. Diagnostik-/Test-Stubs wie `run_raw_ring3_stub`) muss `TSS.rsp0` auf einen eigenen, ungeteilten `16-KiB`-Guard-Stack richten — niemals auf `__stack_top` eines aktiven Caller-Frames, sonst überschreibt ein präemptiver `0x30`-Timer-IRQ Live-Variablen des Callers.
+   - **Destruktive Lifecycle-Pfade einplanen:** Bei Caches, Pools und Page-Tables (`ParkedPool`, `VerifiedElf`, `Lazy-TLB`) vorab nicht nur den Happy-Path, sondern explizit **Eviction + direkte Wiederbenutzung** (`shrink_parked_oom` → Cold-Spawn → Warm-Rebirth → Fault) als Pflicht-Testfall definieren.
 
 ## 2. QEMU-Topologie: Jeder Treiberpfad muss lokal DMA ausführen
 

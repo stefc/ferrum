@@ -105,7 +105,9 @@ oder die Planungsarbeit (`.worktrees/research`) zu beeinträchtigen.
    - Bei Bare-Metal-/Boot-/Linker-/ABI-/Treiber-Änderungen zusätzlich (vgl. Skill `ferrum-qemu-testing`):
      - `make esp-release`
      - `python3 scripts/check-stack-sizes.py`
-     - ggf. Core-2-Duo-ISA-Check und `make test-qemu-smoke`
+     - ggf. Core-2-Duo-/Ivy-Bridge-ISA-Check (`\b(lzcnt|tzcnt)[bwlq]?\b`) und `make test-qemu-smoke`
+    - jedes neu angelegte Shell-/Bench-/Diagnose-Kommando und jeder Fault-/Eviction-Pfad muss im
+      QEMU-Lauf mindestens einmal aktiv ausgeführt werden (kein ungeprüftes Diag-Kommando mergen).
 3. **Gezielte Commits auf `feature/<slug>`:**
    - Stage ausschließlich die zum Feature gehörenden Dateien (kein blindes `git add -A`).
    - Erstelle saubere, nachvollziehbare Commits auf `feature/<slug>` (z. B.
