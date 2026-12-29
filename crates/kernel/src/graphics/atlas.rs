@@ -13,10 +13,14 @@ use ferrum_hal::gpu::math::{clamp_f32, sqrt_f32};
 use ferrum_hal::gpu::shaders::{shade_acrylic_glyph_cell, shade_acrylic_glyph_cell_clipped};
 use ferrum_hal::gpu::LightingRig;
 
-use crate::graphics::jetbrains_mono_data::{
-    JB_BOLD_CONTOURS, JB_BOLD_GLYPHS, JB_BOLD_POINTS, JB_REGULAR_CONTOURS, JB_REGULAR_GLYPHS,
-    JB_REGULAR_POINTS, JETBRAINS_FIRST_CHAR, JETBRAINS_LAST_CHAR,
-};
+use crate::graphics::block_glyphs;
+use crate::graphics::fgf_cache::{GLOBAL_FONT_SET, STYLE_BOLD, STYLE_REGULAR};
+
+const JETBRAINS_FIRST_CHAR: u8 = 0x20;
+const JETBRAINS_LAST_CHAR: u8 = 0x7E;
+const EXTRA_HOT_CODEPOINTS: [u32; 11] = [
+    0x00A7, 0x00B0, 0x00B5, 0x00C4, 0x00D6, 0x00DC, 0x00DF, 0x00E4, 0x00F6, 0x00FC, 0x20AC,
+];
 
 /// Atlas-Dimensionen passend zur Zielauflösung (Abschnitt 6.2).
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
@@ -59,8 +63,6 @@ const EXTRA_COUNT: usize = 11;
 pub const TOTAL_BAKED_GLYPHS: usize = ASCII_COUNT + EXTRA_COUNT;
 /// Erster dynamisch vergebener Unicode-Slot hinter den 212 festen Slots (`106 × 2`).
 pub const DYNAMIC_SLOT_START: usize = TOTAL_BAKED_GLYPHS * 2;
-/// JetBrains Mono Monospace-Advance in Font-Einheiten (`EM = 1000`, Advance = `600`).
-const JB_ADVANCE: f32 = 600.0;
 
 /// Berechnet die kontraststärkste Textfarbe (Tiefschwarz vs. Reinweiß) zu einer
 /// Hintergrund-/Cursor-Farbe anhand der relativen sRGB-Luminanz (WCAG-Näherung).
@@ -415,45 +417,6 @@ fn draw_box_drawing_char_clipped(
     true
 }
 
-/// Sammelt alle Even-Odd-Schnittpunkte `x_hit` einer horizontalen Scanline `py`
-/// (nur 1 Division pro schneidender Kante statt pro Pixel/Subsample).
-#[inline]
-fn collect_scanline_hits(
-    py: f32,
-    points: &[[i16; 2]],
-    contours: &[[u32; 2]],
-    c_start: usize,
-    c_len: usize,
-    out: &mut [f32; 48],
-) -> usize {
-    let mut n = 0usize;
-    for &[p_start, p_len] in &contours[c_start..c_start + c_len] {
-        let ps = p_start as usize;
-        let pl = p_len as usize;
-        if pl < 3 {
-            continue;
-        }
-        let mut j = pl - 1;
-        for i in 0..pl {
-            let [x0i, y0i] = points[ps + i];
-            let [x1i, y1i] = points[ps + j];
-            let y0 = y0i as f32;
-            let y1 = y1i as f32;
-            if (y0 > py) != (y1 > py) {
-                let x0 = x0i as f32;
-                let x1 = x1i as f32;
-                let x_hit = x0 + (py - y0) * (x1 - x0) / (y1 - y0);
-                if n < out.len() {
-                    out[n] = x_hit;
-                    n += 1;
-                }
-            }
-            j = i;
-        }
-    }
-    n
-}
-
 impl GlyphAtlas {
     /// Erzeugt einen leeren Standard-Atlas-Header (`15 pt`) ohne Heap-Allokation.
     pub const fn empty() -> Self {
@@ -557,8 +520,8 @@ impl GlyphAtlas {
     }
 
     /// Rasterisiert alle `106` festen Glyphen (`0x20..=0x7E` + `§ ° µ Ä Ö Ü ß ä ö ü €`)
-    /// aus **JetBrains Mono Regular & Bold** mit SSAA Even-Odd-Fill (Non-Retina 4×4,
-    /// Retina 2×2) und Scanline-Y-Vorfilterung.
+    /// live aus dem geladenen [`GLOBAL_FONT_SET`] (`jetbrains-mono.fgf` → `boot.fgf` → `.notdef`)
+    /// in den `RG8Unorm`-Atlas (`Regular` + `Bold`).
     /// `on_slice` wird regelmäßig aufgerufen, damit der Audio-Ring-DMA auf Retina-Macs
     /// (z. B. A1425) während des Backens niemals leerläuft.
     #[inline(never)]
@@ -570,33 +533,26 @@ impl GlyphAtlas {
         let slot_w = m.slot_w();
         let slot_h = m.slot_h();
         let slots_per_row = m.slots_per_row();
-        // Exakte Monospace-Skalierung: Advance 600 -> cell_w.
-        let px_per_unit = m.cell_w as f32 / JB_ADVANCE;
-        let inv_scale = 1.0 / px_per_unit;
-        let origin_x = m.gutter_px as f32;
-        let baseline_y = m.gutter_px as f32 + m.cell_h as f32 * 0.77;
-        // Auf Retina ist 2×2 SSAA 4× schneller und optisch genauso scharf.
-        let ss = if scale >= 1.5 { 2usize } else { 4usize };
-        let inv_ss = 1.0 / ss as f32;
-        let ss_total = (ss * ss) as u32;
         let bevel_w_px = 1.85 * scale;
+        let flat_bold = AtlasMetrics::use_flat_bold(scale >= 1.5);
 
         // Temporäre Rasterpuffer auf dem Heap schonen den 16-KiB-Kernel-Stack.
+        let mut cell_alpha = vec![0u8; m.cell_w * m.cell_h];
         let mut cov_tmp = vec![0u8; slot_w * slot_h];
         let mut dist_tmp = vec![0u8; slot_w * slot_h];
-        let mut hits_buf = [0.0f32; 48];
+        let fset = GLOBAL_FONT_SET.lock();
 
         for bold in [false, true] {
-            let (points, contours, glyphs) = if bold {
-                (JB_BOLD_POINTS, JB_BOLD_CONTOURS, JB_BOLD_GLYPHS)
-            } else {
-                (JB_REGULAR_POINTS, JB_REGULAR_CONTOURS, JB_REGULAR_GLYPHS)
-            };
-
-            for (g_idx, &[c_start, c_len]) in glyphs.iter().enumerate().take(TOTAL_BAKED_GLYPHS) {
+            let style_flags = if bold { STYLE_BOLD } else { STYLE_REGULAR };
+            for g_idx in 0..TOTAL_BAKED_GLYPHS {
                 if (g_idx & 7) == 0 {
                     on_slice();
                 }
+                let cp = if g_idx < ASCII_COUNT {
+                    JETBRAINS_FIRST_CHAR as u32 + g_idx as u32
+                } else {
+                    EXTRA_HOT_CODEPOINTS[g_idx - ASCII_COUNT]
+                };
                 let slot = if bold {
                     TOTAL_BAKED_GLYPHS + g_idx
                 } else {
@@ -606,55 +562,33 @@ impl GlyphAtlas {
                 let row = slot / slots_per_row;
                 let sx0 = col * slot_w;
                 let sy0 = row * slot_h;
-                if sy0 + slot_h > m.atlas_h || c_len == 0 {
+                if sy0 + slot_h > m.atlas_h || cp == 0x20 {
                     continue;
                 }
 
-                // 1. Scanline-vorgefilterter SSAA Even-Odd-Fill (0 Divisionen in der X-Schleife).
+                // 1. Live-Rasterung aus `jetbrains-mono.fgf` (Fallback `boot.fgf` -> `.notdef`)
+                cell_alpha.fill(0);
+                let _ = fset.rasterize_glyph(cp, style_flags, m.cell_w, m.cell_h, &mut cell_alpha);
+
                 cov_tmp.fill(0);
-                for ly in 0..slot_h {
-                    let row_off = ly * slot_w;
-                    for sy in 0..ss {
-                        let py_px = ly as f32 + (sy as f32 + 0.5) * inv_ss;
-                        let fy = (baseline_y - py_px) * inv_scale;
-                        let n_hits = collect_scanline_hits(
-                            fy,
-                            points,
-                            contours,
-                            c_start as usize,
-                            c_len as usize,
-                            &mut hits_buf,
-                        );
-                        if n_hits == 0 {
-                            continue;
-                        }
-                        let active = &hits_buf[..n_hits];
-                        for lx in 0..slot_w {
-                            let mut row_hits = 0u8;
-                            for sx in 0..ss {
-                                let px_px = lx as f32 + (sx as f32 + 0.5) * inv_ss;
-                                let fx = (px_px - origin_x) * inv_scale;
-                                let mut inside = false;
-                                for &xh in active {
-                                    if fx < xh {
-                                        inside = !inside;
-                                    }
-                                }
-                                if inside {
-                                    row_hits += 1;
-                                }
-                            }
-                            cov_tmp[row_off + lx] = cov_tmp[row_off + lx].saturating_add(row_hits);
-                        }
-                    }
-                    for lx in 0..slot_w {
-                        let h = cov_tmp[row_off + lx] as u32;
-                        cov_tmp[row_off + lx] = ((h * 255) / ss_total) as u8;
-                    }
+                for cy in 0..m.cell_h {
+                    let dst_row = (cy + m.gutter_px) * slot_w + m.gutter_px;
+                    let src_row = cy * m.cell_w;
+                    cov_tmp[dst_row..dst_row + m.cell_w]
+                        .copy_from_slice(&cell_alpha[src_row..src_row + m.cell_w]);
                 }
 
-                // 2. Für Bold: schnelle 2-Pass-Distanztransformation nach innen für G8-Höhenfeld.
+                // 2. Für Bold: sanfte horizontale 1-px-Stammverstärkung + 2-Pass-Distanzfeld für G8.
                 if bold {
+                    for ly in 0..slot_h {
+                        let r = ly * slot_w;
+                        for lx in (1..slot_w).rev() {
+                            let prev = cov_tmp[r + lx - 1];
+                            if prev > cov_tmp[r + lx] {
+                                cov_tmp[r + lx] = cov_tmp[r + lx].max((prev as u16 * 3 / 4) as u8);
+                            }
+                        }
+                    }
                     for i in 0..slot_w * slot_h {
                         dist_tmp[i] = if cov_tmp[i] > 100 { 255 } else { 0 };
                     }
@@ -689,7 +623,6 @@ impl GlyphAtlas {
                 }
 
                 // 3. In den 2-Kanal-RG8Unorm-Atlas übernehmen (Flat-Bold bei Non-Retina `scale < 1.5`).
-                let flat_bold = AtlasMetrics::use_flat_bold(scale >= 1.5);
                 for ly in 0..slot_h {
                     let a_row = (sy0 + ly) * m.atlas_w + sx0;
                     let s_row = ly * slot_w;
@@ -755,6 +688,24 @@ impl GlyphAtlas {
         let mut x = start_x as i32;
         let y = start_y as i32;
         for ch in text.chars() {
+            if x >= 0
+                && block_glyphs::render_block_glyph_clipped(
+                    sprite_buf,
+                    sprite_stride_px,
+                    panel_h,
+                    x as usize,
+                    start_y,
+                    m.cell_w,
+                    m.cell_h,
+                    0,
+                    panel_h,
+                    ch,
+                    fg_rgb,
+                )
+            {
+                x += m.cell_w as i32;
+                continue;
+            }
             if x >= 0
                 && draw_box_drawing_char(
                     sprite_buf,
@@ -881,6 +832,23 @@ impl GlyphAtlas {
             }
         }
         if ch == ' ' {
+            return;
+        }
+        if start_y >= 0
+            && block_glyphs::render_block_glyph_clipped(
+                sprite_buf,
+                sprite_stride_px,
+                panel_h,
+                start_x,
+                start_y as usize,
+                m.cell_w,
+                m.cell_h,
+                clip_y_min,
+                y_max,
+                ch,
+                fg_rgb,
+            )
+        {
             return;
         }
         if draw_box_drawing_char_clipped(

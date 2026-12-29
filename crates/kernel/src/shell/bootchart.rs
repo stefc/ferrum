@@ -5,10 +5,26 @@ use core::fmt::Write;
 
 use crate::services::{BootStage, BootStageTimeline};
 
-/// Formatiert die [`BootStageTimeline`] als kompaktes ANSI-Balkendiagramm
-/// (`<= 94` sichtbare Spalten) inkl. `kernel_ready_ms` und `ui_settled_ms`.
+/// Achtelblock-Glyphen für `1/8..=8/8` Zellenfüllung (`U+258F..U+2588`).
+const EIGHTH_BLOCKS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+
+/// Dauerabhängige ANSI-256-Farbcodierung (`#59`):
+/// `< 100 ms` Cyan (`81`), `100..249 ms` Amber (`221`), `>= 250 ms` Ember (`208`).
+#[inline]
+const fn stage_color_256(delta_ms: u64) -> u8 {
+    if delta_ms < 100 {
+        81
+    } else if delta_ms < 250 {
+        221
+    } else {
+        208
+    }
+}
+
+/// Formatiert die [`BootStageTimeline`] als `320`-Stufen-Achtelbalken-Diagramm
+/// (`40 × 8 = 320` Sub-Cell-Stufen, `<= 94` sichtbare Spalten) oder im `--ascii`-Fallback.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn format_bootchart(tl: &BootStageTimeline, out: &mut String) {
+pub fn format_bootchart_with_mode(tl: &BootStageTimeline, ascii: bool, out: &mut String) {
     let mut max_ms = 1u64;
     for stage in BootStage::all() {
         if let Some(ms) = tl.stage_ms(stage) {
@@ -25,33 +41,77 @@ pub fn format_bootchart(tl: &BootStageTimeline, out: &mut String) {
     );
     let mut prev_ms = 0u64;
     const BAR_W: usize = 40;
+    const SUB_TOTAL: u128 = (BAR_W * 8) as u128; // 320 Sub-Cell-Stufen
+
     for stage in BootStage::all() {
         let Some(ms) = tl.stage_ms(stage) else {
             continue;
         };
-        let start_col = ((prev_ms.min(ms) as u128 * BAR_W as u128) / max_ms as u128) as usize;
-        let end_col = ((ms as u128 * BAR_W as u128) / max_ms as u128).min(BAR_W as u128) as usize;
-        let fill_start = start_col.min(BAR_W);
-        let fill_end = end_col.max(fill_start.saturating_add(1)).min(BAR_W);
-        let mut bar = String::with_capacity(BAR_W + 4);
-        for i in 0..BAR_W {
-            if i >= fill_start && i < fill_end {
-                bar.push('#');
-            } else {
-                bar.push('.');
-            }
-        }
         let delta = ms.saturating_sub(prev_ms);
-        let _ = writeln!(
-            out,
-            "  \x1b[36m{:<14}\x1b[0m {:>5}ms (+{:>4}ms) [{}]",
-            stage.label(),
-            ms,
-            delta,
-            bar
-        );
+        let start_sub = ((prev_ms.min(ms) as u128 * SUB_TOTAL) / max_ms as u128) as usize;
+        let raw_end_sub = ((ms as u128 * SUB_TOTAL) / max_ms as u128).min(SUB_TOTAL) as usize;
+        // Mindest-Sichtbarkeit (`1/8` Zelle = `▏`) selbst für 1-ms-Phasen!
+        let end_sub = raw_end_sub.max(start_sub.saturating_add(1)).min(BAR_W * 8);
+
+        if ascii {
+            let fill_start = (start_sub / 8).min(BAR_W);
+            let fill_end = end_sub
+                .div_ceil(8)
+                .max(fill_start.saturating_add(1))
+                .min(BAR_W);
+            let mut bar = String::with_capacity(BAR_W + 4);
+            for i in 0..BAR_W {
+                if i >= fill_start && i < fill_end {
+                    bar.push('#');
+                } else {
+                    bar.push('.');
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  \x1b[36m{:<14}\x1b[0m {:>5}ms (+{:>4}ms) [{}]",
+                stage.label(),
+                ms,
+                delta,
+                bar
+            );
+        } else {
+            let color = stage_color_256(delta);
+            let mut bar = String::with_capacity(BAR_W * 4 + 32);
+            for cell in 0..BAR_W {
+                let c0 = cell * 8;
+                let c1 = c0 + 8;
+                if end_sub <= c0 || start_sub >= c1 {
+                    bar.push('░');
+                } else {
+                    let lo = start_sub.max(c0);
+                    let hi = end_sub.min(c1);
+                    let eighths = (hi - lo).clamp(1, 8);
+                    let _ = write!(
+                        bar,
+                        "\x1b[38;5;{}m{}\x1b[0m",
+                        color,
+                        EIGHTH_BLOCKS[eighths - 1]
+                    );
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  \x1b[36m{:<14}\x1b[0m {:>5}ms (+{:>4}ms) │{}│",
+                stage.label(),
+                ms,
+                delta,
+                bar
+            );
+        }
         prev_ms = prev_ms.max(ms);
     }
+}
+
+/// Standard-Unicode-Ausgabe (`320`-Stufen-Achtelbalken) für `bootchart`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn format_bootchart(tl: &BootStageTimeline, out: &mut String) {
+    format_bootchart_with_mode(tl, false, out);
 }
 
 /// Speichert den Kernel-`dmesg`-Puffer strikt nur auf beschreibbare `exFAT`-Mounts
@@ -130,6 +190,38 @@ mod tests {
                 vlen,
                 line
             );
+        }
+    }
+
+    #[test]
+    fn formats_320_step_unicode_and_ascii_fallback_within_94_cols() {
+        let mut tl = BootStageTimeline::empty();
+        tl.init(0, 1_000_000);
+        tl.record(BootStage::KernelEntry, 1_000); // 1-ms-Phase -> Mindest-Sichtbarkeit `▏`
+        tl.record(BootStage::MemoryPatWc, 150_000); // 149ms -> Amber 221
+        tl.record(BootStage::UsbEnum, 500_000); // 350ms -> Ember 208
+        tl.record(BootStage::KernelReady, 550_000); // 50ms -> Cyan 81
+
+        let mut out_uni = String::new();
+        format_bootchart_with_mode(&tl, false, &mut out_uni);
+        assert!(out_uni.contains('│') && out_uni.contains('░'));
+        assert!(out_uni.contains("\x1b[38;5;81m"));
+        assert!(out_uni.contains("\x1b[38;5;221m"));
+        assert!(out_uni.contains("\x1b[38;5;208m"));
+        assert!(
+            out_uni.contains('▏'),
+            "1-ms-Phase muss mindestens ▏ anzeigen"
+        );
+        for line in out_uni.lines() {
+            assert!(visible_len_no_ansi(line) <= 94);
+        }
+
+        let mut out_asc = String::new();
+        format_bootchart_with_mode(&tl, true, &mut out_asc);
+        assert!(out_asc.contains('[') && out_asc.contains('#') && out_asc.contains('.'));
+        assert!(!out_asc.contains('│'));
+        for line in out_asc.lines() {
+            assert!(visible_len_no_ansi(line) <= 94);
         }
     }
 

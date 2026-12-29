@@ -47,20 +47,4 @@ pub mod runtime;
 pub mod sched;
 pub mod services;
 pub mod shell;
-pub mod terminal;
 pub mod tty;
-
-use ferrum_common::BootInfo;
-
-/// Zentraler Kernel-Einstiegspunkt nach `ExitBootServices` (Sprint 3 / M3).
-pub fn init(_boot_info: &BootInfo) {
-    // Wird ab Sprint 3 schrittweise aufgebaut:
-    // 1. graphics::init(boot_info.framebuffer)
-    // 2. arch::init_exceptions()
-    // 3. mm::init(...)
-    // 4. arch::init_interrupts(boot_info.rsdp_addr)
-    // 5. drivers::init()
-    // 6. fs::init()
-    // 7. audio::play_boot_sound()
-    // 8. terminal::run_shell()
-}
