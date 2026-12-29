@@ -3,7 +3,7 @@
 ## 1. Zielsetzung
 
 Baut die Prozess- und Capability-Verwaltung gemäß
-[`docs/PROCESS_IPC_SPEC.md` §2, §4 & §6](../../PROCESS_IPC_SPEC.md): generationsbasierte `ProcessId`,
+[`docs/PROCESS_IPC_SPEC.md` §2, §4 & §6](../PROCESS_IPC_SPEC.md): generationsbasierte `ProcessId`,
 `alloc_zeroed`-sicherer `Process`, 32-Slot-`HandleTable`, `sys_spawn`/`sys_exit`/`sys_yield`, der
 `Parked`-Warm-Hüllen-Pool (`< 3 µs` Fast-Rebirth mit Idle-TTL & synchronem `O(1)`-OOM-Shrinker),
 `ProcessControl` (`OP_PROC_INSPECT`/`OP_PROC_KILL`, Anti-Zombie) sowie `FXSAVE`/`XSAVE`-gesicherte

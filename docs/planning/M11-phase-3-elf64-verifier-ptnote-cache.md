@@ -3,7 +3,7 @@
 ## 1. Zielsetzung
 
 Implementiert die kryptografische und strukturelle Root-of-Trust für Ring-3-Programme gemäß
-[`docs/PROCESS_IPC_SPEC.md` §3](../../PROCESS_IPC_SPEC.md): ein `100 %` sicherer (`#![forbid(unsafe_code)]`),
+[`docs/PROCESS_IPC_SPEC.md` §3](../PROCESS_IPC_SPEC.md): ein `100 %` sicherer (`#![forbid(unsafe_code)]`),
 `overflow-checks`-fester `ELF64`-Verifier mit `W^X`-Zwang, Multi-Entry-`AppletEntry`-Tabelle (`"APP1"`),
 kanonischer Ed25519-Signaturprüfung (`"SIG1"`), ein Kernel-seitiger `VerifiedElf`-Cache mit physischem
 RO-Code-Sharing sowie das Signier-Werkzeug `scripts/sign-user-elf.py`.
