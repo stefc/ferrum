@@ -709,6 +709,12 @@ pub fn run_raw_ring3_stub(
     } else {
         0
     };
+    let mut backend = KernelFrameBackend;
+    let Some((kstack_block, kstack_guard, kstack_top)) =
+        crate::proc::spawn::alloc_kernel_syscall_stack(&mut backend)
+    else {
+        return Ring3RunOutcome::NotRunnable;
+    };
     LAST_USER_FAULT_VALID.store(false, Ordering::Release);
 
     unsafe {
@@ -719,6 +725,7 @@ pub fn run_raw_ring3_stub(
     }
 
     CURRENT_FPU_VIRT[cpu].store(user_fpu_virt, Ordering::Release);
+    crate::arch::syscall::set_kernel_rsp(kstack_top);
     crate::arch::syscall::set_current_pid_raw(0);
     crate::arch::syscall::arm_preempt_state(cpu, subticks_left, sibling_idle_cost, user_fpu_virt);
     unsafe {
@@ -737,6 +744,7 @@ pub fn run_raw_ring3_stub(
     crate::arch::syscall::arm_preempt_state(cpu, 0, 2, 0);
     CURRENT_FPU_VIRT[cpu].store(0, Ordering::Release);
     restore_kernel_address_space();
+    crate::proc::spawn::free_kernel_syscall_stack(kstack_block, kstack_guard, &mut backend);
     unsafe {
         fpu::restore_fpu_state(kfpu_virt);
     }

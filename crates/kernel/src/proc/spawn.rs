@@ -192,7 +192,7 @@ pub fn teardown_user_address_space<B: FrameBackend>(
 /// Alloziert einen guard-geschützten `16-KiB`-Kernel-Syscall-Stack auf Bare-Metal
 /// (8 Seiten: Seite 0 ungemappte Guard-Page, Seiten 1..5 = 16 KiB Stack) bzw.
 /// im Host-Test über `FrameBackend`.
-pub(super) fn alloc_kernel_syscall_stack<B: FrameBackend>(
+pub(crate) fn alloc_kernel_syscall_stack<B: FrameBackend>(
     backend: &mut B,
 ) -> Option<(u64, u64, u64)> {
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -217,7 +217,7 @@ pub(super) fn alloc_kernel_syscall_stack<B: FrameBackend>(
 }
 
 /// Gibt einen zuvor über [`alloc_kernel_syscall_stack`] bezogenen Kernel-Syscall-Stack frei.
-pub(super) fn free_kernel_syscall_stack<B: FrameBackend>(block: u64, guard: u64, backend: &mut B) {
+pub(crate) fn free_kernel_syscall_stack<B: FrameBackend>(block: u64, guard: u64, backend: &mut B) {
     if block == 0 {
         return;
     }
