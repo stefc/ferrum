@@ -410,6 +410,7 @@ pub unsafe fn send_init_ipi_u32(target_apic_id: u32) {
 /// # Safety
 /// Erfordert ein aktives `xAPIC`- oder `x2APIC`-Setup via [`init_lapic_and_ioapic`].
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
 pub unsafe fn send_init_ipi(target_apic_id: u8) {
     unsafe { send_init_ipi_u32(target_apic_id as u32) };
 }
@@ -451,6 +452,7 @@ pub unsafe fn send_sipi_u32(target_apic_id: u32, vector: u8) {
 /// # Safety
 /// Vorher muss ein `INIT`-IPI gesendet und `10 ms` gewartet worden sein.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
 pub unsafe fn send_sipi(target_apic_id: u8, vector: u8) {
     unsafe { send_sipi_u32(target_apic_id as u32, vector) };
 }

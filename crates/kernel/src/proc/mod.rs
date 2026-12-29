@@ -10,7 +10,8 @@ pub mod sched_proc;
 pub mod spawn;
 pub mod table;
 
-/// Initialisiert das Ring-3-Prozess-Subsystem (Syscall-Dispatcher & User-Fault-Isolation).
+/// Initialisiert das Ring-3-Prozess-Subsystem (Syscall-Dispatcher, User-Fault-Isolation & O(1)-Scheduler).
 pub fn init() {
     sched_proc::init_runtime_hooks();
+    sched::init();
 }

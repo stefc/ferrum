@@ -5,8 +5,6 @@
 //! - **Ab Sandy/Ivy Bridge (`A1278`..`A1708`):** `CPUID.0BH` (`LevelType 1 = SMT`, `LevelType 2 = Core`).
 //! - **Core 2 Duo (`A1181`):** Fallback über `CPUID.01H` (`HTT`, `EBX[23:16]`) + `CPUID.04H.0:EAX[31:26]`.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::arch::acpi::AcpiInfo;
 use crate::mm::sync::IrqSpinLock;
 
@@ -83,6 +81,7 @@ impl TopologyInfo {
 
     /// Findet den logischen Index zu einer gegebenen Hardware-APIC-ID.
     #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn logical_idx_for_apic_id(&self, apic_id: u32) -> Option<usize> {
         self.entries[..self.logical_count]
             .iter()

@@ -453,7 +453,18 @@ fn init_acpi_and_runtime(
             1.0f32
         };
         media_worker::MEDIA_CHANNEL.request_atlas_prebake(scale);
-        serial_write_str("[SMP] AP1 online – paralleles GLYPH_ATLAS-Prebake gestartet\n");
+        let topo = arch::topology::topology();
+        let mut smsg = StackBuf::<160>::new();
+        let _ = writeln!(
+            smsg,
+            "[SMP] AP1 online – online_cpus={}/{} (cores={} smt={} leaf0b={}) paralleles GLYPH_ATLAS-Prebake gestartet",
+            irq_init.online_cpus,
+            topo.logical_count,
+            topo.phys_core_count,
+            u8::from(topo.smt_enabled),
+            u8::from(topo.used_leaf_0b),
+        );
+        serial_write_str(smsg.as_str());
     } else {
         serial_write_str("[SMP] Single-Core-Modus (AP1 nicht verfuegbar)\n");
     }

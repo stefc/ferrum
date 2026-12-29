@@ -44,6 +44,51 @@ pub static IPI_RESCHED_COUNT: AtomicU64 = AtomicU64::new(0);
 /// Anzahl empfangener `TLB`-Shootdown-IPIs (`0x32`).
 #[no_mangle]
 pub static IPI_TLB_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Ziel-`CR3` (`KERNEL_MASTER_PML4`) für aktive Lazy-TLB-Shootdowns via `VEC_IPI_TLB`.
+#[no_mangle]
+pub static TLB_SHOOTDOWN_CR3: AtomicU64 = AtomicU64::new(0);
+/// Bitmaske der logischen CPUs, die beim `VEC_IPI_TLB` auf `TLB_SHOOTDOWN_CR3` umschalten sollen.
+#[no_mangle]
+pub static TLB_SHOOTDOWN_MASK: AtomicU32 = AtomicU32::new(0);
+/// Bitmaske der logischen CPUs, die den Lazy-TLB-Shootdown bereits quittiert haben.
+#[no_mangle]
+pub static TLB_SHOOTDOWN_ACK: AtomicU32 = AtomicU32::new(0);
+/// Aktiver FPU-Sicherungsmodus für den `0x30`-Ring-3-Preemption-Stub (`0=fxsave`, `1=xsave`, `2=xsaveopt`).
+#[no_mangle]
+pub static FPU_SAVE_MODE_CODE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// Registrierter Rust-Ring-3-Preemption-Handler (`fn(&mut ExceptionFrame) -> u64`).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static RING3_PREEMPT_HANDLER: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+/// Registriert den Rust-Dispatcher für präemptive Ring-3-Timer-Unterbrechungen (`0x30`).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn set_ring3_preempt_handler(handler: fn(&mut crate::arch::exceptions::ExceptionFrame) -> u64) {
+    RING3_PREEMPT_HANDLER.store(handler as usize, Ordering::SeqCst);
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+#[allow(dead_code)]
+pub fn set_ring3_preempt_handler(
+    _handler: fn(&mut crate::arch::exceptions::ExceptionFrame) -> u64,
+) {
+}
+
+/// Rust-Trampolin für präemptive Ring-3-Unterbrechungen aus `irq_stub_apic_timer` (`0x30`).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[no_mangle]
+pub extern "sysv64" fn rust_ring3_preempt_dispatch(
+    frame: &mut crate::arch::exceptions::ExceptionFrame,
+) -> u64 {
+    let ptr = RING3_PREEMPT_HANDLER.load(Ordering::Acquire);
+    if ptr == 0 {
+        return 0;
+    }
+    // SAFETY: `set_ring3_preempt_handler` speichert nur gültige Funktionszeiger.
+    let handler: fn(&mut crate::arch::exceptions::ExceptionFrame) -> u64 =
+        unsafe { core::mem::transmute(ptr) };
+    handler(frame)
+}
 /// Anzahl empfangener Local-APIC-Spurious-Interrupts (`0xFF`).
 #[no_mangle]
 pub static APIC_SPURIOUS_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -143,9 +188,10 @@ pub fn get_pci_vec_ioapic(vector: u8) -> (u64, u32) {
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 core::arch::global_asm!(
-    // 0x30: Local-APIC-Timer (1000 Hz) – inkrementiert TIMER_TICKS_MS, sendet xAPIC/x2APIC EOI
-    // und bewaffnet bei aktivem `IA32_TSC_DEADLINE` die nächste `1-ms`-Deadline neu.
-    // Bedingtes `swapgs` bei Ring-3-Herkunft (`CS & 3 == 3`); 0 berührte XMM/YMM-Register!
+    // 0x30: Local-APIC-Timer (1000 Hz) – inkrementiert TIMER_TICKS_MS (nur auf BSP!),
+    // sendet xAPIC/x2APIC EOI, bewaffnet bei `IA32_TSC_DEADLINE` die nächste `1-ms`-Deadline
+    // neu und präemptiert bei abgelaufenem Quantum sauber aus Ring 3 (`CS & 3 == 3`).
+    // Im Ring-0-Fastpath werden 0 XMM/YMM-Register berührt!
     ".global irq_stub_apic_timer",
     "irq_stub_apic_timer:",
     "    push rax",
@@ -155,7 +201,10 @@ core::arch::global_asm!(
     "    jz 1f",
     "    swapgs",
     "1:",
+    "    cmp dword ptr gs:[20], 0",
+    "    jne 11f",
     "    lock add qword ptr [rip + {ticks}], 1",
+    "11:",
     // EOI: x2APIC MSR 0x80B oder xAPIC MMIO +0xB0.
     "    cmp byte ptr [rip + {x2apic}], 0",
     "    je 10f",
@@ -185,16 +234,89 @@ core::arch::global_asm!(
     "    mov ecx, 0x6E0",
     "    wrmsr",
     "20:",
+    // Ring-0-Herkunft -> schneller Zero-SIMD-Rückweg (kein swapgs!).
+    "    test byte ptr [rsp + 32], 3",
+    "    jz 3f",
+    // Ring-3-Herkunft (`GS_BASE` zeigt auf PerCpuSyscallData!):
+    "    cmp dword ptr gs:[32], 0",
+    "    jne 40f",
+    "    mov eax, dword ptr gs:[24]",
+    "    test eax, eax",
+    "    jz 30f",
+    "    mov ecx, dword ptr gs:[28]",
+    "    cmp eax, ecx",
+    "    jbe 40f",
+    "    sub eax, ecx",
+    "    mov dword ptr gs:[24], eax",
+    "30:",
     "    pop rdx",
     "    pop rcx",
     "    pop rax",
-    "    test byte ptr [rsp + 8], 3",
-    "    jz 3f",
     "    swapgs",
+    "    iretq",
     "3:",
+    "    pop rdx",
+    "    pop rcx",
+    "    pop rax",
+    "    iretq",
+    // 40: Präemptiver Ring-3-Quantum-Cut! Hardware-Frame sauber als `ExceptionFrame` ablegen.
+    // `GS_BASE` zeigt weiterhin auf `PerCpuSyscallData`.
+    "40:",
+    "    pop rdx",
+    "    pop rcx",
+    "    pop rax",
+    "    push 0",
+    "    push 0x30",
+    "    push rax",
+    "    push rbx",
+    "    push rcx",
+    "    push rdx",
+    "    push rsi",
+    "    push rdi",
+    "    push rbp",
+    "    push r8",
+    "    push r9",
+    "    push r10",
+    "    push r11",
+    "    push r12",
+    "    push r13",
+    "    push r14",
+    "    push r15",
+    // FPU/SIMD-Zustand des unterbrochenen Ring-3-Prozesses VOR jedem Rust-Code sichern!
+    "    mov rdi, qword ptr gs:[40]",
+    "    test rdi, rdi",
+    "    jz 43f",
+    "    call {save_fpu_stub}",
+    "43:",
+    "    mov rdi, rsp",
+    "    mov rbx, rsp",
+    "    and rsp, -16",
+    "    call rust_ring3_preempt_dispatch",
+    "    mov rsp, rbx",
+    // rax == 0 -> Rückkehr nach Ring 3 (swapgs!); rax == 1 -> Rückkehr nach Ring 0 (kein swapgs!).
+    "    test rax, rax",
+    "    jnz 44f",
+    "    swapgs",
+    "44:",
+    "    pop r15",
+    "    pop r14",
+    "    pop r13",
+    "    pop r12",
+    "    pop r11",
+    "    pop r10",
+    "    pop r9",
+    "    pop r8",
+    "    pop rbp",
+    "    pop rdi",
+    "    pop rsi",
+    "    pop rdx",
+    "    pop rcx",
+    "    pop rbx",
+    "    pop rax",
+    "    add rsp, 16",
     "    iretq",
 
-    // 0x31: Wakeup-/Reschedule-IPI – reiner Zero-SIMD-Stub mit xAPIC/x2APIC-EOI.
+    // 0x31: Wakeup-/Reschedule-IPI – setzt preempt_flag + xAPIC/x2APIC-EOI (0 SIMD!).
     ".global irq_stub_ipi_resched",
     "irq_stub_ipi_resched:",
     "    push rax",
@@ -205,6 +327,7 @@ core::arch::global_asm!(
     "    swapgs",
     "1:",
     "    lock add qword ptr [rip + {ipi_resched}], 1",
+    "    mov dword ptr gs:[32], 1",
     "    cmp byte ptr [rip + {x2apic}], 0",
     "    je 10f",
     "    mov ecx, 0x80B",
@@ -227,7 +350,8 @@ core::arch::global_asm!(
     "3:",
     "    iretq",
 
-    // 0x32: Lazy-TLB-/Page-Table-Shootdown-IPI – reiner Zero-SIMD-Stub mit xAPIC/x2APIC-EOI.
+    // 0x32: Lazy-TLB-/Page-Table-Shootdown-IPI – lädt bei Treffer CR3 auf KERNEL_MASTER_PML4 um
+    // und quittiert atomar in TLB_SHOOTDOWN_ACK (0 SIMD, 0 Locks!).
     ".global irq_stub_ipi_tlb",
     "irq_stub_ipi_tlb:",
     "    push rax",
@@ -238,6 +362,17 @@ core::arch::global_asm!(
     "    swapgs",
     "1:",
     "    lock add qword ptr [rip + {ipi_tlb}], 1",
+    "    mov ecx, dword ptr gs:[20]",
+    "    mov eax, dword ptr [rip + {tlb_mask}]",
+    "    bt eax, ecx",
+    "    jnc 15f",
+    "    mov rax, qword ptr [rip + {tlb_cr3}]",
+    "    test rax, rax",
+    "    jz 14f",
+    "    mov cr3, rax",
+    "14:",
+    "    lock bts dword ptr [rip + {tlb_ack}], ecx",
+    "15:",
     "    cmp byte ptr [rip + {x2apic}], 0",
     "    je 10f",
     "    mov ecx, 0x80B",
@@ -392,6 +527,10 @@ core::arch::global_asm!(
     ticks = sym TIMER_TICKS_MS,
     ipi_resched = sym IPI_RESCHED_COUNT,
     ipi_tlb = sym IPI_TLB_COUNT,
+    tlb_cr3 = sym TLB_SHOOTDOWN_CR3,
+    tlb_mask = sym TLB_SHOOTDOWN_MASK,
+    tlb_ack = sym TLB_SHOOTDOWN_ACK,
+    save_fpu_stub = sym irq_save_fpu_stub,
     lapic_base = sym crate::arch::apic::LAPIC_MMIO_BASE,
     x2apic = sym crate::arch::apic::X2APIC_ACTIVE,
     tsc_dl_active = sym crate::arch::timer::TSC_DEADLINE_ACTIVE,
@@ -405,8 +544,46 @@ core::arch::global_asm!(
     pci_ioapic_reg = sym PCI_VEC_IOAPIC_REG,
 );
 
+// Auf `target-a1181` (Core 2 Duo) physisch 0 `xsave*`-Opcodes — ausschließlich `fxsave64`!
+#[cfg(all(target_arch = "x86_64", target_os = "none", feature = "target-a1181"))]
+core::arch::global_asm!(
+    ".global irq_save_fpu_stub",
+    "irq_save_fpu_stub:",
+    "    fxsave64 [rdi]",
+    "    ret",
+);
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    not(feature = "target-a1181")
+))]
+core::arch::global_asm!(
+    ".global irq_save_fpu_stub",
+    "irq_save_fpu_stub:",
+    "    mov al, byte ptr [rip + {fpu_mode}]",
+    "    cmp al, 2",
+    "    je 2f",
+    "    cmp al, 1",
+    "    je 1f",
+    "    fxsave64 [rdi]",
+    "    ret",
+    "1:",
+    "    mov eax, 7",
+    "    xor edx, edx",
+    "    xsave64 [rdi]",
+    "    ret",
+    "2:",
+    "    mov eax, 7",
+    "    xor edx, edx",
+    "    xsaveopt64 [rdi]",
+    "    ret",
+    fpu_mode = sym FPU_SAVE_MODE_CODE,
+);
+
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 extern "C" {
+    fn irq_save_fpu_stub();
     fn irq_stub_apic_timer();
     fn irq_stub_ipi_resched();
     fn irq_stub_ipi_tlb();

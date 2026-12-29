@@ -961,6 +961,10 @@ pub fn execute_run_command(rest: &str, cwd: &str, tsc_hz: u64) -> (String, Pendi
         let _ = writeln!(out, "[RUN] usage: run <cmd|util applet> [args...]");
         return (out, PendingShellAction::None);
     }
+    if rest.trim() == "schedtest" {
+        crate::proc::sched::context::run_schedtest(tsc_hz, &mut out);
+        return (out, PendingShellAction::None);
+    }
     let mut parts = rest.splitn(3, char::is_whitespace);
     let tok0 = parts.next().unwrap_or("").trim();
     let tok1 = parts.next().map(str::trim).unwrap_or("");
