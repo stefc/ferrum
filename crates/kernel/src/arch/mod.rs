@@ -17,6 +17,7 @@ pub mod power;
 pub mod smp;
 pub mod syscall;
 pub mod timer;
+pub mod topology;
 
 /// Zusammenfassung der M5-Interrupt- und Timer-Initialisierung.
 #[derive(Clone, Copy, Debug, Default)]

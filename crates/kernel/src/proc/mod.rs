@@ -4,7 +4,10 @@ pub mod elf_cache;
 pub mod fpu;
 pub mod handle;
 pub mod parked;
+pub mod reap;
+pub mod sched;
 pub mod sched_proc;
+pub mod spawn;
 pub mod table;
 
 /// Initialisiert das Ring-3-Prozess-Subsystem (Syscall-Dispatcher & User-Fault-Isolation).
