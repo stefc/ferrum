@@ -3,7 +3,7 @@
 **Datum:** 28. Dezember 2026
 **Build-Ziele:** Dual-EFI (`BOOTX64.EFI` + `BOOTIA32.EFI`) + 4× LZ4-gepackte ELF64-Kernel `kernel.a1181`, `kernel.a1278`, `kernel.a1425`, `kernel.a1502` + 8 Ed25519-signierte Ring-3-Utilities unter `/EFI/FERRUM/*.elf` (`coreutils`, `shellutils`, `procutils`, `fsutils`, `hwutils`, `cpuutils`, `kbdutils`, `hudutils`; 65 Applets)
 **ABI-Basis:** `BootInfo` ABI v7 (`400 Bytes`, `#[repr(C)]`, unverändert ohne ABI-Bruch; `0 Bytes` FS-/Storage-/USB-Code im Bootloader) + Ring-3-Syscall-/IPC-ABI v2.0 ([`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md))
-**Status Milestone M11:** **Erreicht (`v0.11.0`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP & 36 interaktiven Ring-3-Shell-Befehlen verifiziert; auf realer `A1181`-Hardware bestätigt; abschließender Hardware-Gegentest auf `A1278`, `A1425` und `A1502` offen)**
+**Status Milestone M11:** **Erreicht (`v0.11.0` / Hotfix `v0.11.1`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP & 36 interaktiven Ring-3-Shell-Befehlen sowie am 29.12.2026 auf allen 4 realen Ziel-MacBooks `A1181`, `A1278`, `A1425` und `A1502` inkl. `ipcbench` verifiziert)**
 
 ---
 
@@ -17,10 +17,10 @@ Milestone 11 wurde entlang aller sechs Phasen von [`docs/planning/M11.md`](plann
 | **QEMU / OVMF-KVM (`a1278`, `a1502` `512 B`/`4Kn`)** | `smoke-test-qemu.py` (`-smp 2` & `-smp 1`): AHCI + xHCI/EHCI + FAT32/exFAT + 36 interaktive Ring-3-Shell-Befehle (`help`, `version`, `mem`, `ps`, `capls`, `ls`, `cd`, `pwd`, `grep`, `wc`, `xxd`, `cpuid`, `lspci`, `lsusb`, `kbd`, `hud`, …); NVMe `512 B` & `4096 B` Bus `04` | **OK** – `9/9 PASS` + **36/36 interaktive Ring-3-Befehle OK** |
 | **QEMU / OVMF-TCG (`a1181` `core2duo`)** | `-cpu core2duo` (ohne KVM, ohne AVX/SSE4.1/PCID/RDTSCP), `EHCI` + `OHCI` + Ring-3 (`-smp 2` & `-smp 1`) | **OK** – `PASS`, `0` verbotene AVX-/SSE4.1-Instruktionen in `BOOTIA32.EFI` & `kernel.a1181` |
 | **Host-Unit-Tests (`make test`)** | Alle Workspace-Crates & Feature-Kombinationen (inkl. `elf_verify`, `syscall`, `ipc`, `proc::table`, `registry`, `fat32` Burst-Read, `smc` Renesas-H8S-Endianness & `BRSC`, Smooth-Scroll) | **OK** – `117–122/122` in `ferrum-kernel --lib` + alle `ferrum-common`-, `ferrum-hal-*`- & `ferrum-user-rt`-Suites grün |
-| **MacBook `A1181`** (`MacBook5,2`, `Core 2 Duo P7350`) | Echter USB-Test `v0.11.147+d05ae34`: direkter Boot **und** Boot über `Alt`-Startup-Manager (`#PF 0xBD575A3A Err 0x11` behoben), FAT32-Burst-Bootzeit-Fix (`13,4 s` Regression behoben), Renesas-`H8S/2117`-SMC (`battery` & `smc` live funktionsfähig), alle 8 Ring-3-Utilities | **OK** – vollständig auf echter `A1181`-Hardware bestätigt |
-| **MacBook Pro `A1278`** (`MacBookPro9,2`, `16 GiB`, `i5-3210M`) | Früher M11-Hardware-Test deckte Apple-EFI-1.10-`#PF` (`KERNEL_EFI_PML4`) auf → in `22a6d43` behoben (2-Pass-1:1-Mapping aller UEFI-Speichertypen) | **Offen** – finaler Gegentest auf `v0.11.147+` **offen** (`[TD-29]`) |
-| **MacBook Pro `A1425`** (`MacBookPro10,2`, `8 GiB`, `i7-3540M`, Retina) | Kein finaler M11-Hardware-Lauf durchgeführt | **Offen** – Hardware-Test auf `v0.11.147+` **offen** (`[TD-29]`) |
-| **MacBook Pro `A1502`** (`MacBookPro12,1`, `16 GiB`, `i5-5287U`, Retina) | Kein finaler M11-Hardware-Lauf durchgeführt | **Offen** – Hardware-Test auf `v0.11.147+` **offen** (`[TD-29]`) |
+| **MacBook `A1181`** (`MacBook5,2`, `Core 2 Duo P7350`) | Echter USB-Test `v0.11.147+d05ae34` & Release `v0.11.1` (`0.11.155+b0f1689`): direkter Boot & `Alt`-Startup-Manager (`3,9 s` Bootzeit), Renesas-`H8S/2117`-SMC (`battery`/`smc`), alle 8 Ring-3-Utilities & `ipcbench` (`29 ns/op` / `45 µs` / `15 µs` / `61 µs`) | **OK** – vollständig auf echter `A1181`-Hardware bestätigt |
+| **MacBook Pro `A1278`** (`MacBookPro9,2`, `16 GiB`, `i5-3210M`) | Release `v0.11.1` (`0.11.155+b0f1689`): `KERNEL_EFI_PML4` stabil (`3,2 s` Bootzeit), alle 8 Ring-3-Utilities & `ipcbench` (`10 ns/op` / `31 µs` / `10 µs` / `35 µs`) | **OK** – am 29.12.2026 verifiziert (`[TD-29]`, [#52](https://github.com/stefc/ferrum/issues/52)) |
+| **MacBook Pro `A1425`** (`MacBookPro10,2`, `8 GiB`, `i7-3540M`, Retina) | Release `v0.11.1` (`0.11.155+b0f1689`): Retina-Boot (`5,4 s` Bootzeit), alle 8 Ring-3-Utilities & `ipcbench` fehlerfrei | **OK** – am 29.12.2026 verifiziert (`[TD-29]`, [#52](https://github.com/stefc/ferrum/issues/52)) |
+| **MacBook Pro `A1502`** (`MacBookPro12,1`, `16 GiB`, `i5-5287U`, Retina) | Release `v0.11.1` (`0.11.155+b0f1689`): Retina-Boot mit aktivem `VT-d` (`4,4 s` Bootzeit), alle 8 Ring-3-Utilities & schnellste `ipcbench`-Werte (`9 ns/op` / `26 µs` / `8 µs` / `29 µs`) | **OK** – am 29.12.2026 verifiziert (`[TD-29]`, [#52](https://github.com/stefc/ferrum/issues/52)) |
 
 ---
 
@@ -71,7 +71,7 @@ Milestone 11 wurde entlang aller sechs Phasen von [`docs/planning/M11.md`](plann
   - `BOOTIA32.EFI`: `vex=0, sse41_rdtscp=0, xgetbv_xsetbv=0`; `kernel.a1181`: `vex=0, sse41_rdtscp=0, xgetbv_xsetbv=4`.
   - Feature-Isolation: `core2` (`nvme=0, cirrus=0`), `ivy` (`nvme=0, realtek=0`), `broadwell` (`ahci=0, realtek=0`), `BOOTX64.EFI`/`BOOTIA32.EFI` (`ferrum_hal_(storage|usb|fs)=0`).
 - **QEMU/OVMF End-to-End (`scripts/smoke-test-qemu.py`):** **`9/9 PASS`** inkl. `5G`-High-RAM-SMP und **36/36 interaktiver Ring-3-Shell-Befehle**.
-- **Echte Hardware:** `A1181` (`MacBook5,2`) auf `v0.11.147+d05ae34` bestätigt; `A1278`, `A1425` und `A1502` noch offen (`[TD-29]`).
+- **Echte Hardware (`v0.11.1` / `0.11.155+b0f1689` am 29.12.2026, `[TD-29]` / [#52](https://github.com/stefc/ferrum/issues/52)):** Alle 4 Ziel-MacBooks inkl. `ipcbench` bestätigt (`A1278`: `3,2 s`, `10 ns`/`31 µs`/`10 µs`/`35 µs`; `A1181`: `3,9 s`, `29 ns`/`45 µs`/`15 µs`/`61 µs`; `A1502`: `4,4 s`, `9 ns`/`26 µs`/`8 µs`/`29 µs`; `A1425`: `5,4 s`, `ipcbench` OK; Details in [`docs/audio-benchmarks.md` §6](audio-benchmarks.md)).
 
 ---
 

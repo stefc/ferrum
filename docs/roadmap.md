@@ -25,8 +25,8 @@ FAT32/exFAT.
 | **M7** | Tippen auf der Tastatur, Zeichen erscheinen *(Multi-Tier-USB-Hubs, HID-Boot-Keyboards auf `xHCI`/`EHCI`/`OHCI`, `DeIso`/`MacDeIso`, Live-HUD-Konsole auf QEMU & `A1181`–`A1502`)* | 7 ✅ |
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt *(modellspezifische Feature-Flags: `USB-BOT`, `SATA-AHCI`, `PCIe-NVMe`, `MCFG`-ECAM Bus `> 3`, `Apple-APFS`-Write-Guard; QEMU & `A1181`–`A1502` verifiziert)* | 8 ✅ |
 | **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write, per Default `rw`), Auto-Mount `/boot/efi` & `/mnt/data`, Shell (`cd`/`pwd`/`ls`/`cat`), Scrollback, `Tab`-Completion, 8 Kompass-ANSI-TTY-Sessions *(QEMU/OVMF verifiziert; echte MacBook-Hardware für finalen `v0.9.0`-Stand offen)* | 9 ✅ |
-| **M10** | Architektur- & TechDebt-Bereinigung (M11-DMA-/Higher-Half-/Ring-3-Brücke, `hud`-Split, Stack-Sentinel), Bootzeit-Offensive (`3,0–3,9×` schnellerer Single-Pass-Splash, `AMP light` `AP1`), Nerd-TTY-Cockpit (Vim-Normal-Mode, `RPROMPT`, Pipes, `watch`, `:vsplit`, Bare-Metal-Inspektor, SMC/`battery`) & `9/9`-QEMU-Smoke-Matrix *(QEMU `9/9` inkl. `5G`-SMP verifiziert; Gegentest `v0.10.118` auf `A1181`–`A1502` offen)* | 10 ✅ |
-| **M11** | Prozessmodell, Higher-Half-Kernel + Direct Physical Map, `SYSCALL`/`SYSRET`, Ed25519-signiertes Ring-3-`ELF64` (`PT_NOTE` `SIG1`/`APP1`), Capability-IPC + `ClockPage`, 8 Ring-3-Utilities (`65` Applets per `__discover`) & Smooth-Scrolling ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *QEMU `9/9` + `A1181` verifiziert; `A1278`/`A1425`/`A1502` offen*) | 11 ✅ |
+| **M10** | Architektur- & TechDebt-Bereinigung (M11-DMA-/Higher-Half-/Ring-3-Brücke, `hud`-Split, Stack-Sentinel), Bootzeit-Offensive (`3,0–3,9×` schnellerer Single-Pass-Splash, `AMP light` `AP1`), Nerd-TTY-Cockpit (Vim-Normal-Mode, `RPROMPT`, Pipes, `watch`, `:vsplit`, Bare-Metal-Inspektor, SMC/`battery`) & `9/9`-QEMU-Smoke-Matrix *(QEMU `9/9` inkl. `5G`-SMP + `A1181` auf `v0.11.147+` verifiziert; Gegentest auf `A1278`/`A1425`/`A1502` offen)* | 10 ✅ |
+| **M11** | Prozessmodell, Higher-Half-Kernel + Direct Physical Map, `SYSCALL`/`SYSRET`, Ed25519-signiertes Ring-3-`ELF64` (`PT_NOTE` `SIG1`/`APP1`), Capability-IPC + `ClockPage`, 8 Ring-3-Utilities (`65` Applets per `__discover`) & Smooth-Scrolling ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *QEMU `9/9` **und alle 4 Ziel-MacBooks `A1181`/`A1278`/`A1425`/`A1502`** auf `v0.11.1` inkl. `ipcbench` verifiziert*) | 11 ✅ |
 | **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`MMIO`/`IRQ`-Pulses/`DmaMem`/`VT-d`, präemptive Ring-3-Server & Supervisor-Restart) | 12 |
 | **M13** | Nerd-Font-Terminalemulator mit Font-Rendering, `vte`-Escape-Sequenzen, Truecolor & Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
@@ -134,7 +134,7 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 - [x] HPET-Initialisierung & dreistufige Kalibrierung des Local-APIC-Timers (`HPET` → `PM_TMR` → `RDTSC`) auf `1000 Hz` (Vektor `0x30`)
 - [x] Zero-SIMD-Clobber `global_asm!`-IRQ-Fastpaths (`0x27`/`0x2F`, `0x30`, `0xFE`, `0xFF`), `sti` & Hybrid-Pacer (`hlt`/RDTSC)
 - [x] System-Shell (`acpi`, `timer`/`irq`/`uptime`, `reboot`, `poweroff`/`shutdown`), `ACPI/IRQ`-Split-Card-Zeile & Live-Uptime im Footer
-- [ ] Optional: einfacher kooperativer Scheduler
+- [x] Optional: einfacher kooperativer Scheduler *(seit M7 als `CoopScheduler` in `crates/kernel/src/sched/mod.rs`, in M10 `[TD-04]` echt per `RDTSC` getaktet)*
 - [ ] Echte MacBook-Hardware-Verifikation (`A1181`, `A1278`, `A1425`, `A1502`)
 
 **Milestone M5:** ✅ **Erreicht** (`v0.5.0`) – Sichtbarer Sekundenzähler auf dem Bildschirm läuft über echten `1000-Hz`-APIC-Timer-IRQ *(Abschlussbericht:
@@ -209,9 +209,9 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 - [x] **Bootzeit-Offensive (`[PERF-01]`, `[PERF-02]`, `[PERF-05]`):** Wegfall der Doppel-Mounts in `automount.rs` + `exFAT`-Batch-Reads, bedarfsgesteuertes `<MODELL>-hardware.txt`, Single-Pass-RAM-Compose im UEFI-Splash (`3,0–3,9×` schneller auf `A1181`–`A1502`), überlapptes Splash-Fade-Out/Panel-Slide-In (`kernel_ready_ms` vs. `ui_settled_ms`) sowie parallele USB-Port-Resets mit Lazy-Strings
 - [x] **Asymmetrischer Media-Core auf Kern 1 (`[PERF-03]`, Backlog §14):** `AP1`-Bring-up per `INIT-SIPI-SIPI` (`CR3 < 4 GiB` in `ZoneDma32`, eigener `16-KiB`-Stack + Guard + TSS + identisches `IA32_PAT`-WC & `SSE2`/`AVX`) für paralleles `GlyphAtlas`-Vorbacken mit `cli; hlt`-Idle nach Handover
 - [x] **Nerd-TTY-Cockpit & Backlog-§14-Finish (`[UX-03]`–`[UX-08]`):** Echter Vim-Normal-Mode (`j`/`k`, `gg`/`G`, `/pattern`-Scrollback-Suche mit `n`/`N`, Cross-Session-Yank `yy`/`p`), rechtsbündiger `RPROMPT` (`RDTSC`-Zyklen & `µs`), `Ctrl+R` & Stream-Pipes (`| grep`, `| head`, `| wc`, `| xxd`, `> file`), `watch <ms> <cmd>` & Fullscreen-`:vsplit`, Bare-Metal-Inspektor (`ptwalk`, `cpuid`, `msr`, `pci --dump`, `xxd`, `elfinfo`, `bootchart`) sowie Non-Retina-Fullscreen-Font, Batterie-Footer + `battery`/`smc`, `version`, Streichung von `/exit` & `9/9`-QEMU-Smoke-Matrix (`scripts/smoke-test-qemu.py`)
-- [ ] **Abschließende Hardware-Regression auf `A1181`–`A1502` mit `v0.10.118+7886eaa`:** Gegentest der Post-Test-Fixes (`A1502` Audio-Handoff/Footer/`hlt`-Wächter/SMC, `A1181` `write_boot_log_opts` + NVRAM-Self-Heal) auf echter Hardware (`[TD-24]`)
+- [ ] **Abschließende Hardware-Regression auf `A1278`/`A1425`/`A1502` (`[TD-24]`/`[TD-29]`):** `A1181` ist mit `v0.11.147+d05ae34` bereits verifiziert (Bootzeit, NVRAM, Renesas-SMC `battery`/`smc`, `Alt`-Boot); offen bleibt der Gegentest auf `A1278`, `A1425` und `A1502` (insb. `A1502` Audio-Handoff/Footer/`hlt`-Wächter/SMC sowie `bootchart`, `ptwalk`, `Fn+↑/↓`).
 
-**Milestone M10:** ✅ **Erreicht** (`v0.10.0`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP verifiziert; Teil-Hardware-Tests `v0.10.116` auf allen 4 MacBooks durchgeführt, abschließender Gegentest `v0.10.118` offen) – Abschlussbericht: [`docs/milestone-10-abschlussbericht.md`](milestone-10-abschlussbericht.md), Buchthemen: [`docs/topics/v0.10.0.md`](topics/v0.10.0.md), Top-5-Tech-Debts `[TD-20]`–`[TD-24]` in [`docs/backlog-plan.md`](backlog-plan.md).
+**Milestone M10:** ✅ **Erreicht** (`v0.10.0`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP verifiziert; `A1181` inzwischen auf `v0.11.147+` bestätigt, abschließender Hardware-Gegentest auf `A1278`/`A1425`/`A1502` offen) – Abschlussbericht: [`docs/milestone-10-abschlussbericht.md`](milestone-10-abschlussbericht.md), Buchthemen: [`docs/topics/v0.10.0.md`](topics/v0.10.0.md), Top-5-Tech-Debts `[TD-20]`–`[TD-24]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
 ## Sprint 11 – Prozessmodell, ELF64 & Capability-IPC (RFC-001 v2.0, Woche 31–33, `v0.11.0` auf `dev`) ✅
 
@@ -226,18 +226,19 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 - [x] 3-stufiges IPC (`CALL`/`RECV`/`REPLY` 40 B, `LeaseDesc` über Direct Physical Map, 64-Bit-Pulses, `SharedMem`), Pseudo-Inboxes (`SYS`/`VFS`/`HW`/`CPU`/`KBD`/`HUD`) & Zero-Syscall-`ClockPage` (`lfence; rdtsc`)
 - [x] `ferrum-user-rt`-SDK, **8 Ed25519-signierte Ring-3-Utilities (`65` Applets)** mit dynamischem `__discover` & Capability-Firewall (`coreutils`, `shellutils`, `procutils`, `fsutils`, `hwutils`, `cpuutils`, `kbdutils`, `hudutils`), Smooth-Scrolling (`Shift+↑/↓` Hold-Rampe + Trägheit) & `9/9`-QEMU-Matrix inkl. `36` interaktiver Ring-3-Befehle
 - [x] Hardware-Stabilisierung `A1181` (`MacBook5,2`): `64-KiB`-FAT32-Extent-Burst-Reads & EHCI-Fast-Poll gegen `13,4 s` Boot-Regression, Renesas-`H8S/2117`-SMC (`battery`/`smc` live bestätigt), `Alt`-Startup-Manager `#PF 0xBD575A3A`-Fix bestätigt
-- [ ] **Abschließende M11-Hardware-Verifikation auf `A1278`, `A1425` und `A1502`:** End-to-End-Gegentest des finalen M11-Stands (`v0.11.147+`) inkl. `KERNEL_EFI_PML4`, aller 8 Ring-3-Utilities und Smooth-Scrolling (`[TD-29]`)
+- [x] **Abschließende M11-Hardware-Verifikation auf `A1278`, `A1425` und `A1502` (`[TD-29]`, [#52](https://github.com/stefc/ferrum/issues/52)):** End-to-End-Gegentest mit `v0.11.1` (`0.11.155+b0f1689`) auf allen 4 Ziel-MacBooks erfolgreich inkl. `ipcbench` (`Boot`: `A1278` `3,2 s`, `A1181` `3,9 s`, `A1502` `4,4 s`, `A1425` `5,4 s`; `ipcbench` `ClockPage`/`Cold`/`Warm`/`mem`: `A1502` `9 ns`/`26 µs`/`8 µs`/`29 µs`, `A1278` `10 ns`/`31 µs`/`10 µs`/`35 µs`, `A1181` `29 ns`/`45 µs`/`15 µs`/`61 µs` — siehe [`docs/audio-benchmarks.md` §6](audio-benchmarks.md))
 
-**Milestone M11:** ✅ **Erreicht** (`v0.11.0`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP & `36` interaktiver Ring-3-Shell-Befehle sowie auf echtem `A1181` verifiziert; abschließender Hardware-Gegentest auf `A1278`/`A1425`/`A1502` offen) – Abschlussbericht: [`docs/milestone-11-abschlussbericht.md`](milestone-11-abschlussbericht.md), Buchthemen: [`docs/topics/v0.11.0.md`](topics/v0.11.0.md), Top-5-Tech-Debts `[TD-25]`–`[TD-29]` in [`docs/backlog-plan.md`](backlog-plan.md).
+**Milestone M11:** ✅ **Erreicht** (`v0.11.0` / `v0.11.1`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP & `36` interaktiver Ring-3-Shell-Befehle **sowie auf allen 4 echten MacBooks `A1181`, `A1278`, `A1425` und `A1502`** inkl. `ipcbench` verifiziert) – Abschlussbericht: [`docs/milestone-11-abschlussbericht.md`](milestone-11-abschlussbericht.md), Buchthemen: [`docs/topics/v0.11.0.md`](topics/v0.11.0.md), Top-5-Tech-Debts `[TD-25]`–`[TD-29]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
 ## Sprint 12 – Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (Woche 34–36)
 
 **Ziel:** Hardwarenahe Bus-, Storage-, Dateisystem- und USB-Treiber aus Ring 0 in isolierte, präemptiv geschedulte und per Supervisor neustartbare Ring-3-Prozesse überführen ([`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md) §10.2).
 
-- [ ] Präemptives Ring-3-Scheduling (LAPIC-Timer-Quantum-Cut mit `FXSAVE`/`XSAVE`-Sicherung, Aufbrechen von `proc/table.rs` `[TD-25]`) & Supervisor-Recovery (`Faulted` → `PeerDead` → Treiber-Neustart ohne System-Reboot)
-- [ ] Device-MMIO-Capabilities (`UC`/`WC`): gerätegebundene PCI-BAR-Seiten (`PTE_PCD`) sicher über `sys_mem_map` in Ring-3-Treiber mappen
-- [ ] IRQ-zu-Pulse-Forwarding (`KernelService::IrqControl`): Zero-SIMD-ISR-Stubs (`0x40..=0x4F`) maskieren Level-`INTx` vor `LAPIC EOI`, senden `O(1)`-Pulses an den Treiber-Prozess und demaskieren nach Quittierung
-- [ ] DMA-Capabilities (`DmaMem` in `ZoneDma32` inkl. `dma_phys`) & eigene Ring-0-Intel-`VT-d`-Domänen (`DMAR`) zur Hardware-DMA-Isolation auf `A1278`–`A1502` (Direkt-DMA-Fallback auf `A1181` ohne IOMMU)
+- [x] Präemptiver Pro-Kern-$O(1)$-Bitmap-Scheduler (`[PERF-06]`, `#16`), `proc/table.rs`-Split (`[TD-25]`: `table.rs`/`spawn.rs`/`reap.rs`), `CPUID.0BH`-Hyper-Threading (`2C/2T`..`2C/4T`), `ApicOps` (`xAPIC`/`x2APIC`), Lazy-`CR3`/FPU, `ARAT`-Idle & `FXSAVE64`/`XSAVEOPT64` *(QEMU `10/10` inkl. `-smp 4,cores=2,threads=2` & `run schedtest` auf `a1181`/`a1278`/`a1502`; echte Hardware offen)*
+- [ ] Dauerhafte präemptive Mehrprozess-Treiber-Ausführung & Supervisor-Recovery (`Faulted` → `PeerDead` → Treiber-Neustart ohne System-Reboot; Per-CPU-Ring-3-Entkopplung & AP-Stack-/SMP-Härtung siehe **`[TD-30]`** [#53](https://github.com/stefc/ferrum/issues/53) & **`[TD-33]`** [#56](https://github.com/stefc/ferrum/issues/56))
+- [ ] Device-MMIO-Capabilities (`UC`/`WC`): gerätegebundene PCI-BAR-Seiten (`PTE_PCD`) sicher über `sys_mem_map` in Ring-3-Treiber mappen (**`[TD-31]`** [#54](https://github.com/stefc/ferrum/issues/54))
+- [ ] IRQ-zu-Pulse-Forwarding (`KernelService::IrqControl`): Zero-SIMD-ISR-Stubs (`0x40..=0x4F`) maskieren Level-`INTx` vor `LAPIC EOI`, senden `O(1)`-Pulses an den Treiber-Prozess und demaskieren nach Quittierung (**`[TD-31]`** [#54](https://github.com/stefc/ferrum/issues/54))
+- [ ] DMA-Capabilities (`DmaMem` in `ZoneDma32` inkl. `dma_phys`) & eigene Ring-0-Intel-`VT-d`-Domänen (`DMAR`) zur Hardware-DMA-Isolation auf `A1278`–`A1502` (Direkt-DMA-Fallback auf `A1181` ohne IOMMU; **`[TD-31]`** [#54](https://github.com/stefc/ferrum/issues/54), vgl. **`[TD-07]`** [#35](https://github.com/stefc/ferrum/issues/35))
 - [ ] Auslagerung von USB (`usb-drv.elf`: `xHCI`/`EHCI`/`OHCI` + HID), Massenspeicher (`storage-drv.elf`: `AHCI`/`NVMe`/`USB-BOT`), VFS/Dateisystemen (`vfs-server.elf`: `FAT32`/`exFAT`) und Laufzeit-Audio (`audio-drv.elf`) in Ed25519-signierte Ring-3-Server + Rückbau des Ring-0-Treiber-Codes
 
 **Milestone M12:** USB-, Storage- und Dateisystem-Treiber laufen isoliert in Ring 3 und überleben gezielte Prozess-Faults durch Supervisor-Neustart.
@@ -247,7 +248,7 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 **Ziel:** Vollwertiger Nerd-Font-Terminalemulator im Zellraster mit ANSI-/Escape-Sequenzen, Farben und farbigem Shell-Prompt.
 
 - [ ] Font-Rendering & Nerd Font laden (Glyphen inkl. Private-Use-Icons rastern und cachen, doppelt breite Zeichen, Font-Fallback)
-- [ ] Monospace-Zellraster, Cursor, Scrolling & Dirty-Cell-Rendering (nur geänderte Zellen neu zeichnen)
+- [ ] Monospace-Zellraster, Cursor, Scrolling & Dirty-Cell-Rendering (nur geänderte Zellen neu zeichnen; inkl. Rückbau verwaister M3-`terminal/`-/`audio/`-Stubs, `--lib`-Host-Testbarkeit & `static mut`-Atlas-Entkopplung aus **`[TD-34]`** [#57](https://github.com/stefc/ferrum/issues/57), vgl. [#26](https://github.com/stefc/ferrum/issues/26))
 - [ ] Escape-Sequenzen (z. B. `vte`: Cursor-Bewegung, Löschen), 16/256-Farben, Truecolor und Textattribute (fett, invertiert)
 - [ ] Scrollback-Puffer & Tastatureingabe ins Terminal
 - [ ] Shell-Schleife: farbiger Nerd-Font-Prompt mit Icons, Zeileneingabe, Historie, Befehlsparser
@@ -262,7 +263,8 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
   `clear`
 - [ ] Zusatz: `help`, `reboot`, `poweroff` (über ACPI)
 - [ ] Fehlerbehandlung und Stresstests (viele Dateien, lange Ausgaben)
-- [ ] Dokumentation: Bauen, Booten, Hardware-Hinweise
+- [ ] Dokumentation: Bauen, Booten, Hardware-Hinweise (inkl. Benutzerhandbuch `docs/manual/` aus **`[UX-11]`** [#17](https://github.com/stefc/ferrum/issues/17))
+- [ ] Release- & CI-Pipeline-Härtung für **v1.0**: dreistelliges SemVer-Tagging auf `release/vX.Y`-Branches, Worktree-sichere Git-Rerun-Trigger in `crates/common/build.rs` & automatisiertes Core-2-Duo-/Ivy-Bridge-ISA-Gate (**`[TD-32]`** [#55](https://github.com/stefc/ferrum/issues/55))
 - [ ] Pufferzeit für liegen gebliebene Aufgaben
 
 **Milestone M14:** Release **v1.0** – Boot mit Bild und Sound, Ring-3-Treiber-Microkernel, Nerd-Font-Terminal, Shell, FAT32/exFAT.
