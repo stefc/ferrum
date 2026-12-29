@@ -1,5 +1,5 @@
 //! `#![forbid(unsafe_code)]`-Verifizierer für statische `ELF64`-Binaries & `PT_NOTE`-Signaturen
-//! gemäß `docs/PROCESS_IPC_SPEC.md` §3 (M10-Phase-6-Inspektor & M11-`sys_elf_verify`-Vorläufer).
+//! gemäß `docs/spec/PROCESS_IPC_SPEC.md` §3 (M10-Phase-6-Inspektor & M11-`sys_elf_verify`-Vorläufer).
 //!
 //! Prüft ohne Heap-Allokation und ohne `unsafe`:
 //! - `ELF64`-Header (`\x7FELF`, `ELFCLASS64`, `ELFDATA2LSB`, `EM_X86_64`, `ET_EXEC`/`ET_DYN`),

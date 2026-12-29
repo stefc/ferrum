@@ -16,7 +16,7 @@ live im „Forge Glass“-HUD sowie in der `COM1`-Shell.
     Slab-Thrashing beim Freigeben.
   - Boot-Selbsttest `verify_alloc_primitives` (`Box`, wachsende `Vec`-Reallokationen, `String`/`format!`
     und Großobjekte).
-- `crates/kernel/src/graphics/{diag.rs,footer.rs,shell_cmd.rs}` & `docs/memory-kpis.md`:
+- `crates/kernel/src/graphics/{diag.rs,footer.rs,shell_cmd.rs}` & `docs/arch/memory-kpis.md`:
   - Rechte HUD-Split-Card (`MEMORY & LINUX-SLUB HEAP KPIs`), `10-Hz`-Footer-Telemetrie und
     `COM1`-Befehle `mem`, `heap` sowie `heap --bench` (`3.000` gemischte Ops inkl. `RDTSC`-Zyklen,
     Nanosekunden und Prüfsumme).
@@ -30,4 +30,4 @@ live im „Forge Glass“-HUD sowie in der `COM1`-Shell.
 ## 4. Phasen-Gate
 
 - `Box`, `Vec` und `String` funktionieren stabil im Kernel; alle KPIs sind live in HUD und Shell
-  abrufbar (Dokumentation: [`docs/memory-kpis.md`](../memory-kpis.md)).
+  abrufbar (Dokumentation: [`docs/arch/memory-kpis.md`](../arch/memory-kpis.md)).

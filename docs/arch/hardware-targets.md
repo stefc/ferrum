@@ -10,7 +10,7 @@
 | **A1425** | MacBook Pro 13" Retina (Late 2012 / Early 2013) | Geplant (nach v1.0) | 64-Bit-EFI | SATA-basierte SSD (AHCI), USB 3.0 (xHCI) | Intel HD 4000 | Retina-Auflösung (HiDPI-Skalierung im Terminal prüfen) |
 | **A1502** | MacBook Pro 13" Retina (Late 2013 – Early 2015) | Geplant (nach v1.0) | 64-Bit-EFI | PCIe-SSD (AHCI / Apple-PCIe-Bridge), USB 3.0 | Intel Iris 5100 / 6100 | Retina-Framebuffer, ggf. PCIe/SPI-Unterschiede |
 | **A1708** | MacBook Pro 13" Non-Touch Bar (2016 / 2017) | Geplant (nach v1.0) | 64-Bit-EFI | NVMe (Apple-Controller), USB-C / xHCI | Intel Iris 540 / 640 | NVMe-Treiber nötig, interne Tastatur/Trackpad über Apple SPI |
-| **A1181** | MacBook 13" Polycarbonate (2006–2009, Fokus **`MacBook5,2`**) | In Arbeit (`feature/a1181`, **`MacBook5,2` Boot + `realtek`-Sound + NVRAM bestätigt: `2,0 s`, `101 fps`**) | `MacBook5,2`/`3,1`/`4,1`: 64-Bit-EFI ohne AVX (`BOOTX64.EFI`); `MacBook1,1`/`2,1`: 32-Bit-EFI (`BOOTIA32.EFI` → Trampolin) | SATA, USB 2.0 (UHCI/EHCI/OHCI) | Nvidia 9400M (`10DE:0863`, `MacBook5,2`) / GMA 950 / X3100 | `kernel.a1181` (Core 2 Duo SSE2/SSSE3, kein AVX/SSE4.1, Strategie `realtek` für MCP79 `10DE:0AC0` + `ALC885`/`ALC889A` + `CORBRP_SELF_CLEAR`); Backlog: `.disk_label*` auf `MB52.0088` (`"EFI Boot"`) & 32-Bit-EFI-NVRAM-Write (vgl. [`backlog-plan.md`](backlog-plan.md)) |
+| **A1181** | MacBook 13" Polycarbonate (2006–2009, Fokus **`MacBook5,2`**) | In Arbeit (`feature/a1181`, **`MacBook5,2` Boot + `realtek`-Sound + NVRAM bestätigt: `2,0 s`, `101 fps`**) | `MacBook5,2`/`3,1`/`4,1`: 64-Bit-EFI ohne AVX (`BOOTX64.EFI`); `MacBook1,1`/`2,1`: 32-Bit-EFI (`BOOTIA32.EFI` → Trampolin) | SATA, USB 2.0 (UHCI/EHCI/OHCI) | Nvidia 9400M (`10DE:0863`, `MacBook5,2`) / GMA 950 / X3100 | `kernel.a1181` (Core 2 Duo SSE2/SSSE3, kein AVX/SSE4.1, Strategie `realtek` für MCP79 `10DE:0AC0` + `ALC885`/`ALC889A` + `CORBRP_SELF_CLEAR`); Backlog: `.disk_label*` auf `MB52.0088` (`"EFI Boot"`) & 32-Bit-EFI-NVRAM-Write (vgl. [`backlog-plan.md`](../backlog-plan.md)) |
 
 ## GPU- & Display-Plane-Spezifikationen
 
@@ -40,7 +40,7 @@ Für Frame-Allocator (`Zoned Binary Buddy`), 4-Level-Paging (`IA32_PAT` `WC`, `W
 | **A1502** | Broadwell (`i5-5287U`) | **`39 Bit`** (`512 GiB`) | `SMEP` ✅ / `SMAP` ✅ | `8–16 GiB` (Referenz: `16 GiB`) | **VT-d aktiv:** HDA-DMA in `EfiBootServicesData` (Typ 4) muss geschützt bleiben; GOP @ `0xB000_0000` `UC` → `PAT-WC` |
 | **QEMU/OVMF** | Host-KVM / `qemu64` | variabel (z. B. `39 Bit`) | hostabhängig | `512 MiB` – `6 GiB` (Tests) | `< 4 GiB`: `NormalPreferred` fällt automatisch auf `ZoneDma32` zurück |
 
-- **Minimal-RAM-Ausstattung (vgl. [`console-heap-plan.md`](console-heap-plan.md)):** Empfohlenes Minimum **`512 MiB`** (Non-Retina, netto `~18–22 MiB`) bzw. **`1 GiB`** (Retina, netto `~65–80 MiB`). Es sind **keine 9 GiB RAM** erforderlich; `ZoneNormal` (`>= 4 GiB`) wird automatisch genutzt, sobald verfügbar.
+- **Minimal-RAM-Ausstattung (vgl. [`console-heap-plan.md`](../console-heap-plan.md)):** Empfohlenes Minimum **`512 MiB`** (Non-Retina, netto `~18–22 MiB`) bzw. **`1 GiB`** (Retina, netto `~65–80 MiB`). Es sind **keine 9 GiB RAM** erforderlich; `ZoneNormal` (`>= 4 GiB`) wird automatisch genutzt, sobald verfügbar.
 
 ## Reihenfolge der Erweiterung
 

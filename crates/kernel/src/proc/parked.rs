@@ -1,6 +1,6 @@
 //! `Parked`-Warm-Hüllen-Pool (`<= 8` Slots, `5-s`-Idle-TTL & synchroner `O(1)`-OOM-Shrinker).
 //!
-//! Gemäß `docs/PROCESS_IPC_SPEC.md` §6.3 hält der Pool sauber mit `sys_exit(0)` beendete
+//! Gemäß `docs/spec/PROCESS_IPC_SPEC.md` §6.3 hält der Pool sauber mit `sys_exit(0)` beendete
 //! Prozess-Hüllen (`PML4` + `PCID` + Stacks + `.data`/`.bss`-Frames) befristet warm, sodass
 //! hochfrequente Kurzläufer (`date`, `mem`, Pipelines) in `< 3 µs` ohne Buddy-/Page-Table-Churn
 //! wiederbelebt werden — bei `0` Capability-/Speicher-Leaks.

@@ -24,7 +24,7 @@ Die dreistufige Speicherverwaltung (`crates/kernel/src/mm/`) wurde ohne externe 
 
 ## 2. Erreichte Ergebnisse in Milestone 4
 
-Die detaillierte Architektur und alle HUD-/Shell-Kennzahlen der Speicherverwaltung sind ergänzend in [`docs/memory-kpis.md`](memory-kpis.md) dokumentiert.
+Die detaillierte Architektur und alle HUD-/Shell-Kennzahlen der Speicherverwaltung sind ergänzend in [`docs/arch/memory-kpis.md`](../arch/memory-kpis.md) dokumentiert.
 
 ### 2.1 Physischer Frame-Allocator (`mm/buddy.rs`)
 - **Linux-inspirierter Zoned Binary Buddy Allocator (0 externe Crates):**
@@ -42,7 +42,7 @@ Die detaillierte Architektur und alle HUD-/Shell-Kennzahlen der Speicherverwaltu
   - Aktiviert `EFER.NXE` und `CR0.WP`: `.text` ist `R+X`, `.rodata` ist `R+NX`, `.data`/`.bss` sind `R+W+NX`; `EfiRuntimeServicesCode` bleibt gezielt für NVRAM-`SetVariable` ausführbar.
   - Entmappt explizit die virtuelle Null-Seite (`0x0000_0000`, `null_guard=true`) sowie `__stack_guard_page` unterhalb des Kernel-Stacks (`stack_guard=true`, fängt Stack-Overflows deterministisch über `#PF` bzw. `IST1` ab).
 - **Behebung des Apple-EFI-`MTRR=UC`-Flaschenhalses (`FB:PAT-WC`):**
-  - Da Apple EFI und OVMF den GOP-Framebuffer in den MTRRs als `Uncacheable (UC)` markieren (vgl. [`docs/audio-benchmarks.md` §5](audio-benchmarks.md#5-gop-framebuffer-cache-mtrr-befund-ab-v030)), programmiert der Kernel `IA32_PAT` (`MSR 0x277`, Slot `PA4 = 0x01`) auf **Write-Combining (`WC`)** um.
+  - Da Apple EFI und OVMF den GOP-Framebuffer in den MTRRs als `Uncacheable (UC)` markieren (vgl. [`docs/audio-benchmarks.md` §5](../audio-benchmarks.md#5-gop-framebuffer-cache-mtrr-befund-ab-v030)), programmiert der Kernel `IA32_PAT` (`MSR 0x277`, Slot `PA4 = 0x01`) auf **Write-Combining (`WC`)** um.
   - Auf `A1278`, `A1425` (Retina `2560×1600`) und `A1502` (Retina `2560×1600`) stieg die Bildrate dadurch von `~60 fps` auf **`120 fps`** bei einer Verkürzung der gesamten Bootdauer auf **`~1,5 s`**.
 
 ### 2.3 Linux-SLUB-Kernel-Heap & `alloc`-Integration (`mm/slub.rs`)
@@ -56,7 +56,7 @@ Die detaillierte Architektur und alle HUD-/Shell-Kennzahlen der Speicherverwaltu
 
 ### 2.4 Bonus-Pakete in `v0.4.0` & `v0.4.1`
 - **LZ4-Kernel-Kompression (`FRLZ4K\0\x01`):** `scripts/pack-kernel.py` packt die ELF64-Kernels deterministisch als Raw-LZ4-Block mit IEEE-CRC-32 (`EFI/BOOT/kernel.<modell>`); `ferrum_common::kimg` prüft und entpackt sie im Bootloader vor dem ELF-Loading.
-- **5-Byte-NVRAM-Spezifikation ([`docs/NVRAM_SPEC.md`](NVRAM_SPEC.md)) & Solar-Clock (`ferrum-hal-clock`):**
+- **5-Byte-NVRAM-Spezifikation ([`docs/spec/NVRAM_SPEC.md`](../spec/NVRAM_SPEC.md)) & Solar-Clock (`ferrum-hal-clock`):**
   - Streng per Feature-Gate getrennte NVRAM-HAL (`ferrum-hal-nvram`): Bootloader rein lesend (`BootConfig` `1 B`, `ChimeVolume` `1 B`, Guard für fehlendes `QueryVariableInfo` unter Apple EFI 1.10 `0x0001000A`); Kernel liest `GeoPosition` (`3 B` H3 Resolution 6), berechnet über CMOS-RTC (UTC) den astronomischen NOAA-Sonnenstand für das Tag-/Nacht-`LightingRig` und schreibt die gelernte Bootdauer mit **2-Stufen-Wear-Leveling** in `BootConfig` zurück.
   - Entfernen der alten `10,1-s`-Simulationsbremse (Bootsteps laufen in Echtzeit; Hintergrund-Chime dezent ausgesteuert).
 - **DDSP-Stufe-A-Audio-Toolchain (`tools/audio-ddsp/`):** Offline-Multi-Scale-STFT-Optimierung + Rust-Codegen und Jury-/Schur-Biquad-Stabilitätstests für `ferrum_common::audio_dt`.
@@ -74,7 +74,7 @@ Die detaillierte Architektur und alle HUD-/Shell-Kennzahlen der Speicherverwaltu
   - `-m 512M` & `-m 6144M`: Sauberer Boot bis ins „Forge Glass“-HUD, `verify_alloc_primitives: OK`, `FB:PAT-WC`, `W^X:ON`, `heap --bench` ohne Fehler/Leaks.
   - Gezielter Fault-Test (`Del` / Null-Pointer-Zugriff): Löst erwartungsgemäß `#PF` auf der entmappten `NULL-GUARD`-Seite (`CR2 = 0x0`) mit zentraler Fehler-Krabbe im 2-Plane-Exception-Modus aus.
 - **Echte Hardware:**
-  - **A1278, A1425, A1502:** Zwischenstände `v0.4.29` und `v0.4.31` (mit aktivem `PAT-WC` und 5-Byte-NVRAM) per USB-Stick getestet (`120 fps`, `~1,5 s` Bootzeit; Bootlogs in [`docs/audio-benchmarks.md`](audio-benchmarks.md)).
+  - **A1278, A1425, A1502:** Zwischenstände `v0.4.29` und `v0.4.31` (mit aktivem `PAT-WC` und 5-Byte-NVRAM) per USB-Stick getestet (`120 fps`, `~1,5 s` Bootzeit; Bootlogs in [`docs/audio-benchmarks.md`](../audio-benchmarks.md)).
   - **A1181 (`MacBook5,2`):** Mit `v0.4.1` vollständig per USB-Stick verifiziert (`1280×800`, NVRAM, MCP79/Realtek-Ton, `2,0 s` Bootzeit, `101 fps`).
 
 ---
@@ -82,5 +82,5 @@ Die detaillierte Architektur und alle HUD-/Shell-Kennzahlen der Speicherverwaltu
 ## 4. Offene Punkte & Übergang zu Milestone 5
 
 2. **Console-Heap-Migration & `.bss`-Schrumpfung (in Milestone 5 Phase 2 umgesetzt):** Auslagerung von `SPRITE_OVERLAY_BUF`, `GLYPH_ATLAS` und `FOOTER_BAND_BUF` aus `.bss` in `ZoneNormal` (`MAX_ORDER = 12`) sowie Umbau von `TtySessionServer` und `shell_cmd.rs` auf dynamische `alloc`-Container (`VecDeque<String>`, `String`).
-3. **A1181-Restpunkte ([`docs/backlog-plan.md` §1](backlog-plan.md#1-macbook-a1181-restpunkte-aus-a1181-planmd)):** 32-Bit-EFI-End-to-End-Test (`OVMF32.fd` / `MacBook2,1`), 32-Bit-NVRAM-Schreibpfad sowie ältere Intel-`ICH7-M`/`ICH8-M`-Audio-Hardware (`STAC9221`).
-4. **Nächster Meilenstein:** **Milestone M5 – Interrupts, Timer, ACPI** ([`docs/milestone-5-abschlussbericht.md`](milestone-5-abschlussbericht.md)).
+3. **A1181-Restpunkte ([`docs/backlog-plan.md` §1](../backlog-plan.md#1-macbook-a1181-restpunkte-aus-a1181-planmd)):** 32-Bit-EFI-End-to-End-Test (`OVMF32.fd` / `MacBook2,1`), 32-Bit-NVRAM-Schreibpfad sowie ältere Intel-`ICH7-M`/`ICH8-M`-Audio-Hardware (`STAC9221`).
+4. **Nächster Meilenstein:** **Milestone M5 – Interrupts, Timer, ACPI** ([`docs/report/milestone-5-abschlussbericht.md`](milestone-5-abschlussbericht.md)).

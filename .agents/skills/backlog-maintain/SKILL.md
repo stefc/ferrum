@@ -67,7 +67,7 @@ auf beiden Seiten erheben:
    - **C) Erledigte Aufgaben (`- [x]` im Backlog oder `CLOSED` auf GitHub):**
      - Ist ein GitHub-Ticket `CLOSED` und der Fix auf `dev` verifiziert, wird der erledigte Punkt bei
        einer Backlog-Bereinigung aus `docs/backlog-plan.md` entfernt (Historie bleibt über
-       `docs/milestone-*-abschlussbericht.md` und das Git-Log erhalten).
+       `docs/report/milestone-*-abschlussbericht.md` und das Git-Log erhalten).
      - Ist ein Backlog-Punkt im Code bereits gelöst, das GitHub-Issue aber noch `OPEN`, prüfe den
        Code-IST-Stand ehrlich und melde das Ticket dem Nutzer zum Schließen (**niemals** ungefragt
        Tickets auf GitHub schließen!).
@@ -142,7 +142,7 @@ aus:
 
 1. **Nur offene Aufgaben (`- [ ]`):**
    - `docs/backlog-plan.md` führt ausschließlich **offene** Aufgaben. Im Kopfbereich stehen die
-     aktuelle Anzahl offener GitHub-Tickets sowie der Hinweis auf `docs/milestone-*-abschlussbericht.md`
+     aktuelle Anzahl offener GitHub-Tickets sowie der Hinweis auf `docs/report/milestone-*-abschlussbericht.md`
      für abgeschlossene Punkte und auf eventuelle reine `research`-Branch-Tickets.
 2. **Sieben feste Bereichs-Cluster (in dieser Reihenfolge):**
    1. `## 1. [TD] Technische Schulden & Architektur-Hardening`

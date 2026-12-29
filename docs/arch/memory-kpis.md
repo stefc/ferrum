@@ -3,8 +3,8 @@
 Dieses Dokument erklärt alle Kennzahlen (KPIs) und Sicherheitsmechanismen der Speicherverwaltung in
 **ϜerrumΩΣ** (`crates/kernel/src/mm/`), wie sie im HUD-Telemetrie-Footer sowie über die signierten
 Ring-3-Utilities (`mem`, `heap`, `heap --bench` in
-[`crates/coreutils/src/main.rs`](../crates/coreutils/src/main.rs)
-und `ptwalk` in [`crates/hwutils/src/main.rs`](../crates/hwutils/src/main.rs) über das `SysinfoGateway`)
+[`crates/coreutils/src/main.rs`](../../crates/coreutils/src/main.rs)
+und `ptwalk` in [`crates/hwutils/src/main.rs`](../../crates/hwutils/src/main.rs) über das `SysinfoGateway`)
 ausgegeben werden.
 
 ---
@@ -16,7 +16,7 @@ Die Speicherverwaltung (`crates/kernel/src/mm/`) arbeitet komplett ohne externe 
   Ring-0-Intel-`VT-d`-DMA-Isolation
 sowie Live-Stack-Sentinels:
 
-![Speicherarchitektur (Stand M12 / Phase B)](../assets/memory-architecture.png)
+![Speicherarchitektur (Stand M12 / Phase B)](../../assets/memory-architecture.png)
 
 ```mermaid
 flowchart TD
@@ -65,18 +65,18 @@ flowchart TD
 
 | Bereich / Befehl | Schicht | Quelldatei |
 | :--- | :--- | :--- |
-| `BUDDY`, `ZONES`, `O0..O12` (`mem`) | Physischer Frame-Allocator | [`crates/kernel/src/mm/buddy.rs`](../crates/kernel/src/mm/buddy.rs) |
-| `reclaim` (ACPI / Stufe A / Stufe B) | 3-Stufen-UEFI-Reclaim | [`crates/kernel/src/mm/reclaim.rs`](../crates/kernel/src/mm/reclaim.rs) |
-| `CR3/MMU`, `PAGING`, `ptwalk` | 4-Level-Higher-Half-Paging & `W^X` | [`crates/kernel/src/mm/paging.rs`](../crates/kernel/src/mm/paging.rs) |
-| `VTD` / `DMAR` / `DmaPool` | Intel-`VT-d`-DMA-Domänen (`Phase B`) | [`crates/kernel/src/mm/vtd.rs`](../crates/kernel/src/mm/vtd.rs) |
-| `SLUB`, `OPS/HIT`, `LATENCY` (`heap`) | Gehärteter Kernel-Heap | [`crates/kernel/src/mm/slub.rs`](../crates/kernel/src/mm/slub.rs) |
-| `stack` High-Watermark (`mem`) | `BSP`/`AP`/`IST1`-Stack-Guards & Sentinels | [`crates/kernel/src/mm/stack_probe.rs`](../crates/kernel/src/mm/stack_probe.rs) |
+| `BUDDY`, `ZONES`, `O0..O12` (`mem`) | Physischer Frame-Allocator | [`crates/kernel/src/mm/buddy.rs`](../../crates/kernel/src/mm/buddy.rs) |
+| `reclaim` (ACPI / Stufe A / Stufe B) | 3-Stufen-UEFI-Reclaim | [`crates/kernel/src/mm/reclaim.rs`](../../crates/kernel/src/mm/reclaim.rs) |
+| `CR3/MMU`, `PAGING`, `ptwalk` | 4-Level-Higher-Half-Paging & `W^X` | [`crates/kernel/src/mm/paging.rs`](../../crates/kernel/src/mm/paging.rs) |
+| `VTD` / `DMAR` / `DmaPool` | Intel-`VT-d`-DMA-Domänen (`Phase B`) | [`crates/kernel/src/mm/vtd.rs`](../../crates/kernel/src/mm/vtd.rs) |
+| `SLUB`, `OPS/HIT`, `LATENCY` (`heap`) | Gehärteter Kernel-Heap | [`crates/kernel/src/mm/slub.rs`](../../crates/kernel/src/mm/slub.rs) |
+| `stack` High-Watermark (`mem`) | `BSP`/`AP`/`IST1`-Stack-Guards & Sentinels | [`crates/kernel/src/mm/stack_probe.rs`](../../crates/kernel/src/mm/stack_probe.rs) |
 
 ---
 
 ## 2. Physischer Frame-Allocator (`BUDDY`, `ZONES` & 3-Stufen-Reclaim)
 
-Der **Zoned Binary Buddy Allocator** ([`crates/kernel/src/mm/buddy.rs`](../crates/kernel/src/mm/buddy.rs))
+Der **Zoned Binary Buddy Allocator** ([`crates/kernel/src/mm/buddy.rs`](../../crates/kernel/src/mm/buddy.rs))
 verwaltet freien physischen RAM in 4-KiB-Frames (`PAGE_SIZE = 4096`) über **`13` Order-Buckets (`O0..O12`,
 `MAX_ORDER = 12` → `4 KiB .. 16 MiB` zusammenhängend**, erforderlich z. B. für Retina-Sprite-Planes).
 
@@ -92,7 +92,7 @@ verwaltet freien physischen RAM in 4-KiB-Frames (`PAGE_SIZE = 4096`) über **`13
   - **`ZoneNormal` (`>= 4 GiB .. 64 GiB`):** Auf `8/16-GiB`-MacBooks (`A1278`, `A1425`, `A1502`) bevorzugt
     für SLUB-Slabs, Direct-Buddy-Puffer, Seitentabellen, User-Space-ELFs und `SharedMem`
     (`ZonePolicy::NormalPreferred`).
-- **3-Stufen-UEFI-Reclaim ([`crates/kernel/src/mm/reclaim.rs`](../crates/kernel/src/mm/reclaim.rs)):**
+- **3-Stufen-UEFI-Reclaim ([`crates/kernel/src/mm/reclaim.rs`](../../crates/kernel/src/mm/reclaim.rs)):**
   1. **Boot-Start:** Übernahme von `EfiConventionalMemory` (Typ `7`).
   2. **ACPI-Reclaim (`M5`):** Rückführung von `EfiACPIReclaimMemory` (Typ `9`) direkt nach dem ACPI-Parse.
   3. **Stufe A (`RECLAIM_MASK_STAGE_A`):** Frühe Rückführung von `EfiLoaderCode` (Typ `1`).
@@ -130,12 +130,12 @@ Physischer Adressraum (0 .. MAXPHYADDR, max. 64 GiB verwaltet)
 
 ## 3. Virtueller Speicher, Higher-Half-Paging, `W^X` & `VT-d`
 
-Das 4-Level-Paging ([`crates/kernel/src/mm/paging.rs`](../crates/kernel/src/mm/paging.rs)) betreibt den
+Das 4-Level-Paging ([`crates/kernel/src/mm/paging.rs`](../../crates/kernel/src/mm/paging.rs)) betreibt den
 Kernel seit M11 im **Higher-Half** mit getrennter **Direct Physical Map**, isolierten
 **Ring-3-User-Adressräumen**
 und einer separaten **`KERNEL_EFI_PML4`** für UEFI-NVRAM-Aufrufe ohne `SetVirtualAddressMap()`.
 
-![4-Level-Paging, Higher-Half & W^X-Schutz (Stand M12)](../assets/memory-paging.png)
+![4-Level-Paging, Higher-Half & W^X-Schutz (Stand M12)](../../assets/memory-paging.png)
 
 ```mermaid
 flowchart LR
@@ -169,7 +169,8 @@ flowchart LR
 - **`SMEP`/`SMAP`, `PCID`/`INVPCID` & Lazy-`CR3`:** CPUID-geprüft (`A1181`: Legacy-`CR3`; `A1278`/`A1425`:
   `PCID + NOFLUSH`; `A1502`/`A1708`: `+ INVPCID`). Im Idle-Pfad bleibt `active_mm_cr3` aktiv (spart
   Komplett-TLB-Flushes); `reap_process` sendet `VEC_IPI_TLB (0x32)` gezielt an betroffene SMT-Threads.
-- **Ring-0-Intel-`VT-d`-Domänen ([`crates/kernel/src/mm/vtd.rs`](../crates/kernel/src/mm/vtd.rs)):** Isoliert
+- **Ring-0-Intel-`VT-d`-Domänen ([`crates/kernel/src/mm/vtd.rs`](../../crates/kernel/src/mm/vtd.rs)):**
+  Isoliert
   ab M12 Ring-3-Treiber-DMA (`VTD_DOMAIN_KERNEL = 1`, `USB = 2`, `STORAGE = 3`, `AUDIO = 4`) über
   Second-Level-Page-Tables (`3-Level 39b` / `4-Level 48b`), übernimmt `DMAR`-`RMRR`-Bereiche vor `SRTP`,
   erhält `GSTS.IRES` bei jedem `GCMD`-Write (`& 0x96FF_FFFF`), flusht bei `ECAP.C == 0` per `clflush + mfence`
@@ -179,12 +180,12 @@ flowchart LR
 
 ## 4. Gehärteter Kernel-Heap (`SLUB`, `OPS/HIT`, `LATENCY`)
 
-Der Kernel-Heap ([`crates/kernel/src/mm/slub.rs`](../crates/kernel/src/mm/slub.rs)) implementiert Rusts
+Der Kernel-Heap ([`crates/kernel/src/mm/slub.rs`](../../crates/kernel/src/mm/slub.rs)) implementiert Rusts
 `#[global_allocator]` nach Linux-SLUB-Vorbild mit **11 festen Größenklassen**
 (`8, 16, 32, 64, 96, 128, 192, 256, 512, 1024, 2048 B`), einem **`128-B`-`SlabPageHeader` (2 Cachelines)**
 samt `512`-Bit-Double-Free-Bitmap und XOR-obfuskierter Freelist.
 
-![Gehärteter SLUB-Heap & Direct-Buddy-Fluss (Stand M12)](../assets/memory-slub-flow.png)
+![Gehärteter SLUB-Heap & Direct-Buddy-Fluss (Stand M12)](../../assets/memory-slub-flow.png)
 
 ```mermaid
 flowchart LR
@@ -279,11 +280,11 @@ Alle drei Architektur- und Ablaufdiagramme liegen als hochauflösende, monochrom
 Punktraster-Stil (`#f7f7f5`) im Repository und sind oben direkt eingebunden:
 
 - Gesamt-Speicherarchitektur (Stand M12 / Phase B):
-  [`../assets/memory-architecture.png`](../assets/memory-architecture.png)
+  [`../assets/memory-architecture.png`](../../assets/memory-architecture.png)
 - 4-Level-Paging, Higher-Half, `KERNEL_EFI_PML4` & `W^X`:
-  [`../assets/memory-paging.png`](../assets/memory-paging.png)
+  [`../assets/memory-paging.png`](../../assets/memory-paging.png)
 - Gehärteter SLUB-Heap (`128-B`-Header, 512-Bit-Bitmap, XOR) & Direct-Buddy:
-  [`../assets/memory-slub-flow.png`](../assets/memory-slub-flow.png)
+  [`../assets/memory-slub-flow.png`](../../assets/memory-slub-flow.png)
 
 ---
 

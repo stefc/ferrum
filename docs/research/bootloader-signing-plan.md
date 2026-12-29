@@ -1,13 +1,13 @@
 # Plan: Wechselseitige Ed25519-Bootloader-Signatur im PE/COFF-Image (`DataDirectory[4]` & `.fsig`)
 
-**Tracking:** Backlog-Ticket `[TD-20]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue [#10](https://github.com/stefc/ferrum/issues/10)
+**Tracking:** Backlog-Ticket `[TD-20]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue [#10](https://github.com/stefc/ferrum/issues/10)
 
 ## 1. Ziel & Hintergrund
 
 Aktuell ist die kryptographische Vertrauenskette in ϜerrumΩΣ einseitig (*Forward Verification*):
-[`crates/boot/src/main.rs`](../crates/boot/src/main.rs) (`BOOTX64.EFI` / `BOOTIA32.EFI`) prüft im Release-Build vor dem Entpacken die Ed25519-Signatur
-(`FRLZ4K v2`) von `kernel.<modell>` gegen `EMBEDDED_KERNEL_SIGNING_PUBKEY` ([`config/kernel-signing.pub`](../config/kernel-signing.pub)). Umgekehrt
-akzeptiert [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs) bislang jeden Aufrufer, der ein strukturell gültiges `BootInfo`-Struct
+[`crates/boot/src/main.rs`](../../crates/boot/src/main.rs) (`BOOTX64.EFI` / `BOOTIA32.EFI`) prüft im Release-Build vor dem Entpacken die Ed25519-Signatur
+(`FRLZ4K v2`) von `kernel.<modell>` gegen `EMBEDDED_KERNEL_SIGNING_PUBKEY` ([`config/kernel-signing.pub`](../../config/kernel-signing.pub)). Umgekehrt
+akzeptiert [`crates/kernel/src/main.rs`](../../crates/kernel/src/main.rs) bislang jeden Aufrufer, der ein strukturell gültiges `BootInfo`-Struct
 übergibt.
 
 Dieser Plan erweitert die Release-Pipeline um die umgekehrte Prüfungsrichtung (*Caller Bootloader Verification* durch den Kernel), sodass sich im
@@ -17,8 +17,8 @@ Release-Modus (`REQUIRE_SIGNED=1`) Bootloader und Kernel gegenseitig über Ed255
 
 | Phase / Workflow | Build-Flag | Artefakte (`BOOT*.EFI` & `kernel.a*`) | Wechselseitige Prüfung (`Bootloader <-> Kernel`) |
 | :--- | :--- | :--- | :--- |
-| **Entwicklung & CI** (`make build`, `make esp-release`, `make image-release`, `make run`, [`ci.yml`](../.github/workflows/ci.yml)) | `REQUIRE_SIGNED=0` *(Default)* | **Komplett unsigniert** (kein privater Key nötig, kein `sign-efi.py`-Lauf, `FRLZ4K v1` + leerer `.fsig`-Platzhalter `FRPESIG\0`) | **Deaktiviert** (`require-signed-kernel` & `require-signed-bootloader` aus → `0 ms` Bootzeit-Overhead, kein Phase-B-ESP-Read) |
-| **Release-Erstellung** ([`release.yml`](../.github/workflows/release.yml) bzw. `REQUIRE_SIGNED=1`) | `REQUIRE_SIGNED=1` + `FERRUM_SIGNING_KEY` | **Vollständig Ed25519-signiert** (`BOOTX64.EFI`, `BOOTIA32.EFI`, `boot.efi` via `sign-efi.py --sign`; `kernel.a*` via `pack-kernel.py --sign`) | **Aktiviert (Mutual Verification):** Bootloader erzwingt signierten `FRLZ4K v2`-Kernel **und** Kernel erzwingt signierten PE-Bootloader (Phase A RAM + Phase B `/boot/efi`) |
+| **Entwicklung & CI** (`make build`, `make esp-release`, `make image-release`, `make run`, [`ci.yml`](../../.github/workflows/ci.yml)) | `REQUIRE_SIGNED=0` *(Default)* | **Komplett unsigniert** (kein privater Key nötig, kein `sign-efi.py`-Lauf, `FRLZ4K v1` + leerer `.fsig`-Platzhalter `FRPESIG\0`) | **Deaktiviert** (`require-signed-kernel` & `require-signed-bootloader` aus → `0 ms` Bootzeit-Overhead, kein Phase-B-ESP-Read) |
+| **Release-Erstellung** ([`release.yml`](../../.github/workflows/release.yml) bzw. `REQUIRE_SIGNED=1`) | `REQUIRE_SIGNED=1` + `FERRUM_SIGNING_KEY` | **Vollständig Ed25519-signiert** (`BOOTX64.EFI`, `BOOTIA32.EFI`, `boot.efi` via `sign-efi.py --sign`; `kernel.a*` via `pack-kernel.py --sign`) | **Aktiviert (Mutual Verification):** Bootloader erzwingt signierten `FRLZ4K v2`-Kernel **und** Kernel erzwingt signierten PE-Bootloader (Phase A RAM + Phase B `/boot/efi`) |
 
 ---
 
@@ -65,7 +65,7 @@ sequenceDiagram
 
 ### Handgezeichnete Visualisierung (Monochrom)
 
-![Handgezeichnetes Sequenzdiagramm: Wechselseitige Bootloader- und Kernel-Signaturprüfung](../assets/bootloader-pe-signing-sequence.png)
+![Handgezeichnetes Sequenzdiagramm: Wechselseitige Bootloader- und Kernel-Signaturprüfung](../../assets/bootloader-pe-signing-sequence.png)
 
 ---
 
@@ -90,7 +90,7 @@ Was diese wechselseitige Release-Verifikation zuverlässig verhindert:
 > [!WARNING]
 > **`BootInfo`-ABI-Bump (`v7` → `v8`) & Release-Only-Aktivierung (`REQUIRE_SIGNED=1`):**
 > - `BootInfo` wird um `BootloaderHandoff` erweitert (`FERRUM_BOOT_ABI_VERSION = 8`), inkl. Cross-Bitness-`size_of`/`offset_of!`-Tests für `i686` und
->   `x86_64` in [`crates/common/src/lib.rs`](../crates/common/src/lib.rs).
+>   `x86_64` in [`crates/common/src/lib.rs`](../../crates/common/src/lib.rs).
 > - Im Entwicklungsalltag (`REQUIRE_SIGNED=0`, Default) bleiben Bootloader und Kernel unsigniert und die Laufzeitprüfung im Kernel ist per
 >   Cargo-Feature (`#[cfg(feature = "require-signed-bootloader")]`) abgeschaltet. `make test` und `make clippy` testen dennoch beide
 >   Feature-Kombinationen, um Code-Drift bis zum Release auszuschließen.
@@ -104,7 +104,7 @@ Was diese wechselseitige Release-Verifikation zuverlässig verhindert:
 Erweiterung der `no_std`-Kryptographie (`#![forbid(unsafe_code)]`, `0` Heap-Allokationen, reine Integer-Arithmetik ohne AVX/SSE4.1 für `BOOTIA32.EFI`,
 Core 2 Duo `A1181` und `x86_64`).
 
-#### `[MODIFY]` [`crates/common/src/ed25519.rs`](../crates/common/src/ed25519.rs)
+#### `[MODIFY]` [`crates/common/src/ed25519.rs`](../../crates/common/src/ed25519.rs)
 - Ergänzt den Streaming-Verifier `verify_strict_with`, damit PE-Header, de-relozierte Section-Fenster und Datei-Segmente ohne Zwischenpuffer und ohne
   feste Slice-Array-Obergrenze in `Sha512` gestreamt werden können (deckt zugleich den Krypto-Baustein aus Backlog `[TD-19]` ab):
   ```rust
@@ -173,10 +173,10 @@ Core 2 Duo `A1181` und `x86_64`).
       PE-Authenticode-Ausschlussregel (`0..cert_offset` ohne `CheckSum` und ohne `DataDirectory[4]`) als auch die eingebettete `.fsig`-Section
       (`delta = 0`) samt Bindung zwischen `file_signature` und `mem_signature`.
 
-#### `[MODIFY]` [`crates/common/src/lib.rs`](../crates/common/src/lib.rs) & [`crates/common/build.rs`](../crates/common/build.rs)
+#### `[MODIFY]` [`crates/common/src/lib.rs`](../../crates/common/src/lib.rs) & [`crates/common/build.rs`](../../crates/common/build.rs)
 - Exportiert `pub mod pesig;`.
 - Optionaler Build-Override `FERRUM_BOOT_SIGNING_PUBKEY` / `FERRUM_BOOT_SIGNING_KEY` in `build.rs` (Standard-Fallback auf
-  `EMBEDDED_KERNEL_SIGNING_PUBKEY` aus [`config/kernel-signing.pub`](../config/kernel-signing.pub) → `EMBEDDED_BOOT_SIGNING_PUBKEY: [u8; 32]`).
+  `EMBEDDED_KERNEL_SIGNING_PUBKEY` aus [`config/kernel-signing.pub`](../../config/kernel-signing.pub) → `EMBEDDED_BOOT_SIGNING_PUBKEY: [u8; 32]`).
 - Neues Cross-Bitness-Handoff-Struct `BootloaderHandoff` (`80 Bytes`, `#[repr(C, align(8))]`, ohne `Option`/`usize`) in `BootInfo` + Bump
   `FERRUM_BOOT_ABI_VERSION = 8`:
   ```rust
@@ -210,7 +210,7 @@ Core 2 Duo `A1181` und `x86_64`).
 
 ### 4.2 Bootloader-Instrumentierung (`ferrum-boot`)
 
-#### `[MODIFY]` [`crates/boot/src/uefi.rs`](../crates/boot/src/uefi.rs)
+#### `[MODIFY]` [`crates/boot/src/uefi.rs`](../../crates/boot/src/uefi.rs)
 - Erweitert `LoadedImageProtocol` bis inkl. `image_code_type` (`file_path`, `image_base`, `image_size`) mit Compile-Time-`offset_of!`-Assertions für
   `64`-Bit und `32`-Bit (inkl. Beachtung des 8-Byte-Alignments von `image_size: u64` unter `i686`).
 - Neue Hilfsfunktion `query_loaded_bootloader_handoff(image_handle: Handle, boot_services: *mut BootServices) -> BootloaderHandoff`:
@@ -219,7 +219,7 @@ Core 2 Duo `A1181` und `x86_64`).
     `/`-Pfad (z. B. `/System/Library/CoreServices/boot.efi`, `/EFI/BOOT/BOOTX64.EFI`, `/EFI/BOOT/BOOTIA32.EFI`) und klassifiziert
     `BootloaderPathKind`.
 
-#### `[MODIFY]` [`crates/boot/src/main.rs`](../crates/boot/src/main.rs)
+#### `[MODIFY]` [`crates/boot/src/main.rs`](../../crates/boot/src/main.rs)
 - Bettet den statischen Signatur-Platzhalter in die eigene `.fsig`-PE-Section ein (`#[used]` verhindert Linker-GC in `rust-lld`):
   ```rust
   #[used]
@@ -235,8 +235,8 @@ Core 2 Duo `A1181` und `x86_64`).
 ### 4.3 Build-Time-PE-Signierskript & Release-Pipeline (`scripts/`, `Makefile`, CI)
 
 #### `[NEW]` `scripts/sign-efi.py`
-- Abhängigkeitsfreies Python-3-Stdlib-Skript (nutzt [`scripts/gen-dev-signing-key.py`](../scripts/gen-dev-signing-key.py) analog zu
-  [`scripts/pack-kernel.py`](../scripts/pack-kernel.py)):
+- Abhängigkeitsfreies Python-3-Stdlib-Skript (nutzt [`scripts/gen-dev-signing-key.py`](../../scripts/gen-dev-signing-key.py) analog zu
+  [`scripts/pack-kernel.py`](../../scripts/pack-kernel.py)):
   - Unterstützt `PE32` (`ferrumOs.efi32`) und `PE32+` (`ferrumOs.efi64`).
   - Bei `--sign` (mit `FERRUM_SIGNING_KEY` bzw. `FERRUM_BOOT_SIGNING_KEY`):
     1. Setzt `.fsig` Section-Characteristics auf `IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ` (`0x4000_0040`, ohne `WRITE`/`DISCARDABLE`).
@@ -249,17 +249,17 @@ Core 2 Duo `A1181` und `x86_64`).
        `+0x1357_9000` reloziertes RAM-Abbild (inkl. mutierter `.data`-Bytes und abgeschnittenem `WIN_CERTIFICATE`-Tail).
   - Unterstützt `--verify <pfad.efi> --pubkey config/kernel-signing.pub` für Release-Gates.
 
-#### `[MODIFY]` [`Makefile`](../Makefile), [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) & [`.github/workflows/release.yml`](../.github/workflows/release.yml)
-- [`Makefile`](../Makefile):
+#### `[MODIFY]` [`Makefile`](../../Makefile), [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) & [`.github/workflows/release.yml`](../../.github/workflows/release.yml)
+- [`Makefile`](../../Makefile):
   - **Default `REQUIRE_SIGNED ?= 0` (Entwicklung & CI):** Keine Signatur-Features, kein `sign-efi.py`-Aufruf – alle Artefakte bleiben unsigniert
-    ([`ci.yml`](../.github/workflows/ci.yml) läuft unverändert ohne Secret durch).
+    ([`ci.yml`](../../.github/workflows/ci.yml) läuft unverändert ohne Secret durch).
   - **Nur bei `REQUIRE_SIGNED=1` (Release-Build):**
     - `BOOT_FEATURES` aktiviert `--features require-signed-kernel`, und `build` signiert `$(EFI_NAMED)` sowie `$(EFI32_NAMED)` via
       `python3 scripts/sign-efi.py --sign`.
     - `KERNEL_SIGN_FEATURES` aktiviert `--features require-signed-bootloader` für alle vier Kernel-Targets (`a1181`, `a1278`, `a1425`, `a1502`), und
       `pack-kernel.py --sign` erzeugt `FRLZ4K v2`.
   - `clippy` prüft zusätzlich `ferrum-kernel` mit `--features require-signed-bootloader`.
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml):
+- [`.github/workflows/release.yml`](../../.github/workflows/release.yml):
   - Übergibt `REQUIRE_SIGNED=1` sowohl an `make release` als auch an `make kernels-release` und verifiziert im Image-Check neben `kernel.a1181..a1502`
     auch `BOOTX64.EFI` und `BOOTIA32.EFI` über `python3 scripts/sign-efi.py --verify`.
 
@@ -267,10 +267,10 @@ Core 2 Duo `A1181` und `x86_64`).
 
 ### 4.4 Zweistufige Bootloader-Verifikation & Shell-Diagnose im Kernel (`ferrum-kernel`)
 
-#### `[MODIFY]` [`crates/kernel/Cargo.toml`](../crates/kernel/Cargo.toml) & [`crates/kernel/src/panic.rs`](../crates/kernel/src/panic.rs)
-- Neues Feature `require-signed-bootloader = []` in [`crates/kernel/Cargo.toml`](../crates/kernel/Cargo.toml).
+#### `[MODIFY]` [`crates/kernel/Cargo.toml`](../../crates/kernel/Cargo.toml) & [`crates/kernel/src/panic.rs`](../../crates/kernel/src/panic.rs)
+- Neues Feature `require-signed-bootloader = []` in [`crates/kernel/Cargo.toml`](../../crates/kernel/Cargo.toml).
 - Neuer Cold-Halt-Pfad `panic::halt_security_violation(banner_title: &str, detail: &str) -> !` in
-  [`crates/kernel/src/panic.rs`](../crates/kernel/src/panic.rs): sperrt Interrupts (`cli` + `apic::stop_on_crash()`), stoppt aktives HDA-Audio, färbt
+  [`crates/kernel/src/panic.rs`](../../crates/kernel/src/panic.rs): sperrt Interrupts (`cli` + `apic::stop_on_crash()`), stoppt aktives HDA-Audio, färbt
   die zentrale `logo_crab` **lila** (`ErrorSeverity::CriticalPurple`), rendert das Spline-Fehlerbanner ohne `#`-Zeichen
   (`BOOTLOADER SIGNATURE INVALID` / `UNSIGNED BOOTLOADER REJECTED`), schreibt den Diagnoseblock auf `COM1` und hält die CPU an.
 
@@ -286,14 +286,14 @@ Core 2 Duo `A1181` und `x86_64`).
        - Prüft die PE-Maschinenarchitektur gegen `boot_info.efi_pointer_width` (`64` → `0x8664`, `32` → `0x014C`) und verifiziert `.fsig` via
          `pesig::verify_loaded_pe_in_ram(..., allow_unsigned = false)` (`< 1,5 ms`).
        - Danach gibt `mm::reclaim_boot_code_memory` die Seiten vollständig an den Buddy-Allocator frei (`0 B` dauerhafter RAM-Verbrauch).
-    2. **Phase B – `verify_esp_bootloader_files(...)`** (in [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs) direkt nach
+    2. **Phase B – `verify_esp_bootloader_files(...)`** (in [`crates/kernel/src/runtime.rs`](../../crates/kernel/src/runtime.rs) direkt nach
        `auto_mount_boot_esp`):
        - Liest die gestartete `.efi`-Datei unter `/boot/efi/<rel_path>`, verifiziert `DataDirectory[4]` / `WIN_CERTIFICATE` via
          `pesig::verify_pe_file_bytes(..., allow_unsigned = false)` und gleicht `mem_sig_crc32` mit Phase A ab.
        - Prüft bei vorhandenem `/System/Library/CoreServices/boot.efi` und `/EFI/BOOT/BOOTX64.EFI` zusätzlich auf Versions-/Signatur-Drift zwischen
          beiden Pfaden.
 
-#### `[MODIFY]` [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs), [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs), [`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs) & [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs)
+#### `[MODIFY]` [`crates/kernel/src/main.rs`](../../crates/kernel/src/main.rs), [`crates/kernel/src/runtime.rs`](../../crates/kernel/src/runtime.rs), [`crates/kernel/src/shell/diag_cmds.rs`](../../crates/kernel/src/shell/diag_cmds.rs) & [`crates/kernel/src/shell/completion.rs`](../../crates/kernel/src/shell/completion.rs)
 - Bindet Phase A und Phase B ein und ergänzt den Diagnose-Shell-Befehl **`secboot`** (inkl. Tab-Completion & `help`), der Modus (`dev-unsigned` vs.
   `release-strict`), Public-Key-Fingerprint, Phase-A-RAM-Status, Phase-B-ESP-`WIN_CERTIFICATE`-Status und den Synchronstatus von `BOOTX64.EFI` /
   `BOOTIA32.EFI` / `boot.efi` ausgibt.

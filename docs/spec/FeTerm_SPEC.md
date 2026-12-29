@@ -40,7 +40,7 @@ Traditional terminal standards (`ECMA-48`, `DEC VT100`–`VT520`, and `xterm`) e
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHALL**, **SHALL NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** in this document are to be interpreted as described in BCP 14 (`RFC 2119` / `RFC 8174`).
 
-![FeTerm Honeycomb Protocol & 120 Hz Hex-Cell Rasterization](../assets/hex-term-concept/feterm_05_protocol_handshake_pipeline.png)
+![FeTerm Honeycomb Protocol & 120 Hz Hex-Cell Rasterization](../../assets/hex-term-concept/feterm_05_protocol_handshake_pipeline.png)
 
 ---
 
@@ -69,7 +69,7 @@ Because `xterm` (`ctlseqs`) accumulated over four decades of DEC hardware quirks
 | **Keyboard Disambiguation**<br/>`DECCKM` (`?1h`), `modifyOtherKeys`, Kitty Keyboard (`CSI > flags u`) | Eliminates ambiguity between `Esc` key and escape prefixes, and encodes `Cmd`/`Ctrl`/`Shift` combinations cleanly. | **High.** Essential for Vim-like modal bindings (`Esc` + `:` in FerrumOS) and rich TUI shortcuts. | **`P1` Standard** (`DECCKM` + clean CSI-u progressive disambiguation subset). |
 | **Synchronized Output & In-Band Resize**<br/>`?2026h/l` Sync Update, `?2048h/l` In-Band Resize, `DECRQM` (`CSI ? Ps $ p`), `DA1` (`CSI c`) | Batches multi-sequence redraws into a single tear-free frame and delivers resize events synchronously in `stdin`. | **Critical for Bare-Metal.** Aligns 1:1 with FerrumOS's 120 Hz `RDTSC`-paced RAM backbuffer burst and replaces POSIX `SIGWINCH`. | **`P0`/`P1` Mandatory** + extended by **`?7548h` Honeycomb Resize Notifications** (§4.2). |
 | **Window Operations (`XTWINOPS`)**<br/>`CSI 14/16/18 t` size queries vs. `CSI 1..10/20/21 t` window move/iconify/title-read | Queries pixel/cell dimensions vs. allowing remote streams to move windows or read titles back into `stdin`. | Read-only metrics (`14t`, `16t`, `18t`) are **high value**; window manipulation and title-stack readback are **severe injection vulnerabilities**. | **`P1` Read-Only Metrics (`14t`, `16t`, `18t` + Hex `CSI = 18 t`)**; **`P3` Excluded** (move/raise/title-readback). |
-| **Operating System Commands (`OSC`)**<br/>`OSC 0/2` Title, `OSC 7` CWD, `OSC 8` Links, `OSC 52` Clipboard, FerrumOS `OSC 7501` State | Structured out-of-grid metadata between process and desktop HUD (Windrose LED state `idle`/`working`/`fault`). | **High.** `OSC 7501` is already active in [`crates/kernel/src/tty/vt.rs`](../crates/kernel/src/tty/vt.rs). | **`P0` (`OSC 7501`)**, **`P1` (`OSC 0/2`, `OSC 7`, `OSC 8`)**, **`P2` (`OSC 52` write-only, capability-gated)**. |
+| **Operating System Commands (`OSC`)**<br/>`OSC 0/2` Title, `OSC 7` CWD, `OSC 8` Links, `OSC 52` Clipboard, FerrumOS `OSC 7501` State | Structured out-of-grid metadata between process and desktop HUD (Windrose LED state `idle`/`working`/`fault`). | **High.** `OSC 7501` is already active in [`crates/kernel/src/tty/vt.rs`](../../crates/kernel/src/tty/vt.rs). | **`P0` (`OSC 7501`)**, **`P1` (`OSC 0/2`, `OSC 7`, `OSC 8`)**, **`P2` (`OSC 52` write-only, capability-gated)**. |
 | **Legacy DEC/X11 Emulations**<br/>VT52 (`?2l`), Tektronix 4014, ReGIS, ISO-2022 `G0..G3`, `DECDHL` double-height, VT420 `DECCRA`, Print (`MC`) | 1970s plotter vectors, 7-bit national charset bank switching, line-printer pass-through. | **Obsolete.** Bloats parser state machines by 3–5× while UTF-8 and analytical `FGF` vector scaling solve typography cleanly. | **`P3` Excluded.** |
 
 ---
@@ -111,7 +111,7 @@ A honeycomb lattice of Pointy-Top hexagonal cells naturally supports **both** ou
 | **`1`** | `VERTICES_LEFT_RIGHT` | **Vertices Left & Right** at `(±X2_max, 0)` | **Flat-Top Outer Hexagon** (Cube norm $\max(\|q\|,\|r\|,\|s\|) \le R$): Flat horizontal top & bottom edges ($y = \mp R_y$); widest row at $y = 0$ | Landscape MacBook panels (`16:10`), natural radius-$R$ honeycomb (`1 + 3R(R+1)` cells), centered tables |
 | **`2`** | `VERTICES_TOP_BOTTOM` | **Vertices Top & Bottom** at `(0, ±Ry)` | **Pointy-Top Outer Hexagon** (Dual Cube norm $\max(\|q-r\|,\|r-s\|,\|s-q\|) \le M$): Single-cell apexes at $(0, \mp R_y)$ and vertical left/right walls across $\|y\| \le R_{y,\text{flat}}$ | Tall multi-row constant-width code/data blocks framed by pointed top/bottom caps |
 
-![Honeycomb Grid of Hexagonal Cells & Dual Viewport Orientations](../assets/hex-term-concept/feterm_01_orientations_and_coords.png)
+![Honeycomb Grid of Hexagonal Cells & Dual Viewport Orientations](../../assets/hex-term-concept/feterm_01_orientations_and_coords.png)
 
 ### 3.3 Signed `(0, 0)` Center Coordinates: Doubled-X `(x2, y)` and Axial `(q, r)`
 
@@ -225,7 +225,7 @@ Consider three consecutive centered lines emitted at the middle of an $R = 6$ Fl
    - $\text{ideal} = -(10 - 1) = -9$. Since $|-9| \equiv |+1| \equiv 1 \pmod 2$, the parity snap is **`0`**!
    - Cells occupy **`x2 ∈ {-9, -7, -5, -3, -1, +1, +3, +5, +7, +9}`** (`"Hola "` on the left 5 hexagons, `"Mundo"` on the right 5 hexagons, framed by 1 empty margin hexagon at `-11` and `+11` — **0.0 px centering error**).
 
-![FeTerm Honeycomb Centering Close-Up — Hello World!, Hallo Welt!, Hola Mundo](../assets/hex-term-concept/feterm_02_centered_hello_honeycomb.png)
+![FeTerm Honeycomb Centering Close-Up — Hello World!, Hallo Welt!, Hola Mundo](../../assets/hex-term-concept/feterm_02_centered_hello_honeycomb.png)
 
 *(If a line's length parity matches `y` instead of `y + 1`—for example, a 12-char string on `y = 0`—the parity snap shifts it by exactly `1` half-cell [$\frac{1}{2} c_w$] so every hexagon remains locked into the continuous honeycomb mesh.)*
 
@@ -242,7 +242,7 @@ Consider three consecutive centered lines emitted at the middle of an $R = 6$ Fl
    - As wide `ls -l` rows scroll upward into the narrower top taper of the hexagon (e.g., from $W(0) = 31$ cells up to $W(-9) = 16$ cells), outer left and right hexagonal cells are cleanly omitted at the bevel boundary (with an amber edge-tint cue on $|x_2| \ge X_{2,\text{lim}}(y) - 1$).
    - When the user scrolls back toward `y = 0` (or pans horizontally via `CSI = sx:dx2 @`), `LogicalLine` re-projects against the wider $X_{2,\text{lim}}(y')$ and **restores 100% of the original table width and per-cell styles without reflow corruption**.
 
-![FeTerm Tabular Output (ls -l) in Hexagonal Cells — Edge Clipping & Lossless Scroll](../assets/hex-term-concept/feterm_03_table_clipping_scroll.png)
+![FeTerm Tabular Output (ls -l) in Hexagonal Cells — Edge Clipping & Lossless Scroll](../../assets/hex-term-concept/feterm_03_table_clipping_scroll.png)
 
 ### 5.3 Syntax-Highlighted Source Code Blocks & 1-Space Honeycomb Indentation (Rust `fak` Example)
 
@@ -268,7 +268,7 @@ For this 6-line, 1-space-indented Rust factorial function ($L_{\text{block}} = 2
 
   * **Apex-Filling Font Scale ($F > p_y$):** Because the descender of `p` (`pub`) and the ascenders of `b`, `t`, `h`, `f`, `k`, and `{`/`}` project into the top and bottom hex apexes directly aligned with the inter-character wall gaps of `y ± 1`, the `FGF` font size exceeds the vertical row pitch ($21\text{ px}$ em size at $20\text{ px}$ row pitch) with zero vertical collisions in both **Variant a)** and **Variant b)**.
 
-![FeTerm Rust Syntax Highlighting — Variant A (Honeycomb Grid) vs. Variant B (Clean FG-Only)](../assets/hex-term-concept/feterm_06_rust_syntax_highlighting.png)
+![FeTerm Rust Syntax Highlighting — Variant A (Honeycomb Grid) vs. Variant B (Clean FG-Only)](../../assets/hex-term-concept/feterm_06_rust_syntax_highlighting.png)
 
 #### Zero-Indentation Trimmed & Intrinsically Centered Code (`?7512l` + `?7514l` Default Stream Mode)
 
@@ -286,7 +286,7 @@ _ => n * fak(n - 1),
 * **Zero Whitespace Storage & Zero Mode Switches:** Requires `0` leading indentation bytes in storage and works out-of-the-box via plain `cat` without enabling `?7512h`.
 * **Symmetric Medallion Silhouette:** Function signatures and body arms naturally form a balanced diamond/chalice silhouette echoing the outer hexagon's geometry, while consecutive closing braces `}` (`y = +2` at `x2 = 0`, `y = +3` at `x2 = -1`) cascade cleanly along the center axis with their top/bottom brace tips interlocking past each other without collision ($28.5\text{ px}$ font scale at $27.6\text{ px}$ row pitch).
 
-![FeTerm Zero-Indentation Centered Rust Code — Borderless FG-Only Glass](../assets/hex-term-concept/feterm_07_rust_trimmed_centered_code.png)
+![FeTerm Zero-Indentation Centered Rust Code — Borderless FG-Only Glass](../../assets/hex-term-concept/feterm_07_rust_trimmed_centered_code.png)
 
 #### Variant d) Lexer-Minimal Token Density — Eliminating Optional Inner Whitespace
 
@@ -304,7 +304,7 @@ _=>n*fak(n-1),
 * **60-Byte Source Footprint (-35% vs. Standard Rust) & +52% Larger Font Scale:** Shrinking the widest line from `28` columns down to `23` columns (`L = 23, 8, 7, 14, 1, 1`) lets the hexagonal viewport scale its apex-interlocking `FGF` glyphs up to `32 px` (`> 30.6 px` row pitch) in the exact same screen area.
 * **Exact Alternating Parity Alignment:** Five consecutive rows (`L = 23` on `y = -2`, `8` on `y = -1`, `7` on `y = 0`, `14` on `y = +1`, and `1` on `y = +2`) naturally alternate odd/even parity in lockstep with `y`, achieving **0.0 px exact geometric centering** with `'='` of `0|1=>1,` landing directly on Origin **`(0, 0)`**.
 
-![FeTerm Variant d) Minimal-Whitespace Centered Rust — Pure FG Token Separation](../assets/hex-term-concept/feterm_08_rust_minimal_whitespace.png)
+![FeTerm Variant d) Minimal-Whitespace Centered Rust — Pure FG Token Separation](../../assets/hex-term-concept/feterm_08_rust_minimal_whitespace.png)
 
 ### 5.4 Semantic Focus Hierarchy: Operator Ligatures, `-2 pt` Brackets, and Visual Signal Amplification
 
@@ -325,7 +325,7 @@ Because `FeTerm` is backed by the analytical **Ferrum Glyph Format** ([`FGF_SPEC
 6. **Mid-Axis Mathematical Operators & Soft Definition Spotlight:**
    - Binary `*` between expressions renders as a mid-axis multiplication dot (`·` / centered `∗`) aligned with `->`, `=>`, and `-`, while primary symbol definitions (`fak`) **MAY** carry a subtle low-alpha (`α ≈ 20%`) radial cell glow (`SGR 48:7:5`) on borderless glass.
 
-![FeTerm Ligatures (->, =>), -2 pt Brackets & Semantic Focus Hierarchy](../assets/hex-term-concept/feterm_09_rust_semantic_focus.png)
+![FeTerm Ligatures (->, =>), -2 pt Brackets & Semantic Focus Hierarchy](../../assets/hex-term-concept/feterm_09_rust_semantic_focus.png)
 
 ### 5.5 Pure Borderless 85-Row Hexagonal Source Renders (Seven Focus Profiles on `HdaPciDevice`)
 
@@ -334,19 +334,19 @@ To evaluate each of the seven readability techniques on real-world FerrumOS code
 * **Right-Boundary Line Numbers (`1..85` at `+X2_lim(y)`):** No outer border or explanatory chrome is drawn—the imaginary hexagonal boundary is traced purely in negative space by the viewport line numbers `1..85` aligned along the right honeycomb bevel (`+X2_lim(y)`, peaking at row `43` / `y = 0`).
 
 1. **Profile 1 — `FGF` Multi-Weight Contrast (`Bold 700` Signal vs. `Light 300` Ceremony):**  
-   ![Pure 85-Row Profile 1 — Multi-Weight](../assets/hex-term-concept/feterm_hx_01_multi_weight.png)
+   ![Pure 85-Row Profile 1 — Multi-Weight](../../assets/hex-term-concept/feterm_hx_01_multi_weight.png)
 2. **Profile 2 — Inverted OKLab Luminance Budget (*Quiet Syntax, Loud Data*, $L^* = 0.93$ vs. $0.40$):**  
-   ![Pure 85-Row Profile 2 — OKLab Luminance](../assets/hex-term-concept/feterm_hx_02_oklab_luminance.png)
+   ![Pure 85-Row Profile 2 — OKLab Luminance](../../assets/hex-term-concept/feterm_hx_02_oklab_luminance.png)
 3. **Profile 3 — Sub-Scaled `-2 pt` Brackets & `26%`-Alpha Ghost Closing Braces (`}` / `)`):**  
-   ![Pure 85-Row Profile 3 — Ghost Braces](../assets/hex-term-concept/feterm_hx_03_ghost_braces.png)
+   ![Pure 85-Row Profile 3 — Ghost Braces](../../assets/hex-term-concept/feterm_hx_03_ghost_braces.png)
 4. **Profile 4 — Sub-Scaled `-1.5 pt` Italic Type Annotations, Lifetimes & Derive Metadata:**  
-   ![Pure 85-Row Profile 4 — Italic Sub-Types](../assets/hex-term-concept/feterm_hx_04_italic_subtypes.png)
+   ![Pure 85-Row Profile 4 — Italic Sub-Types](../../assets/hex-term-concept/feterm_hx_04_italic_subtypes.png)
 5. **Profile 5 — Enhanced Vector Arrow Ligatures (`->`, `=>`) & Mid-Axis Pattern/Member Operators (`|`, `·`):**  
-   ![Pure 85-Row Profile 5 — Mid-Axis Operators & Ligatures](../assets/hex-term-concept/feterm_hx_05_ligatures_midaxis.png)
+   ![Pure 85-Row Profile 5 — Mid-Axis Operators & Ligatures](../../assets/hex-term-concept/feterm_hx_05_ligatures_midaxis.png)
 6. **Profile 6 — Soft Radial Definition Spotlights (`SGR 48:7:5` Low-Alpha Halos on Struct & Method Anchors):**  
-   ![Pure 85-Row Profile 6 — Definition Halos](../assets/hex-term-concept/feterm_hx_06_definition_halos.png)
+   ![Pure 85-Row Profile 6 — Definition Halos](../../assets/hex-term-concept/feterm_hx_06_definition_halos.png)
 7. **Profile 7 — Interactive `Def-Use` Symbol Echo (`vendor_id`, 4 live refs) + All 7 Techniques Unified:**  
-   ![Pure 85-Row Profile 7 — Def-Use Echo & Unified Semantic Focus](../assets/hex-term-concept/feterm_hx_07_def_use_focus.png)
+   ![Pure 85-Row Profile 7 — Def-Use Echo & Unified Semantic Focus](../../assets/hex-term-concept/feterm_hx_07_def_use_focus.png)
 
 ---
 
@@ -366,7 +366,7 @@ Every hexagonal cell supports three independent color targets (`38` Foreground G
 4. **32-Bit Translucent RGBA Hex Glass** (`CSI target : 6 : R : G : B : A m` — blends the hexagonal cell over FerrumOS's live Primary Plane background!).
 5. **Per-Hex-Cell Spatial Gradients & 2D Honeycomb Meshes** (`CSI target : 7..10 : ... m`).
 
-![FeTerm Rich Color Spaces & Per-Hex-Cell Gradients](../assets/hex-term-concept/feterm_04_per_cell_gradients.png)
+![FeTerm Rich Color Spaces & Per-Hex-Cell Gradients](../../assets/hex-term-concept/feterm_04_per_cell_gradients.png)
 
 ### 6.2 Per-Hex-Cell Gradient SGR Encodings (`:7`, `:8`, `:9`, `:10`)
 
@@ -608,4 +608,4 @@ pub const fn project_honeycomb_line(
 - **Thomas E. Dickey — XTerm Control Sequences (`ctlseqs`):** Reference catalog for `XTWINOPS`, `DECSET` modes, and 256-color/TrueColor conventions.
 - **Amit Patel (Red Blob Games) — *Hexagonal Grids*:** Canonical treatment of Pointy-Top vs. Flat-Top hexagons, Axial/Cube `(q, r, s)` coordinates, and Doubled-Width `(x2, y)` lattices.
 - **Björn Ottosson (2020) — *A Perceptual Color Space for Image Processing (`OKLab`)*:** Perceptual chroma-preserving gradient interpolation basis.
-- **FerrumOS Internal Specifications:** [`FGF_SPEC.md`](FGF_SPEC.md) (*Ferrum Glyph Format v1.0*), [`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md), [`NVRAM_SPEC.md`](NVRAM_SPEC.md), and [`tty-sessions-plan.md`](tty-sessions-plan.md).
+- **FerrumOS Internal Specifications:** [`FGF_SPEC.md`](FGF_SPEC.md) (*Ferrum Glyph Format v1.0*), [`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md), [`NVRAM_SPEC.md`](NVRAM_SPEC.md), and [`tty-sessions-plan.md`](../research/tty-sessions-plan.md).

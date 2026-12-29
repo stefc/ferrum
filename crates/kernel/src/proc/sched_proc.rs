@@ -11,7 +11,7 @@ use crate::proc::fpu;
 use crate::proc::handle::{CapDelegationSpec, Errno, HandleEntry, ProcessId, RIGHT_EXEC};
 use crate::proc::table::{walk_user_pte, ProcessState, ProcessTable, SpawnRequest};
 
-/// Syscall-Nummern gemäß `docs/PROCESS_IPC_SPEC.md` §7.4.
+/// Syscall-Nummern gemäß `docs/spec/PROCESS_IPC_SPEC.md` §7.4.
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_YIELD: u64 = 1;
 pub const SYS_CALL: u64 = 2;

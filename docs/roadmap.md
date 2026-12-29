@@ -29,7 +29,7 @@ FAT32/exFAT.
 | **M8** | Sektoren der SSD/HDD lesbar, GPT erkannt *(modellspezifische Feature-Flags: `USB-BOT`, `SATA-AHCI`, `PCIe-NVMe`, `MCFG`-ECAM Bus `> 3`, `Apple-APFS`-Write-Guard; QEMU & `A1181`–`A1502` verifiziert)* | 8 ✅ |
 | **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write, per Default `rw`), Auto-Mount `/boot/efi` & `/mnt/data`, Shell (`cd`/`pwd`/`ls`/`cat`), Scrollback, `Tab`-Completion, 8 Kompass-ANSI-TTY-Sessions *(QEMU/OVMF verifiziert; echte MacBook-Hardware für finalen `v0.9.0`-Stand offen)* | 9 ✅ |
 | **M10** | Architektur- & TechDebt-Bereinigung (M11-DMA-/Higher-Half-/Ring-3-Brücke, `hud`-Split, Stack-Sentinel), Bootzeit-Offensive (`3,0–3,9×` schnellerer Single-Pass-Splash, `AMP light` `AP1`), Nerd-TTY-Cockpit (Vim-Normal-Mode, `RPROMPT`, Pipes, `watch`, `:vsplit`, Bare-Metal-Inspektor, SMC/`battery`) & `9/9`-QEMU-Smoke-Matrix *(QEMU `9/9` inkl. `5G`-SMP + `A1181` auf `v0.11.147+` verifiziert; Gegentest auf `A1278`/`A1425`/`A1502` offen)* | 10 ✅ |
-| **M11** | Prozessmodell, Higher-Half-Kernel + Direct Physical Map, `SYSCALL`/`SYSRET`, Ed25519-signiertes Ring-3-`ELF64` (`PT_NOTE` `SIG1`/`APP1`), Capability-IPC + `ClockPage`, 8 Ring-3-Utilities (`65` Applets per `__discover`) & Smooth-Scrolling ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *QEMU `9/9` **und alle 4 Ziel-MacBooks `A1181`/`A1278`/`A1425`/`A1502`** auf `v0.11.1` inkl. `ipcbench` verifiziert*) | 11 ✅ |
+| **M11** | Prozessmodell, Higher-Half-Kernel + Direct Physical Map, `SYSCALL`/`SYSRET`, Ed25519-signiertes Ring-3-`ELF64` (`PT_NOTE` `SIG1`/`APP1`), Capability-IPC + `ClockPage`, 8 Ring-3-Utilities (`65` Applets per `__discover`) & Smooth-Scrolling ([`PROCESS_IPC_SPEC.md`](spec/PROCESS_IPC_SPEC.md); *QEMU `9/9` **und alle 4 Ziel-MacBooks `A1181`/`A1278`/`A1425`/`A1502`** auf `v0.11.1` inkl. `ipcbench` verifiziert*) | 11 ✅ |
 | **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`BootInfo v8`, `MMIO`/`IRQ`-Pulses/`DmaMem`/`VT-d`, präemptiver HT-SMP-Scheduler, `0`-Symbol-Ring-0-HAL-Rückbau & Supervisor-Restart `drvkill`; *QEMU `12/12` + `v0.12.175` auf allen 4 MacBooks `A1181`–`A1502` inkl. `bootchart`/`ipcbench` verifiziert; Hardware-Nachtest `0`-Symbol-Stand offen*) | 12 ✅ |
 | **M13** | Nerd-Font-Terminalemulator mit Font-Rendering, `vte`-Escape-Sequenzen, Truecolor & Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
@@ -81,12 +81,12 @@ FAT32/exFAT.
   Ton; Lautstärke später dezenter)*
 - [x] Speicherkarte (Memory Map) auslesen und ausgeben *(bereits aus M1 übernommen)*
 - [x] In QEMU/OVMF-KVM sowie auf echter Hardware (**A1278**, **A1425**, **A1502**) verifiziert – Details siehe
-  [`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)
+  [`docs/report/milestone-2-abschlussbericht.md`](report/milestone-2-abschlussbericht.md)
 
 **Milestone M2:** ✅ **Erreicht** – prozeduraler GOP-Bootscreen mit Parallax-Logo, AVX, Zone-3-Caching,
 Retina-2×2-Upscaling, `Esc`-Konsolenboot,
 NVRAM-Bootdauer und `<timestamp>-boot.log` auf A1278, A1425 und A1502 bestätigt (Abschlussbericht:
-[`docs/milestone-2-abschlussbericht.md`](milestone-2-abschlussbericht.md)).
+[`docs/report/milestone-2-abschlussbericht.md`](report/milestone-2-abschlussbericht.md)).
 **Offene Follow-ups (nach M2):** Tonausgabe auf A1502 (`CS4208` Pin-/Vendor-Init), etwas dezentere
 Audio-Lautstärke, Bereinigung der
 `ferrum_boot_duration`-Messung bei Endlos-Splash, **akustisches Feedback bei erkanntem `Esc`-Tastendruck** (z.
@@ -112,7 +112,7 @@ Bestätigung).
 
 **Milestone M3:** ✅ **Erreicht** – In QEMU/OVMF-KVM sowie auf allen drei Zielgeräten (**A1278**, **A1425**,
 **A1502**) verifiziert (Abschlussbericht:
-[`docs/milestone-3-abschlussbericht.md`](milestone-3-abschlussbericht.md)).
+[`docs/report/milestone-3-abschlussbericht.md`](report/milestone-3-abschlussbericht.md)).
 **Risiko:** Triple Fault ohne Ausgabe. Gegenmaßnahme: in QEMU mit `-d int` debuggen.
 
 ## Sprint 4 – Speicherverwaltung (Woche 10–12, `v0.4` abgeschlossen auf `main`)
@@ -159,7 +159,7 @@ Bestätigung).
 **Milestone M4:** `Vec`, `String` und `Box` funktionieren im Kernel *(in QEMU/OVMF-KVM `-m 512M` & `-m 6144M`
 inkl. `NULL-GUARD`-`#PF` verifiziert;
 echte MacBook-Hardware noch offen – Abschlussbericht:
-[`docs/milestone-4-abschlussbericht.md`](milestone-4-abschlussbericht.md))*.
+[`docs/report/milestone-4-abschlussbericht.md`](report/milestone-4-abschlussbericht.md))*.
 
 ## Sprint 5 – Interrupts, Timer, ACPI (Woche 13–15, `v0.5.0` abgeschlossen auf `main`) ✅
 
@@ -182,7 +182,7 @@ echte MacBook-Hardware noch offen – Abschlussbericht:
 
 **Milestone M5:** ✅ **Erreicht** (`v0.5.0`) – Sichtbarer Sekundenzähler auf dem Bildschirm läuft über echten
 `1000-Hz`-APIC-Timer-IRQ *(Abschlussbericht:
-[`docs/milestone-5-abschlussbericht.md`](milestone-5-abschlussbericht.md); offene Restpunkte im
+[`docs/report/milestone-5-abschlussbericht.md`](report/milestone-5-abschlussbericht.md); offene Restpunkte im
 [`docs/backlog-plan.md`](backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5))*.
 
 ## Sprint 6 – PCI und USB-Grundlagen (Woche 16–18, `v0.6.0` auf `dev`) ✅
@@ -214,7 +214,7 @@ echte MacBook-Hardware noch offen – Abschlussbericht:
 live auf dem Bildschirm angezeigt; alle Top-5-Tech-Debt-Punkte (`MSI-X`/`IOAPIC_LOCK`, Release-only Signing +
 Dual-EFI `release.yml`, `16-KiB`-Stack-Budget grün, `RWX = 0`, Kernel-Modularisierung
 `runtime.rs`/`hud_loop.rs`) abgeschlossen (Abschlussbericht:
-[`docs/milestone-6-abschlussbericht.md`](milestone-6-abschlussbericht.md)).
+[`docs/report/milestone-6-abschlussbericht.md`](report/milestone-6-abschlussbericht.md)).
 
 ## Sprint 7 – USB-Tastatur (Woche 19–21, `v0.7.0` auf `dev`) ✅
 
@@ -241,7 +241,8 @@ Dual-EFI `release.yml`, `16-KiB`-Stack-Budget grün, `RWX = 0`, Kernel-Modularis
 **Milestone M7:** ✅ **Erreicht** (`v0.7.0`, QEMU/OVMF **und echte MacBook-Hardware `A1181` / `A1278` / `A1425`
 / `A1502`** verifiziert) – Tippen auf externen und internen USB-Tastaturen lässt Zeichen (inkl. deutscher
 Umlaute und mitwanderndem Kontrast-Ember-Cursor) live in der „Forge Glass“-Konsole erscheinen
-(Abschlussbericht: [`docs/milestone-7-abschlussbericht.md`](milestone-7-abschlussbericht.md); Folgepunkte zu
+(Abschlussbericht: [`docs/report/milestone-7-abschlussbericht.md`](report/milestone-7-abschlussbericht.md);
+Folgepunkte zu
 US-Toggle & NVRAM-Layout im [`docs/backlog-plan.md`](backlog-plan.md)).
 
 ## Sprint 8 – Massenspeicher (Woche 22–24, `v0.8.0` auf `dev`) ✅
@@ -258,7 +259,8 @@ US-Toggle & NVRAM-Layout im [`docs/backlog-plan.md`](backlog-plan.md)).
 - [x] In QEMU/OVMF-KVM/TCG sowie auf echter Hardware (**A1181**, **A1278**, **A1425**, **A1502**) verifiziert
 
 **Milestone M8:** ✅ **Erreicht** (`v0.8.0`) – Partitionen der SSD/HDD/USB-Sticks werden erkannt und angezeigt
-(Abschlussbericht: [`docs/milestone-8-abschlussbericht.md`](milestone-8-abschlussbericht.md); Top-5-Tech-Debts
+(Abschlussbericht: [`docs/report/milestone-8-abschlussbericht.md`](report/milestone-8-abschlussbericht.md);
+Top-5-Tech-Debts
 `[TD-06]`–`[TD-10]` im [`docs/backlog-plan.md`](backlog-plan.md)).
 **Wichtig:** Zum Testen nur eine eigene Testpartition oder einen USB-Stick beschreiben, nie das produktive
 macOS-Volume.
@@ -286,7 +288,8 @@ lesen & schreiben (`0 B` alter `8.3`-/LFN-Schreibcode) und per Shell navigieren.
 
 **Milestone M9:** ✅ **Erreicht** (`v0.9.0`, in QEMU/OVMF verifiziert; abschließende Hardware-Prüfung auf
 `A1181`–`A1502` offen) – FAT32 (Read-Only für `/boot/efi`) und exFAT (Read/Write, Default `rw`) werden
-unterstützt; Abschlussbericht: [`docs/milestone-9-abschlussbericht.md`](milestone-9-abschlussbericht.md),
+unterstützt; Abschlussbericht:
+[`docs/report/milestone-9-abschlussbericht.md`](report/milestone-9-abschlussbericht.md),
 Top-5-Tech-Debts `[TD-11]`–`[TD-15]` in [`docs/backlog-plan.md`](backlog-plan.md).
 
 ## Sprint 10 – Architektur-Härtung, Sub-2s-Boot (`AMP light`) & Nerd-TTY-Cockpit (Woche 28–30, `v0.10.0` auf `dev`) ✅
@@ -331,7 +334,7 @@ Prozess- & IPC-Modell wandert geschlossen in Sprint 11.)*
 **Milestone M10:** ✅ **Erreicht** (`v0.10.0`, vollständig in QEMU/OVMF `9/9` inkl. `5G`-High-RAM-SMP
 verifiziert; `A1181` inzwischen auf `v0.11.147+` bestätigt, abschließender Hardware-Gegentest auf
 `A1278`/`A1425`/`A1502` offen) – Abschlussbericht:
-[`docs/milestone-10-abschlussbericht.md`](milestone-10-abschlussbericht.md), Buchthemen:
+[`docs/report/milestone-10-abschlussbericht.md`](report/milestone-10-abschlussbericht.md), Buchthemen:
 [`docs/topics/v0.10.0.md`](topics/v0.10.0.md), Top-5-Tech-Debts `[TD-20]`–`[TD-24]` in
 [`docs/backlog-plan.md`](backlog-plan.md).
 
@@ -339,7 +342,7 @@ verifiziert; `A1181` inzwischen auf `v0.11.147+` bestätigt, abschließender Har
 
 **Ziel:** Isolierte Ring-3-Prozesse aus Ed25519-signierten `ELF64`-Images mit Higher-Half-Kernel,
 `SYSCALL`/`SYSRET`, Capability-IPC und Zero-Syscall-`ClockPage` gemäß
-[`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md).
+[`docs/spec/PROCESS_IPC_SPEC.md`](spec/PROCESS_IPC_SPEC.md).
 
 *(Hinweis: Ersetzt den ursprünglich geplanten Sprint „Audio II: WAV-Boot-Sound“, da der mehrstimmige
 DDSP-HDA-Boot-Chime bereits seit M1–M3 auf echter Hardware läuft; optionales WAV-Abspielen kann später als
@@ -374,7 +377,7 @@ reguläres Userspace-/Shell-Werkzeug ergänzt werden.)*
 **Milestone M11:** ✅ **Erreicht** (`v0.11.0` / `v0.11.1`, vollständig in QEMU/OVMF `9/9` inkl.
 `5G`-High-RAM-SMP & `36` interaktiver Ring-3-Shell-Befehle **sowie auf allen 4 echten MacBooks `A1181`,
 `A1278`, `A1425` und `A1502`** inkl. `ipcbench` verifiziert) – Abschlussbericht:
-[`docs/milestone-11-abschlussbericht.md`](milestone-11-abschlussbericht.md), Buchthemen:
+[`docs/report/milestone-11-abschlussbericht.md`](report/milestone-11-abschlussbericht.md), Buchthemen:
 [`docs/topics/v0.11.0.md`](topics/v0.11.0.md), Top-5-Tech-Debts `[TD-25]`–`[TD-29]` in
 [`docs/backlog-plan.md`](backlog-plan.md).
 
@@ -382,7 +385,7 @@ reguläres Userspace-/Shell-Werkzeug ergänzt werden.)*
 
 **Ziel:** Hardwarenahe Bus-, Storage-, Dateisystem- und USB-Treiber aus Ring 0 in isolierte, präemptiv
 geschedulte und per Supervisor neustartbare Ring-3-Prozesse überführen
-([`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md) §10.2).
+([`docs/spec/PROCESS_IPC_SPEC.md`](spec/PROCESS_IPC_SPEC.md) §10.2).
 
 - [x] Präemptiver Pro-Kern-$O(1)$-Bitmap-Scheduler (`[PERF-06]`, `#16`), `proc/table.rs`-Split (`[TD-25]`:
   `table.rs`/`spawn.rs`/`reap.rs`), `CPUID.0BH`-Hyper-Threading (`2C/2T`..`2C/4T`), `ApicOps`
@@ -422,7 +425,8 @@ geschedulte und per Supervisor neustartbare Ring-3-Prozesse überführen
 isoliert in Ring 3 und überleben gezielte Prozess-Faults (`drvkill`) durch Supervisor-Neustart *(in QEMU
 `12/12` verifiziert; Vorabstand `v0.12.175+5deda6d` am 29.12.2026 auf allen 4 echten MacBooks `A1181`–`A1502`
 inkl. `bootchart`/`ipcbench`/exFAT-Write bestätigt, Nachtest des finalen `0`-Symbol-Stands als `[TD-36]`
-offen)* – Abschlussbericht: [`docs/milestone-12-abschlussbericht.md`](milestone-12-abschlussbericht.md),
+offen)* – Abschlussbericht:
+[`docs/report/milestone-12-abschlussbericht.md`](report/milestone-12-abschlussbericht.md),
 Buchthemen: [`docs/topics/v0.12.0.md`](topics/v0.12.0.md), Top-5-Tech-Debts `[TD-35]`–`[TD-39]` + `[PERF-08]`
 ([#60](https://github.com/stefc/ferrum/issues/60)) in [`docs/backlog-plan.md`](backlog-plan.md).
 
@@ -436,14 +440,14 @@ Buchthemen: [`docs/topics/v0.12.0.md`](topics/v0.12.0.md), Top-5-Tech-Debts `[TD
   [#19](https://github.com/stefc/ferrum/issues/19)), Worktree-sichere Git-Rerun-Trigger in
   `crates/common/build.rs` & automatisiertes Core-2-Duo-/Ivy-Bridge-ISA-Gate in `ci.yml` (**`[TD-32]`**
   [#55](https://github.com/stefc/ferrum/issues/55))
-- [ ] Font-Rendering & `FGF`-Nerd-Font laden ([`docs/FGF_SPEC.md`](FGF_SPEC.md): Glyphen inkl.
+- [ ] Font-Rendering & `FGF`-Nerd-Font laden ([`docs/spec/FGF_SPEC.md`](spec/FGF_SPEC.md): Glyphen inkl.
   Private-Use-Icons rastern und per LRU cachen, doppelt breite Zeichen, Font-Fallback; `.fgf`-Dateien lassen
   sich sowohl im Bootloader als auch im Kernel laden, wobei der Kernel höhere `FGF`-Conformance-Tiers
   `Tier 2/3` unterstützt als der schlanke, heapfreie `Tier-1`-Bootloader-Renderer mit $O(1)$-Tier-Skipping;
   das fertige Image enthält unter `\EFI\FERRUM\FONTS\` die beiden per `BootModuleTable` vorgeladenen
   Font-Dateien **`boot.fgf`** und **`jetbrains-mono.fgf`**)
 - [ ] Zellraster (`FeTerm`), Cursor, Scrolling & Dirty-Cell-Rendering
-  ([`docs/FeTerm_SPEC.md`](FeTerm_SPEC.md), [#26](https://github.com/stefc/ferrum/issues/26):
+  ([`docs/spec/FeTerm_SPEC.md`](spec/FeTerm_SPEC.md), [#26](https://github.com/stefc/ferrum/issues/26):
   `32-B`-`FeTermStyle`, nur geänderte Zellen neu zeichnen, Rechteck-Default + `:hex`-Honeycomb; inkl. Rückbau
   verwaister M3-`terminal/`-/`audio/`-Stubs, `--lib`-Host-Testbarkeit & Atlas-Entkopplung aus **`[TD-34]`**
   [#57](https://github.com/stefc/ferrum/issues/57), `tty/`-/`hud/`-Lint-Bereinigung aus **`[TD-14]`**
@@ -491,7 +495,7 @@ Shell, SSD-Installer, Handbuch, FAT32/exFAT.
 
 ## Ausblick nach v1.0
 
-1. **Universeller `< 100-KiB`-Ring-0-Microkernel ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md) §10.3):**
+1. **Universeller `< 100-KiB`-Ring-0-Microkernel ([`PROCESS_IPC_SPEC.md`](spec/PROCESS_IPC_SPEC.md) §10.3):**
    Zusammenführung der 4 modellspezifischen Kernel (`kernel.a1181`..`kernel.a1502`) nach Abschluss der
    M12-Treiber-Auslagerung (`Phase B`) zu einem einzigen universellen Ring-0-Microkernel mit dynamischer
    Modell-Treiberladung im Userspace.
@@ -499,11 +503,12 @@ Shell, SSD-Installer, Handbuch, FAT32/exFAT.
    CPU-Idle-States (`C-States` / `MWAIT`), dynamische Takt- und Spannungsskalierung (`Intel SpeedStep` /
    `P-States` / `HWP`), aktive SMC-Lüfter-/Thermal-Regelung, Display-Backlight-Steuerung sowie Deckel-Standby
    (`ACPI S3` Suspend-to-RAM / Wakeup).
-3. **IPv6-Only Lokale MacBook-Vernetzung ([`NETWORK_SPEC.md`](NETWORK_SPEC.md)):** Stufenweiser Bring-up über
+3. **IPv6-Only Lokale MacBook-Vernetzung ([`NETWORK_SPEC.md`](spec/NETWORK_SPEC.md)):** Stufenweiser Bring-up
+   über
    `virtio-net` und Gigabit-/USB-Ethernet (`BCM57765`/USB-LAN), danach Bluetooth/BLE-Discovery (`6LoWPAN`) und
    interner WLAN-Chip (`2,4/5 GHz`) mit Zero-Copy-`PacketLease`-Ringen.
 4. **Intel-HD-Grafik, Hardware-Display-Planes & Target `A1708`
-   ([`hardware-targets.md`](hardware-targets.md)):** Natives Mode-Setting, Hardware-Sprite-/Cursor-Planes
+   ([`hardware-targets.md`](arch/hardware-targets.md)):** Natives Mode-Setting, Hardware-Sprite-/Cursor-Planes
    (inkl. `ARGB8888` Universal Planes auf Skylake/Kaby Lake), Ausdehnung auf das **MacBook Pro `A1708`**
    (USB-C, NVMe) und später optionale GPU-Beschleunigung.
 5. **Eigener Tiling-Window-Manager** mit mehreren Terminal- und App-Fenstern auf Basis des Ring-3-Compositors

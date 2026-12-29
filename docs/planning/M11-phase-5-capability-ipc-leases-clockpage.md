@@ -4,7 +4,7 @@
 
 Implementiert das vollständige dreistufige `Phase-A`-IPC-System, die Zero-Syscall-`ClockPage` und die beiden
 Ring-0-`KernelService`-Gateways (`TtyWriteOnly`, `HeapStatsReadOnly`) gemäß
-[`docs/PROCESS_IPC_SPEC.md` §5 & §7](../PROCESS_IPC_SPEC.md) — `0` Bytes Kernel-Heap im IPC-Fastpath und
+[`docs/spec/PROCESS_IPC_SPEC.md` §5 & §7](../spec/PROCESS_IPC_SPEC.md) — `0` Bytes Kernel-Heap im IPC-Fastpath und
 `100 %` `SMAP`-sicher über die Higher-Half Direct Physical Map.
 
 ## 2. Betroffene Crates & Dateien

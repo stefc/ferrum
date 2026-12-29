@@ -12,7 +12,7 @@ use core::sync::atomic::{fence, AtomicU64, Ordering};
 
 use ferrum_hal::clock::UtcDateTime;
 
-/// Physische 4-KiB-Seite für Zero-Syscall-Zeitabfragen im Userspace (`docs/PROCESS_IPC_SPEC.md` §5.4).
+/// Physische 4-KiB-Seite für Zero-Syscall-Zeitabfragen im Userspace (`docs/spec/PROCESS_IPC_SPEC.md` §5.4).
 #[repr(C, align(4096))]
 pub struct ClockPage {
     /// Gerade = konsistent lesbar, Ungerade = Kernel aktualisiert gerade (`Seqlock`).

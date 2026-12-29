@@ -1,7 +1,7 @@
 # ϜerrumΩΣ Netzwerkstack-Spezifikation: IPv6-Only & Lokale MacBook-Vernetzung
 
 **Version:** 0.2.0-draft (an FerrumOS angepasst; übernommene Basis: `0.1.0-draft`)  
-**Status:** Entwurf – **Post-`v1.0`-Architektur** *(nicht Teil von `M9`–`M14` / `v1.0`; vgl. [`roadmap.md`](roadmap.md))*  
+**Status:** Entwurf – **Post-`v1.0`-Architektur** *(nicht Teil von `M9`–`M14` / `v1.0`; vgl. [`roadmap.md`](../roadmap.md))*  
 **Zielplattform:** ϜerrumΩΣ (`#![no_std]` Rust, aktuell Single-Core Ring-0-Unikernel) auf Legacy-Intel-MacBooks (**A1181**, **A1278**, **A1425**, **A1502**, später **A1708**)  
 **Fokus:** Reiner IPv6-Stack (kein IPv4-Legacy), Zero-Copy-`PacketLease`-Pools, kabellose lokale P2P-/Mesh-Vernetzung über Bluetooth und WLAN (IEEE 802.11) mit pragmatischem Bring-up über `virtio-net` und Ethernet.
 
@@ -9,7 +9,7 @@
 
 ## 0. Einordnung & Anpassungen gegenüber dem Ursprungsentwurf
 
-Gemäß [`roadmap.md`](roadmap.md) liegt Netzwerk/WLAN ausdrücklich **außerhalb von `v1.0`** (Ausblick nach `v1.0`, Punkt 3: *„USB-WLAN oder Ethernet, danach interner WLAN-Chip“*). Aktueller Entwicklungsstand ist `v0.8.0` abgeschlossen (M1–M8) mit M9 (`FAT32 Read-Only` + `exFAT Read/Write` + `/boot/efi`) in Arbeit.
+Gemäß [`roadmap.md`](../roadmap.md) liegt Netzwerk/WLAN ausdrücklich **außerhalb von `v1.0`** (Ausblick nach `v1.0`, Punkt 3: *„USB-WLAN oder Ethernet, danach interner WLAN-Chip“*). Aktueller Entwicklungsstand ist `v0.8.0` abgeschlossen (M1–M8) mit M9 (`FAT32 Read-Only` + `exFAT Read/Write` + `/boot/efi`) in Arbeit.
 
 Diese Spezifikation passt den ursprünglichen plattformunabhängigen Entwurf (`0.1.0-draft`) verbindlich an die realen Architektur-, Hardware- und Sicherheitsinvarianten von ϜerrumΩΣ an:
 
@@ -17,12 +17,12 @@ Diese Spezifikation passt den ursprünglichen plattformunabhängigen Entwurf (`0
 |---|---|---|
 | **Zielhardware** | Apple Silicon (`DART`, `BCM4387`, PCIe/UART-BT) & Intel | **Nur Intel-x86_64-MacBooks:** `A1181`, `A1278`, `A1425`, `A1502` (später `A1708`). Kein Apple Silicon, kein `DART`, kein `BCM4387`, kein 6-GHz-Band. |
 | **Privilege- & Isolationsmodell** | Ring-3-Actors mit Register-IPC & signierten App-Manifesten | **Heute:** Single-Core **Ring-0-`#![no_std]`-Architektur** mit zyklusfreien HAL-Crates, Cargo-Feature-Gating & `#![forbid(unsafe_code)]` für Parser/Krypto. **Später (`N6`):** klarer Migrationspfad zu Ring-3-Actors. |
-| **IOMMU / DMA-Schutz** | Strikte IOMMU-Isolierung vorausgesetzt (`DART`/`VT-d`) | **Ehrlicher Ist-Stand:** Nur `DMAR`-Basis-Audit vorhanden ([`acpi.rs`](../crates/kernel/src/arch/acpi.rs)), noch **keine** eigene VT-d-Domain-Programmierung. `A1181` hat kein `DMAR`; auf `A1502` ist Apple-EFI-VT-d aktiv (`[TD-07]`). DMA-Pools liegen in `ZoneDma32` (`< 4 GiB`). |
+| **IOMMU / DMA-Schutz** | Strikte IOMMU-Isolierung vorausgesetzt (`DART`/`VT-d`) | **Ehrlicher Ist-Stand:** Nur `DMAR`-Basis-Audit vorhanden ([`acpi.rs`](../../crates/kernel/src/arch/acpi.rs)), noch **keine** eigene VT-d-Domain-Programmierung. `A1181` hat kein `DMAR`; auf `A1502` ist Apple-EFI-VT-d aktiv (`[TD-07]`). DMA-Pools liegen in `ZoneDma32` (`< 4 GiB`). |
 | **Bluetooth-Generation & Bus** | BLE 5.0+, L2CAP CoC (`0x0023`), PCIe/UART/USB | Auf Intel-MacBooks hängt BT am **internen USB-Bus** (z. B. `BRCM20702`-Hub `0A5C:4500 [FS]`). **Kein BLE 5.0+:** `A1181` = BT 2.1+EDR (kein BLE), `A1278`/`A1425`/`A1502` = BT 4.0 (Core-Spec-4.0-Risiko für L2CAP CoC!), `A1708` = BT 4.2. |
 | **WLAN-Architektur** | Einheitlicher Broadcom-FullMAC (`BCM43xx`/`BCM4387`), P2P/802.11s, 5/6 GHz, WPA3-SAE | **2,4/5 GHz (802.11n/ac)**, heterogene Chips: `BCM4331` (`14E4:4331`, SoftMAC `b43`), `BCM4360` (`14E4:43A0`, proprietäres `wl`/D11), FullMAC (`brcmfmac`) erst bei neueren Chips (z. B. `A1708`/USB). WPA3-SAE langfristig; Vertraulichkeit bereits über L4-Noise. |
 | **Speicher & Concurrency** | Multi-Core-SMP/RSS, lock-freie SPSC-Ringe, 2-KiB-Slots | **`16-KiB`-Kernel-Stack** (`<= 2.048 B`/Funktion), `ZoneDma32`/`ZoneNormal` (`MAX_ORDER = 12`), `SLUB` (`8..=2048 B`), `alloc_zeroed`-Niche-Schutz, `IrqSpinLock`, Zero-SIMD-IRQs (`0x40..=0x4F`) + `CoopScheduler`-Drain (`[PERF-04]`). `4-KiB`-Slots für rohe 802.11-MSDUs prüfen. |
 | **Rust-Vertrag & Parsing** | `NetCap` mit `Copy`, `#[repr(u64)]`-Enum-IPC, `#[repr(C)]`-IPv6-Cast | **`NetCap` ohne `Copy`** (nicht versehentlich duplizierbar), **`#[repr(C)]`-IPC-Frames** ohne Enum-Niche-Fallen, bounds-geprüftes Byte-Slice-Parsing (`from_be_bytes`) statt `unsafe`-Pointer-Cast. |
-| **Kryptografie & Entropie** | Eigener `crypto-actor` (Ed25519 + Noise + SHA-256) | Wiederverwendung von [`ferrum_common::ed25519`](../crates/common/src/ed25519.rs) (`#![forbid(unsafe_code)]`, `Sha512`, Verify). Ergänzen: Sign, `X25519`, `ChaCha20-Poly1305`, `SHA-256`/`BLAKE2s` & CSPRNG **ohne** bedingungsloses `RDRAND` (`A1181`!). |
+| **Kryptografie & Entropie** | Eigener `crypto-actor` (Ed25519 + Noise + SHA-256) | Wiederverwendung von [`ferrum_common::ed25519`](../../crates/common/src/ed25519.rs) (`#![forbid(unsafe_code)]`, `Sha512`, Verify). Ergänzen: Sign, `X25519`, `ChaCha20-Poly1305`, `SHA-256`/`BLAKE2s` & CSPRNG **ohne** bedingungsloses `RDRAND` (`A1181`!). |
 | **Bring-up-Pfad** | Direkt `virtio-net` → BLE → Broadcom-WLAN | Ergänzt um **Stufe `N2`: Kabel-Ethernet** (`BCM57765` `14E4:16B4` auf `A1278` bzw. USB-Ethernet) für echte MacBook-zu-MacBook-IPv6-Tests vor dem hochkomplexen WLAN-Bring-up. |
 
 ---
@@ -34,7 +34,7 @@ MacBooks unter ϜerrumΩΣ sollen sich lokal, ohne Router, ohne DHCP-Server und 
 ### Kernprinzipien
 - **IPv6-Only:** Kein IPv4, kein ARP, kein NAT. Jedes Interface und jeder Knoten nutzt ausschließlich 128-Bit-IPv6-Adressen.
 - **Zyklusfreie Crate- & Modul-Isolation (Ring-3-kompatibel):** Hardwarefreie Protokoll-Parser (`L2`/`L3`/`L4`, `6LoWPAN`, Krypto) sind strikt von Bus-/MMIO-/DMA-Treibern getrennt (`#![forbid(unsafe_code)]`, `#![no_std]`, ohne `alloc` im Parser-Kern). Das spiegelt die bestehende FerrumOS-HAL-Schichtung (`ferrum-hal-audio`, `ferrum-hal-usb`, `ferrum-hal-storage`, `ferrum-hal-fs`) wider und bereitet eine spätere Ring-3-Actor-Auslagerung sauber vor.
-- **`0 Bytes` Netzwerkcode im Bootloader:** `ferrum-boot` (`BOOTX64.EFI` und `BOOTIA32.EFI`) bleibt vollständig frei von Netzwerk-, USB-, Storage- und FS-Code; `BootInfo` ABI v7 (`400 Bytes`, [`crates/common/src/lib.rs`](../crates/common/src/lib.rs)) bleibt unverändert.
+- **`0 Bytes` Netzwerkcode im Bootloader:** `ferrum-boot` (`BOOTX64.EFI` und `BOOTIA32.EFI`) bleibt vollständig frei von Netzwerk-, USB-, Storage- und FS-Code; `BootInfo` ABI v7 (`400 Bytes`, [`crates/common/src/lib.rs`](../../crates/common/src/lib.rs)) bleibt unverändert.
 - **Zero-Copy über Memory-Leases:** Empfangene Pakete werden einmalig per DMA in einen vorallokierten, aus `ZoneDma32` stammenden Slab-Pool geschrieben. Danach wandern nur noch `PacketLease`-Handles über SPSC-Ringe (heute Ring-0-Producer/Consumer mit `IrqSpinLock`-Schutz bzw. lock-freiem SPSC-Pfad, später Cross-Core/Ring-3-fähig).
 - **Dual-Radio-Synergie:** Bluetooth (BLE 4.x mit 6LoWPAN bzw. Classic-BT-Fallback) dient als stromsparende *Discovery- & Control-Plane*, während WLAN (2,4/5 GHz) – oder im Bring-up kabelgebundenes Ethernet – als *High-Throughput Data-Plane* zugeschaltet wird.
 - **Handle-/Capability-basierte Schnittstelle:** Keine offenen POSIX-Sockets. Netzwerkzugriffe erfolgen ausschließlich über nicht kopierbare, von einer zentralen `NetSupervisor`-Registry vergebene und geprüfte `NetCap`-Handles.
@@ -82,7 +82,7 @@ flowchart TD
 
 ### 3.1 Unterstützte Zielgeräte & bekannte Hardware-Fakten
 
-Gemäß [`hardware-targets.md`](hardware-targets.md), [`milestone-8-abschlussbericht.md`](milestone-8-abschlussbericht.md) und [`crates/hal/src/bus/pci_ids.rs`](../crates/hal/src/bus/pci_ids.rs) gelten folgende Rahmenbedingungen:
+Gemäß [`hardware-targets.md`](../arch/hardware-targets.md), [`milestone-8-abschlussbericht.md`](../report/milestone-8-abschlussbericht.md) und [`crates/hal/src/bus/pci_ids.rs`](../../crates/hal/src/bus/pci_ids.rs) gelten folgende Rahmenbedingungen:
 
 | Target | Modell / CPU / ISA | `MCFG` / `DMAR` (M8-Audit) | USB-Stack (`ferrum-hal-usb`) | Bekannte Netzwerk-IDs / Besonderheiten *(vor Code per `<MODELL>-hardware.txt` prüfen!)* |
 |---|---|---|---|---|
@@ -96,7 +96,7 @@ Gemäß [`hardware-targets.md`](hardware-targets.md), [`milestone-8-abschlussber
 
 ### 3.2 Kabelgebundenes Referenz-Medium (`virtio-net` & Ethernet)
 Um IPv6, NDP, Zero-Copy-`PacketLease`, UDP/TCP und Noise **vor** der hohen Komplexität proprietärer WLAN-Chips zu härten, ergänzt diese Spezifikation zwei einfache L2-Pfade:
-- **QEMU (`N1`):** `virtio-net-pci` am bestehenden `-machine q35`-Setup in [`scripts/run-qemu.sh`](../scripts/run-qemu.sh) (inkl. Verifikation von `feature`-, `status`- und Queue-Alignment-Registern).
+- **QEMU (`N1`):** `virtio-net-pci` am bestehenden `-machine q35`-Setup in [`scripts/run-qemu.sh`](../../scripts/run-qemu.sh) (inkl. Verifikation von `feature`-, `status`- und Queue-Alignment-Registern).
 - **Echte Hardware (`N2`):** Broadcom **`BCM57765`/`57766` Gigabit Ethernet** (`14E4:16B4` / `14E4:1686` auf `A1278`) oder ein USB-Ethernet-Adapter (`CDC-ECM`/`NCM` bzw. `RTL8152` über `ferrum-hal-usb`) für echte MacBook-zu-MacBook-IPv6-Verbindungen über Patchkabel (funktioniert direkt mit Link-Local `fe80::/10` ohne Switch/Router).
 
 ### 3.3 WLAN (IEEE 802.11 – 2,4 GHz / 5 GHz)
@@ -114,11 +114,11 @@ Um IPv6, NDP, Zero-Copy-`PacketLease`, UDP/TCP und Noise **vor** der hohen Kompl
   - Ein `2-KiB`-Slot (`2048 B`) reicht für Ethernet-II (`14 + 2 + 1500 = 1516 B`), `6LoWPAN` und IPv6-Mindest-MTU (`1280 B`). Für rohe 802.11-Frames mit maximaler MSDU (`2304 B`) + Header/Radiotap sind **optional `4-KiB`-Seiten-Slots** einzuplanen.
 
 ### 3.4 Bluetooth & Integration in `ferrum-hal-usb`
-- **Bus-Anbindung:** Auf allen Intel-MacBooks (`A1181`..`A1502`) ist der Bluetooth-Controller über **USB** angebunden (USB-Class `0xE0`, Subclass `0x01`, Protocol `0x01` = BT-HCI). Die bestehende Initialisierungsreihenfolge **`xHCI -> EHCI -> OHCI`** ([`crates/hal-usb`](../crates/hal-usb)) bleibt strikt erhalten, damit `EHCI` auf `A1181` FS/LS-Ports per `PortOwner=1` an `OHCI` übergibt.
+- **Bus-Anbindung:** Auf allen Intel-MacBooks (`A1181`..`A1502`) ist der Bluetooth-Controller über **USB** angebunden (USB-Class `0xE0`, Subclass `0x01`, Protocol `0x01` = BT-HCI). Die bestehende Initialisierungsreihenfolge **`xHCI -> EHCI -> OHCI`** ([`crates/hal-usb`](../../crates/hal-usb)) bleibt strikt erhalten, damit `EHCI` auf `A1181` FS/LS-Ports per `PortOwner=1` an `OHCI` übergibt.
 - **Wiederverwendbare USB-Pipes:**
   - `EP0`-Control (HCI-Commands) — **bereits vorhanden**.
   - `Interrupt-IN` (HCI-Events) — **bereits vorhanden** (aus `hid.rs`).
-  - `Bulk-IN` & `Bulk-OUT` (ACL-Daten für L2CAP/6LoWPAN) — Basis aus [`crates/hal-usb/src/bot.rs`](../crates/hal-usb/src/bot.rs) abstrahierbar; `OHCI`-Bulk (`A1181`) wird über `[TD-06]` / M9 ergänzt.
+  - `Bulk-IN` & `Bulk-OUT` (ACL-Daten für L2CAP/6LoWPAN) — Basis aus [`crates/hal-usb/src/bot.rs`](../../crates/hal-usb/src/bot.rs) abstrahierbar; `OHCI`-Bulk (`A1181`) wird über `[TD-06]` / M9 ergänzt.
   - **Kein Isochronous-USB (SCO-Audio)** für den IPv6-/6LoWPAN-Betrieb erforderlich.
 - **Bluetooth-Versionen & L2CAP-CoC-Risiko:**
   - **Kein BLE 5.0+** auf `A1181`–`A1708` (kein 2M PHY, kein Coded PHY, kein Extended Advertising `> 31 Bytes`). Advertising-Frames müssen in das klassische **31-Byte-Legacy-ADV-Payload** passen!
@@ -135,17 +135,17 @@ Um IPv6, NDP, Zero-Copy-`PacketLease`, UDP/TCP und Noise **vor** der hohen Kompl
 
 Diese Vorgaben ergeben sich direkt aus `crates/kernel/src/mm/` und `crates/kernel/src/arch/` (`AGENTS.md`):
 
-- **Physischer Speicher & DMA-Zonen ([`mm/buddy.rs`](../crates/kernel/src/mm/buddy.rs)):**
+- **Physischer Speicher & DMA-Zonen ([`mm/buddy.rs`](../../crates/kernel/src/mm/buddy.rs)):**
   - `PacketPool`-Arenen und TX/RX-Deskriptor-Ringe für PCIe/USB werden **per `alloc_zeroed` / Buddy-Allocator in `ZoneDma32` (`< 4 GiB`)** angelegt (bei nachgewiesenem 64-Bit-DMA + `VT-d`-Sicherheit später optional `ZoneNormal`).
   - Bei `alloc_zeroed` **jedes Enum-/Option-Feld explizit initialisieren** (`write(None)` / `reset()`), da `0x00` in Rust-Niches sonst fälschlich als `Some(Variante0)` dekodiert wird!
-  - `SLUB` ([`mm/slub.rs`](../crates/kernel/src/mm/slub.rs)) deckt `8..=2048 B` ab; große Connection-/Routing-/Pool-Tabellen (`> 2048 B`) gehen direkt an den Buddy-Allocator (`MAX_ORDER = 12`, niemals `Box::new(T::new())` auf dem Stack).
+  - `SLUB` ([`mm/slub.rs`](../../crates/kernel/src/mm/slub.rs)) deckt `8..=2048 B` ab; große Connection-/Routing-/Pool-Tabellen (`> 2048 B`) gehen direkt an den Buddy-Allocator (`MAX_ORDER = 12`, niemals `Box::new(T::new())` auf dem Stack).
 - **VT-d-/IOMMU-Ehrlichkeit:**
   - Solange keine eigene FerrumOS-VT-d-Domain-Programmierung existiert, wird DMA-Isolation **softwareseitig** über feste, bounds-geprüfte Deskriptor-/Ring-Längen und `ZoneDma32`-Arenen erzwungen.
-  - Auf **`A1502`** (aktives Apple-EFI-VT-d, `39b`) bleibt der Schutz bestehender `EfiBootServicesData`-Puffer ([`mm/reclaim.rs`](../crates/kernel/src/mm/reclaim.rs)) unverändert aktiv; neue DMA-Allokationen sind gegen VT-d-Verhalten zu testen (vgl. `[TD-07]`).
-- **`16-KiB`-Kernel-Stack & Algorithmen ([`scripts/check-stack-sizes.py`](../scripts/check-stack-sizes.py)):**
+  - Auf **`A1502`** (aktives Apple-EFI-VT-d, `39b`) bleibt der Schutz bestehender `EfiBootServicesData`-Puffer ([`mm/reclaim.rs`](../../crates/kernel/src/mm/reclaim.rs)) unverändert aktiv; neue DMA-Allokationen sind gegen VT-d-Verhalten zu testen (vgl. `[TD-07]`).
+- **`16-KiB`-Kernel-Stack & Algorithmen ([`scripts/check-stack-sizes.py`](../../scripts/check-stack-sizes.py)):**
   - Hinter der ungemappten `4-KiB`-`__stack_guard_page` stehen **`16 KiB` Stack** (`<= 2.048 B` pro Funktion, `kernel_main <= 1.536 B`).
   - **Keine** Paket-, MTU- (`1280 B` / `1500 B`) oder Schlüssel-Arrays auf dem Stack; im Netzwerk-Code niemals `slice::sort_by_key` (`driftsort_main = 4.096 B` → stattdessen `sort_unstable_by_key`).
-- **Interrupt-Handling & `CoopScheduler` ([`arch/irq.rs`](../crates/kernel/src/arch/irq.rs), [`arch/pci_irq.rs`](../crates/kernel/src/arch/pci_irq.rs), [`sched/mod.rs`](../crates/kernel/src/sched/mod.rs)):**
+- **Interrupt-Handling & `CoopScheduler` ([`arch/irq.rs`](../../crates/kernel/src/arch/irq.rs), [`arch/pci_irq.rs`](../../crates/kernel/src/arch/pci_irq.rs), [`sched/mod.rs`](../../crates/kernel/src/sched/mod.rs)):**
   - IRQ-Zuweisung strikt über `route_device_irq`: **`MSI-X -> MSI -> Legacy INTx -> PolledFallback`**.
   - Alle schnellen Hardware-IRQ-Stubs (`0x40..=0x4F`) sind reine Integer-`global_asm!`-Fastpaths (**`0` berührte `XMM`/`YMM`-Register**), die nur `PCI_IRQ_PENDING` setzen (kein Paket-Parsing im ISR; `Level-INTx` wird vor EOI maskiert und erst nach `ack_interrupts()` demaskiert).
   - Der Paket-Drain (`KernelJob::NetRxPoll`, `KernelJob::BtHciPoll`, `KernelJob::MeshTick`) läuft im kooperativen Ring-0-Scheduler mit sofortigem `PCI_IRQ_PENDING`-Wakeup aus `pace_frame` (vgl. `[PERF-04]` / `[TD-04]`).
@@ -161,7 +161,7 @@ Diese Vorgaben ergeben sich direkt aus `crates/kernel/src/mm/` und `crates/kerne
 ### 5.1 Adressierungs-Konzept
 Jeder ϜerrumΩΣ-Knoten erhält deterministisch zwei lokale Adressklassen:
 1. **Link-Local (`fe80::/10`):** Automatisch pro Interface (Ethernet / WLAN / BLE) generiert; ermöglicht sofortige Kommunikation auf Link-Ebene ohne Konfiguration.
-2. **Cluster-ULA (`fd00:fe77:0500::/48`):** Unique Local Address für das private MacBook-Mesh. Die 64-Bit-Interface-ID wird deterministisch aus dem öffentlichen Ed25519-Schlüssel des Knotens abgeleitet (z. B. `SHA-256(pubkey)[0..8]` — oder, falls `SHA-512` aus [`ferrum_common::ed25519::Sha512`](../crates/common/src/ed25519.rs) ohne zweiten Hasher wiederverwendet wird, explizit versioniert festlegen).
+2. **Cluster-ULA (`fd00:fe77:0500::/48`):** Unique Local Address für das private MacBook-Mesh. Die 64-Bit-Interface-ID wird deterministisch aus dem öffentlichen Ed25519-Schlüssel des Knotens abgeleitet (z. B. `SHA-256(pubkey)[0..8]` — oder, falls `SHA-512` aus [`ferrum_common::ed25519::Sha512`](../../crates/common/src/ed25519.rs) ohne zweiten Hasher wiederverwendet wird, explizit versioniert festlegen).
    - *RFC-4193-/RFC-4291-Hinweis:* Das Präfix `fd00:fe77:0500::/48` nutzt das `L=1`-Lokalbit korrekt als deterministischen FerrumOS-Cluster-Default; optional sollte eine zufällige 40-Bit-Global-ID pro privatem Cluster erzeugbar sein (RFC 4193 §3.2.2). Das `u/l`-Bit (Bit 6 in Byte 0 der Interface-ID) ist konsistent zu dokumentieren (RFC 7136: `0` für nicht-globale/Hash-abgeleitete IIDs).
 
 ### 5.2 L3: IPv6-Engine & $O(1)$-Garantien
@@ -284,7 +284,7 @@ pub struct NetControlFrame {
 }
 ```
 
-*Vertragsregel:* Ein `PacketLease` muss nach Verarbeitung **exakt einmal** über `ReleaseLease` / `PacketPool::release` zurückgegeben werden (doppelte Rückgabe wird per Slot-State-Bitmap erkannt — analog zur 512-Bit-Double-Free-Prüfung in [`mm/slub.rs`](../crates/kernel/src/mm/slub.rs)).
+*Vertragsregel:* Ein `PacketLease` muss nach Verarbeitung **exakt einmal** über `ReleaseLease` / `PacketPool::release` zurückgegeben werden (doppelte Rückgabe wird per Slot-State-Bitmap erkannt — analog zur 512-Bit-Double-Free-Prüfung in [`mm/slub.rs`](../../crates/kernel/src/mm/slub.rs)).
 
 ---
 
@@ -292,7 +292,7 @@ pub struct NetControlFrame {
 
 - **Kein implizites Vertrauen auf L2:** Auch wenn Bluetooth (`LE Secure Connections` / `BR/EDR`) und WLAN (`WPA2` bzw. langfristig `WPA3-SAE` auf fähigen Chips) L2-Verschlüsselung bieten, gilt jedes Funkmedium als potenziell kompromittiert.
 - **Kryptografische Identität & bestehende Repo-Basis:**
-  - [`crates/common/src/ed25519.rs`](../crates/common/src/ed25519.rs) liefert bereits **`#![forbid(unsafe_code)]`**, `#![no_std]`, **`Sha512`** und strikte RFC-8032-**Ed25519-Verifikation** (reine 64-/128-Bit-Integer-Arithmetik ohne AVX/SSE4.1, sofort `A1181`-tauglich).
+  - [`crates/common/src/ed25519.rs`](../../crates/common/src/ed25519.rs) liefert bereits **`#![forbid(unsafe_code)]`**, `#![no_std]`, **`Sha512`** und strikte RFC-8032-**Ed25519-Verifikation** (reine 64-/128-Bit-Integer-Arithmetik ohne AVX/SSE4.1, sofort `A1181`-tauglich).
   - **Noch zu ergänzen (ebenfalls `#![forbid(unsafe_code)]`, ohne AVX/SSE4.1-Zwang):** Ed25519-Signierung, **`X25519`** (ECDH), **`ChaCha20-Poly1305`** (AEAD) und **`BLAKE2s`** oder **`SHA-256`** (für Noise & IID).
 - **CSPRNG & `RDRAND`-Schutzregel (`AGENTS.md`):**
   - `rdrand` darf **ausschließlich nach Prüfung von `CPUID.01H:ECX[30]`** ausgeführt werden (`A1181` Core 2 Duo hat kein `RDRAND`!).
@@ -315,7 +315,7 @@ Gemäß den FerrumOS-Diagnoseregeln (`AGENTS.md`, echte MacBooks ohne `COM1`-Kon
 
 ## 10. Angepasste Umsetzungs-Roadmap (Post-`v1.0`, Meilensteine `N0`–`N6`)
 
-Voraussetzung: Abschluss der aktuellen `v1.0`-Kernmeilensteine gemäß [`roadmap.md`](roadmap.md) (bzw. expliziter Start durch den Nutzer).
+Voraussetzung: Abschluss der aktuellen `v1.0`-Kernmeilensteine gemäß [`roadmap.md`](../roadmap.md) (bzw. expliziter Start durch den Nutzer).
 
 | Phase | Titel | Schwerpunkt & Verifikationsziel |
 |---|---|---|

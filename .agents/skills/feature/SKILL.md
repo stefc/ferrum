@@ -32,7 +32,7 @@ oder die Planungsarbeit (`.worktrees/research`) zu beeinträchtigen.
    - Existiert der Branch noch nicht, zweige standardmäßig von `dev` ab (sofern der Nutzer
      keine andere Basis angibt).
    - Prüfe bei Bedarf, ob ein zugehöriges Backlog-Ticket (`[TD-XX]`/`[PERF-XX]`/`[UX-XX]`),
-     GitHub-Issue (`#<N>`) oder Planungsdokument (`docs/<slug>-plan.md`) existiert.
+     GitHub-Issue (`#<N>`) oder Planungsdokument (`docs/research/<slug>-plan.md`) existiert.
 3. **Scope-Grenze:**
    - Bearbeite ausschließlich das angefragte Feature. Taste keine laufenden Milestone-Arbeiten
      in `<orig>` (`dev`) oder `.worktrees/implement` an.

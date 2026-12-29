@@ -21,7 +21,7 @@ Strukturierter Start-Workflow für den nächsten FerrumOS-Milestone auf `dev`. S
      neue Icon-Farbe in `assets/ferrum.png`, aktualisierte `BOOT_LABEL`-Strings).
 2. **Quellen für den Milestone-Umfang lesen:**
    - `docs/roadmap.md`: exakte Zielsetzung, Risiken und Checkliste für **Sprint `<N>` / Milestone `M<N>`**.
-   - `docs/milestone-<N-1>-abschlussbericht.md`: offene Follow-ups oder bekannte Einschränkungen aus dem
+   - `docs/report/milestone-<N-1>-abschlussbericht.md`: offene Follow-ups oder bekannte Einschränkungen aus dem
      Vorgänger-Milestone prüfen.
    - `docs/backlog-plan.md`: prüfen, ob 1–3 kleine, architektonisch passende Backlog-Pakete sinnvoll
      mitgebündelt werden können (nur nach Rücksprache mit dem Nutzer; keinen Scope-Creep erzeugen).

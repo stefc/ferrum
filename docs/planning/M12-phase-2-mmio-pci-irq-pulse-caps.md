@@ -3,7 +3,7 @@
 ## 1. Zielsetzung
 
 Stellt die ersten beiden `Phase-B`-Hardware-Capabilities gemäß
-[`docs/PROCESS_IPC_SPEC.md` §10.2](../PROCESS_IPC_SPEC.md) und `[TD-31]`
+[`docs/spec/PROCESS_IPC_SPEC.md` §10.2](../spec/PROCESS_IPC_SPEC.md) und `[TD-31]`
 ([#54](https://github.com/stefc/ferrum/issues/54)) bereit: geräte- und BAR-grenzengeprüfte
 `DeviceMmio`-Mappings über `sys_mem_map`, BDF-isolierten PCI-Config-Space-Zugriff (`PciDevice`) sowie
 Zero-SIMD-IRQ-zu-Pulse-Forwarding (`IrqControl`) mit deterministischem Level-`INTx`-Mask-before-EOI- und

@@ -20,7 +20,7 @@ finalen `0`-Symbol-Rückbaus `d2c1ad6` als `[TD-36]` offen)**
 ## 1. Testzusammenfassung (QEMU/OVMF & echte MacBook-Hardware)
 
 Milestone 12 wurde in zwei aufeinander aufbauenden Wellen umgesetzt: zunächst die sechs Kernphasen von
-[`docs/planning/M12.md`](planning/M12.md) (`626c172`..`b1c085c`, auf allen vier MacBooks als
+[`docs/planning/M12.md`](../planning/M12.md) (`626c172`..`b1c085c`, auf allen vier MacBooks als
 `v0.12.175+5deda6d` verifiziert) sowie anschließend der vollständige vierphasige
 **`0`-Symbol-Ring-0-HAL-Rückbau**
 (`55cf197`..`e7a76ec`, Merge `d2c1ad6`), der `ferrum-hal-audio`, `ferrum-hal-usb`, `ferrum-hal-storage` und
@@ -86,28 +86,28 @@ auf die exFAT-Partition (`/mnt/data`):
 
 ### 2.2 Phase 2 & 3 – Hardware-Capabilities (`DeviceMmio`, `PciDevice`, `IrqControl`, `DmaMem`) & Ring-0-Intel-`VT-d` (`55aa7b9`, `fa065e7`)
 - **`DeviceMmio` (`UC`/`PAT-WC`):** BAR-grenzengeprüftes Mapping (`PTE_USER | PTE_NX`, niemals Rückgabe von
-  MMIO-Adressen an den RAM-Buddy) in [`crates/kernel/src/ipc/shmem.rs`](../crates/kernel/src/ipc/shmem.rs).
+  MMIO-Adressen an den RAM-Buddy) in [`crates/kernel/src/ipc/shmem.rs`](../../crates/kernel/src/ipc/shmem.rs).
 - **`PciDevice`-Gateway:** BDF-isoliert mit ECAM-Unterstützung und striktem `MSE`-Schutz aktiver
   Display-Controller (`class == 0x03`,
-  [`crates/kernel/src/ipc/pci_cap.rs`](../crates/kernel/src/ipc/pci_cap.rs)).
+  [`crates/kernel/src/ipc/pci_cap.rs`](../../crates/kernel/src/ipc/pci_cap.rs)).
 - **`IrqControl`-Pulses:** Zero-SIMD-ISR-Stubs (`0x40..=0x4F`) maskieren Level-`INTx` vor `LAPIC EOI`,
   senden `O(1)`-Pulses und demaskieren erst bei `OP_IRQ_ACK`
-  ([`crates/kernel/src/ipc/irq_ctrl.rs`](../crates/kernel/src/ipc/irq_ctrl.rs)).
+  ([`crates/kernel/src/ipc/irq_ctrl.rs`](../../crates/kernel/src/ipc/irq_ctrl.rs)).
 - **`DMAR` + Ring-0-`VT-d`-Domänen (`[TD-31]` `#54`):** Vollständiger `DRHD`/`RMRR`/`DeviceScope`-Parser
   und `3-/4-Level`-Second-Level-Domänen-Engine
-  ([`crates/kernel/src/mm/vtd.rs`](../crates/kernel/src/mm/vtd.rs))
+  ([`crates/kernel/src/mm/vtd.rs`](../../crates/kernel/src/mm/vtd.rs))
   mit `RMRR`-1:1-Mapping, `ECAP.C`-`clflush`, `GSTS.IRES`-Erhalt und `BypassDirectDma32` für `A1181` sowie
   `DmaPool`/`DmaMem` in `ZoneDma32`
-  ([`crates/kernel/src/ipc/dma_mem.rs`](../crates/kernel/src/ipc/dma_mem.rs)).
+  ([`crates/kernel/src/ipc/dma_mem.rs`](../../crates/kernel/src/ipc/dma_mem.rs)).
 
 ### 2.3 Phase 4–6 & vollständiger `0`-Symbol-Ring-0-HAL-Rückbau (`20a695d`..`b1c085c`, `55cf197`..`e7a76ec`)
 - **`ferrum-user-rt` Ring-3-Treiber-SDK:** Deterministischer `#![no_std]`-`FreeListHeap`
-  ([`crates/user-rt/src/alloc_rt.rs`](../crates/user-rt/src/alloc_rt.rs), `#[global_allocator]` über
+  ([`crates/user-rt/src/alloc_rt.rs`](../../crates/user-rt/src/alloc_rt.rs), `#[global_allocator]` über
   `HandleEntry::HeapPool`, `0` AVX/SSE4.1/`lzcnt`), `UserHalPlatform`, `UserPciBus`, `IrqPulseHandle` und
-  `64-KiB`-`SharedMem`-IPC-Bridge ([`crates/common/src/drv_ipc.rs`](../crates/common/src/drv_ipc.rs),
-  [`crates/kernel/src/ipc/driver_rpc.rs`](../crates/kernel/src/ipc/driver_rpc.rs)).
+  `64-KiB`-`SharedMem`-IPC-Bridge ([`crates/common/src/drv_ipc.rs`](../../crates/common/src/drv_ipc.rs),
+  [`crates/kernel/src/ipc/driver_rpc.rs`](../../crates/kernel/src/ipc/driver_rpc.rs)).
 - **Ring-0-Supervisor (`[SUPV-RESTART]`):**
-  [`crates/kernel/src/proc/supervisor.rs`](../crates/kernel/src/proc/supervisor.rs)
+  [`crates/kernel/src/proc/supervisor.rs`](../../crates/kernel/src/proc/supervisor.rs)
   pinnt alle 4 Treiber-ELFs in `VerifiedElfCache`, delegiert Hardware-Capabilities pro Domäne (`vfs-server`
   erhält strikt **`0` Hardware-Capabilities**!), isoliert Faults (`BME=0` → IRQ-Mask → `VT-d`-Flush →
   `PeerDead`) und startet abgestürzte Server samt kaskadierendem Re-Bind über
@@ -154,13 +154,13 @@ auf die exFAT-Partition (`/mnt/data`):
   `intel-iommu`, `a1181` `core2duo` OHCI & `a1278_drvkill`).
 - **Echte MacBook-Hardware:** Alle 4 Zielgeräte (`A1181`, `A1278`, `A1425`, `A1502`) am 29.12.2026 auf
   `v0.12.175+5deda6d` verifiziert (vollständige Logs in §1.1 &
-  [`docs/audio-benchmarks.md` §7](audio-benchmarks.md)).
+  [`docs/audio-benchmarks.md` §7](../audio-benchmarks.md)).
 
 ---
 
 ## 4. Offene Punkte, Top-5-Tech-Debts & Ausblick auf M13
 
-1. **Top-5-Tech-Debts aus dem M12-Audit (neu in [`docs/backlog-plan.md`](backlog-plan.md) erfasst, plus
+1. **Top-5-Tech-Debts aus dem M12-Audit (neu in [`docs/backlog-plan.md`](../backlog-plan.md) erfasst, plus
    `[PERF-08]` [#60](https://github.com/stefc/ferrum/issues/60)):**
    - **`[TD-35]`** `VT-d` Hardware-Root-Table-Commit (`RTADDR`/`GCMD_SRTP`/`GCMD_TE`) & `FSTS`/`FRCD`-Handler
      auf echter `A1278`–`A1502`-Hardware (aktuell konservativ zum Schutz von `GSTS.IRES=1` als
@@ -180,4 +180,4 @@ auf die exFAT-Partition (`/mnt/data`):
 2. **Nächster Meilenstein:** **Milestone M13** (*Font-Rendering mit `FGF` – `boot.fgf` & `jetbrains-mono.fgf`
    mit gestaffelten Bootloader-/Kernel-Tiers –, `FeTerm`-Zellraster-Terminal, `vte`-Escape-Sequenzen,
    Truecolor
-   & Nerd-Font-Shell-Prompt*, siehe [`docs/roadmap.md`](roadmap.md)).
+   & Nerd-Font-Shell-Prompt*, siehe [`docs/roadmap.md`](../roadmap.md)).

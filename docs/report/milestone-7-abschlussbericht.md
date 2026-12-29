@@ -9,7 +9,7 @@
 
 ## 1. Testzusammenfassung (QEMU/OVMF & echte MacBook-Hardware)
 
-Milestone 7 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M7.md`](planning/M7.md)) inklusive drei integrierter Backlog-Pakete umgesetzt und sowohl in QEMU/OVMF (xHCI-Direkt- sowie EHCI-Hub-Split-Topologie) als auch auf den vier unterstützten MacBook-Generationen verifiziert:
+Milestone 7 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M7.md`](../planning/M7.md)) inklusive drei integrierter Backlog-Pakete umgesetzt und sowohl in QEMU/OVMF (xHCI-Direkt- sowie EHCI-Hub-Split-Topologie) als auch auf den vier unterstützten MacBook-Generationen verifiziert:
 
 | Testprofil / Gerät | USB- & Tastatur-Topologie | Geprüfte Schwerpunkte | Ergebnis |
 | --- | --- | --- | --- |
@@ -77,5 +77,5 @@ Milestone 7 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M7.md`](p
 
 ## 4. Offene Punkte & Ausblick
 
-1. **Nächster Meilenstein – Milestone M8 (`v0.8.0`, Massenspeicher / SATA-AHCI & GPT):** AHCI-Controller-Initialisierung, DMA-Sektor-Zugriffe, GPT-Partitionstabellen-Parser und `BlockDevice`-Trait — strikt unter Beachtung der Speicher-Sicherheitsregel (niemals gegen das produktive interne macOS-Volume schreiben; Tests ausschließlich in QEMU und gegen dedizierte Testmedien, vgl. [`docs/roadmap.md`](roadmap.md)).
-2. **Tastatur-Komfort & Tech-Debt-Backlog ([`docs/backlog-plan.md`](backlog-plan.md)):** Vollständiger `MacUsAnsi`-Ausbau mit `Cmd + Space`-Live-Toggle (`DE ↔ US`), persistente `1-Byte`-NVRAM-Variable `KeyboardLayout`, `Fn + PowerOn` → kontrollierter `ACPI S5`-Shutdown sowie `xHCI`-Hotplug-Slot-Teardown und erweitertes `MCFG`-ECAM-Bus-Mapping für M8+.
+1. **Nächster Meilenstein – Milestone M8 (`v0.8.0`, Massenspeicher / SATA-AHCI & GPT):** AHCI-Controller-Initialisierung, DMA-Sektor-Zugriffe, GPT-Partitionstabellen-Parser und `BlockDevice`-Trait — strikt unter Beachtung der Speicher-Sicherheitsregel (niemals gegen das produktive interne macOS-Volume schreiben; Tests ausschließlich in QEMU und gegen dedizierte Testmedien, vgl. [`docs/roadmap.md`](../roadmap.md)).
+2. **Tastatur-Komfort & Tech-Debt-Backlog ([`docs/backlog-plan.md`](../backlog-plan.md)):** Vollständiger `MacUsAnsi`-Ausbau mit `Cmd + Space`-Live-Toggle (`DE ↔ US`), persistente `1-Byte`-NVRAM-Variable `KeyboardLayout`, `Fn + PowerOn` → kontrollierter `ACPI S5`-Shutdown sowie `xHCI`-Hotplug-Slot-Teardown und erweitertes `MCFG`-ECAM-Bus-Mapping für M8+.

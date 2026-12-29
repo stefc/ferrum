@@ -1,6 +1,6 @@
 # Plan: Automatisches Kernel-Boot-Timing-Log auf dem Bootstick (`/mnt/data` `exFAT` & `BootInfo` v9)
 
-**Tracking:** Backlog-Ticket `[UX-12]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue
+**Tracking:** Backlog-Ticket `[UX-12]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue
 [#58](https://github.com/stefc/ferrum/issues/58)
 
 ## 1. Zielsetzung & Ehrlicher Code-IST-Abgleich
@@ -12,23 +12,23 @@ serielle Konsole (`COM1`) stehen die detaillierten Kernel-Bootup-Zeiten bislang 
 Stick zur Auswertung bereit.
 
 ### Code-IST-Stand
-- **Bootloader ([`crates/boot/src/main.rs`](../crates/boot/src/main.rs)):** Schreibt
+- **Bootloader ([`crates/boot/src/main.rs`](../../crates/boot/src/main.rs)):** Schreibt
   `<MODELL>-<YYYYMMDD-HHMMSS>-boot.log` über `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` unmittelbar vor
   `ExitBootServices()` auf die `FAT32`-ESP und übergibt `boot_start_tsc` + `tsc_hz` in `BootInfo.anim`.
-- **Kernel-Zeitmessung ([`crates/kernel/src/services.rs`](../crates/kernel/src/services.rs),
-  [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs),
-  [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs),
-  [`crates/kernel/src/hud/transition.rs`](../crates/kernel/src/hud/transition.rs)):** Der Kernel erfasst
+- **Kernel-Zeitmessung ([`crates/kernel/src/services.rs`](../../crates/kernel/src/services.rs),
+  [`crates/kernel/src/main.rs`](../../crates/kernel/src/main.rs),
+  [`crates/kernel/src/runtime.rs`](../../crates/kernel/src/runtime.rs),
+  [`crates/kernel/src/hud/transition.rs`](../../crates/kernel/src/hud/transition.rs)):** Der Kernel erfasst
   bereits alle `11` Bootphasen (`KernelEntry`, `Protection`, `MemoryPatWc`, `AcpiIrq`, `PciScan`, `UsbEnum`,
   `Storage`, `AutoMount`, `KernelReady`, `HudPrebake`, `UiSettled`) per `RDTSC` in `BOOT_STAGE_TIMELINE` sowie
   `boot_duration_raw_ms` / `boot_duration_5ms` beim Einrasten des Nord-Panels
   (`dispatch::commit_nvram_and_log()`). Diese Messwerte existieren jedoch nur im RAM (`bootchart`-Applet in
-  [`crates/coreutils/src/main.rs`](../crates/coreutils/src/main.rs)), auf `COM1` sowie 1-Byte-quantisiert im
+  [`crates/coreutils/src/main.rs`](../../crates/coreutils/src/main.rs)), auf `COM1` sowie 1-Byte-quantisiert im
   UEFI-NVRAM (`BootConfig`).
-- **Dateisystem & USB-Stick ([`crates/hal-fs/src/lib.rs`](../crates/hal-fs/src/lib.rs),
-  [`crates/kernel/src/fs/automount.rs`](../crates/kernel/src/fs/automount.rs),
-  [`scripts/init-usb.sh`](../scripts/init-usb.sh),
-  [`scripts/update-usb-efi.sh`](../scripts/update-usb-efi.sh)):** Partition 1 (`/boot/efi`, `FAT32`) ist im
+- **Dateisystem & USB-Stick ([`crates/hal-fs/src/lib.rs`](../../crates/hal-fs/src/lib.rs),
+  [`crates/kernel/src/fs/automount.rs`](../../crates/kernel/src/fs/automount.rs),
+  [`scripts/init-usb.sh`](../../scripts/init-usb.sh),
+  [`scripts/update-usb-efi.sh`](../../scripts/update-usb-efi.sh)):** Partition 1 (`/boot/efi`, `FAT32`) ist im
   Kernel bewusst strikt **Read-Only** (`0 B` FAT32-Schreibcode). Gleichzeitig legen `init-usb.sh` und
   `update-usb-efi.sh` standardmäßig Partition 2 (`FERRUM-DATA` / `PARTLABEL=FERRUM-TEST`, `512 MiB` `exFAT`)
   auf demselben Stick an, die der Kernel automatisch **Read/Write unter `/mnt/data`** (mit
@@ -44,7 +44,7 @@ und durchgängiger End-to-End-Zeitleiste über `BootInfo` v9.
 
 ## 2. Sequenz- & Architekturdiagramm
 
-![Sequenz- & Architekturdiagramm: Automatisches Kernel-Boot-Timing-Log auf dem Bootstick](../assets/kernel-bootlog-sequence.png)
+![Sequenz- & Architekturdiagramm: Automatisches Kernel-Boot-Timing-Log auf dem Bootstick](../../assets/kernel-bootlog-sequence.png)
 
 ```mermaid
 sequenceDiagram
@@ -83,7 +83,7 @@ sequenceDiagram
 ## 4. Detailentwurf & Betroffene Komponenten
 
 ### 4.1 Bootloader-zu-Kernel-Timing-Handoff (`BootInfo` v9, Cross-Bitness `400 B`)
-- **[`crates/common/src/lib.rs`](../crates/common/src/lib.rs):**
+- **[`crates/common/src/lib.rs`](../../crates/common/src/lib.rs):**
   - `FERRUM_BOOT_ABI_VERSION` von `8` auf `9` erhöhen.
   - Die beiden reservierten Felder `reserved: [u64; 2]` (`16 B`, Gesamtgröße von `BootInfo` bleibt
     bit-identisch `400 B` zwischen `i686` und `x86_64`) typisiert ersetzen:
@@ -95,26 +95,26 @@ sequenceDiagram
       + Post-`ExitBootServices`-Zeitleiste zeigt.
   - Reine Pack-/Unpack-Helfer (`pack_boot_log_ts`, `unpack_boot_log_ts`, `pack_boot_stage_ms`,
     `unpack_boot_stage_ms`) inkl. Compile-Time-`offset_of!`- und Unit-Tests ergänzen.
-- **[`crates/boot/src/main.rs`](../crates/boot/src/main.rs):**
+- **[`crates/boot/src/main.rs`](../../crates/boot/src/main.rs):**
   - `format_log_filename` liefert zusätzlich `boot_log_ts_packed: u64` aus `read_efi_time`.
   - Dauer von `read_boot_file_to_pages`/LZ4-Entpacken (`kernel_load_ms`), `preload_driver_modules`
     (`drv_preload_ms`) und Gesamt-Pre-Handoff (`handoff_ms` ab `boot_entry_tsc`) per `read_tsc()` erfassen und
     zusammen mit `splash_init_ms` in `BootInfo` eintragen.
 
 ### 4.2 Mikrosekunden-Präzision & reine ASCII-Formatierung (`ferrum-kernel`)
-- **[`crates/kernel/src/services.rs`](../crates/kernel/src/services.rs):**
+- **[`crates/kernel/src/services.rs`](../../crates/kernel/src/services.rs):**
   - `BootStageTimeline::stage_us(&self, stage: BootStage) -> Option<u64>` ergänzen (ohne Änderung an
     `BootStage::COUNT = 11` oder `BootchartWire = 288 B` in
-    [`crates/common/src/uabi_wire.rs`](../crates/common/src/uabi_wire.rs) → volle ABI-Kompatibilität mit
+    [`crates/common/src/uabi_wire.rs`](../../crates/common/src/uabi_wire.rs) → volle ABI-Kompatibilität mit
     `coreutils.elf`).
-- **[`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs):**
+- **[`crates/kernel/src/runtime.rs`](../../crates/kernel/src/runtime.rs):**
   - In `KernelRuntimeState` ergänzen und in `alloc_kernel_runtime_state` explizit initialisieren
     (`alloc_zeroed`-Invariante!):
     - `pub(crate) boot_log_persisted: bool` (`.write(false)`)
     - `pub(crate) ring3_discover_ms: u64` (`.write(0)`, in `init_pci_and_usb` rund um
       `boot_discover_and_selftest_utilities` per `RDTSC` gemessen, um den M11-Anteil zwischen `AutoMount` und
       `KernelReady` separat sichtbar zu machen).
-- **[`crates/kernel/src/shell/bootchart.rs`](../crates/kernel/src/shell/bootchart.rs):**
+- **[`crates/kernel/src/shell/bootchart.rs`](../../crates/kernel/src/shell/bootchart.rs):**
   - Host-testbare Struktur `KernelBootLogMeta<'a>` sowie reine Formatierer:
     - `format_kernel_log_filename(model_prefix: &str, packed_ts: u64, rtc_utc: RtcDateTime) -> String`
       (bevorzugt `packed_ts` → exakter Partner-Name `<MODELL>-<YYYYMMDD-HHMMSS>-kernel.log`; Fallback auf
@@ -158,9 +158,9 @@ UI-Settled        1815      +295    1815205  [..................................
 ```
 
 ### 4.3 Einmalige Auto-Persistenz nach `UiSettled` (`hud/` & `fs/`)
-- **[`crates/kernel/src/fs/mod.rs`](../crates/kernel/src/fs/mod.rs):**
+- **[`crates/kernel/src/fs/mod.rs`](../../crates/kernel/src/fs/mod.rs):**
   - Kleiner Read-Only-Helper `pub fn has_rw_exfat_mount(&self, mountpoint: &str) -> bool`.
-- **[`crates/kernel/src/hud/dispatch.rs`](../crates/kernel/src/hud/dispatch.rs):**
+- **[`crates/kernel/src/hud/dispatch.rs`](../../crates/kernel/src/hud/dispatch.rs):**
   - `#[inline(never)] pub(crate) fn maybe_persist_kernel_boot_log(...)` (eigenes schlankes Stack-Frame
     `< 1.024 B`, Textaufbau auf dem Heap):
     1. Prüft einmalig `rt.hud.logged_slide_locked && !rt.boot_log_persisted` und setzt sofort
@@ -173,7 +173,7 @@ UI-Settled        1815      +295    1815205  [..................................
        `m.volume.sync(&mut io)` → `flush_disk()` mit `SCSI SYNCHRONIZE CACHE`).
     5. Protokolliert Ergebnis (`[BOOTLOG] saved /mnt/data/... (N B, M ms)` bzw. nicht-fatales `[BOOTLOG-ERR]`)
        auf `COM1` und ins Nord-TTY.
-- **[`crates/kernel/src/hud/loop_tick.rs`](../crates/kernel/src/hud/loop_tick.rs):**
+- **[`crates/kernel/src/hud/loop_tick.rs`](../../crates/kernel/src/hud/loop_tick.rs):**
   - Aufruf von `dispatch::maybe_persist_kernel_boot_log(...)` unmittelbar nach
     `transition::step_slide_transition(...)`, wo `plat: &mut KernelHalPlatform` und `audio_ctx` bereits
     vorliegen (`step_slide_transition` behält seine Signatur).
@@ -201,7 +201,7 @@ UI-Settled        1815      +295    1815205  [..................................
     (Limit `2.048 B`), `kernel_main <= 1.536 B`; Core-2-Duo-/Ivy-Bridge-ISA-Reinheit unverändert.
 - **QEMU/OVMF Dual-Partition-Smoke (`make test-qemu-smoke`):**
   - Im Dual-Partition-Fall (`make_dual_fat_exfat_usb` in
-    [`scripts/smoke-test-qemu.py`](../scripts/smoke-test-qemu.py)) erscheint `[BOOTLOG] saved /mnt/data/` auf
+    [`scripts/smoke-test-qemu.py`](../../scripts/smoke-test-qemu.py)) erscheint `[BOOTLOG] saved /mnt/data/` auf
     `COM1`; Rücklesen via `ls /mnt/data` / `cat` sowie `fsck.exfat` bestätigen intakte `exFAT`-Metadaten und
     monotone Phasenwerte (`Kernel-Entry` bis `UI-Settled`).
   - Auf Single-Partition-Images erscheint sauber `[BOOTLOG] skip: /mnt/data not mounted rw` ohne Fehler.

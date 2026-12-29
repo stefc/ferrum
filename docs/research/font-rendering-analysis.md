@@ -2,7 +2,7 @@
 
 Dieses Dokument fasst die empirische Funktions- und Speicheranalyse der beiden Font-Renderer in **ϜerrumΩΣ** zusammen, begründet die Wahl der
 analytischen Kurven-Primitive (**Kreis-/Ellipsenbögen `A`**, **Superellipsen $L_p$**, **Catmull-Rom-Splines `CR`**) und leitet daraus die
-Einbettungsstrategie für das normativ spezifizierte **Ferrum Glyph Format (`FGF v1.0`, [`docs/FGF_SPEC.md`](FGF_SPEC.md))** inklusive
+Einbettungsstrategie für das normativ spezifizierte **Ferrum Glyph Format (`FGF v1.0`, [`docs/spec/FGF_SPEC.md`](../spec/FGF_SPEC.md))** inklusive
 Conformance-Tier-Auswahl und Größenbilanz ab.
 
 ---
@@ -10,7 +10,7 @@ Conformance-Tier-Auswahl und Größenbilanz ab.
 ## 1. Ist-Zustand der beiden Font-Renderer
 
 ### 1.1 Prozedurale Vektor-Spline-Font (Bootscreen & Fehlerbanner)
-- **Quelle:** [`crates/common/src/font.rs`](../crates/common/src/font.rs)
+- **Quelle:** [`crates/common/src/font.rs`](../../crates/common/src/font.rs)
 - **Kurven & Rasterung:** Jede Glyphe besteht aus einem kompakten Bytecode aus `MoveTo` (`M`), `LineTo` (`L`) und quadratischen Bézier-Kurven (`Q`)
   mit `4+4`-Bit-Gitterkoordinaten (`1 Byte` pro Punkt). `tessellate_glyph` wertet `Q` über Bernstein-Gewichte in reiner Integer-Arithmetik in
   Liniensegmente aus; `dist_sq_seg_i32` berechnet den quadrierten Abstand per linearer `Q8`-Fixpunkt-Projektion (`1/16 px` SDF) ohne `f32`/`libm`.
@@ -20,9 +20,9 @@ Conformance-Tier-Auswahl und Größenbilanz ab.
   (`1.222` `4-Bit`-Koordinaten) belegen **`1.060 B` (`1,04 KiB`)** reinen Pfad-Bytecode.
 
 ### 1.2 JetBrains-Mono-Atlas-Renderer („Forge Glass“-Terminal-Konsole)
-- **Quellen:** [`scripts/gen-jetbrains-spline-font.py`](../scripts/gen-jetbrains-spline-font.py),
-  [`crates/kernel/src/graphics/jetbrains_mono_data.rs`](../crates/kernel/src/graphics/jetbrains_mono_data.rs) und
-  [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs)
+- **Quellen:** [`scripts/gen-jetbrains-spline-font.py`](../../scripts/gen-jetbrains-spline-font.py),
+  [`crates/kernel/src/graphics/jetbrains_mono_data.rs`](../../crates/kernel/src/graphics/jetbrains_mono_data.rs) und
+  [`crates/kernel/src/graphics/atlas.rs`](../../crates/kernel/src/graphics/atlas.rs)
 - **Kurven & Rasterung:** Die TrueType-`glyf`-Tabellen (`JetBrains Mono Regular & Bold`, ASCII `0x20..=0x7E`, `95 × 2 = 190` Glyphen) bestehen aus
   quadratischen Bézier-Splines, die offline mit `FLATTEN_STEPS = 4` in geschlossene `i16`-Polygone abgeflacht werden. Zur Laufzeit rastert
   `collect_scanline_hits` die Kanten per linearer Scanline-Interpolation (`x0 + (py - y0) * (x1 - x0) / (y1 - y0)`) und Even-Odd-SSAA (`4×4`
@@ -150,9 +150,9 @@ flowchart LR
 
 ## 4. Zielformat `FGF v1.0` & Tier-Empfehlung für Bootloader und Kernel
 
-Die in Abschnitt 3 definierten Kurven-Primitive sind normativ im **Ferrum Glyph Format (`FGF v1.0`)** spezifiziert ([`docs/FGF_SPEC.md`](FGF_SPEC.md);
-Referenz-Encoder/VM: [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py), Testvektoren & `512×512`-RGBA-Renderings:
-[`assets/fgf-showcase/`](../assets/fgf-showcase/)). `FGF v1.0` staffelt alle Fähigkeiten nach Implementierungskomplexität und Einsatzhäufigkeit in
+Die in Abschnitt 3 definierten Kurven-Primitive sind normativ im **Ferrum Glyph Format (`FGF v1.0`)** spezifiziert ([`docs/spec/FGF_SPEC.md`](../spec/FGF_SPEC.md);
+Referenz-Encoder/VM: [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py), Testvektoren & `512×512`-RGBA-Renderings:
+[`assets/fgf-showcase/`](../../assets/fgf-showcase)). `FGF v1.0` staffelt alle Fähigkeiten nach Implementierungskomplexität und Einsatzhäufigkeit in
 fünf strikt kumulative Conformance-Tiers (`0 Basic` $\subset$ `1 Small` $\subset$ `2 Medium` $\subset$ `3 Large` $\subset$ `4 Extra Large`).
 
 ### 4.1 Empfohlene `FGF`-Conformance-Tiers in ϜerrumΩΣ
@@ -232,7 +232,7 @@ aller 94 sichtbaren Zeichen belegen in Stufe 3a nur noch `~2,3 KiB` bzw. im Schn
 > [!NOTE]
 > **Methodischer Status (Messung vs. Hochrechnung):** Die Kontur-, Punkt-, Opcode- und `.rodata`-Werte des Bootscreen-Fonts (`font.rs`) und des
 > 95-Glyphen-Kernel-Fonts (`jetbrains_mono_data.rs`) sowie das Bit-Packing der `19` Referenzvektoren in
-> [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py) sind **empirisch exakt vermessen**. Die Größen für die Überführung sämtlicher ~`1.388`
+> [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py) sind **empirisch exakt vermessen**. Die Größen für die Überführung sämtlicher ~`1.388`
 > Glyphen von `JetBrainsMono-Regular.ttf` (`~40–62 KiB`) basieren auf einer **analytischen Bottom-up-Rechnung** über die TTF-Tabellengrößen und
 > gemessenen Konturklassen; ein automatischer `TTF -> FGF`-Curve-Fitter (Least-Squares-Fitting von `Q`-Ketten auf `LP`/`A` und automatisches
 > `SUBR`-Mining) ist noch offen.

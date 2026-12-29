@@ -1,7 +1,7 @@
 //! Generationsbasierte Prozess-Identität (`ProcessId`), `Rights`-Bitmaske,
 //! `Errno`-Syscall-Fehlercodes und 32-Slot-Capability-Tabelle (`HandleTable`).
 //!
-//! Striktes *No Ambient Authority*-Modell gemäß `docs/PROCESS_IPC_SPEC.md` §2 & §4:
+//! Striktes *No Ambient Authority*-Modell gemäß `docs/spec/PROCESS_IPC_SPEC.md` §2 & §4:
 //! Jeder Zugriff erfolgt über einen lokalen Integer-Index (`0..32`), und Delegation
 //! bei `sys_spawn` kann Rechte ausschließlich abschwächen (*Attenuation-Only*),
 //! niemals eskalieren.
@@ -27,7 +27,7 @@ pub const RIGHT_EXEC: u16 = 1 << 5;
 pub const RIGHTS_ALL: u16 =
     RIGHT_CALL | RIGHT_PULSE | RIGHT_READ | RIGHT_WRITE | RIGHT_DELEGATE | RIGHT_EXEC;
 
-/// Standardisierte negative Syscall-Fehlercodes gemäß `docs/PROCESS_IPC_SPEC.md` §7.4.
+/// Standardisierte negative Syscall-Fehlercodes gemäß `docs/spec/PROCESS_IPC_SPEC.md` §7.4.
 #[repr(i64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Errno {

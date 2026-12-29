@@ -3,7 +3,7 @@
 ## 1. Zielsetzung
 
 Implementiert den normativen Terminal-Kern **`FeTerm` (`FeTerm-SPEC-1.0`,
-[`docs/FeTerm_SPEC.md`](../FeTerm_SPEC.md), [#26](https://github.com/stefc/ferrum/issues/26))** als
+[`docs/spec/FeTerm_SPEC.md`](../spec/FeTerm_SPEC.md), [#26](https://github.com/stefc/ferrum/issues/26))** als
 vollständig Host-testbares `#![no_std]`-Subsystem in `crates/kernel/src/feterm/`: ein `alloc_zeroed`-sicheres
 Zellraster mit `32-Byte`-`FeTermStyle`, Dual-Screen (`Primary` + `?1049h` `Alternate Screen`), inkrementellem
 `[u64; 4]`-Dirty-Cell-Rendering bei `120 Hz` (`0` VRAM-Reads), Rechteck-Standardansicht (`orient = 0`) samt

@@ -32,7 +32,7 @@ den gesamten `v0.10.0`-Stand mit einem automatisierten Multi-Target-QEMU-Smoke-T
      Paging/Offset-Streaming ohne hartes `16-KiB`-Abbruch-Limit (`[TD-15]`-Verbesserung + `cp`/`mv` für
      `/mnt/data`).
 2. **`elfinfo <pfad>` – `#![forbid(unsafe_code)]`-ELF64- & `PT_NOTE`-Inspektor (`[UX-07]`, M11-Vorläufer):**
-   - Eigenständiges, bereits zu 100 % nach [`docs/PROCESS_IPC_SPEC.md`](../PROCESS_IPC_SPEC.md) §3 gebautes
+   - Eigenständiges, bereits zu 100 % nach [`docs/spec/PROCESS_IPC_SPEC.md`](../spec/PROCESS_IPC_SPEC.md) §3 gebautes
      `#![forbid(unsafe_code)]`-Verifier-Modul (`crates/common/src/elf_verify.rs`):
      - Prüft `ELF64`-Header, Segment-Alignment, Adressgrenzen und striktes `W^X` (`PF_W | PF_X` → Fehler).
      - Parst `PT_NOTE`-Einträge vom Owner `"FERRUM\0\0"` (`NOTE_TYPE_SIG1` User-ELF64, `NOTE_TYPE_APPLETS1`

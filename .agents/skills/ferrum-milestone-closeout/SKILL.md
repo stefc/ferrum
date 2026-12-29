@@ -3,7 +3,7 @@ name: ferrum-milestone-closeout
 description: >-
   Use this skill when finishing and closing out a FerrumOS milestone (M8+): running all
   quality, stack-size, ISA, and QEMU verification gates, running a Top-5 tech debt audit
-  into `docs/backlog-plan.md`, writing `docs/milestone-<N>-abschlussbericht.md`, documenting the
+  into `docs/backlog-plan.md`, writing `docs/report/milestone-<N>-abschlussbericht.md`, documenting the
   sprint's top 3 technical topics with code snippets in `docs/topics/vX.Y.Z.md`, updating
   `docs/roadmap.md` and project docs, recording honest hardware test status, committing
   cleanly on `dev`, verifying a green CI run on `dev`, and handing off to `ferrum-release-workflow`.
@@ -51,16 +51,16 @@ vgl. Skills `ferrum-qemu-testing` & `rust-uefi-qemu-testing`):
      `*.ipcbench.txt`) rein lesend (`udisksctl mount -o ro -b /dev/sdX1` & `/dev/sdX2`,
      `BypassSandbox: true`) auslesen, die Messwerte über alle 4 MacBooks systematisch auf
      Performance-Ausreißer (z. B. `Block-Storage`, `USB-Enum`, Retina-Splash-Overhead) vergleichen und
-     in `docs/audio-benchmarks.md` sowie `docs/milestone-<N>-abschlussbericht.md` festhalten.
+     in `docs/audio-benchmarks.md` sowie `docs/report/milestone-<N>-abschlussbericht.md` festhalten.
    - **Stick am Ende des Closeouts immer sauber aushängen:** Sind Partitionen des `FERRUMOS`-USB-Sticks
      beim Closeout gemountet (unabhängig davon, ob man sie selbst gemountet hat), vor dem
      Abschlussbericht bzw. Closeout-Commit `sync && udisksctl unmount` für **alle** gemounteten
      Stick-Partitionen (`sdX1` und `sdX2`) ausführen.
 
-## 2. Abschlussbericht anlegen (`docs/milestone-<N>-abschlussbericht.md`)
+## 2. Abschlussbericht anlegen (`docs/report/milestone-<N>-abschlussbericht.md`)
 
-Erstelle `docs/milestone-<N>-abschlussbericht.md` auf Deutsch im etablierten Projektformat
-(Referenz: `docs/milestone-7-abschlussbericht.md`):
+Erstelle `docs/report/milestone-<N>-abschlussbericht.md` auf Deutsch im etablierten Projektformat
+(Referenz: `docs/report/milestone-7-abschlussbericht.md`):
 
 - **Kopfblock:** Datum, Build-Ziele (Dual-EFI + 4× LZ4-Kernel), `BootInfo`-ABI-Version, Gesamtstatus
   (inkl. ehrlicher Angabe zu QEMU vs. echter Hardware).
@@ -95,7 +95,7 @@ Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulde
    - In der Übersichtstabelle den Milestone-Eintrag aktualisieren (`✅` nur bei erfülltem Milestone-Ziel)
      und eine knappe Stichwort-Zusammenfassung ergänzen.
    - Im zugehörigen Sprint-Abschnitt erledigte Punkte abhaken (`[x]`), offene Hardware- oder
-     Follow-up-Punkte ehrlich offen lassen (`[ ]`) und `docs/milestone-<N>-abschlussbericht.md` verlinken.
+     Follow-up-Punkte ehrlich offen lassen (`[ ]`) und `docs/report/milestone-<N>-abschlussbericht.md` verlinken.
 2. **Optionale Begleit-Doku prüfen (nur bei Bedarf):**
    - `docs/audio-benchmarks.md`: neue Hardware-Messwerte ohne lokale Benutzerpfade fortschreiben.
    - `AGENTS.md` / `.agents/skills/ferrum-hardware-bringup/SKILL.md`: neu entdeckte, dauerhaft
@@ -115,7 +115,7 @@ Schwerpunkte** des Sprints an:
   2. *Original-Codeschnipsel* direkt aus dem aktuellen Repo-Stand mit Dateipfad und Zeilenangabe (keine
      erfundenen Beispiele, keine lokalen `/home/...`-Pfade),
   3. *Kurze Erläuterung* der zentralen Mechanik bzw. Invariante.
-- **Staging:** `docs/topics/vX.Y.Z.md` zusammen mit `docs/milestone-<N>-abschlussbericht.md` im
+- **Staging:** `docs/topics/vX.Y.Z.md` zusammen mit `docs/report/milestone-<N>-abschlussbericht.md` im
   Abschluss-Commit auf `dev` mitnehmen.
 
 ## 5. Arbeitsbaum-Hygiene, Abschluss-Commit & grünes CI-Gate auf `dev`
@@ -124,7 +124,7 @@ Schwerpunkte** des Sprints an:
    - Keine Build-Artefakte (`target/`, `dist/`, `*.efi`, `*.img`, `*.icns`) im Commit.
    - Keine lokalen Benutzerpfade (`/home/...`) in Repo-Dateien.
    - Keine vergessenen Debug-Logs oder temporären Test-Änderungen.
-   - Alle neu geschriebenen bzw. bearbeiteten Markdown-Dokumente (`docs/milestone-<N>-abschlussbericht.md`,
+   - Alle neu geschriebenen bzw. bearbeiteten Markdown-Dokumente (`docs/report/milestone-<N>-abschlussbericht.md`,
      `docs/topics/vX.Y.Z.md`, `docs/backlog-plan.md`, `docs/roadmap.md`) per
      `python3 scripts/wrap-markdown.py -w 110 <pfade>` sauber umbrechen und mit `--check` prüfen.
 2. Gezielt stagen (`git add <pfade>`, kein blindes `git add -A`), mit klarer deutscher/englischer

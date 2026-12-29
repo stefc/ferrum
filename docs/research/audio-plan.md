@@ -2,14 +2,14 @@
 
 ## Überblick & Durchgehende Signalkette
 
-Dieser Plan vereint alle offenen Audio-Ausbaustufen von **ϜerrumΩΣ** entlang der realen `#![no_std]`-Signalkette — von der Klangerzeugung in [`crates/common/src/audio_dt.rs`](../crates/common/src/audio_dt.rs) bis zu den modellspezifischen HDA-/TDM-Strategien in [`crates/hal-audio/`](../crates/hal-audio/src/lib.rs) — in **vier unabhängig umsetzbaren und einzeln testbaren Etappen**:
+Dieser Plan vereint alle offenen Audio-Ausbaustufen von **ϜerrumΩΣ** entlang der realen `#![no_std]`-Signalkette — von der Klangerzeugung in [`crates/common/src/audio_dt.rs`](../../crates/common/src/audio_dt.rs) bis zu den modellspezifischen HDA-/TDM-Strategien in [`crates/hal-audio/`](../../crates/hal-audio/src/lib.rs) — in **vier unabhängig umsetzbaren und einzeln testbaren Etappen**:
 
 1. **Etappe 1 – `f32`-Gain-Fusion, `24-Bit`-HDA-Transport (`S24_in_32`) für alle MacBooks & Bi-Amp-Crossover auf `A1502` (`CS4208`):** Beseitigt den aktuellen `~6,8-Bit`-Quantisierungsflaschenhals (+48 dB SNR in leisen Passagen) und aktiviert echtes 2-Wege-Bi-Amping auf dem `A1502` über einen einzigen 4-Kanal-DMA-Stream (`0 B` Asset-Zuwachs).
 2. **Etappe 2 – Neue Audio-Strategie `cs8409.rs` + `kernel.a1708` (`2880×1800`) für MacBook Pro A1708:** Bringt die digitale `CS8409`-HDA/TDM/I²C-Bridge (`1013:8409`), die vier `SSM3515`-Class-D-Smart-Amps (`ASP1`, nutzt das Crossover aus Etappe 1 `1:1` mit) und den `CS42L83`-Kopfhörer-Codec (`ASP2`) ans Laufen.
 3. **Etappe 3 – `2×`-Oversampling (`96 → 48 kHz`) in der Gitarren-Synthese:** Reduziert nichtlineares Waveshaping-Aliasing in `tube`/`post` (`0 B` Asset-Zuwachs, `0 B` Heap, AVX 1.0 + SSE2-Pfad für `A1181`).
 4. **Etappe 4 – Hybrid-Synthese mit QOA-/ADPCM-Drum-One-Shots & kurzer Cab-IR:** Ersetzt die reinen Sinus-/Noise-Drums und starren `CAB`-Biquads optional durch komprimierte CC0-/Eigen-One-Shots und eine `64–128`-Tap-Boxen-IR (`~55–120 KiB`, max. `<= 250 KiB`, `0 B` Heap).
 
-*(Optionale DDSP-Folgepunkte zu Stufe B liegen separat in [`docs/backlog-plan.md`](backlog-plan.md); WAV-Streaming von FAT folgt regulär in Sprint 11 laut [`docs/roadmap.md`](roadmap.md).)*
+*(Optionale DDSP-Folgepunkte zu Stufe B liegen separat in [`docs/backlog-plan.md`](../backlog-plan.md); WAV-Streaming von FAT folgt regulär in Sprint 11 laut [`docs/roadmap.md`](../roadmap.md).)*
 
 ```mermaid
 flowchart LR
@@ -47,7 +47,7 @@ flowchart LR
 ## Etappe 1: `f32`-Gain-Fusion, `24-Bit`-HDA-Transport (alle Modelle) & Bi-Amp-Crossover (`A1502`)
 
 ### 1.1 Ursachenanalyse des aktuellen Auflösungsverlusts
-Im bisherigen Pfad ([`crates/common/src/audio_dt.rs`](../crates/common/src/audio_dt.rs) → [`crates/hal-audio/src/transport.rs`](../crates/hal-audio/src/transport.rs)) wird zweimal gedämpft:
+Im bisherigen Pfad ([`crates/common/src/audio_dt.rs`](../../crates/common/src/audio_dt.rs) → [`crates/hal-audio/src/transport.rs`](../../crates/hal-audio/src/transport.rs)) wird zweimal gedämpft:
 1. `audio_dt::pcm(x)` skaliert `f32` fest mit `MASTER_VOLUME = 0.05` (`-26,0 dB`) und schneidet per `as i16` ohne Dither ab (`max ≈ ±1.638`).
 2. `transport::scale_pcm_q15` multipliziert das `i16`-Signal nochmals mit `ChimeVolume` (Default `0x40` = `64/127` → `volume_q15 = 2457` ≈ `7,5 %` / `-22,5 dB`).
 - **Gemessene Folge (QEMU-WAV-Dump):** `peak = 110..114` (von `32.767`), `rms = 18..19` Stufen (`-49 dBFS`) → effektiv nur **`~6,8 Bit` Auflösung** (in Hallfahnen/Fade-Outs nur 3–4 Bit).
@@ -65,14 +65,14 @@ Auf dem `A1502` (`MacBookPro11,1`/`12,1`, `SSID 106B:7B00`) treibt `DAC 0x03` �
     - `DAC 0x02` (HP): `0x706 = (HDA_STREAM_TAG << 4) | 0x0`, `0x200 = 0x0031`; `DAC 0x03`/`0x04` auf `0x00`.
 
 ### 1.3 Konkrete Datei-Änderungen (Etappe 1)
-- **[`crates/common/src/lib.rs`](../crates/common/src/lib.rs):**
+- **[`crates/common/src/lib.rs`](../../crates/common/src/lib.rs):**
   - Neues `#[repr(u8)] pub enum PcmStreamFormat { S16Stereo = 0, S24In32Stereo = 1, S24In32QuadBiAmp = 2 }` in `AudioHandoffState` (nutzt ein bestehendes Padding-Byte; `FERRUM_BOOT_ABI_VERSION` **`7 → 8`** inkl. `const`-Offset-/Size-Asserts).
   - `PcmSource` um `render_stereo_f32(&mut self, out_lr: &mut [[f32; 2]])` ergänzen (`render_i16` bleibt als Wrapper erhalten).
-- **[`crates/common/src/audio_dt.rs`](../crates/common/src/audio_dt.rs):**
+- **[`crates/common/src/audio_dt.rs`](../../crates/common/src/audio_dt.rs):**
   - Soft-Knee-Limiter (`a > 0.79`) + `MASTER_VOLUME` in `f32` belassen, ohne verfrühten `as i16`-Cast.
 - **[NEW] `crates/hal-audio/src/crossover.rs`:**
-  - `#![no_std]`-`BiAmpCrossover`: pro Seite `75 Hz` Butterworth-HPF (2. Ordnung, Gehäuseschutz) + `2.000 Hz` Linkwitz-Riley-Weiche (`LR2`/`LR4`, Koeffizienten aus [`tools/audio-ddsp/rbj.py`](../tools/audio-ddsp/rbj.py)) → packt `[L_tw, R_tw, L_wf, R_wf]` als 24-Bit signed in `i32` (`[-8_388_607, +8_388_607]`).
-- **[`crates/hal-audio/src/strategy/mod.rs`](../crates/hal-audio/src/strategy/mod.rs) & [`transport.rs`](../crates/hal-audio/src/transport.rs):**
+  - `#![no_std]`-`BiAmpCrossover`: pro Seite `75 Hz` Butterworth-HPF (2. Ordnung, Gehäuseschutz) + `2.000 Hz` Linkwitz-Riley-Weiche (`LR2`/`LR4`, Koeffizienten aus [`tools/audio-ddsp/rbj.py`](../../tools/audio-ddsp/rbj.py)) → packt `[L_tw, R_tw, L_wf, R_wf]` als 24-Bit signed in `i32` (`[-8_388_607, +8_388_607]`).
+- **[`crates/hal-audio/src/strategy/mod.rs`](../../crates/hal-audio/src/strategy/mod.rs) & [`transport.rs`](../../crates/hal-audio/src/transport.rs):**
   - `CodecConfigResult::stream_format: PcmStreamFormat`.
   - `codec_supports_24bit(...)` prüft HDA-Parameter `0xF00/0x0A` (Bit 19 = `R24`): `intel_hda.rs` (`A1278`/`A1425`) und `realtek.rs` (`A1181`) wählen bei `R24` automatisch `S24In32Stereo` (`0x0031`), sonst `S16Stereo` (`0x0011` + deterministischer `xorshift32`-TPDF-Dither für QEMU).
   - **PCM-DMA-Allokation erst nach `configure_codec()`** in exakter Zielgröße für `4 × 500 ms`: `384 KiB` (`S16Stereo`), `768 KiB` (`S24In32Stereo`) bzw. `1.536 KiB` (`S24In32QuadBiAmp`).
@@ -95,9 +95,9 @@ Auf dem `A1502` (`MacBookPro11,1`/`12,1`, `SSID 106B:7B00`) treibt `DAC 0x03` �
 
 ### 2.2 Konkrete Datei-Änderungen (Etappe 2)
 1. **Stufe 2a – Read-Only-Probe & `kernel.a1708` (`2880×1800`!):**
-   - [`crates/boot/src/sysinfo.rs`](../crates/boot/src/sysinfo.rs) & [`crates/boot/src/main.rs`](../crates/boot/src/main.rs): `"MacBookPro13,1" | "MacBookPro14,1" => HardwareTarget::A1708` (entfernt `MacBookPro14,2`), `MacBook-Treffer: ja (A1181/A1278/A1425/A1502/A1708)`.
-   - [`crates/hal-audio/src/transport.rs`](../crates/hal-audio/src/transport.rs): PCI-IDs `8086:9D70` und `8086:9D71` aufnehmen; `CODEC_CS8409 = 0x1013_8409` in `strategy/mod.rs`.
-   - **`2880×1800`-Retina-Puffer für `target-a1708`:** Laut [`docs/audio-benchmarks.md`](audio-benchmarks.md) nutzt das `MacBookPro14,1` im GOP **`2880×1800`** (größer als `2560×1600` auf A1425/A1502) → `SPRITE_MAX_W`/`SPRITE_MAX_H`, Kompositions-Zeilenpuffer und `FOOTER_BAND_BUF` in [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs) sowie [`atlas.rs`](../crates/kernel/src/graphics/atlas.rs) für `target-a1708` passend dimensionieren.
+   - [`crates/boot/src/sysinfo.rs`](../../crates/boot/src/sysinfo.rs) & [`crates/boot/src/main.rs`](../../crates/boot/src/main.rs): `"MacBookPro13,1" | "MacBookPro14,1" => HardwareTarget::A1708` (entfernt `MacBookPro14,2`), `MacBook-Treffer: ja (A1181/A1278/A1425/A1502/A1708)`.
+   - [`crates/hal-audio/src/transport.rs`](../../crates/hal-audio/src/transport.rs): PCI-IDs `8086:9D70` und `8086:9D71` aufnehmen; `CODEC_CS8409 = 0x1013_8409` in `strategy/mod.rs`.
+   - **`2880×1800`-Retina-Puffer für `target-a1708`:** Laut [`docs/audio-benchmarks.md`](../audio-benchmarks.md) nutzt das `MacBookPro14,1` im GOP **`2880×1800`** (größer als `2560×1600` auf A1425/A1502) → `SPRITE_MAX_W`/`SPRITE_MAX_H`, Kompositions-Zeilenpuffer und `FOOTER_BAND_BUF` in [`crates/kernel/src/main.rs`](../../crates/kernel/src/main.rs) sowie [`atlas.rs`](../../crates/kernel/src/graphics/atlas.rs) für `target-a1708` passend dimensionieren.
    - **UI-Konsistenz (gemäß `AGENTS.md`):** `header.rs` (`"MacBookPro14,1 · A1708"`, `"Kaby Lake · AVX2"`), `main.rs` (`"a1708/cs8409"`, Prompt `"ferrum@a1708"`, `"SoftPipe active"`).
    - Erster USB-Boot auf dem `MacBookPro14,1` schreibt `A1708-*-boot.log` zur Live-Verifikation von `SSID`, `STATESTS`, `PAT-WC` und `2880×1800`-Darstellung.
 2. **Stufe 2b – Freischaltung von `crates/hal-audio/src/strategy/cs8409.rs`:**
@@ -170,4 +170,4 @@ Maximale Klangverbesserung pro Kilobyte bei weiterhin **0 Bytes Heap** und ohne 
    - Strategie-Isolation in den LZ4-gepackten Kerneln (`realtek` nur in `kernel.a1181`, `intel-hda` in `a1278`/`a1425`, `cirrus` in `a1502`, `cs8409` in `a1708`).
 3. **QEMU- & Hardware-Benchmarks (`docs/audio-benchmarks.md`):**
    - QEMU `-cpu core2duo` (`A1181`) + `-enable-kvm -cpu host` (`A1278`) inkl. WAV-Analyse und `screendump`-Check für `A1708`.
-   - Reale Mess- und Hörtests vom separaten `FERRUMOS`-USB-Stick auf **`MacBook5,2` (`A1181`)**, **`A1278`**, **`A1425`**, **`A1502`** (Bi-Amp vs. Kopfhörer) und **`MacBookPro14,1` (`A1708`)** mit Fortschreibung von `Init`, `Block0` und `splash_init_ms` in [`docs/audio-benchmarks.md`](audio-benchmarks.md).
+   - Reale Mess- und Hörtests vom separaten `FERRUMOS`-USB-Stick auf **`MacBook5,2` (`A1181`)**, **`A1278`**, **`A1425`**, **`A1502`** (Bi-Amp vs. Kopfhörer) und **`MacBookPro14,1` (`A1708`)** mit Fortschreibung von `Init`, `Block0` und `splash_init_ms` in [`docs/audio-benchmarks.md`](../audio-benchmarks.md).

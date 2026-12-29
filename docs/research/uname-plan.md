@@ -1,12 +1,12 @@
 # Plan: Cleanroom-Shell-Befehl `uname` & `ϜerrumΩΣ`-Glyphen im Terminal-`GlyphAtlas`
 
-**Tracking:** Backlog-Ticket `[UX-09]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue [#11](https://github.com/stefc/ferrum/issues/11)
+**Tracking:** Backlog-Ticket `[UX-09]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue [#11](https://github.com/stefc/ferrum/issues/11)
 
 ## 1. Ziel & Hintergrund
 
 Für die Ring-0-Shell von **ϜerrumΩΣ** wird der Befehl `uname` als vollständige, lizenzreine **Cleanroom-Implementierung** (`#![no_std]`, `MIT OR Apache-2.0`, ohne Rückgriff auf externe Codebases oder Host-Binaries) entworfen und integriert.
 
-Da `uname` bei `-s` (`--kernel-name`) und `-o` (`--operating-system`) den Markennamen **`ϜerrumΩΣ`** mit den drei griechischen Großbuchstaben **`Ϝ` (`U+03DC`)**, **`Ω` (`U+03A9`)** und **`Σ` (`U+03A3`)** ausgibt, erweitert dieser Plan zugleich den `RG8Unorm`-Terminal-Glyphen-Atlas ([`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs)), der bisher nur `ASCII 0x20..=0x7E` plus 11 europäische Sonderzeichen (`§ ° µ Ä Ö Ü ß ä ö ü €`) enthielt und unbekannte Codepoints auf Slot `0` (Leerzeichen) abbildete.
+Da `uname` bei `-s` (`--kernel-name`) und `-o` (`--operating-system`) den Markennamen **`ϜerrumΩΣ`** mit den drei griechischen Großbuchstaben **`Ϝ` (`U+03DC`)**, **`Ω` (`U+03A9`)** und **`Σ` (`U+03A3`)** ausgibt, erweitert dieser Plan zugleich den `RG8Unorm`-Terminal-Glyphen-Atlas ([`crates/kernel/src/graphics/atlas.rs`](../../crates/kernel/src/graphics/atlas.rs)), der bisher nur `ASCII 0x20..=0x7E` plus 11 europäische Sonderzeichen (`§ ° µ Ä Ö Ü ß ä ö ü €`) enthielt und unbekannte Codepoints auf Slot `0` (Leerzeichen) abbildete.
 
 ```mermaid
 flowchart LR
@@ -39,7 +39,7 @@ Alle ausgewählten Felder werden unabhängig von der Reihenfolge auf der Kommand
 ### Trennung GOP-Terminal (`ϜerrumΩΣ`) vs. serieller `COM1`-Spiegel (`FerrumOS`)
 
 - **Forge-Glass-Konsole (GOP / `TtySessionServer`):** Erhält und rendert den echten UTF-8-Markennamen `ϜerrumΩΣ` (`U+03DC`, `U+03A9`, `U+03A3`). Dafür werden `Σ` und `Ω` direkt aus `JetBrainsMono-{Regular,Bold}.ttf` und das in JetBrains Mono fehlende altgriechische Digamma `Ϝ` (`U+03DC`) als maßgeschneiderte geschlossene Vektorkontur (mit identischer JetBrains-Mono-Strichstärke `88`/`82` bzw. `123`/`116` und den FerrumOS-Digamma-Serifen aus `TG_DIGAMMA`) fest in den `GlyphAtlas` gebacken (`109` statt `106` feste Glyphen, `O(1)`-Lookup + voller Ember-Kontrastcursor-Support).
-- **Serieller Log-Spiegel (`COM1`):** Gemäß [`AGENTS.md`](../AGENTS.md) (*„`ϜerrumΩΣ` nur im GOP-Renderer verwenden, auf `con_out` und in Logs immer ASCII `FerrumOS`“*) transliteriert der serielle Ausgabepfad `Ϝ`→`F`, `Ω`→`O` und `Σ`→`S` allokationsfrei zu `FerrumOS`, sodass serielle Terminals und automatisierte QEMU-Logs kein Mojibake sehen.
+- **Serieller Log-Spiegel (`COM1`):** Gemäß [`AGENTS.md`](../../AGENTS.md) (*„`ϜerrumΩΣ` nur im GOP-Renderer verwenden, auf `con_out` und in Logs immer ASCII `FerrumOS`“*) transliteriert der serielle Ausgabepfad `Ϝ`→`F`, `Ω`→`O` und `Σ`→`S` allokationsfrei zu `FerrumOS`, sodass serielle Terminals und automatisierte QEMU-Logs kein Mojibake sehen.
 
 ---
 
@@ -47,10 +47,10 @@ Alle ausgewählten Felder werden unabhängig von der Reihenfolge auf der Kommand
 
 ### 3.1 Komponente 1: Griechische Marken-Glyphen (`Σ`, `Ω`, `Ϝ`) im Terminal-`GlyphAtlas`
 
-#### [`scripts/gen-jetbrains-spline-font.py`](../scripts/gen-jetbrains-spline-font.py)
+#### [`scripts/gen-jetbrains-spline-font.py`](../../scripts/gen-jetbrains-spline-font.py)
 - Erweiterung von `EXTRA_CODEPOINTS` von `11` auf **`14`** Einträge um `0x03A3` (`Σ`), `0x03A9` (`Ω`) und `0x03DC` (`Ϝ`).
-- `0x03A3` und `0x03A9` sind nativ in `JetBrainsMono-Regular.ttf` und `JetBrainsMono-Bold.ttf` (SIL OFL-1.1, vgl. [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)) enthalten und werden unverändert über `TtfFont` extrahiert.
-- Da JetBrains Mono kein `0x03DC` (`Ϝ`) besitzt, ergänzt `encode_font` bei fehlendem `cmap`-Treffer für `0x03DC` eine deterministische, geschlossene 18-Punkt-Polygonkontur im `EM = 1000`-Koordinatenraum (`Advance = 600`, `Cap-Height = 730`), abgeleitet aus den exakten Stamm-/Balkenmaßen des JetBrains-Mono-`'F'` plus oberem rechtem Digamma-Haken und Fuß-Serife (analog zu `TG_DIGAMMA` in [`crates/common/src/font.rs`](../crates/common/src/font.rs)):
+- `0x03A3` und `0x03A9` sind nativ in `JetBrainsMono-Regular.ttf` und `JetBrainsMono-Bold.ttf` (SIL OFL-1.1, vgl. [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)) enthalten und werden unverändert über `TtfFont` extrahiert.
+- Da JetBrains Mono kein `0x03DC` (`Ϝ`) besitzt, ergänzt `encode_font` bei fehlendem `cmap`-Treffer für `0x03DC` eine deterministische, geschlossene 18-Punkt-Polygonkontur im `EM = 1000`-Koordinatenraum (`Advance = 600`, `Cap-Height = 730`), abgeleitet aus den exakten Stamm-/Balkenmaßen des JetBrains-Mono-`'F'` plus oberem rechtem Digamma-Haken und Fuß-Serife (analog zu `TG_DIGAMMA` in [`crates/common/src/font.rs`](../../crates/common/src/font.rs)):
 
 ```python
 EXTRA_CODEPOINTS = [
@@ -79,7 +79,7 @@ SYNTHETIC_CONTOURS: dict[tuple[str, int], list[list[tuple[float, float]]]] = {
 }
 ```
 
-#### [`crates/kernel/src/graphics/jetbrains_mono_data.rs`](../crates/kernel/src/graphics/jetbrains_mono_data.rs) & [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs)
+#### [`crates/kernel/src/graphics/jetbrains_mono_data.rs`](../../crates/kernel/src/graphics/jetbrains_mono_data.rs) & [`crates/kernel/src/graphics/atlas.rs`](../../crates/kernel/src/graphics/atlas.rs)
 - `jetbrains_mono_data.rs` deterministisch über `python3 scripts/gen-jetbrains-spline-font.py` neu generieren (`109` Glyphen pro Schnitt).
 - In `atlas.rs`: `EXTRA_COUNT = 14` (`TOTAL_BAKED_GLYPHS = 109`, `DYNAMIC_SLOT_START = 218`, liegt auf allen Targets weit unter `AtlasMetrics::COMPACT.max_slots() >= 504`).
 - `GlyphAtlas::glyph_index` um `'Σ' => Some(ASCII_COUNT + 11)`, `'Ω' => Some(ASCII_COUNT + 12)` und `'Ϝ' => Some(ASCII_COUNT + 13)` ergänzen.
@@ -127,11 +127,11 @@ const LABELED_FIELDS: [&str; 7] = [
 
 ### 3.3 Komponente 3: Shell-Dispatch, `Tab`-Completion & Stream-Pipe-Integration
 
-- **[`crates/kernel/src/shell/mod.rs`](../crates/kernel/src/shell/mod.rs):** `pub mod uname;` ohne Bare-Metal-`cfg`-Schranke exportieren.
-- **[`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs):**
+- **[`crates/kernel/src/shell/mod.rs`](../../crates/kernel/src/shell/mod.rs):** `pub mod uname;` ohne Bare-Metal-`cfg`-Schranke exportieren.
+- **[`crates/kernel/src/shell/completion.rs`](../../crates/kernel/src/shell/completion.rs):**
   - `"uname"` alphabetisch zwischen `"umount"` und `"uptime"` in `KNOWN_COMMANDS` einfügen (`binary_search`-Invariante für Live-Syntax-Highlighting und `Tab`-Completion).
   - Statische Tabelle `UNAME_OPTIONS` für RAM-basierte Flag-Vervollständigung (`0` Disk-I/O), sobald `first_cmd == "uname"` und `token.starts_with('-')`.
-- **[`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs):**
+- **[`crates/kernel/src/shell/diag_cmds.rs`](../../crates/kernel/src/shell/diag_cmds.rs):**
   - `help`-Eintrag unter `Core:` um `uname` ergänzen (koexistiert sauber mit dem Kurzbefehl `version`).
   - Dispatch für `verb == "uname"` an `uname::execute_uname_for_target(...)` mit getrennter Ausgabe auf `COM1` (`write_serial_brand_ascii`) und GOP-Terminal (`tty_srv.push_log_str`), kompatibel mit Stream-Pipes (`uname -A | grep Kernel`, `uname -a > /mnt/data/uname.txt`).
 

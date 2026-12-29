@@ -24,7 +24,7 @@ Dieser Plan beschreibt die Umsetzung und Verifikation dieser **4 Punkte** in kle
 ## Schritt 1 – `overflow-checks = true` im Release-Profil
 
 ### Ist-Zustand
-- In [`Cargo.toml`](../Cargo.toml) setzt `[profile.release]` aktuell `panic = "abort"`, `lto = true`, `codegen-units = 1` und `opt-level = 3`, aber
+- In [`Cargo.toml`](../../Cargo.toml) setzt `[profile.release]` aktuell `panic = "abort"`, `lto = true`, `codegen-units = 1` und `opt-level = 3`, aber
   **kein** `overflow-checks = true`.
 - Dadurch wrappen reguläre `+`/`-`/`*`-Operationen in Release-Builds stillschweigend (Zweierkomplement), was bei Längen-, Index- oder
   Adressberechnungen vor `unsafe`-Blöcken (`copy_nonoverlapping`, `from_raw_parts_mut`, DMA-Größen) zu Buffer Overflows führen kann.
@@ -64,7 +64,7 @@ Dieser Plan beschreibt die Umsetzung und Verifikation dieser **4 Punkte** in kle
 ## Schritt 2 – `EfiRuntimeServicesCode` auf `R+X` härten (RWX entfernen)
 
 ### Ist-Zustand
-- In [`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs) wird beim Aufbau der 4-Level-Seitentabellen der UEFI-Speichertyp `5`
+- In [`crates/kernel/src/mm/mod.rs`](../../crates/kernel/src/mm/mod.rs) wird beim Aufbau der 4-Level-Seitentabellen der UEFI-Speichertyp `5`
   (`EfiRuntimeServicesCode`) aktuell als **RWX** gemappt:
   ```rust
   5 => {
@@ -185,9 +185,9 @@ Dieser Plan beschreibt die Umsetzung und Verifikation dieser **4 Punkte** in kle
 ## Schritt 4 – Kryptografische Kernel-Signaturprüfung (Ed25519) im Bootloader
 
 ### Ist-Zustand
-- [`scripts/pack-kernel.py`](../scripts/pack-kernel.py) packt die vier ELF64-Kernel (`kernel.a1181`, `kernel.a1278`, `kernel.a1425`, `kernel.a1502`)
+- [`scripts/pack-kernel.py`](../../scripts/pack-kernel.py) packt die vier ELF64-Kernel (`kernel.a1181`, `kernel.a1278`, `kernel.a1425`, `kernel.a1502`)
   in einen 24-Byte-Container `FRLZ4K\x00\x01` mit **IEEE-CRC-32**.
-- [`crates/common/src/kimg.rs`](../crates/common/src/kimg.rs) und [`crates/boot/src/main.rs`](../crates/boot/src/main.rs) akzeptieren sowohl
+- [`crates/common/src/kimg.rs`](../../crates/common/src/kimg.rs) und [`crates/boot/src/main.rs`](../../crates/boot/src/main.rs) akzeptieren sowohl
   `FRLZ4K\x00\x01` als auch unkomprimierte, ungeprüfte `\x7FELF`-Images (`RawElf64`).
 - CRC-32 erkennt Zufallsfehler (Bitflips auf dem USB-Stick), bietet aber **keinen Schutz gegen absichtliche Manipulation** (Evil Maid).
 
@@ -239,7 +239,7 @@ Dieser Plan beschreibt die Umsetzung und Verifikation dieser **4 Punkte** in kle
    - Die Ed25519-Prüfung im Bootloader schützt zuverlässig `kernel.<modell>` vor Manipulation auf der FAT32-ESP.
    - Solange `BOOTX64.EFI` / `BOOTIA32.EFI` selbst nicht durch UEFI Secure Boot (auf älteren Intel-Macs ohnehin nicht standardmäßig vorhanden) oder
      Firmware-Passwort geschützt sind, bleibt ein Austausch der `.efi`-Datei selbst außerhalb dieser Schicht. Dies sollte im Sicherheitsabschnitt von
-     `docs/architecture.md` offen dokumentiert werden.
+     `docs/arch/architecture.md` offen dokumentiert werden.
 
 ### Abnahmekriterien (Schritt 4)
 - Host-Unit-Tests in `crates/common/src/kimg.rs` decken ab:
@@ -276,7 +276,7 @@ Dieser Plan beschreibt die Umsetzung und Verifikation dieser **4 Punkte** in kle
 
 Folgende Härtungen sind bewusst **nicht** Teil dieser 4 Quick Wins und folgen erst mit Prozessisolation (Ring 3) und externer I/O:
 - **CPU-Isolation:** `CR4.SMEP`, `CR4.SMAP` (Broadwell+), `CR4.UMIP` und getrennte User-/Kernel-Adressräume (KPTI).
-- **KASLR:** Zufällige Kernel-Ladebasis auf Basis von `ET_DYN` (in [`elf64.rs`](../crates/boot/src/elf64.rs) bereits vorbereitet) statt statischem
+- **KASLR:** Zufällige Kernel-Ladebasis auf Basis von `ET_DYN` (in [`elf64.rs`](../../crates/boot/src/elf64.rs) bereits vorbereitet) statt statischem
   `0x0400_0000`.
 - **Speculative-Execution-Mitigations:** Retpoline, `IBRS`/`IBPB`, `VERW`-Flush und `LFENCE`-Barrieren für die betroffenen Intel-Generationen.
 - **DMA-Isolation:** Eigene Intel-VT-d-/IOMMU-Domänen pro PCIe-/USB-Gerät statt reinem 1:1-Mapping.

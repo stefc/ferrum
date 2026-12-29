@@ -1,6 +1,6 @@
 # Plan: ZIP-basiertes `.App`-Containerformat im VFS (`Magic-Probe`, Cleanroom RFC-1951-Inflate & Read-Only-Ordner)
 
-**Tracking:** Backlog-Ticket `[UX-10]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue [#14](https://github.com/stefc/ferrum/issues/14)
+**Tracking:** Backlog-Ticket `[UX-10]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue [#14](https://github.com/stefc/ferrum/issues/14)
 
 ## 1. Ziel & Hintergrund
 
@@ -27,11 +27,11 @@ Eine reguläre ZIP-Datei, die auf dem Bootlaufwerk (`/boot/efi`) abgelegt und in
 
 ## 2. Sequenz- & Architekturdiagramm
 
-![Sequenz- & Architekturdiagramm: ZIP-basiertes .App-Containerformat im VFS](../assets/app-container-vfs-sequence.png)
+![Sequenz- & Architekturdiagramm: ZIP-basiertes .App-Containerformat im VFS](../../assets/app-container-vfs-sequence.png)
 
 ### Datenfluss durch Ring-3, IPC-Gateway, `VfsState` und `ferrum-hal-fs`
 
-Alle Dateisystem-Konsumenten im System — Ring-3-Utilities (`fsutils.elf`) über [`crates/kernel/src/ipc/gateways/vfs.rs`](../crates/kernel/src/ipc/gateways/vfs.rs), Ring-0-`Tab`-Completion in [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs), `xxd`/`elfinfo` sowie Shell-Redirects (`>`/`>>`) — laufen zentral durch `VfsState` in [`crates/kernel/src/fs/mod.rs`](../crates/kernel/src/fs/mod.rs).
+Alle Dateisystem-Konsumenten im System — Ring-3-Utilities (`fsutils.elf`) über [`crates/kernel/src/ipc/gateways/vfs.rs`](../../crates/kernel/src/ipc/gateways/vfs.rs), Ring-0-`Tab`-Completion in [`crates/kernel/src/shell/completion.rs`](../../crates/kernel/src/shell/completion.rs), `xxd`/`elfinfo` sowie Shell-Redirects (`>`/`>>`) — laufen zentral durch `VfsState` in [`crates/kernel/src/fs/mod.rs`](../../crates/kernel/src/fs/mod.rs).
 
 ```mermaid
 flowchart TD
@@ -53,9 +53,9 @@ flowchart TD
 ## 3. Cleanroom- & Kernel-Invarianten (`MIT OR Apache-2.0`)
 
 - **Reiner Cleanroom-Entwurf:** Der ZIP32-Container-Parser und der RFC-1951-Inflate-Dekompressor werden ausschließlich anhand der öffentlichen Spezifikationen **PKWARE `APPNOTE.TXT` (ISO/IEC 21320-1 Subset)** und **IETF RFC 1951 (`DEFLATE Compressed Data Format Specification version 1.3`)** ohne externe Crates und ohne Inspektion lokaler Host-Binaries implementiert.
-- **`0 B` im UEFI-Bootloader (`ferrum-boot`):** Der gesamte `.App`-/ZIP-Code liegt in [`crates/hal-fs`](../crates/hal-fs) (hinter dem Default-Feature `zip-app`) und im Kernel-VFS; `ferrum-boot` bindet `ferrum-hal-fs` nicht ein.
+- **`0 B` im UEFI-Bootloader (`ferrum-boot`):** Der gesamte `.App`-/ZIP-Code liegt in [`crates/hal-fs`](../../crates/hal-fs) (hinter dem Default-Feature `zip-app`) und im Kernel-VFS; `ferrum-boot` bindet `ferrum-hal-fs` nicht ein.
 - **`16-KiB`-Kernel-Stack (`<= 2.048 B` pro Funktion):** Dynamische RFC-1951-Huffman-Tabellen (`288` Literal/Length- + `32` Distanz-Symbole) dürfen **niemals** als große Arrays auf dem Stack liegen. Sämtliche Lookup-/Scratch-Strukturen (`InflateTables`) sowie Dekompressionspuffer liegen auf dem Heap (`Box`/`Vec`), und alle Parser-/Inflate-Einstiegspunkte tragen `#[inline(never)]` (Ziel-Stack-Frame `< 1.024 B`). Auf `slice::sort_by_key` (`4.096-B`-`driftsort_main`) wird verzichtet; Sortierungen nutzen ausschließlich `sort_unstable_by`.
-- **Wiederverwendung von `crc32_ieee`:** Für die obligatorische IEEE-802.3-CRC-32-Prüfung jedes entpackten ZIP-Eintrags nutzt `ferrum-hal-fs` direkt [`ferrum_common::kimg::crc32_ieee`](../crates/common/src/kimg.rs) (`#![forbid(unsafe_code)]`, keine doppelte `1-KiB`-Lookup-Tabelle).
+- **Wiederverwendung von `crc32_ieee`:** Für die obligatorische IEEE-802.3-CRC-32-Prüfung jedes entpackten ZIP-Eintrags nutzt `ferrum-hal-fs` direkt [`ferrum_common::kimg::crc32_ieee`](../../crates/common/src/kimg.rs) (`#![forbid(unsafe_code)]`, keine doppelte `1-KiB`-Lookup-Tabelle).
 
 ---
 
@@ -63,11 +63,11 @@ flowchart TD
 
 ### 4.1 Fehlercodes & Wire-Mapping (`ferrum-hal-fs` ↔ `vfs.rs` ↔ `fsutils.elf`)
 
-1. **[`crates/hal-fs/src/types.rs`](../crates/hal-fs/src/types.rs):** Erweiterung von `FsError` und `FsError::as_str()`:
+1. **[`crates/hal-fs/src/types.rs`](../../crates/hal-fs/src/types.rs):** Erweiterung von `FsError` und `FsError::as_str()`:
    - `FsError::ReadOnlyAppContainer` → `"read-only .App container"`
    - `FsError::CorruptAppArchive` → `"corrupt .App archive"`
    - `FsError::UnsupportedAppFeature` → `"unsupported .App archive feature"`
-2. **[`crates/kernel/src/ipc/gateways/vfs.rs`](../crates/kernel/src/ipc/gateways/vfs.rs) (`map_fs_err_code`) & `crates/fsutils/src/main.rs` (`fs_err_str`):**
+2. **[`crates/kernel/src/ipc/gateways/vfs.rs`](../../crates/kernel/src/ipc/gateways/vfs.rs) (`map_fs_err_code`) & `crates/fsutils/src/main.rs` (`fs_err_str`):**
    - `11` ↔ `FsError::ReadOnlyAppContainer` (`"read-only .App container"`)
    - `12` ↔ `FsError::CorruptAppArchive` (`"corrupt .App archive"`)
    - `13` ↔ `FsError::UnsupportedAppFeature` (`"unsupported .App archive feature"`)
@@ -75,7 +75,7 @@ flowchart TD
 
 ### 4.2 Cleanroom-ZIP32- & RFC-1951-Modul (`crates/hal-fs/src/zip_app/`)
 
-Neues Modul `pub mod zip_app;` in [`crates/hal-fs/src/lib.rs`](../crates/hal-fs/src/lib.rs) (komplett ohne `unsafe`):
+Neues Modul `pub mod zip_app;` in [`crates/hal-fs/src/lib.rs`](../../crates/hal-fs/src/lib.rs) (komplett ohne `unsafe`):
 
 | Teilmodul | Aufgabe & Sicherheitsgrenzen |
 | :--- | :--- |
@@ -105,8 +105,8 @@ Neues Modul `pub mod zip_app;` in [`crates/hal-fs/src/lib.rs`](../crates/hal-fs/
 
 ### 4.4 Vorab-Guards in `ipc/gateways/vfs.rs` und Shell-Redirects
 
-1. **`OP_VFS_WRITE_FILE` ([`crates/kernel/src/ipc/gateways/vfs.rs`](../crates/kernel/src/ipc/gateways/vfs.rs)):** Prüft vor dem pauschalen `/boot/efi`-Stringcheck und vor dem `256-KiB`-Append-Vorablesen per `ctx.vfs.check_write_target(&target, ...)`, ob `target` in/auf einem `.App`-Container liegt, und liefert sofort `FsError::ReadOnlyAppContainer` (Code `11`).
-2. **`OP_VFS_COPY_MOVE` ([`crates/kernel/src/ipc/gateways/vfs.rs`](../crates/kernel/src/ipc/gateways/vfs.rs)):** Prüft bei `is_move == true` (`mv`) **vor** dem Schreiben nach `dst`, ob `src` in einem `.App`-Container (`ReadOnlyAppContainer`) oder auf einem `ro`-Mount (`ReadOnlyFilesystem`) liegt, damit ein abgewiesenes `mv /boot/efi/Demo.App/a.txt /mnt/.../b.txt` keine verwaiste Zieldatei erzeugt (`cp` aus `Demo.App` heraus bleibt regulär erlaubt).
+1. **`OP_VFS_WRITE_FILE` ([`crates/kernel/src/ipc/gateways/vfs.rs`](../../crates/kernel/src/ipc/gateways/vfs.rs)):** Prüft vor dem pauschalen `/boot/efi`-Stringcheck und vor dem `256-KiB`-Append-Vorablesen per `ctx.vfs.check_write_target(&target, ...)`, ob `target` in/auf einem `.App`-Container liegt, und liefert sofort `FsError::ReadOnlyAppContainer` (Code `11`).
+2. **`OP_VFS_COPY_MOVE` ([`crates/kernel/src/ipc/gateways/vfs.rs`](../../crates/kernel/src/ipc/gateways/vfs.rs)):** Prüft bei `is_move == true` (`mv`) **vor** dem Schreiben nach `dst`, ob `src` in einem `.App`-Container (`ReadOnlyAppContainer`) oder auf einem `ro`-Mount (`ReadOnlyFilesystem`) liegt, damit ein abgewiesenes `mv /boot/efi/Demo.App/a.txt /mnt/.../b.txt` keine verwaiste Zieldatei erzeugt (`cp` aus `Demo.App` heraus bleibt regulär erlaubt).
 3. **Shell-Redirects `>` / `>>` (`crates/kernel/src/hud/dispatch.rs`):** Prüft `rt.vfs.check_write_target(&canonical, ...)` vor dem `>>`-Vorablesen und vor dem `/boot/efi`-Shortcut, sodass `echo test > /boot/efi/Demo.App/x.txt` präzise `[PIPE-ERR] /boot/efi/Demo.App/x.txt: read-only .App container` meldet.
 
 ---

@@ -9,7 +9,7 @@
 
 ## 1. Testzusammenfassung (QEMU/OVMF & Hardware-Status)
 
-Milestone 5 wurde in fünf aufeinander aufbauenden Phasen entwickelt (vgl. [`docs/M5-phase-1-hal-framebuf.md`](M5-phase-1-hal-framebuf.md) bis [`docs/M5-phase-5-apic-hpet-timer.md`](M5-phase-5-apic-hpet-timer.md)) und über mehrere QEMU-Profile end-to-end abgenommen:
+Milestone 5 wurde in fünf aufeinander aufbauenden Phasen entwickelt (vgl. [`docs/M5-phase-1-hal-framebuf.md`](../M5-phase-1-hal-framebuf.md) bis [`docs/M5-phase-5-apic-hpet-timer.md`](../M5-phase-5-apic-hpet-timer.md)) und über mehrere QEMU-Profile end-to-end abgenommen:
 
 | Testprofil / Gerät | Konfiguration | Geprüfte Schwerpunkte | Ergebnis |
 | --- | --- | --- | --- |
@@ -17,7 +17,7 @@ Milestone 5 wurde in fünf aufeinander aufbauenden Phasen entwickelt (vgl. [`doc
 | **QEMU / OVMF-KVM (High-RAM)** | `q35`, `-cpu host`, `-m 6144M` | `MAX_ORDER = 12` (`16 MiB`), Heap-Migration von `SPRITE_OVERLAY_BUF`, `GLYPH_ATLAS` & `FOOTER_BAND_BUF` in `ZoneNormal` (`>= 4 GiB`) | **OK** – große Offscreen-Puffer liegen in `ZoneNormal`, `.bss` bei `~370 KiB` |
 | **QEMU / TCG (`core2duo`)** | `q35`, `-cpu core2duo` (ohne KVM/AVX/SSE4.1) | `kernel.a1181` & `ferrum-hal-framebuf` Dual-ISA-SSE2-Pfad (`movntdq`), APIC-Timer-IRQs ohne `#UD` | **OK** – bootet fehlerfrei ohne AVX/SSE4.1, `1000-Hz`-Ticks aktiv |
 | **QEMU Fault-Test (`F9` / Crash)** | `q35`, aktivierter `1000-Hz`-APIC-Timer | `cli` + `apic::stop_on_crash()` in `panic.rs`, heap-/lock-freier 2-Plane-Exception-Screen mit `0` VRAM-Reads | **OK** – Timer sofort maskiert, zentrale Fehler-Krabbe steht flackerfrei ohne Re-Entrancy |
-| **Echte MacBook-Hardware** | `A1181`, `A1278`, `A1425`, `A1502` | Vorbereitender Stack-Fix (`24-KiB`-Array in `draw_progress_bar_impl` entfernt gegen `#DF` auf `A1502`); physischer USB-Bootlauf mit `v0.5.0` | **Noch offen** (dokumentiert in [`docs/backlog-plan.md` §6](backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5)) |
+| **Echte MacBook-Hardware** | `A1181`, `A1278`, `A1425`, `A1502` | Vorbereitender Stack-Fix (`24-KiB`-Array in `draw_progress_bar_impl` entfernt gegen `#DF` auf `A1502`); physischer USB-Bootlauf mit `v0.5.0` | **Noch offen** (dokumentiert in [`docs/backlog-plan.md` §6](../backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5)) |
 
 ---
 
@@ -69,7 +69,7 @@ Milestone 5 wurde in fünf aufeinander aufbauenden Phasen entwickelt (vgl. [`doc
 
 ### 2.6 Zusätzliche Stabilitäts- & Tooling-Ergänzungen zum Release `v0.5.0`
 - **Beseitigung eines `24-KiB`-Stack-Frames im Bootscreen (`crates/common/src/splash.rs`):** Entfernt ein großes lokales Stack-Array in `draw_progress_bar_impl`, das auf Broadwell (`A1502`) einen Double Fault (`#DF`) auslösen konnte.
-- **USB-Setup & Font-Spezifikation:** Plattformübergreifendes Initialisierungsskript `scripts/init-usb.sh` (Linux/macOS) sowie Spezifikation und Analyse des künftigen Ferrum-Glyphenformats ([`docs/FGF_SPEC.md`](FGF_SPEC.md), [`docs/font-rendering-analysis.md`](font-rendering-analysis.md)).
+- **USB-Setup & Font-Spezifikation:** Plattformübergreifendes Initialisierungsskript `scripts/init-usb.sh` (Linux/macOS) sowie Spezifikation und Analyse des künftigen Ferrum-Glyphenformats ([`docs/spec/FGF_SPEC.md`](../spec/FGF_SPEC.md), [`docs/research/font-rendering-analysis.md`](../research/font-rendering-analysis.md)).
 
 ---
 
@@ -87,7 +87,7 @@ Milestone 5 wurde in fünf aufeinander aufbauenden Phasen entwickelt (vgl. [`doc
 
 ## 4. Offene Punkte (Follow-ups nach M5)
 
-1. **Echte MacBook-Hardware-Verifikation (`A1181`, `A1278`, `A1425`, `A1502`):** Physischer USB-Bootlauf mit `v0.5.0+` zur Bestätigung der Apple-ACPI-Tabellen (`MADT`-Threads, `HPET`, `MCFG`, `\_S5_`), des `1000-Hz`-APIC-Timers, der lokalen Zeitzone (`CET`/`CEST`) im Footer sowie von `reboot` / `poweroff` auf echter Hardware (geführt in [`docs/backlog-plan.md` §6](backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5)).
+1. **Echte MacBook-Hardware-Verifikation (`A1181`, `A1278`, `A1425`, `A1502`):** Physischer USB-Bootlauf mit `v0.5.0+` zur Bestätigung der Apple-ACPI-Tabellen (`MADT`-Threads, `HPET`, `MCFG`, `\_S5_`), des `1000-Hz`-APIC-Timers, der lokalen Zeitzone (`CET`/`CEST`) im Footer sowie von `reboot` / `poweroff` auf echter Hardware (geführt in [`docs/backlog-plan.md` §6](../backlog-plan.md#6-interrupts-timer--acpi-restpunkte-aus-m5)).
 2. **Optionaler kooperativer Scheduler:** Bei Bedarf einfacher kooperativer Task-/Coroutine-Scheduler auf Basis des `1000-Hz`-APIC-Timers für spätere asynchrone Treiber- oder Shell-Hintergrundaufgaben.
-3. **Sicheres Reclaim von `EfiBootServices*` / `EfiLoader*`:** Erst nach vollständiger Ablösung aller UEFI-/VT-d-Handoff-Puffer (geführt in [`docs/backlog-plan.md` §4](backlog-plan.md#4-memory-management-uefi-memory-reclaim)).
+3. **Sicheres Reclaim von `EfiBootServices*` / `EfiLoader*`:** Erst nach vollständiger Ablösung aller UEFI-/VT-d-Handoff-Puffer (geführt in [`docs/backlog-plan.md` §4](../backlog-plan.md#4-memory-management-uefi-memory-reclaim)).
 4. **Nächster Meilenstein:** **Milestone M6 – PCI und USB-Grundlagen** (`docs/roadmap.md`: hybride `MCFG`-ECAM-PCIe-Enumeration, MSI/MSI-X & Zero-SIMD-PCI-IRQs `0x40..=0x4F`, `ferrum-hal-usb` mit `xHCI`/`EHCI`/`OHCI` sowie `16-KiB`-Kernel-Stack & Ed25519-Kernel-Signierung).

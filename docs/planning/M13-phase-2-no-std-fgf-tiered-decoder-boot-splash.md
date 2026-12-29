@@ -3,7 +3,7 @@
 ## 1. Zielsetzung
 
 Implementiert den gemeinsamen, speichersicheren `#![no_std]`-Decoder und Rasterizer für das **Ferrum Glyph
-Format (`FGF v1.0`, [`docs/FGF_SPEC.md`](../FGF_SPEC.md))** in `ferrum-common` — strikt aufgeteilt in einen
+Format (`FGF v1.0`, [`docs/spec/FGF_SPEC.md`](../spec/FGF_SPEC.md))** in `ferrum-common` — strikt aufgeteilt in einen
 schlanken, heapfreien **`Tier 1 Small`-Pfad für `ferrum-boot`** (mit garantiertem $O(1)$-Skipping höherer
 Tiers) und einen vollständigen **`Tier 2/3 Medium/Large`-Pfad für `ferrum-kernel`**. Schaltet anschließend den
 GOP-Bootscreen (`BootScreenRenderer`) live auf die vom ESP geladene `boot.fgf` um.

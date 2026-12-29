@@ -19,7 +19,7 @@ optionalem USB-Stick-Sync und anschließender Vorbereitung des nächsten Milesto
 Vor dem Start des Releases auf `dev` sicherstellen:
 
 1. **Milestone-Abschluss vollständig:** Der Skill `ferrum-milestone-closeout` ist durchlaufen
-   (`docs/milestone-<N>-abschlussbericht.md` vorhanden, `docs/roadmap.md` aktualisiert, alle Gates
+   (`docs/report/milestone-<N>-abschlussbericht.md` vorhanden, `docs/roadmap.md` aktualisiert, alle Gates
    `make check`, `make test`, `make clippy`, `make image-release` inkl. `scripts/check-stack-sizes.py`
    und Core-2-Duo-ISA-Check grün) **und** der GitHub-Actions-`CI`-Lauf auf `dev` ist für den
    aktuellen Stand nachweislich grün (`success`).
@@ -163,7 +163,7 @@ QEMU/OVMF:
    senden, per `magick /tmp/vX.Y.Z.ppm /tmp/ferrum-vX.Y.Z.png` konvertieren und das PNG kurz visuell prüfen.
 3. **Release-Notes-Checkliste (`/tmp/vX.Y.Z-notes.md`):**
    - **Highlights:** 3–6 knappe Bulletpoints zu den neuen Funktionen des Milestones + Link auf
-     `docs/milestone-<N>-abschlussbericht.md`.
+     `docs/report/milestone-<N>-abschlussbericht.md`.
    - **Hardware-Status-Tabelle:** Ehrliche Übersicht für `QEMU/OVMF`, `A1181`, `A1278`, `A1425`, `A1502`
      (verifiziert vs. offen).
    - **Bekannte Einschränkungen / Hinweise:** Offene Follow-ups, Speicher-Sicherheitsregel oder bekannte

@@ -531,10 +531,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0060: 10 D4 C5                                         |...|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b01_mlz_A.fgf`](../assets/fgf-showcase/fgf_b01_mlz_A.fgf) |
-  [`fgf_b01_mlz_A.png`](../assets/fgf-showcase/fgf_b01_mlz_A.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b01_mlz_A.fgf`](../../assets/fgf-showcase/fgf_b01_mlz_A.fgf) |
+  [`fgf_b01_mlz_A.png`](../../assets/fgf-showcase/fgf_b01_mlz_A.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.1 512x512 RGBA](../assets/fgf-showcase/fgf_b01_mlz_A.png)
+![B.1 512x512 RGBA](../../assets/fgf-showcase/fgf_b01_mlz_A.png)
 
 ### B.2 Opcode `HV (2)` — 1-Coordinate Orthogonal Stems on `4-bit` Grid
 
@@ -552,10 +552,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0050: 12 BD 4E FD 0B D4 4C 90 C0 6A 94 E5 0F           |..N...L..j...|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b02_hv_digamma.fgf`](../assets/fgf-showcase/fgf_b02_hv_digamma.fgf) |
-  [`fgf_b02_hv_digamma.png`](../assets/fgf-showcase/fgf_b02_hv_digamma.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b02_hv_digamma.fgf`](../../assets/fgf-showcase/fgf_b02_hv_digamma.fgf) |
+  [`fgf_b02_hv_digamma.png`](../../assets/fgf-showcase/fgf_b02_hv_digamma.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.2 512x512 RGBA](../assets/fgf-showcase/fgf_b02_hv_digamma.png)
+![B.2 512x512 RGBA](../../assets/fgf-showcase/fgf_b02_hv_digamma.png)
 
 ### B.3 Opcode `Q (4)` — Quadratic Bézier Splines
 
@@ -575,10 +575,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0070: 83 A0 83 BC 40 ED E4 A8 9B C8 34 4D              |....@.....4M|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b03_quad_G.fgf`](../assets/fgf-showcase/fgf_b03_quad_G.fgf) |
-  [`fgf_b03_quad_G.png`](../assets/fgf-showcase/fgf_b03_quad_G.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b03_quad_G.fgf`](../../assets/fgf-showcase/fgf_b03_quad_G.fgf) |
+  [`fgf_b03_quad_G.png`](../../assets/fgf-showcase/fgf_b03_quad_G.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.3 512x512 RGBA](../assets/fgf-showcase/fgf_b03_quad_G.png)
+![B.3 512x512 RGBA](../../assets/fgf-showcase/fgf_b03_quad_G.png)
 
 ### B.4 Opcode `A (6)` (`CIRCULAR_ARC`) & Vertical Symmetry (`SYM_VERT`)
 
@@ -596,11 +596,11 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0050: 7D 89 99 E0 50 06 86 60 21 A8 50 46              |}...P..`!.PF|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b04_arc_vert_omega.fgf`](../assets/fgf-showcase/fgf_b04_arc_vert_omega.fgf) |
-  [`fgf_b04_arc_vert_omega.png`](../assets/fgf-showcase/fgf_b04_arc_vert_omega.png) (generated via
-  [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b04_arc_vert_omega.fgf`](../../assets/fgf-showcase/fgf_b04_arc_vert_omega.fgf) |
+  [`fgf_b04_arc_vert_omega.png`](../../assets/fgf-showcase/fgf_b04_arc_vert_omega.png) (generated via
+  [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.4 512x512 RGBA](../assets/fgf-showcase/fgf_b04_arc_vert_omega.png)
+![B.4 512x512 RGBA](../../assets/fgf-showcase/fgf_b04_arc_vert_omega.png)
 
 ### B.5 Opcode `CIRC (8)` (`CIRCLE`) & Anti-Diagonal Symmetry (`SYM_DIAG_ANTI`)
 
@@ -618,11 +618,11 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0050: EA 45 B3 AD 11 10 C3 A2 22 0B 80 33 DB 07 9B     |.E......"..3...|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b05_circ_diag_percent.fgf`](../assets/fgf-showcase/fgf_b05_circ_diag_percent.fgf) |
-  [`fgf_b05_circ_diag_percent.png`](../assets/fgf-showcase/fgf_b05_circ_diag_percent.png) (generated via
-  [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b05_circ_diag_percent.fgf`](../../assets/fgf-showcase/fgf_b05_circ_diag_percent.fgf) |
+  [`fgf_b05_circ_diag_percent.png`](../../assets/fgf-showcase/fgf_b05_circ_diag_percent.png) (generated via
+  [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.5 512x512 RGBA](../assets/fgf-showcase/fgf_b05_circ_diag_percent.png)
+![B.5 512x512 RGBA](../../assets/fgf-showcase/fgf_b05_circ_diag_percent.png)
 
 ### B.6 Opcode `EA (7)` — Rotated Elliptical Arc ($\phi = 28.1^\circ$)
 
@@ -641,10 +641,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0060: 27 94 A6 CC D1 60 A2 A2 7A 64 9B D9 0E           |'....`..zd...|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b08_ea_theta.fgf`](../assets/fgf-showcase/fgf_b08_ea_theta.fgf) |
-  [`fgf_b08_ea_theta.png`](../assets/fgf-showcase/fgf_b08_ea_theta.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b08_ea_theta.fgf`](../../assets/fgf-showcase/fgf_b08_ea_theta.fgf) |
+  [`fgf_b08_ea_theta.png`](../../assets/fgf-showcase/fgf_b08_ea_theta.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.6 512x512 RGBA](../assets/fgf-showcase/fgf_b08_ea_theta.png)
+![B.6 512x512 RGBA](../../assets/fgf-showcase/fgf_b08_ea_theta.png)
 
 ### B.7 Opcode `LP (9)` — Lamé Superellipse ($|u/a|^4 + |v/b|^4 = 1$, $w_{\text{op}} = 1\text{ bit}$)
 
@@ -662,10 +662,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0050: 20 20 10 10 02 90 EB FA 4C B6                    |  ......L.|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b09_lp_zero.fgf`](../assets/fgf-showcase/fgf_b09_lp_zero.fgf) |
-  [`fgf_b09_lp_zero.png`](../assets/fgf-showcase/fgf_b09_lp_zero.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b09_lp_zero.fgf`](../../assets/fgf-showcase/fgf_b09_lp_zero.fgf) |
+  [`fgf_b09_lp_zero.png`](../../assets/fgf-showcase/fgf_b09_lp_zero.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.7 512x512 RGBA](../assets/fgf-showcase/fgf_b09_lp_zero.png)
+![B.7 512x512 RGBA](../../assets/fgf-showcase/fgf_b09_lp_zero.png)
 
 ### B.8 Opcode `CR (10)` — Centripetal Catmull-Rom Interpolating Spline
 
@@ -684,10 +684,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0060: 6B FC 04 2A                                      |k..*|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b10_cr_ampersand.fgf`](../assets/fgf-showcase/fgf_b10_cr_ampersand.fgf) |
-  [`fgf_b10_cr_ampersand.png`](../assets/fgf-showcase/fgf_b10_cr_ampersand.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b10_cr_ampersand.fgf`](../../assets/fgf-showcase/fgf_b10_cr_ampersand.fgf) |
+  [`fgf_b10_cr_ampersand.png`](../../assets/fgf-showcase/fgf_b10_cr_ampersand.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.8 512x512 RGBA](../assets/fgf-showcase/fgf_b10_cr_ampersand.png)
+![B.8 512x512 RGBA](../../assets/fgf-showcase/fgf_b10_cr_ampersand.png)
 
 ### B.9 Opcode `SYM (13)` — In-Stream Scoped Symmetry Inside an Asymmetric Glyph
 
@@ -706,10 +706,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0060: DB 10 49 00 4E E4 B5 CC                          |..I.N...|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b11_sym_scope_Q.fgf`](../assets/fgf-showcase/fgf_b11_sym_scope_Q.fgf) |
-  [`fgf_b11_sym_scope_Q.png`](../assets/fgf-showcase/fgf_b11_sym_scope_Q.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b11_sym_scope_Q.fgf`](../../assets/fgf-showcase/fgf_b11_sym_scope_Q.fgf) |
+  [`fgf_b11_sym_scope_Q.png`](../../assets/fgf-showcase/fgf_b11_sym_scope_Q.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.9 512x512 RGBA](../assets/fgf-showcase/fgf_b11_sym_scope_Q.png)
+![B.9 512x512 RGBA](../../assets/fgf-showcase/fgf_b11_sym_scope_Q.png)
 
 ### B.10 Opcode `CALL (14)` — Cross-Glyph Shared Subroutine (`SUBR`) with $D_4$ Reflection
 
@@ -728,10 +728,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0060: 46 09 D2 B0 C0 A0 00 C0 A0 06 BE 00 BA DC 61 7F  |F.............a.|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b12_call_subr_bd.fgf`](../assets/fgf-showcase/fgf_b12_call_subr_bd.fgf) |
-  [`fgf_b12_call_subr_bd.png`](../assets/fgf-showcase/fgf_b12_call_subr_bd.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b12_call_subr_bd.fgf`](../../assets/fgf-showcase/fgf_b12_call_subr_bd.fgf) |
+  [`fgf_b12_call_subr_bd.png`](../../assets/fgf-showcase/fgf_b12_call_subr_bd.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.10 512x512 RGBA](../assets/fgf-showcase/fgf_b12_call_subr_bd.png)
+![B.10 512x512 RGBA](../../assets/fgf-showcase/fgf_b12_call_subr_bd.png)
 
 ### B.11 Opcode `STROKE (15)` — Variable Analytical SDF Width & Cap Styles
 
@@ -749,10 +749,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0050: 83 0A B0 54 E8 55 98 64 50 10 0A 50 5A 1F 25 03  |...T.U.dP..PZ.%.|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b13_stroke_phi.fgf`](../assets/fgf-showcase/fgf_b13_stroke_phi.fgf) |
-  [`fgf_b13_stroke_phi.png`](../assets/fgf-showcase/fgf_b13_stroke_phi.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b13_stroke_phi.fgf`](../../assets/fgf-showcase/fgf_b13_stroke_phi.fgf) |
+  [`fgf_b13_stroke_phi.png`](../../assets/fgf-showcase/fgf_b13_stroke_phi.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.11 512x512 RGBA](../assets/fgf-showcase/fgf_b13_stroke_phi.png)
+![B.11 512x512 RGBA](../../assets/fgf-showcase/fgf_b13_stroke_phi.png)
 
 ### B.12 Opcode `RQ (5)` — Projective Rational Conic NURBS ($w = 0.703$ & $w = 1.75$)
 
@@ -770,10 +770,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0050: 63 A3 13 A0 B6 44 80 C4 18 70 40 A4 B6 0B 08     |c....D...p@....|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b14_rq_crescent.fgf`](../assets/fgf-showcase/fgf_b14_rq_crescent.fgf) |
-  [`fgf_b14_rq_crescent.png`](../assets/fgf-showcase/fgf_b14_rq_crescent.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b14_rq_crescent.fgf`](../../assets/fgf-showcase/fgf_b14_rq_crescent.fgf) |
+  [`fgf_b14_rq_crescent.png`](../../assets/fgf-showcase/fgf_b14_rq_crescent.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.12 512x512 RGBA](../assets/fgf-showcase/fgf_b14_rq_crescent.png)
+![B.12 512x512 RGBA](../../assets/fgf-showcase/fgf_b14_rq_crescent.png)
 
 ### B.13 Opcode `CLOTHOID (11)` — $G^2$ Linear-Curvature Euler / Cornu Spiral
 
@@ -791,11 +791,11 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0050: 94 0A 23 83 A7 0A 4B 30 C0 01 D3 B0 29           |..#...K0....)|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b15_clothoid_partial.fgf`](../assets/fgf-showcase/fgf_b15_clothoid_partial.fgf) |
-  [`fgf_b15_clothoid_partial.png`](../assets/fgf-showcase/fgf_b15_clothoid_partial.png) (generated via
-  [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b15_clothoid_partial.fgf`](../../assets/fgf-showcase/fgf_b15_clothoid_partial.fgf) |
+  [`fgf_b15_clothoid_partial.png`](../../assets/fgf-showcase/fgf_b15_clothoid_partial.png) (generated via
+  [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.13 512x512 RGBA](../assets/fgf-showcase/fgf_b15_clothoid_partial.png)
+![B.13 512x512 RGBA](../../assets/fgf-showcase/fgf_b15_clothoid_partial.png)
 
 ### B.14 Opcode `WAVE (12)` — Analytical Harmonic Sinusoidal Wave
 
@@ -813,10 +813,10 @@ undistorted font scale (`488 px` active span inside `512×512 px`).
 0x0050: 01 AA 87 9A A3 98 20 B9 9E BD 00                 |...... ....|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b16_wave_approx.fgf`](../assets/fgf-showcase/fgf_b16_wave_approx.fgf) |
-  [`fgf_b16_wave_approx.png`](../assets/fgf-showcase/fgf_b16_wave_approx.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b16_wave_approx.fgf`](../../assets/fgf-showcase/fgf_b16_wave_approx.fgf) |
+  [`fgf_b16_wave_approx.png`](../../assets/fgf-showcase/fgf_b16_wave_approx.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![B.14 512x512 RGBA](../assets/fgf-showcase/fgf_b16_wave_approx.png)
+![B.14 512x512 RGBA](../../assets/fgf-showcase/fgf_b16_wave_approx.png)
 
 ---
 
@@ -843,10 +843,10 @@ vector layers, and `EXT_ANCHOR` + `EXT_MATH` extensible delimiter assembly.
 0x0060: 73                                               |s|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b06_sym_d4_gear.fgf`](../assets/fgf-showcase/fgf_b06_sym_d4_gear.fgf) |
-  [`fgf_b06_sym_d4_gear.png`](../assets/fgf-showcase/fgf_b06_sym_d4_gear.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b06_sym_d4_gear.fgf`](../../assets/fgf-showcase/fgf_b06_sym_d4_gear.fgf) |
+  [`fgf_b06_sym_d4_gear.png`](../../assets/fgf-showcase/fgf_b06_sym_d4_gear.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![C.1 512x512 RGBA](../assets/fgf-showcase/fgf_b06_sym_d4_gear.png)
+![C.1 512x512 RGBA](../../assets/fgf-showcase/fgf_b06_sym_d4_gear.png)
 
 ### C.2 `KIND_DERIVED` (`2-Byte` Superscript `²` with Optical Stroke Compensation)
 
@@ -866,10 +866,10 @@ vector layers, and `EXT_ANCHOR` + `EXT_MATH` extensible delimiter assembly.
 0x0070: 08 99                                            |..|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b07_derived_2_sq.fgf`](../assets/fgf-showcase/fgf_b07_derived_2_sq.fgf) |
-  [`fgf_b07_derived_2_sq.png`](../assets/fgf-showcase/fgf_b07_derived_2_sq.png) (generated via [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b07_derived_2_sq.fgf`](../../assets/fgf-showcase/fgf_b07_derived_2_sq.fgf) |
+  [`fgf_b07_derived_2_sq.png`](../../assets/fgf-showcase/fgf_b07_derived_2_sq.png) (generated via [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![C.2 512x512 RGBA](../assets/fgf-showcase/fgf_b07_derived_2_sq.png)
+![C.2 512x512 RGBA](../../assets/fgf-showcase/fgf_b07_derived_2_sq.png)
 
 ### C.3 Single-File Multi-Weight (`Light 220`) & `Bold 780 Italic` Skew Synthesis
 
@@ -887,11 +887,11 @@ vector layers, and `EXT_ANCHOR` + `EXT_MATH` extensible delimiter assembly.
 0x0050: 1B 83 F2 02 13 06 C7 E3 4D C8 6C 9C D0 24        |........M.l..$|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b17_synth_weight_italic_R.fgf`](../assets/fgf-showcase/fgf_b17_synth_weight_italic_R.fgf) |
-  [`fgf_b17_synth_weight_italic_R.png`](../assets/fgf-showcase/fgf_b17_synth_weight_italic_R.png) (generated via
-  [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b17_synth_weight_italic_R.fgf`](../../assets/fgf-showcase/fgf_b17_synth_weight_italic_R.fgf) |
+  [`fgf_b17_synth_weight_italic_R.png`](../../assets/fgf-showcase/fgf_b17_synth_weight_italic_R.png) (generated via
+  [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![C.3 512x512 RGBA](../assets/fgf-showcase/fgf_b17_synth_weight_italic_R.png)
+![C.3 512x512 RGBA](../../assets/fgf-showcase/fgf_b17_synth_weight_italic_R.png)
 
 ### C.4 Extension `EXT_COLR (0x06)` — Multi-Color RGBA Vector Layers & Gradient
 
@@ -915,11 +915,11 @@ vector layers, and `EXT_ANCHOR` + `EXT_MATH` extensible delimiter assembly.
 0x00B0: CB F5 BB 8C                                      |....|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b18_ext_colr_emblem.fgf`](../assets/fgf-showcase/fgf_b18_ext_colr_emblem.fgf) |
-  [`fgf_b18_ext_colr_emblem.png`](../assets/fgf-showcase/fgf_b18_ext_colr_emblem.png) (generated via
-  [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b18_ext_colr_emblem.fgf`](../../assets/fgf-showcase/fgf_b18_ext_colr_emblem.fgf) |
+  [`fgf_b18_ext_colr_emblem.png`](../../assets/fgf-showcase/fgf_b18_ext_colr_emblem.png) (generated via
+  [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![C.4 512x512 RGBA](../assets/fgf-showcase/fgf_b18_ext_colr_emblem.png)
+![C.4 512x512 RGBA](../../assets/fgf-showcase/fgf_b18_ext_colr_emblem.png)
 
 ### C.5 Extensions `EXT_ANCHOR (0x04)` & `EXT_MATH (0x09)` — Extensible `{` + Dynamic `x̂`
 
@@ -946,8 +946,8 @@ vector layers, and `EXT_ANCHOR` + `EXT_MATH` extensible delimiter assembly.
 0x00E0: 38 9C E0 81 20 0E 30 1A E7 27 00 E1 B3 B0 30     |8... .0..'....0|
 ```
 
-- **Reference Binary & Rendering:** [`fgf_b19_anchor_math_brace.fgf`](../assets/fgf-showcase/fgf_b19_anchor_math_brace.fgf) |
-  [`fgf_b19_anchor_math_brace.png`](../assets/fgf-showcase/fgf_b19_anchor_math_brace.png) (generated via
-  [`scripts/fgf-encoder.py`](../scripts/fgf-encoder.py))
+- **Reference Binary & Rendering:** [`fgf_b19_anchor_math_brace.fgf`](../../assets/fgf-showcase/fgf_b19_anchor_math_brace.fgf) |
+  [`fgf_b19_anchor_math_brace.png`](../../assets/fgf-showcase/fgf_b19_anchor_math_brace.png) (generated via
+  [`scripts/fgf-encoder.py`](../../scripts/fgf-encoder.py))
 
-![C.5 512x512 RGBA](../assets/fgf-showcase/fgf_b19_anchor_math_brace.png)
+![C.5 512x512 RGBA](../../assets/fgf-showcase/fgf_b19_anchor_math_brace.png)

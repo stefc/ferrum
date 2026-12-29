@@ -1,9 +1,9 @@
 # Plan: USB-exklusives `install`-Applet (ESP-Backup + `/EFI/FerrumOS/`, `1-GiB`-exFAT-Root `/` & Apple-EFI-NVRAM)
 
-**Tracking:** Backlog-Ticket `[UX-14]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue
+**Tracking:** Backlog-Ticket `[UX-14]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue
 [#62](https://github.com/stefc/ferrum/issues/62)
 
-![UX-14 – USB-only install-Applet, ESP-Backup, 1-GiB-exFAT-Root & Apple-EFI-NVRAM-Bless](../assets/install-applet-sequence.png)
+![UX-14 – USB-only install-Applet, ESP-Backup, 1-GiB-exFAT-Root & Apple-EFI-NVRAM-Bless](../../assets/install-applet-sequence.png)
 
 ## 1. Zielsetzung & Anforderungen
 
@@ -46,10 +46,10 @@ zerstört werden:
 
 | Bereich | Aktueller Code-IST (`dev` / `v0.12.0`) | Benötigte Erweiterung für `[UX-14]` |
 | :--- | :--- | :--- |
-| **`WPROT`-Schutz (`storage-drv`)** | [`crates/storage-drv/src/wprot.rs`](../crates/storage-drv/src/wprot.rs) blockiert `Apple-APFS`, `Apple-HFS+`, `Apple-CoreStorage`, `Apple-Boot` und `EFI-System` ausnahmslos mit `ERRNO_WRITE_PROTECTED`. | **`Apple-APFS`/`HFS+`/`CoreStorage`/`Apple-Boot` bleiben strikt unveränderlich gesperrt!** Nur für das USB-exklusive `install.elf` gibt es eine explizite, per 2-Stufen-Bestätigung freigeschaltete `CAP_STORAGE_INSTALL`-Capability für (a) GPT-Header/Entries auf freiem Speicher, (b) gezielte Ziel-ESP-Writes und (c) das neue `1-GiB`-exFAT-Volume. |
+| **`WPROT`-Schutz (`storage-drv`)** | [`crates/storage-drv/src/wprot.rs`](../../crates/storage-drv/src/wprot.rs) blockiert `Apple-APFS`, `Apple-HFS+`, `Apple-CoreStorage`, `Apple-Boot` und `EFI-System` ausnahmslos mit `ERRNO_WRITE_PROTECTED`. | **`Apple-APFS`/`HFS+`/`CoreStorage`/`Apple-Boot` bleiben strikt unveränderlich gesperrt!** Nur für das USB-exklusive `install.elf` gibt es eine explizite, per 2-Stufen-Bestätigung freigeschaltete `CAP_STORAGE_INSTALL`-Capability für (a) GPT-Header/Entries auf freiem Speicher, (b) gezielte Ziel-ESP-Writes und (c) das neue `1-GiB`-exFAT-Volume. |
 | **Dateisystem-Schreibpfade** | `ferrum-hal-fs::fat32` ist bewusst **Read-Only** (`/boot/efi`); `ferrum-hal-fs::exfat` ist Read/Write, enthält aber noch keinen `mkfs.exfat`-Formatter. | Kompakter, isolierter **GPT-Partitionierer**, **FAT32-ESP-Writer/Formatter** (Rename `BOOTX64.EFI` → `.bak`, `mkdir /EFI/FerrumOS`, Datei-Write) sowie **`mkfs.exfat` (`1 GiB`, Label `FerrumOS`)** in einem eigenen Crate `ferrum-install-fs` — **nur** in `install.elf` eingelinkt (`0 B` in `ferrum-boot`, `ferrum-kernel` oder `vfs-server.elf`!). |
-| **Bootloader- & VFS-Pfadsuche** | [`crates/boot/src/fs_boot.rs`](../crates/boot/src/fs_boot.rs) und `crates/boot/src/main.rs` suchen aktuell `\EFI\BOOT\kernel.a*` und `\EFI\FERRUM\DRV\*.elf`; `vfs-server.elf` mountet `/boot/efi` & `/mnt/data`. | **Pfad-Auflösung erweitern:** `ferrum-boot` sucht Kernel, Fonts (`boot.fgf`) und `DRV/*.elf` zuerst unter **`\EFI\FerrumOS\`** (bzw. `\EFI\FerrumOS\DRV\`) und fällt abwärtskompatibel auf `\EFI\BOOT\` / `\EFI\FERRUM\DRV\` (USB-Stick) zurück. `vfs-server.elf` erkennt die `exFAT`-Partition mit Label **`FerrumOS`** automatisch als **Root-Mount `/`** (mit `/boot/efi` als eingehängter ESP und Fallback auf `/mnt/data` beim USB-Boot). |
-| **Apple-EFI-NVRAM** | [`crates/hal-nvram/`](../crates/hal-nvram) schreibt bislang nur 5-Byte-Variablen unter `FERRUM_CONFIG_GUID` (`a4197816-...`) über `KERNEL_EFI_PML4` + `EfiRuntimeCallGuard`. | Ergänzung um `APPLE_BOOT_VARIABLE_GUID` (`7C436110-AB2A-4BBB-A880-FE41995C9F82`) mit sauberem `EFI_DEVICE_PATH_PROTOCOL`-Encoder (HardDrive Media Node Typ `0x04`/`0x01`, Partition Number, Start-/Size-LBA, `16-B`-GPT-Unique-GUID, Signature Type `0x02` + FilePath Node `\EFI\BOOT\BOOTX64.EFI` + End Node `0x7F/0xFF`) für `efi-boot-device-data` sowie `EFI_GLOBAL_VARIABLE` (`8BE4DF61-...`) `BootXXXX`/`BootNext` als QEMU-/Standard-UEFI-Fallback. |
+| **Bootloader- & VFS-Pfadsuche** | [`crates/boot/src/fs_boot.rs`](../../crates/boot/src/fs_boot.rs) und `crates/boot/src/main.rs` suchen aktuell `\EFI\BOOT\kernel.a*` und `\EFI\FERRUM\DRV\*.elf`; `vfs-server.elf` mountet `/boot/efi` & `/mnt/data`. | **Pfad-Auflösung erweitern:** `ferrum-boot` sucht Kernel, Fonts (`boot.fgf`) und `DRV/*.elf` zuerst unter **`\EFI\FerrumOS\`** (bzw. `\EFI\FerrumOS\DRV\`) und fällt abwärtskompatibel auf `\EFI\BOOT\` / `\EFI\FERRUM\DRV\` (USB-Stick) zurück. `vfs-server.elf` erkennt die `exFAT`-Partition mit Label **`FerrumOS`** automatisch als **Root-Mount `/`** (mit `/boot/efi` als eingehängter ESP und Fallback auf `/mnt/data` beim USB-Boot). |
+| **Apple-EFI-NVRAM** | [`crates/hal-nvram/`](../../crates/hal-nvram) schreibt bislang nur 5-Byte-Variablen unter `FERRUM_CONFIG_GUID` (`a4197816-...`) über `KERNEL_EFI_PML4` + `EfiRuntimeCallGuard`. | Ergänzung um `APPLE_BOOT_VARIABLE_GUID` (`7C436110-AB2A-4BBB-A880-FE41995C9F82`) mit sauberem `EFI_DEVICE_PATH_PROTOCOL`-Encoder (HardDrive Media Node Typ `0x04`/`0x01`, Partition Number, Start-/Size-LBA, `16-B`-GPT-Unique-GUID, Signature Type `0x02` + FilePath Node `\EFI\BOOT\BOOTX64.EFI` + End Node `0x7F/0xFF`) für `efi-boot-device-data` sowie `EFI_GLOBAL_VARIABLE` (`8BE4DF61-...`) `BootXXXX`/`BootNext` als QEMU-/Standard-UEFI-Fallback. |
 | **Ring-3-Utilities & ISA** | Alle 8 Utilities + 4 Treiber bauen gegen `targets/x86_64-unknown-none-user-sse2.json` (`0` AVX/SSE4.1/`lzcnt`/`tzcnt`), signiert mit `PT_NOTE SIG1`/`APP1`. | `install.elf` als eigenständiges, signiertes Ring-3-Binary in `crates/install-util/`, `0` AVX/SSE4.1/`lzcnt`, nur ins USB-Image (`make-usb-img.sh` / `update-usb-efi.sh`) aufgenommen. |
 
 ---
@@ -124,7 +124,7 @@ zerstört werden:
 ## 5. Querverweise & Abgrenzung
 
 - **Kein Ersatz für `WPROT`:** Die macOS-Schutzschranke in
-  [`crates/storage-drv/src/wprot.rs`](../crates/storage-drv/src/wprot.rs) bleibt für alle normalen Prozesse
+  [`crates/storage-drv/src/wprot.rs`](../../crates/storage-drv/src/wprot.rs) bleibt für alle normalen Prozesse
   und für alle Apple-Partitionstypen (`APFS`/`HFS+`/`CoreStorage`/`Apple-Boot`) unverändert aktiv.
 - **Abhängigkeit zu M13 (`FGF`-Fonts):** `boot.fgf` und `jetbrains-mono.fgf` werden beim Kopieren nach
   `/EFI/FerrumOS/` automatisch mitgenommen, sobald sie im USB-Image vorhanden sind.

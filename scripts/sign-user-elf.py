@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bettet `NOTE_TYPE_APPLETS1` ("APP1") und `NOTE_TYPE_SIG1` ("SIG1", Ed25519)
 als `PT_NOTE`-Segment in ein statisches User-`ELF64`-Image ein und prüft die
-Signatur unmittelbar gegen (`docs/PROCESS_IPC_SPEC.md` §3).
+Signatur unmittelbar gegen (`docs/spec/PROCESS_IPC_SPEC.md` §3).
 
 Verwendet ausschließlich die Python-3-Standardbibliothek (`scripts/gen-dev-signing-key.py`).
 

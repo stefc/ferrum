@@ -287,7 +287,7 @@ flowchart TD
 
 #### [DELETE] [`docs/hal-framebuf-plan.md`](../docs/hal-framebuf-plan.md) & [`docs/console-heap-plan.md`](../docs/console-heap-plan.md)
 #### [MODIFY] [`docs/roadmap.md`](../docs/roadmap.md), [`docs/backlog-plan.md`](../docs/backlog-plan.md)
-#### [MODIFY] [`docs/architecture.md`](../docs/architecture.md), [`AGENTS.md`](../AGENTS.md)
+#### [MODIFY] [`docs/arch/architecture.md`](../arch/architecture.md), [`AGENTS.md`](../AGENTS.md)
 - Markiert Milestone M5 sowie die vier erledigten Backlog-Pakete als umgesetzt, aktualisiert die
   Architektur-/Pfad-Referenzen und dokumentiert die
   neue Zero-SIMD-IRQ-Invariante in `AGENTS.md`.

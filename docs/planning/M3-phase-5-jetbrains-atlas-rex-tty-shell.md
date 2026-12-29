@@ -23,7 +23,7 @@ heapfreien `RG8Unorm`-Acryl-Atlas, Ring-0-CMOS-RTC-Zeiterfassung, Live-Hardware-
   - `TtySessionServer`, `LineDiscipline` (Canonical/Raw, History), `VtParser` (`OSC 7501`),
     `SerialTtyClient` (`COM1` 16550-Presence-Check) und Befehle `help`, `sys`, `mem`, `mem --top`,
     `idt`, `audio`, `tty`, `clear`, `gpu`, `light`, `trap bp|panic|gp|pf`.
-- `docs/milestone-3-abschlussbericht.md` & `docs/roadmap.md`:
+- `docs/report/milestone-3-abschlussbericht.md` & `docs/roadmap.md`:
   - Dokumentiert vollständige QEMU- & MacBook-Abnahme (`de32023`, Tag `v0.3.0`).
 
 ## 3. Pflicht-Unit-Tests & Checks

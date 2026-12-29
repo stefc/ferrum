@@ -1,7 +1,7 @@
 # Architektur-Überblick (ϜerrumΩΣ)
 
 Dieses Dokument beschreibt den aktuellen Gesamtaufbau von **ϜerrumΩΣ** (`v0.6.0`-Entwicklungszweig auf `dev`, Milestones **M1–M4** inkl.
-Dual-EFI/`A1181` sowie **M5 Phase 1 & 2** umgesetzt; Roadmap bis **v1.0** in [`roadmap.md`](roadmap.md)).
+Dual-EFI/`A1181` sowie **M5 Phase 1 & 2** umgesetzt; Roadmap bis **v1.0** in [`roadmap.md`](../roadmap.md)).
 
 ## Leitprinzipien & Systeminvarianten
 
@@ -58,7 +58,7 @@ flowchart TD
 | `crates/hal-framebuf` | Physischer 32-Bit-Framebuffer (`LinearFramebuffer`, **0 VRAM-Read-Methoden**), gecachte Offscreen-Oberfläche (`RamSurfaceMut`), Dual-ISA-Non-Temporal-Streaming (`blit_span_nt`, `fill_span_nt`, `flush_wc` mit AVX 1.0 + SSE2-Fallback), Backbuffer-Rekonstruktion und `IA32_MTRR`-Inspektion (`mtrr`) | — | Host & Bare-Metal |
 | `crates/hal-gpu` | 3-Plane-Display-Architektur (`Primary`, `SpriteOverlay` mit Source-Color-Keying, `Cursor` `256×256` Premultiplied `ARGB8888`), `SoftwareDisplayPipeA`-Scanout-Compositor, `LightingRig` (Tageslicht-/Nacht-Shader, `MagneticSpringDamper`, Smoked-Paper-Glass & 3D-Acryl-Impasto) sowie Intel-Gen7-PRM-Register & `Gen7BatchValidator` | `softpipe`, `intel-gen7`, `virtio-gpu` | Host & Bare-Metal |
 | `crates/hal-audio` | PCI-/CORB-/RIRB-/Ring-DMA-Transport (`transport.rs`, inkl. `AZX_DCAPS_CORBRP_SELF_CLEAR` für Nvidia `MCP79` und `ensure_pci_mmio_ready` nach `ExitBootServices`) mit heapfreiem Strategy-Pattern (`AudioChipStrategy`) und deduplizierten Widget-/GPIO-Helfern (`strategy/mod.rs`) | `intel-hda`, `cirrus`, `realtek` | Host & Bare-Metal |
-| `crates/hal-nvram` | Streng Read/Write-getrennte Umsetzung der 5-Byte-NVRAM-Spec ([`NVRAM_SPEC.md`](NVRAM_SPEC.md), GUID `a4197816-…`): `BootConfig` (`1 B`, Chime + log. Bootzeit mit 2-Stufen-Wear-Leveling), `ChimeVolume` (`1 B`, Mute + Gain `Q15`) und `GeoPosition` (`3 B` LE, H3 Resolution 6 via `h3o`) | `default` (Read-Only), `write`, `geo` | Host & Bare-Metal |
+| `crates/hal-nvram` | Streng Read/Write-getrennte Umsetzung der 5-Byte-NVRAM-Spec ([`NVRAM_SPEC.md`](../spec/NVRAM_SPEC.md), GUID `a4197816-…`): `BootConfig` (`1 B`, Chime + log. Bootzeit mit 2-Stufen-Wear-Leveling), `ChimeVolume` (`1 B`, Mute + Gain `Q15`) und `GeoPosition` (`3 B` LE, H3 Resolution 6 via `h3o`) | `default` (Read-Only), `write`, `geo` | Host & Bare-Metal |
 | `crates/hal-clock` | Echtzeituhr über `CMOS RTC` (`Ports 0x70/0x71`, BCD/Binär-Dekodierung in UTC, Wochentagsberechnung) und astronomischer NOAA-Sonnenstandsrechner (`SolarDayState`, `SolarRamCache`) für automatisches Tag-/Nacht-Lighting | — | Host & Bare-Metal |
 | `crates/boot` | Dual-EFI-Bootloader: SMBIOS-Modellerkennung, GOP- & Apple-`UGA`-Framebuffer, `EFI_CONSOLE_CONTROL_PROTOCOL`, `RDTSC`-Kalibrierung, NVRAM-Read, Ring-DMA-Chime-Start, `<Modell>-<Timestamp>-boot.log`, LZ4-Kernel-Entpackung, ELF64-Loader, `ExitBootServices` und 32→64-Bit-Long-Mode-Trampolin (`trampoline32.rs`) | nutzt `hw-all`, `nvram-read`, `clock`, `splash` | `x86_64-unknown-uefi-sse2` & `i686-unknown-uefi-sse2` |
 | `crates/kernel` | Eigenständiger Bare-Metal-Kernel (`0x0400_0000`): `arch/` (GDT, TSS mit `IST1`, 256-Gate-IDT, Exceptions `0..=31`), `mm/` (Zoned Binary Buddy `MAX_ORDER=12`, 4-Level-Paging `PAT-WC` & `W^X`, SLUB-Heap), `tty/` (Heap-Scrollback `VecDeque<String>`, `LineDiscipline`, `VtParser`), „Forge Glass“-HUD (`JetBrains Mono` `RG8Unorm`-Atlas), 2-Plane-Crash-Screen (`panic.rs`) und `COM1`-Diagnose-Shell | `target-a1181`, `target-a1278`, `target-a1425`, `target-a1502` | `x86_64-unknown-none-{core2,ivy,broadwell}` |
@@ -122,7 +122,7 @@ Apple EFI 1.10 (64-Bit / 32-Bit) oder QEMU/OVMF
                     └─► Interaktiver Rex-TTY-Server (512 Zeilen Heap-Scrollback, 64er History) & COM1-Diagnose-Shell
 ```
 
-*(Nächste Ausbaustufen gemäß [`roadmap.md`](roadmap.md) & [`planning/M5.md`](planning/M5.md): **M5 Phase 3–5** mit lokaler Zeitzone/DST,
+*(Nächste Ausbaustufen gemäß [`roadmap.md`](../roadmap.md) & [`planning/M5.md`](../planning/M5.md): **M5 Phase 3–5** mit lokaler Zeitzone/DST,
 `#![no_std]`-ACPI-Parser + `EfiACPIReclaimMemory`-Reclaim, 8259-PIC-Abschaltung, Local APIC / I/O-APIC und HPET-kalibriertem `1000-Hz`-Timer; danach
 **M6–M14** mit PCI/USB-HID-Tastatur, AHCI/GPT/FAT32 und Vollbild-Nerd-Font-Terminal + `uutils`-orientierter Shell.)*
 
@@ -192,7 +192,7 @@ abzubilden), arbeitet die Grafik-Pipeline strikt nach einem **3-Plane-Modell pro
   Übergang über `ExitBootServices()` übergibt `AudioHandoffState` den laufenden Ring-Index samt `volume_q15` nahtlos an den Kernel, wo
   `ensure_pci_mmio_ready()` etwaige Apple-EFI-Resets (`MSE`/`BME`/`D3hot` auf `A1278`) minimal-invasiv repariert und den Song als **One-Shot** sauber
   zu Ende spielt.
-- **5-Byte-NVRAM-Architektur (`ferrum-hal-nvram`, [`NVRAM_SPEC.md`](NVRAM_SPEC.md)):** Speichert unter `a4197816-64ad-4d16-b3aa-c177894e8021`
+- **5-Byte-NVRAM-Architektur (`ferrum-hal-nvram`, [`NVRAM_SPEC.md`](../spec/NVRAM_SPEC.md)):** Speichert unter `a4197816-64ad-4d16-b3aa-c177894e8021`
   (`NV|BS|RT = 0x07`) lediglich `BootConfig` (`1 B`), `ChimeVolume` (`1 B`) und `GeoPosition` (`3 B` H3 Res 6). Der Bootloader besitzt per
   Cargo-Feature keinen Schreibcode (`nvram-read`) und prüft vor `QueryVariableInfo` strikt `revision >= 0x0002_0000 && header_size >= 136` (Apple EFI
   1.10 meldet `0x0001000A`). Nur der Kernel (`nvram-write`, `nvram-geo`) aktualisiert die logarithmisch quantisierte Bootdauer – geschützt durch eine

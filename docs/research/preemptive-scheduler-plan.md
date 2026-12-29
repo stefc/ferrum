@@ -1,17 +1,17 @@
 # Plan: Präemptiver Pro-Kern-$O(1)$-Bitmap-Scheduler über fünf Intel-Generationsgrenzen (`A1181` .. `A1708`)
 
-**Tracking:** Backlog-Ticket `[PERF-06]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue [#16](https://github.com/stefc/ferrum/issues/16)
+**Tracking:** Backlog-Ticket `[PERF-06]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue [#16](https://github.com/stefc/ferrum/issues/16)
 
 ## 1. Zielsetzung & Architektur-Einordnung (Vorstufe zu Microkernel `Phase B`)
 
-Bevor hardwarenahe Bus-, USB-, Storage- und Dateisystem-Treiber in Milestone 12 (`Phase B`, vgl. [`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md) §10.2) als dauerhafte Ring-3-Server laufen können, benötigt FerrumOS einen **allokationsfreien, präemptiven Pro-Kern-$O(1)$-Scheduler und Dispatcher**.
+Bevor hardwarenahe Bus-, USB-, Storage- und Dateisystem-Treiber in Milestone 12 (`Phase B`, vgl. [`docs/spec/PROCESS_IPC_SPEC.md`](../spec/PROCESS_IPC_SPEC.md) §10.2) als dauerhafte Ring-3-Server laufen können, benötigt FerrumOS einen **allokationsfreien, präemptiven Pro-Kern-$O(1)$-Scheduler und Dispatcher**.
 
 ### Ehrlicher Code-IST-Abgleich
 - **IST-Stand im Kernel:**
-  - [`crates/kernel/src/sched/mod.rs`](../crates/kernel/src/sched/mod.rs) implementiert bislang den rein kooperativen Ring-0-`CoopScheduler` (`16` Wartungs-Slots, `1000 Hz`, `[TD-04]`).
-  - [`crates/kernel/src/proc/sched_proc.rs`](../crates/kernel/src/proc/sched_proc.rs) führt Ring-3-Utilities synchron über `run_process_sync` / `enter_ring3_trampoline` einzeln bis `sys_exit` aus (`RING3_SLICE_LIMIT_MS = 50 ms` kooperativ), und [`crates/kernel/src/proc/table.rs`](../crates/kernel/src/proc/table.rs) (`1.485 LOC`) bündelt PCB, Spawn, Reap und IPC-Wartezustände noch monolithisch.
-  - [`crates/kernel/src/arch/smp.rs`](../crates/kernel/src/arch/smp.rs) startet bislang nur **einen einzigen** Zweit-Thread (`AP1`, per `(apic_id ^ bsp_apic_id) >= 2`-Heuristik) mit eigener `GDT_AP1`, `TSS_AP1`, `16-KiB`-Stack, `IA32_PAT` und `SSE2`/`AVX` (`[PERF-03]`) und legt `AP1` nach dem `GLYPH_ATLAS`-Prebake per `cli; hlt` schlafen — auf Dual-Core-MacBooks mit Hyper-Threading (`A1278`, `A1425`, `A1502`, i7-`A1708` mit `2C/4T` = 4 logischen MADT-CPUs) bleiben die SMT-Sibling-Threads `AP2`/`AP3` bislang komplett ungenutzt.
-  - [`crates/kernel/src/arch/cpu_caps.rs`](../crates/kernel/src/arch/cpu_caps.rs) und [`crates/kernel/src/proc/fpu.rs`](../crates/kernel/src/proc/fpu.rs) besitzen bereits das 3-stufige `PCID`/`INVPCID`-Dispatch sowie `FXSAVE64` (`512 B` auf `A1181`) vs. `XSAVE64` (`XCR0 = 0x7`), prüfen aber noch weder `ARAT` (`CPUID.06H:EAX[2]`), `TSC-Deadline` (`CPUID.01H:ECX[24]`) noch `XSAVEOPT` (`CPUID.0DH.1:EAX[0]`), und [`crates/kernel/src/arch/apic.rs`](../crates/kernel/src/arch/apic.rs) bricht bei voraktiviertem `x2APIC` (`IA32_APIC_BASE.EXTD`) noch früh ab.
+  - [`crates/kernel/src/sched/mod.rs`](../../crates/kernel/src/sched/mod.rs) implementiert bislang den rein kooperativen Ring-0-`CoopScheduler` (`16` Wartungs-Slots, `1000 Hz`, `[TD-04]`).
+  - [`crates/kernel/src/proc/sched_proc.rs`](../../crates/kernel/src/proc/sched_proc.rs) führt Ring-3-Utilities synchron über `run_process_sync` / `enter_ring3_trampoline` einzeln bis `sys_exit` aus (`RING3_SLICE_LIMIT_MS = 50 ms` kooperativ), und [`crates/kernel/src/proc/table.rs`](../../crates/kernel/src/proc/table.rs) (`1.485 LOC`) bündelt PCB, Spawn, Reap und IPC-Wartezustände noch monolithisch.
+  - [`crates/kernel/src/arch/smp.rs`](../../crates/kernel/src/arch/smp.rs) startet bislang nur **einen einzigen** Zweit-Thread (`AP1`, per `(apic_id ^ bsp_apic_id) >= 2`-Heuristik) mit eigener `GDT_AP1`, `TSS_AP1`, `16-KiB`-Stack, `IA32_PAT` und `SSE2`/`AVX` (`[PERF-03]`) und legt `AP1` nach dem `GLYPH_ATLAS`-Prebake per `cli; hlt` schlafen — auf Dual-Core-MacBooks mit Hyper-Threading (`A1278`, `A1425`, `A1502`, i7-`A1708` mit `2C/4T` = 4 logischen MADT-CPUs) bleiben die SMT-Sibling-Threads `AP2`/`AP3` bislang komplett ungenutzt.
+  - [`crates/kernel/src/arch/cpu_caps.rs`](../../crates/kernel/src/arch/cpu_caps.rs) und [`crates/kernel/src/proc/fpu.rs`](../../crates/kernel/src/proc/fpu.rs) besitzen bereits das 3-stufige `PCID`/`INVPCID`-Dispatch sowie `FXSAVE64` (`512 B` auf `A1181`) vs. `XSAVE64` (`XCR0 = 0x7`), prüfen aber noch weder `ARAT` (`CPUID.06H:EAX[2]`), `TSC-Deadline` (`CPUID.01H:ECX[24]`) noch `XSAVEOPT` (`CPUID.0DH.1:EAX[0]`), und [`crates/kernel/src/arch/apic.rs`](../../crates/kernel/src/arch/apic.rs) bricht bei voraktiviertem `x2APIC` (`IA32_APIC_BASE.EXTD`) noch früh ab.
 - **Zielzustand:**
   Ein statischer Pro-Kern-$O(1)$-Bitmap-Scheduler (`32` Prioritätsstufen, feste hohe Stufen für IRQ-/IPC-Treiber + `8`-stufige MLFQ für normale Prozesse), ergänzt um **Lazy-`CR3` & Lazy-FPU im Idle-Pfad**, eine **2-stufige SMT-Idle-Maske**, einen zweifunktionalen **`ApicOps`-Layer (`eoi` / `send_ipi`)** sowie den modularen Split von `proc/table.rs`, der vom 2006er **MacBook `A1181` (Core 2 Duo)** bis zum 2017er **MacBook Pro `A1708` (Kaby Lake)** bitgenau deterministisch und ohne dynamische Heap-Allokationen arbeitet.
 
@@ -19,7 +19,7 @@ Bevor hardwarenahe Bus-, USB-, Storage- und Dateisystem-Treiber in Milestone 12 
 
 ## 2. Sequenz- & Architekturdiagramm
 
-![Sequenz- & Architekturdiagramm: Präemptiver Pro-Kern-O(1)-Bitmap-Scheduler (A1181 .. A1708)](../assets/preemptive-scheduler-sequence.png)
+![Sequenz- & Architekturdiagramm: Präemptiver Pro-Kern-O(1)-Bitmap-Scheduler (A1181 .. A1708)](../../assets/preemptive-scheduler-sequence.png)
 
 ```mermaid
 flowchart TD
@@ -138,7 +138,7 @@ pub struct PerCpuRunQueue {
 Zwischen den Zielgeräten unterscheidet sich die Kern-/Thread-Topologie grundlegend: **`A1181`** (`Core 2 Duo`, `2C/2T`) und Basis-i5-Modelle des **`A1708`** besitzen kein Hyper-Threading, während **`A1278`**, **`A1425`**, **`A1502`** und Core-i7-Varianten des **`A1708`** **2 physische Kerne mit 4 logischen SMT-Threads (`2C/4T`)** bereitstellen. Zwei HT-Siblings desselben physischen Kerns besitzen zwar getrennte Architekturregister (`GPR`, `XMM`/`YMM`, `CR3`/`PCID`, `GSBASE`, eigener `LAPIC` + `IA32_TSC_DEADLINE`), teilen sich aber **L1I/L1D (`32 KiB`), L2 (`256 KiB`), DTLB/STLB, Decoder, Reorder-Buffer und ALU/AVX-Ports**.
 
 1. **Generationssichere SMT-Topologie-Erkennung (`CPUID.0BH` mit `01H`/`04H`-Fallback):**
-   - Die bisherige `(apic_id ^ bsp_apic_id) >= 2`-Heuristik in [`crates/kernel/src/arch/smp.rs`](../crates/kernel/src/arch/smp.rs) wird durch einen echten Topologie-Parser `arch/topology.rs` ersetzt, da Apple-EFIs APIC-IDs je nach Generation als `0,1,2,3` oder `0,2,4,6` vergeben:
+   - Die bisherige `(apic_id ^ bsp_apic_id) >= 2`-Heuristik in [`crates/kernel/src/arch/smp.rs`](../../crates/kernel/src/arch/smp.rs) wird durch einen echten Topologie-Parser `arch/topology.rs` ersetzt, da Apple-EFIs APIC-IDs je nach Generation als `0,1,2,3` oder `0,2,4,6` vergeben:
      - **Ab Sandy/Ivy Bridge (`A1278`..`A1708`, `max_basic_leaf >= 0x0B` & `CPUID.0BH.0:EBX != 0`):** Liest `LevelType == 1` (`SMT`, `smt_shift = EAX[4:0]`) und `LevelType == 2` (`Core`, `core_shift = EAX[4:0]`) und zerlegt jede `x2APIC_ID` deterministisch in `(pkg_id, phys_core_id, smt_thread_id)`.
      - **Auf Core 2 Duo (`A1181`, kein gültiges Leaf `0x0B`):** Fallback auf `CPUID.01H:EDX[28]` (`HTT`), `CPUID.01H:EBX[23:16]` und `CPUID.04H.0:EAX[31:26]` → erkennt zuverlässig `2` physische Kerne mit je `1` Thread (`smt_siblings_mask[c] = 1 << c`).
    - **All-AP-Bring-up (`AP1 .. AP_{N-1}`):** `arch/smp.rs` startet alle in der `MADT` aktivierten logischen CPUs (bis `MAX_CPUS = 8`) mit jeweils eigenem `16-KiB`-Kernel-Stack + Guard-Page, eigener `GDT`/`TSS` (`rsp0`, `IST1`), eigenem `GSBASE`-Per-CPU-Slot und identischem `IA32_PAT` + `OSFXSR`/`OSXSAVE`.

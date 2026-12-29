@@ -9,7 +9,7 @@
 
 ## 1. Testzusammenfassung (QEMU/OVMF & echte MacBook-Hardware)
 
-Milestone 9 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M9.md`](planning/M9.md)) plus der nachträglich angefragten TTY-/HUD-Erweiterungen (vgl. [`docs/tty-sessions-plan.md`](tty-sessions-plan.md)) und `exFAT`-Default-`rw`-Umstellung umgesetzt und in QEMU/OVMF verifiziert:
+Milestone 9 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M9.md`](../planning/M9.md)) plus der nachträglich angefragten TTY-/HUD-Erweiterungen (vgl. [`docs/research/tty-sessions-plan.md`](../research/tty-sessions-plan.md)) und `exFAT`-Default-`rw`-Umstellung umgesetzt und in QEMU/OVMF verifiziert:
 
 | Testprofil / Gerät | Topologie & Schwerpunkt | Ergebnis |
 | --- | --- | --- |
@@ -25,25 +25,25 @@ Milestone 9 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M9.md`](p
 ## 2. Erreichte Ergebnisse in Milestone 9 (`v0.9.0`)
 
 ### 2.1 Phase 1 – Modul-Konsolidierung, Storage-`FLUSH` & `OHCI`-Bulk (`[TD-03]`, `[TD-06]`, `[TD-07]`, `[TD-09]`)
-- `crates/kernel/src/drivers/storage.rs` (`1.175 LOC`) in [`crates/kernel/src/drivers/storage/`](../crates/kernel/src/drivers/storage) aufgeteilt (`mod.rs`, `ahci_bind.rs`, `nvme_bind.rs`, `usb_bot_bind.rs`, `registry.rs`).
-- Tote Sprint-1-Stubs in `fs/` und `shell/` beseitigt und `graphics/shell_cmd.rs` nach [`crates/kernel/src/shell/diag_cmds.rs`](../crates/kernel/src/shell/diag_cmds.rs) verschoben.
-- **`OHCI`-Bulk-Transport (`[TD-06]`):** [`crates/hal-usb/src/ohci.rs`](../crates/hal-usb/src/ohci.rs) (`+364 LOC`) plus `detach_usb_bot_disks` und `vfs.unmount_disk_ids` für sauberes Hotplug-Cleanup.
+- `crates/kernel/src/drivers/storage.rs` (`1.175 LOC`) in [`crates/kernel/src/drivers/storage/`](../../crates/kernel/src/drivers/storage) aufgeteilt (`mod.rs`, `ahci_bind.rs`, `nvme_bind.rs`, `usb_bot_bind.rs`, `registry.rs`).
+- Tote Sprint-1-Stubs in `fs/` und `shell/` beseitigt und `graphics/shell_cmd.rs` nach [`crates/kernel/src/shell/diag_cmds.rs`](../../crates/kernel/src/shell/diag_cmds.rs) verschoben.
+- **`OHCI`-Bulk-Transport (`[TD-06]`):** [`crates/hal-usb/src/ohci.rs`](../../crates/hal-usb/src/ohci.rs) (`+364 LOC`) plus `detach_usb_bot_disks` und `vfs.unmount_disk_ids` für sauberes Hotplug-Cleanup.
 - **Storage-`FLUSH` (`[TD-07]` teilweise):** Durchgängige `VFS`→Storage-`FLUSH`-Kette (`NVM FLUSH`, `AHCI FLUSH CACHE EXT`, `SCSI SYNCHRONIZE CACHE(10)`) bei `umount`, `reboot` und `poweroff` (`ACPI S5`).
 
 ### 2.2 Phase 2 & 3 – `#![no_std]`-Crate `ferrum-hal-fs` (`FAT32 RO` + `exFAT R/W`)
-- Neues, zyklusfreies Crate [`crates/hal-fs`](../crates/hal-fs) (`0 B` in `ferrum-boot`) mit `PartitionSlice`, Heap-basiertem `SectorCache` (`512 B` & `4096 B` `4Kn`), `FAT32 Read-Only` (`bpb.rs`, `dir.rs`, `lfn.rs`, `mod.rs` – `0` FAT32-Write-Symbole) und vollständigem `exFAT Read/Write` (`boot.rs`, `bitmap.rs`, `upcase.rs`, `entries.rs`, `mod.rs` – `BootChecksum`, Allocation-Bitmap `0x81`, Up-Case `0x82`, `NoFatChain` & FAT-Chain, native UTF-16-Entry-Sets).
+- Neues, zyklusfreies Crate [`crates/hal-fs`](../../crates/hal-fs) (`0 B` in `ferrum-boot`) mit `PartitionSlice`, Heap-basiertem `SectorCache` (`512 B` & `4096 B` `4Kn`), `FAT32 Read-Only` (`bpb.rs`, `dir.rs`, `lfn.rs`, `mod.rs` – `0` FAT32-Write-Symbole) und vollständigem `exFAT Read/Write` (`boot.rs`, `bitmap.rs`, `upcase.rs`, `entries.rs`, `mod.rs` – `BootChecksum`, Allocation-Bitmap `0x81`, Up-Case `0x82`, `NoFatChain` & FAT-Chain, native UTF-16-Entry-Sets).
 
 ### 2.3 Phase 4 & 5 – VFS, Auto-Mount (`/boot/efi` & `/mnt/data`) & Dateisystem-Shell
-- [`crates/kernel/src/fs/mod.rs`](../crates/kernel/src/fs/mod.rs), [`path.rs`](../crates/kernel/src/fs/path.rs) und [`automount.rs`](../crates/kernel/src/fs/automount.rs): kanonische Pfadauflösung, 3-stufiger ESP-Matcher für `/boot/efi` (`FAT32`, strikt `ro`) sowie automatischer `exFAT`-Mount auf `/mnt/data` per **`mount_partition_with_default(..., None, ...)`** (standardmäßig **`rw`**, sofern durch `WriteProtectPolicy` zulässig; `FAT32` und geschützte Partitionen bleiben strikt `ro`).
-- [`crates/kernel/src/shell/fs_cmds.rs`](../crates/kernel/src/shell/fs_cmds.rs): `pwd`, `cd`, `ls`, `cat`, `mount`, `umount`, `df`, `stat`, `mkdir`, `write`, `touch`, `rm`, `rmdir`; dynamischer `cwd`-Prompt.
+- [`crates/kernel/src/fs/mod.rs`](../../crates/kernel/src/fs/mod.rs), [`path.rs`](../../crates/kernel/src/fs/path.rs) und [`automount.rs`](../../crates/kernel/src/fs/automount.rs): kanonische Pfadauflösung, 3-stufiger ESP-Matcher für `/boot/efi` (`FAT32`, strikt `ro`) sowie automatischer `exFAT`-Mount auf `/mnt/data` per **`mount_partition_with_default(..., None, ...)`** (standardmäßig **`rw`**, sofern durch `WriteProtectPolicy` zulässig; `FAT32` und geschützte Partitionen bleiben strikt `ro`).
+- [`crates/kernel/src/shell/fs_cmds.rs`](../../crates/kernel/src/shell/fs_cmds.rs): `pwd`, `cd`, `ls`, `cat`, `mount`, `umount`, `df`, `stat`, `mkdir`, `write`, `touch`, `rm`, `rmdir`; dynamischer `cwd`-Prompt.
 
 ### 2.4 Phase 6 – Scrollback, `Option+←/→`, `Tab`-Completion & Live-Syntax (`[UX-01]`, `[UX-02]`)
-- [`crates/kernel/src/shell/completion.rs`](../crates/kernel/src/shell/completion.rs): kontextsensitive `Tab`-Completion (Befehle, Partitionen, VFS-Pfade) und Live-Syntax-Färbung im Prompt.
-- [`crates/kernel/src/tty/ldisc.rs`](../crates/kernel/src/tty/ldisc.rs), [`crates/kernel/src/tty/mod.rs`](../crates/kernel/src/tty/mod.rs) und [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs): Scrollback-Navigation (`PageUp`/`PageDown`, `Shift+↑/↓`, Apple `Fn+↑/↓` über `HidKeyTransition::apple_fn`), `Option+←/→`-Wortsprung sowie `Ctrl+L`/`Ctrl+C`/`Ctrl+U`/`Ctrl+W`.
+- [`crates/kernel/src/shell/completion.rs`](../../crates/kernel/src/shell/completion.rs): kontextsensitive `Tab`-Completion (Befehle, Partitionen, VFS-Pfade) und Live-Syntax-Färbung im Prompt.
+- [`crates/kernel/src/tty/ldisc.rs`](../../crates/kernel/src/tty/ldisc.rs), [`crates/kernel/src/tty/mod.rs`](../../crates/kernel/src/tty/mod.rs) und [`crates/kernel/src/input/keymap.rs`](../../crates/kernel/src/input/keymap.rs): Scrollback-Navigation (`PageUp`/`PageDown`, `Shift+↑/↓`, Apple `Fn+↑/↓` über `HidKeyTransition::apple_fn`), `Option+←/→`-Wortsprung sowie `Ctrl+L`/`Ctrl+C`/`Ctrl+U`/`Ctrl+W`.
 
 ### 2.5 TTY-Sessions & HUD-Feinschliff
 - Reines ANSI-TTY (`crates/kernel/src/tty/vt.rs`), 8 Kompass-Sessions (`Cmd+E/S/D/X/W/R/Z/C`, `crates/kernel/src/tty/manager.rs` mit Fokus-Historie), Vim-Befehlsmodus (`:q`, `:fs`, `:n`..`:nw`, `:reboot` in `vim_cmd.rs`).
-- Prompt `root@<MODELL>`, Header ohne Versions-/Konsole-Hinweis mit größerer Krabbe und CPU-GHz-Pill oben rechts, einheitliches gebürstetes Kupfer in Header & Footer ohne Trennlinien, nicht pulsierende nautische 8-Punkt-Windrose unten rechts ohne Text/`HDA:0`, entfernte dunkle Splash-Vignette ([`crates/common/src/splash.rs`](../crates/common/src/splash.rs)), `lsblk`-Box-Zeichen (`├─p`/`└─p`), gekoppelte Magnet-Transitions (`blit_coupled_sprites_2d_ram`), Fullscreen ohne Rahmen mit korrigiertem Cursor-Clipping und Zero-Gap-Crossfade (`blit_crossfade_2d_ram`), sowie distinkte ANSI-256-`[TAG]`-Farbcodes und Nord-only-Kernel-Logs.
+- Prompt `root@<MODELL>`, Header ohne Versions-/Konsole-Hinweis mit größerer Krabbe und CPU-GHz-Pill oben rechts, einheitliches gebürstetes Kupfer in Header & Footer ohne Trennlinien, nicht pulsierende nautische 8-Punkt-Windrose unten rechts ohne Text/`HDA:0`, entfernte dunkle Splash-Vignette ([`crates/common/src/splash.rs`](../../crates/common/src/splash.rs)), `lsblk`-Box-Zeichen (`├─p`/`└─p`), gekoppelte Magnet-Transitions (`blit_coupled_sprites_2d_ram`), Fullscreen ohne Rahmen mit korrigiertem Cursor-Clipping und Zero-Gap-Crossfade (`blit_crossfade_2d_ram`), sowie distinkte ANSI-256-`[TAG]`-Farbcodes und Nord-only-Kernel-Logs.
 
 ---
 
@@ -72,4 +72,4 @@ Milestone 9 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M9.md`](p
 
 ## 4. Offene Punkte, Top-5-Tech-Debts & Ausblick
 
-- **Top-5-Tech-Debt-Audit aus M9:** In [`docs/backlog-plan.md`](backlog-plan.md) als `[TD-11]` bis `[TD-15]` erfasst (`[TD-06]`, `[TD-09]`, `[UX-01]`, `[UX-02]` und `Opt+←/→` abgeschlossen; `[TD-03]` und `[TD-07]` teilweise umgesetzt): Aufspaltung von `hud_loop.rs` (`3.592 LOC`), Split von `exfat/mod.rs` (`1.286 LOC`) / `diag_cmds.rs` / `ldisc.rs` / `atlas.rs`, Bewertung/Dokumentation von `sprite_prev_buf` (`~3,9`/`~15,6 MiB`), Abbau breiter `#[allow(dead_code)]`-/`too_many_arguments`-Attribute sowie VFS-/Shell-Komfortlücken (`cat`-`16-KiB`-Limit, fehlendes `cp`/`mv`, Zweit-Stick-Auto-Mount).
+- **Top-5-Tech-Debt-Audit aus M9:** In [`docs/backlog-plan.md`](../backlog-plan.md) als `[TD-11]` bis `[TD-15]` erfasst (`[TD-06]`, `[TD-09]`, `[UX-01]`, `[UX-02]` und `Opt+←/→` abgeschlossen; `[TD-03]` und `[TD-07]` teilweise umgesetzt): Aufspaltung von `hud_loop.rs` (`3.592 LOC`), Split von `exfat/mod.rs` (`1.286 LOC`) / `diag_cmds.rs` / `ldisc.rs` / `atlas.rs`, Bewertung/Dokumentation von `sprite_prev_buf` (`~3,9`/`~15,6 MiB`), Abbau breiter `#[allow(dead_code)]`-/`too_many_arguments`-Attribute sowie VFS-/Shell-Komfortlücken (`cat`-`16-KiB`-Limit, fehlendes `cp`/`mv`, Zweit-Stick-Auto-Mount).

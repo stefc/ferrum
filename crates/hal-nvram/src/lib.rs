@@ -1,4 +1,4 @@
-//! Read/Write-getrennte EFI-NVRAM-Abstraktion für FerrumOS gemäß `docs/NVRAM_SPEC.md` (v1.0).
+//! Read/Write-getrennte EFI-NVRAM-Abstraktion für FerrumOS gemäß `docs/spec/NVRAM_SPEC.md` (v1.0).
 //!
 //! - **Default-Features (`ferrum-boot`):** rein lesend (`GetVariable`), nur `BootConfig`
 //!   und `ChimeVolume`, kein `SetVariable`, kein `alloc`, kein `GeoPosition`.
@@ -45,7 +45,7 @@ pub struct EfiGuid {
     pub data4: [u8; 8],
 }
 
-/// Feste Vendor-GUID aus `docs/NVRAM_SPEC.md` §1.
+/// Feste Vendor-GUID aus `docs/spec/NVRAM_SPEC.md` §1.
 pub const FERRUM_CONFIG_GUID: EfiGuid = EfiGuid {
     data1: 0xA419_7816,
     data2: 0x64AD,

@@ -9,7 +9,7 @@
 
 ## 1. Testzusammenfassung (QEMU/OVMF & echte MacBook-Hardware)
 
-Milestone 8 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M8.md`](planning/M8.md)) inklusive modellspezifischer Cargo-Feature-Flags (`0 B` NVMe-Code in `a1181`/`a1278`/`a1425`, `0 B` AHCI-Code in `a1502`, `0 B` Storage-Code in `ferrum-boot`) umgesetzt und sowohl in QEMU/OVMF (AHCI, xHCI/EHCI-USB-BOT, NVMe `512 B` & `4Kn` auf Bus `04`) als auch auf allen vier unterstützten MacBook-Generationen verifiziert:
+Milestone 8 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M8.md`](../planning/M8.md)) inklusive modellspezifischer Cargo-Feature-Flags (`0 B` NVMe-Code in `a1181`/`a1278`/`a1425`, `0 B` AHCI-Code in `a1502`, `0 B` Storage-Code in `ferrum-boot`) umgesetzt und sowohl in QEMU/OVMF (AHCI, xHCI/EHCI-USB-BOT, NVMe `512 B` & `4Kn` auf Bus `04`) als auch auf allen vier unterstützten MacBook-Generationen verifiziert:
 
 | Testprofil / Gerät | Storage- & PCIe-Topologie | Geprüfte Schwerpunkte | Ergebnis |
 | --- | --- | --- | --- |
@@ -26,7 +26,7 @@ Milestone 8 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M8.md`](p
 ## 2. Erreichte Ergebnisse in Milestone 8 (`v0.8.0`)
 
 ### 2.1 Phase 1 – `ferrum-hal-storage`, `BlockDevice`-Trait & `GPT`-Parser
-- Neues, zyklusfreies `#![no_std]`-Crate [`crates/hal-storage`](../crates/hal-storage):
+- Neues, zyklusfreies `#![no_std]`-Crate [`crates/hal-storage`](../../crates/hal-storage):
   - Einheitliches `BlockDevice`-Trait (`crates/hal-storage/src/block.rs`) inkl. Sektor-Bounds-Checks, Read-/Write-Abstraktion und Write-Protection-Flags.
   - Vollständiger `GPT`-Partitionstabellen-Parser (`crates/hal-storage/src/gpt.rs`) mit `CRC32`-Header-/Entry-Prüfung, Backup-GPT-Awareness, GUID-Formatierung und expliziter Erkennung geschützter macOS-Partitionstypen (`Apple-APFS`, `HFS+`).
   - Stack-schonende In-Place-Initialisierung (`GptDiskLayout::reset_in_place`) und Heap-Boxing gegen `16-KiB`-Stack-Spitzen.
@@ -45,11 +45,11 @@ Milestone 8 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M8.md`](p
 - Feature-Gating stellt sicher, dass `kernel.a1181`, `kernel.a1278` und `kernel.a1425` **0** `nvme`-Symbole enthalten.
 
 ### 2.5 Phase 5 – Kernel-Integration, `BlockSubsystem`, Write-Guard & Shell
-- Neues Kernel-Subsystem [`crates/kernel/src/drivers/storage.rs`](../crates/kernel/src/drivers/storage.rs) mit geordneter Initialisierung (`init_ahci_disks`, `init_nvme_disks`, `init_usb_bot_disks`), Partition-Write-Guard (`WPROT` auf `Apple-APFS`), Live-HUD-Anzeige (`crates/kernel/src/graphics/diag.rs`, `hud_loop.rs`) und Shell-Befehlen (`crates/kernel/src/graphics/shell_cmd.rs`).
+- Neues Kernel-Subsystem [`crates/kernel/src/drivers/storage.rs`](../../crates/kernel/src/drivers/storage.rs) mit geordneter Initialisierung (`init_ahci_disks`, `init_nvme_disks`, `init_usb_bot_disks`), Partition-Write-Guard (`WPROT` auf `Apple-APFS`), Live-HUD-Anzeige (`crates/kernel/src/graphics/diag.rs`, `hud_loop.rs`) und Shell-Befehlen (`crates/kernel/src/graphics/shell_cmd.rs`).
 
 ### 2.6 Phase 6 – Feature-Isolation, QEMU-Test-Rig & Hardware-Verifikation
-- Reproduzierbarer Testplatten-Generator [`scripts/make-qemu-test-disks.py`](../scripts/make-qemu-test-disks.py) und erweitertes [`scripts/run-qemu.sh`](../scripts/run-qemu.sh) (Multi-Bus-`q35`, `sata0`/`sata1`, `usb0`/`usb1`, `nvme0n1` `512 B` & `4Kn`).
-- Alle vier MacBooks (`A1181`, `A1278`, `A1425`, `A1502`) lieferten am `2026-12-27` fehlerfreie `v0.8.78+7caf4d3`-Boot-Logs und vollständige `<Modell>-hardware.txt`-Dumps (inkl. Messwert-Eintrag in [`docs/audio-benchmarks.md`](audio-benchmarks.md)).
+- Reproduzierbarer Testplatten-Generator [`scripts/make-qemu-test-disks.py`](../../scripts/make-qemu-test-disks.py) und erweitertes [`scripts/run-qemu.sh`](../../scripts/run-qemu.sh) (Multi-Bus-`q35`, `sata0`/`sata1`, `usb0`/`usb1`, `nvme0n1` `512 B` & `4Kn`).
+- Alle vier MacBooks (`A1181`, `A1278`, `A1425`, `A1502`) lieferten am `2026-12-27` fehlerfreie `v0.8.78+7caf4d3`-Boot-Logs und vollständige `<Modell>-hardware.txt`-Dumps (inkl. Messwert-Eintrag in [`docs/audio-benchmarks.md`](../audio-benchmarks.md)).
 
 ---
 
@@ -65,6 +65,6 @@ Milestone 8 wurde entlang des Sechs-Phasen-Plans (vgl. [`docs/planning/M8.md`](p
 
 ## 4. Offene Punkte, Top-5-Tech-Debts & Ausblick
 
-- **Top-5-Tech-Debt-Audit aus M8:** In [`docs/backlog-plan.md`](backlog-plan.md) als `[TD-06]` bis `[TD-10]` erfasst (`[TD-02]` wurde durch M8 abgeschlossen): `OHCI`-`USB-BOT` + Bulk-Hotplug-Cleanup, `A1502`-VT-d-/NVMe-Flush-/FLR-Hardening, Multi-Queue-/MSI-X-Completion statt Polling, Modularisierung von `drivers/storage.rs` (`1.175 LOC`) und CI-Smoke-Test-Automatisierung für `make-qemu-test-disks.py`.
-- **Zusätzlich im Backlog erfasst:** `Fn + F1` / `Fn + F2` Helligkeitsregelung des internen Displays mit persistenter `1-Byte`-NVRAM-Variable `DisplayBrightness` ([`docs/NVRAM_SPEC.md`](NVRAM_SPEC.md) `v1.1`).
+- **Top-5-Tech-Debt-Audit aus M8:** In [`docs/backlog-plan.md`](../backlog-plan.md) als `[TD-06]` bis `[TD-10]` erfasst (`[TD-02]` wurde durch M8 abgeschlossen): `OHCI`-`USB-BOT` + Bulk-Hotplug-Cleanup, `A1502`-VT-d-/NVMe-Flush-/FLR-Hardening, Multi-Queue-/MSI-X-Completion statt Polling, Modularisierung von `drivers/storage.rs` (`1.175 LOC`) und CI-Smoke-Test-Automatisierung für `make-qemu-test-disks.py`.
+- **Zusätzlich im Backlog erfasst:** `Fn + F1` / `Fn + F2` Helligkeitsregelung des internen Displays mit persistenter `1-Byte`-NVRAM-Variable `DisplayBrightness` ([`docs/spec/NVRAM_SPEC.md`](../spec/NVRAM_SPEC.md) `v1.1`).
 - **Ausblick auf Milestone M9 (`v0.9.0`, FAT32-Dateisystem):** Lese-/Schreibanbindung auf Basis des in M8 geschaffenen `BlockDevice`-Traits und `GPT`-Layers, Verzeichnis- und Datei-Operationen sowie Vorbereitung für WAV-/Font-Assets.

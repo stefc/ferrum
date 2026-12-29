@@ -214,7 +214,7 @@ isolierten Worktrees umgesetzt werden.)*
 
 ### Phase 5: Gesamt-Verifikation & Dokumentations-Abgleich
 
-#### [MODIFY] [`AGENTS.md`](../../AGENTS.md), [`docs/architecture.md`](../architecture.md), [`docs/security-hardening-plan.md`](../security-hardening-plan.md) & [`docs/roadmap.md`](../roadmap.md)
+#### [MODIFY] [`AGENTS.md`](../../AGENTS.md), [`docs/arch/architecture.md`](../arch/architecture.md), [`docs/research/security-hardening-plan.md`](../research/security-hardening-plan.md) & [`docs/roadmap.md`](../roadmap.md)
 - Aktualisiert Release-only-Signierung, `RWX = 0`, `MSI-X` + `IOAPIC_LOCK`, die neue Kernel-Modulstruktur und
   den grünen `check-stack-sizes.py`-Status.
 

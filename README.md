@@ -78,7 +78,7 @@ ist jedoch darauf ausgelegt, das System schrittweise auf weitere Legacy-MacBooks
 | **A1708** | MacBook Pro 13" Non-Touch Bar (2016/2017) | Geplant | Intel Iris 540/640, 64-Bit-EFI, NVMe, USB-C |
 | **A1181** | MacBook 13" Polycarbonate (2006–2009) | Evtl. / Experimentell | Ältere Plattform, teils 32-Bit-EFI – deutlicher Zusatzaufwand |
 
-Details zur Hardware-Strategie findest du in [`docs/hardware-targets.md`](docs/hardware-targets.md).
+Details zur Hardware-Strategie findest du in [`docs/arch/hardware-targets.md`](docs/arch/hardware-targets.md).
 
 > **Sicherheitshinweis:** Beim Testen auf echter Hardware ausschließlich auf **eigene Test-Medien** (USB-Stick
 > oder dedizierte Testpartition) schreiben – das produktive macOS-Volume bleibt unangetastet.
@@ -147,14 +147,15 @@ ferrum/
 │           ├── terminal/            # Terminal-Schicht (Vorbereitung VTE/Scrollback)
 │           └── tty/                 # Line-Discipline, Virtuelles Terminal (VT) & Serial-Client
 ├── docs/
-│   ├── architecture.md              # Architektur-Überblick & Boot-Ablauf (inkl. architecture.pdf)
-│   ├── hardware-targets.md          # Zielgeräte-Matrix (A1278 … A1181)
-│   ├── roadmap.md                   # Vollständiger Sprint- und Risikoplan
-│   ├── NVRAM_SPEC.md                # 5-Byte-NVRAM-Spezifikation (inkl. H3-Bitlayout)
-│   ├── FGF_SPEC.md                  # Ferrum Glyph Format (FGF) Spezifikation
-│   ├── planning/                    # Meilenstein-/Phasenpläne (M5, M6) & Tech-Debt-Dokumente
-│   ├── topics/                      # Release- und Themennotizen (v0.2.0 – v0.5.0)
-│   └── milestone-*-abschlussbericht.md # Meilenstein-Abschlussberichte (M2–M6), Benchmarks & KPIs
+│   ├── roadmap.md                   # Vollständiger Sprint- und Risikoplan (M1–M14)
+│   ├── backlog-plan.md              # Priorisierter Backlog nach Bereich ([TD]/[PERF]/[UX])
+│   ├── audio-benchmarks.md          # Reale Hardware-Messwerte & Bootcharts (A1181–A1502)
+│   ├── arch/                        # Architektur, Zielgeräte-Matrix & Memory-KPIs (inkl. PDF)
+│   ├── spec/                        # Spezifikationen (NVRAM, PROCESS_IPC, FGF, FeTerm, NETWORK)
+│   ├── planning/                    # Meilenstein- und Phasenpläne (M1–M13)
+│   ├── report/                      # Meilenstein-Abschlussberichte (M2–M12)
+│   ├── research/                    # Cleanroom-Recherchen & Einzel-Feature-Pläne
+│   └── topics/                      # Release- und Themennotizen (v0.2.0 – v0.12.0)
 ├── scripts/
 │   ├── make-usb-img.sh              # Erstellt bootfähige GPT/FAT32-USB-Images (auch Multi-Target)
 │   ├── update-usb-efi.sh            # Aktualisiert EFI-Binaries, Kernel & Labels auf vorhandenem USB-Stick
@@ -375,7 +376,7 @@ make esp-release
 
 ## NVRAM-Konfiguration unter macOS
 
-ϜerrumΩΣ speichert seine kompakte **5-Byte-Konfiguration** gemäß [`docs/NVRAM_SPEC.md`](docs/NVRAM_SPEC.md)
+ϜerrumΩΣ speichert seine kompakte **5-Byte-Konfiguration** gemäß [`docs/spec/NVRAM_SPEC.md`](docs/spec/NVRAM_SPEC.md)
 unter der privaten Vendor-GUID `a4197816-64ad-4d16-b3aa-c177894e8021`:
 
 | Variable | Größe | Inhalt |
@@ -446,14 +447,14 @@ nächsten Milestone auf `dev`.
 |---|---|---|
 | **`ferrum-milestone-kickoff`** | [`.agents/skills/ferrum-milestone-kickoff/SKILL.md`](.agents/skills/ferrum-milestone-kickoff/SKILL.md) | Prüft `dev`-Stand, `docs/roadmap.md`, `docs/backlog-plan.md` und `<MODELL>-hardware.txt`, erstellt den Phasenplan `docs/planning/M<N>.md` inkl. QEMU-Topologie und holt vor dem ersten Code die Freigabe ein. |
 | **`ferrum-hardware-bringup`** | [`.agents/skills/ferrum-hardware-bringup/SKILL.md`](.agents/skills/ferrum-hardware-bringup/SKILL.md) | 1-Loop-Methodik für PCI/MMIO/DMA-Treiber: `AC64`/Cacheline- & `RW1C`-Checkliste, aktive QEMU-Geräte an jedem Controller, On-Screen-Flight-Recorder (First-Error-Freeze + 120-Zeichen-Zeile) und verifizierter `FERRUMOS`-USB-Deploy. |
-| **`ferrum-milestone-closeout`** | [`.agents/skills/ferrum-milestone-closeout/SKILL.md`](.agents/skills/ferrum-milestone-closeout/SKILL.md) | Führt alle Qualitäts-, Stack-, ISA- und QEMU-Gates aus, erstellt `docs/milestone-<N>-abschlussbericht.md`, trägt die **Top 5 Tech Debts** in `docs/backlog-plan.md` ein, aktualisiert `docs/roadmap.md` und committet sauber auf `dev`. |
+| **`ferrum-milestone-closeout`** | [`.agents/skills/ferrum-milestone-closeout/SKILL.md`](.agents/skills/ferrum-milestone-closeout/SKILL.md) | Führt alle Qualitäts-, Stack-, ISA- und QEMU-Gates aus, erstellt `docs/report/milestone-<N>-abschlussbericht.md`, trägt die **Top 5 Tech Debts** in `docs/backlog-plan.md` ein, aktualisiert `docs/roadmap.md` und committet sauber auf `dev`. |
 | **`ferrum-release-workflow`** | [`.agents/skills/ferrum-release-workflow/SKILL.md`](.agents/skills/ferrum-release-workflow/SKILL.md) | Erstellt und mergt den PR `dev` → `main`, triggert `release/vX.Y.Z`, verifiziert signierte `FRLZ4K v2`-Assets, pflegt Release-Notes + QEMU-Screenshot, synct den `FERRUMOS`-Stick und erhöht Version sowie Icon-Farbe auf `dev`. |
 
 ---
 
 ## Architektur-Einordnung: ϜerrumΩΣ im Detailvergleich zu anderen Betriebssystemen
 
-Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten zweiphasigen
+Mit der in [`docs/spec/PROCESS_IPC_SPEC.md`](docs/spec/PROCESS_IPC_SPEC.md) spezifizierten zweiphasigen
 Microkernel-Architektur (`Phase A` ab Milestone M11 für hardwarefreie Ring-3-Utilities, `Phase B` in
 **Milestone M12 / `v0.12.0`** für `DeviceMmio`, `IrqControl`-Pulses, `DmaMem`, Ring-0-Intel-`VT-d`,
 präemptives HT-SMP-Scheduling und Supervisor-gestützte Ring-3-Treiber-Server) steht ϜerrumΩΣ konzeptionell
@@ -529,7 +530,7 @@ und **Fuchsia (Zircon)** als an den historisch gewachsenen Desktop-Kerneln der 1
    Linux/Windows/QNX auf hunderte Kerne und hochgradig parallele Multi-Thread-Server-Pools; ϜerrumΩΣ zielt
    bewusst auf minimale Latenz für `2C/2T` bis `2C/4T` der Intel-MacBooks.
 4. **Hardware-Breite, 3D-GPU, Netzwerk & Ökosystem:** `Vulkan`/`Metal`/`DirectX 12`, WLAN/Bluetooth/TCP-IP
-   (erst als IPv6-Only-Konzept in [`docs/NETWORK_SPEC.md`](docs/NETWORK_SPEC.md) skizziert), tausende
+   (erst als IPv6-Only-Konzept in [`docs/spec/NETWORK_SPEC.md`](docs/spec/NETWORK_SPEC.md) skizziert), tausende
    Fremdtreiber sowie POSIX-/Win32-Binärkompatibilität liegen klar außerhalb des `v1.0`-Scopes.
 5. **Formale Verifikation & harte Echtzeit-Garantien (WCET):** Anders als **seL4** (maschinell bewiesene
    Korrektheit) oder **QNX Neutrino** (`ISO 26262 ASIL D` + garantierte Worst-Case-Interrupt-Sperrzeiten im

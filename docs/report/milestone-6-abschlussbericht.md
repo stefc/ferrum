@@ -9,7 +9,7 @@
 
 ## 1. Testzusammenfassung (QEMU/OVMF & echte MacBook-Hardware)
 
-Milestone 6 wurde in sechs regulären Entwicklungsphasen (vgl. [`docs/planning/M6.md`](planning/M6.md)) sowie einer anschließenden 5-Phasen-Tech-Debt-Runde (vgl. [`docs/planning/tech-debt-v0.6.md`](planning/tech-debt-v0.6.md)) umgesetzt und sowohl in QEMU/OVMF als auch auf allen vier Ziel-MacBooks end-to-end verifiziert:
+Milestone 6 wurde in sechs regulären Entwicklungsphasen (vgl. [`docs/planning/M6.md`](../planning/M6.md)) sowie einer anschließenden 5-Phasen-Tech-Debt-Runde (vgl. [`docs/planning/tech-debt-v0.6.md`](../planning/tech-debt-v0.6.md)) umgesetzt und sowohl in QEMU/OVMF als auch auf allen vier Ziel-MacBooks end-to-end verifiziert:
 
 | Testprofil / Gerät | Konfiguration / Log-Datei | Geprüfte Schwerpunkte | Ergebnis |
 | --- | --- | --- | --- |
@@ -77,11 +77,11 @@ Milestone 6 wurde in sechs regulären Entwicklungsphasen (vgl. [`docs/planning/M
 - **CI & Formatierung / Linting:** `cargo fmt --all -- --check`, `make test` (inkl. `--features heap-zero-on-free` und `ferrum-hal-usb`-Feature-Kombinationen), `make clippy` (`-D warnings` inkl. `ferrum-boot --features require-signed-kernel`, Dual-EFI, alle 4 Bare-Metal-Kernels sowie featureloser Host-Clippy) — **grün** (0 Warnungen).
 - **Release-Build & Stack-Budget:** `make esp-release` und `python3 scripts/check-stack-sizes.py` — **Exit-Code `0`** auf `core2`, `ivy` und `broadwell`.
 - **QEMU/OVMF End-to-End:** Dual-USB-Boot (`ich9-usb-ehci1` + `qemu-xhci`), `MSIX 0x40`, `RWX=0`, `lspci`/`lsusb`/`usb --rescan`/`mem`, visueller `screendump`-Check sowie Ed25519-`FRLZ4K v2` Positiv- und 1-Bit-Tamper-Negativtest.
-- **Echte MacBook-Hardware:** Physischer USB-Bootlauf auf **`A1181` (`MacBook5,2`)**, **`A1278` (`MacBookPro9,2`)**, **`A1425` (`MacBookPro10,2`)** und **`A1502` (`MacBookPro12,1`)** (Messwerte in [`docs/audio-benchmarks.md`](audio-benchmarks.md) fortgeschrieben).
+- **Echte MacBook-Hardware:** Physischer USB-Bootlauf auf **`A1181` (`MacBook5,2`)**, **`A1278` (`MacBookPro9,2`)**, **`A1425` (`MacBookPro10,2`)** und **`A1502` (`MacBookPro12,1`)** (Messwerte in [`docs/audio-benchmarks.md`](../audio-benchmarks.md) fortgeschrieben).
 
 ---
 
 ## 4. Offene Punkte (Follow-ups nach M6)
 
 1. **Nächster Meilenstein – Milestone M7 (`v0.7.0`, USB-Tastatur & HID-Eingabe):** USB-Hub-Unterstützung (für interne Apple-Tastaturen hinter dem Intel Rate-Matching-Hub auf `A1278`/`A1425`), HID-Boot-Protokoll (`Interrupt IN`-Transfers auf `xHCI`/`EHCI`/`OHCI`),
- deutsches Tastaturlayout (`Shift`/`AltGr`/Key-Repeat) und Event-Queue zur Live-Eingabe direkt in der „Forge Glass“-Konsole (vgl. [`docs/roadmap.md`](roadmap.md)).
+ deutsches Tastaturlayout (`Shift`/`AltGr`/Key-Repeat) und Event-Queue zur Live-Eingabe direkt in der „Forge Glass“-Konsole (vgl. [`docs/roadmap.md`](../roadmap.md)).

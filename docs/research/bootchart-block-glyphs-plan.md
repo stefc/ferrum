@@ -1,6 +1,6 @@
 # Plan: `bootchart` mit Unicode-Block-Glyphen (`U+2580..=U+2595`) & prozeduralem Zell-Renderer
 
-**Tracking:** Backlog-Ticket `[UX-13]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue
+**Tracking:** Backlog-Ticket `[UX-13]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue
 [#59](https://github.com/stefc/ferrum/issues/59)
 
 ## 1. Zielsetzung & Ehrlicher Code-IST-Abgleich
@@ -11,16 +11,16 @@ und `'.'`) gezeichnet, wodurch kurze Phasen (`< 45 ms`) stark quantisiert werden
 hinter der sonstigen „Forge Glass“-Qualität zurückbleibt.
 
 ### Code-IST-Stand
-- **Ring-3-Applet ([`crates/coreutils/src/main.rs`](../crates/coreutils/src/main.rs), `applet_bootchart`):**
+- **Ring-3-Applet ([`crates/coreutils/src/main.rs`](../../crates/coreutils/src/main.rs), `applet_bootchart`):**
   Rendert einen `40`-Zeichen-Balken `[...#####...]` über `let mut bar = [b'.'; 40];` mit genau `40` diskreten
   Stufen (1 Zeichen = `2,5 %` der Gesamtbootzeit) und ohne dauerabhängige Farbhervorhebung der Balken.
-- **Host-Formatierer ([`crates/kernel/src/shell/bootchart.rs`](../crates/kernel/src/shell/bootchart.rs),
+- **Host-Formatierer ([`crates/kernel/src/shell/bootchart.rs`](../../crates/kernel/src/shell/bootchart.rs),
   `format_bootchart`):** Nutzt ebenfalls `'#'` und `'.'` (abgesichert durch den Host-Unit-Test
   `bootchart_formats_monotonic_phase_bars_within_94_cols`).
-- **TTY & VT-Parser ([`crates/kernel/src/tty/mod.rs`](../crates/kernel/src/tty/mod.rs)):** `TtyLine` speichert
+- **TTY & VT-Parser ([`crates/kernel/src/tty/mod.rs`](../../crates/kernel/src/tty/mod.rs)):** `TtyLine` speichert
   bereits beliebige mehrbytige UTF-8-`char`s samt zeichengenauen ANSI-256-Stil-Spans (`MAX_LINE_BYTES = 2048`
   — ausreichend für `40` 3-Byte-UTF-8-Block-Glyphen plus Escape-Sequenzen).
-- **Terminal-Renderer ([`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs)):**
+- **Terminal-Renderer ([`crates/kernel/src/graphics/atlas.rs`](../../crates/kernel/src/graphics/atlas.rs)):**
   Besitzt neben `106` gebackenen JetBrains-Mono-Spline-Glyphen bereits den nahtlosen
   Kante-zu-Kante-Prozeduralrenderer `draw_box_drawing_char_clipped` für 15 Rahmenzeichen
   (`─ │ ┌ ┐ └ ┘ ╭ ╮ ╰ ╯ ├ ┤ ┬ ┴ ┼`), kennt jedoch noch **keine** Unicode-Block-Elemente (`U+2580..=U+259F`).
@@ -36,7 +36,7 @@ dauerabhängiger ANSI-256-Farbskala, getragen von einem dedizierten, prozedurale
 
 ## 2. Architektur- & Geometrie-Blueprint
 
-![Blueprint: bootchart mit Unicode-Block-Glyphen & prozeduralem Zell-Renderer](../assets/bootchart-block-glyphs-blueprint.png)
+![Blueprint: bootchart mit Unicode-Block-Glyphen & prozeduralem Zell-Renderer](../../assets/bootchart-block-glyphs-blueprint.png)
 
 ```mermaid
 flowchart LR
@@ -60,7 +60,7 @@ Statt Block-Zeichen als Vektor-Konturen in `jetbrains_mono_data.rs` einzubacken 
 Boot-Prebake-Zeit auf `A1181`/`A1425` und SSAA-Kantenfugen zwischen benachbarten Balkenzellen erzeugen würde),
 werden sie analog zu `draw_box_drawing_char_clipped` direkt im Zellraster (`cell_w × cell_h`: `12×26`,
 `24×52`, `10×22`, `20×44 px`) gerendert. Um
-[`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) (`1.159 LOC`, vgl. `[TD-12]`)
+[`crates/kernel/src/graphics/atlas.rs`](../../crates/kernel/src/graphics/atlas.rs) (`1.159 LOC`, vgl. `[TD-12]`)
 nicht weiter zu vergrößern, entsteht ein eigenes, vollständig host-testbares Teilmodul
 `crates/kernel/src/graphics/block_glyphs.rs` (`~120 LOC`):
 
@@ -86,7 +86,7 @@ nicht weiter zu vergrößern, entsteht ein eigenes, vollständig host-testbares 
   - Schützt gegen zufällige Treffer auf `SPRITE_DEFAULT_COLOR_KEY` (`if packed == key_rgb { packed ^= 1; }`).
   - Flache, konturscharfe Füllung ohne 3D-Impasto (auch bei `bold == true`), damit angrenzende Zellen ohne
     sichtbare Naht verschmelzen.
-- **Integration in [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs):**
+- **Integration in [`crates/kernel/src/graphics/atlas.rs`](../../crates/kernel/src/graphics/atlas.rs):**
   - In `GlyphAtlas::draw_text` und `GlyphAtlas::draw_styled_char_clipped` direkt nach
     `draw_box_drawing_char_clipped` einhängen (`0` zusätzliche Zweige im ASCII-Text-Hotpath erst nach
     `ch >= '\u{2500}'`-Prüfung).
@@ -94,9 +94,9 @@ nicht weiter zu vergrößern, entsteht ein eigenes, vollständig host-testbares 
 ### 3.2 `bootchart`-Balkenberechnung in Sub-Cell-Präzision (`coreutils` & `kernel`)
 
 - **Betroffene Dateien:**
-  - [`crates/coreutils/src/main.rs`](../crates/coreutils/src/main.rs) (`applet_bootchart`, produktiver
+  - [`crates/coreutils/src/main.rs`](../../crates/coreutils/src/main.rs) (`applet_bootchart`, produktiver
     Ring-3-Befehl).
-  - [`crates/kernel/src/shell/bootchart.rs`](../crates/kernel/src/shell/bootchart.rs) (`format_bootchart`,
+  - [`crates/kernel/src/shell/bootchart.rs`](../../crates/kernel/src/shell/bootchart.rs) (`format_bootchart`,
     Host-Referenz & Unit-Tests).
 - **Sub-Cell-Balkenalgorithmus (`40` Zellen × `8` Sub-Steps = `320` Stufen):**
   - Skaliere `prev_ms` und `ms` auf `sub_total = BAR_W * 8` (`320`):

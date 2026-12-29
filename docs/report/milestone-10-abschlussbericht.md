@@ -9,7 +9,7 @@
 
 ## 1. Testzusammenfassung (QEMU/OVMF & echte MacBook-Hardware)
 
-Milestone 10 wurde entlang aller sechs Phasen von [`docs/planning/M10.md`](planning/M10.md) plus der anschließenden Hardware-Stabilisierung (`0115136`, `24c35f7`) und Skill-/Smoke-Test-Härtung (`7886eaa`) umgesetzt:
+Milestone 10 wurde entlang aller sechs Phasen von [`docs/planning/M10.md`](../planning/M10.md) plus der anschließenden Hardware-Stabilisierung (`0115136`, `24c35f7`) und Skill-/Smoke-Test-Härtung (`7886eaa`) umgesetzt:
 
 | Testprofil / Gerät | Topologie & Schwerpunkt | Ergebnis |
 | --- | --- | --- |
@@ -27,26 +27,26 @@ Milestone 10 wurde entlang aller sechs Phasen von [`docs/planning/M10.md`](plann
 ## 2. Erreichte Ergebnisse in Milestone 10 (`v0.10.0`)
 
 ### 2.1 Phase 1 – M11-Higher-Half-, DMA- & Ring-3-Architekturbrücke (`[TD-16]`–`[TD-19]`, `bca71d7`)
-- **DMA-Adress-Entkopplung (`[TD-16]`):** `DmaAllocation` (`cpu_virt` + `dma_phys`) und zentrale `phys_to_virt`-Brücke in `ferrum-common` sowie allen USB-/Storage-/Audio-Treibern; `p_paddr`-Loader in [`crates/boot/src/elf64.rs`](../crates/boot/src/elf64.rs) und `map_higher_half_alias_2m` in [`crates/boot/src/trampoline32.rs`](../crates/boot/src/trampoline32.rs).
-- **`KERNEL_EFI_PML4`-Guard (`[TD-17]`):** `EfiRuntimeCallGuard` in [`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs) schützt alle `GetVariable`/`SetVariable`-Aufrufe per `IrqSpinLock` und `CR3`-Sicherung ohne `SetVirtualAddressMap`.
-- **Ring-3-`SWAPGS` & Teardown (`[TD-18]`, `[TD-19]`):** Bedingte `CS & 3 == 3`-`swapgs`-Weichen in [`crates/kernel/src/arch/irq.rs`](../crates/kernel/src/arch/irq.rs) und [`crates/kernel/src/arch/exceptions.rs`](../crates/kernel/src/arch/exceptions.rs), `teardown_user_address_space` in [`crates/kernel/src/mm/paging.rs`](../crates/kernel/src/mm/paging.rs), `KEEP(*(.note.ferrum.*))` in [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld) und `ed25519::verify_strict_with`.
+- **DMA-Adress-Entkopplung (`[TD-16]`):** `DmaAllocation` (`cpu_virt` + `dma_phys`) und zentrale `phys_to_virt`-Brücke in `ferrum-common` sowie allen USB-/Storage-/Audio-Treibern; `p_paddr`-Loader in [`crates/boot/src/elf64.rs`](../../crates/boot/src/elf64.rs) und `map_higher_half_alias_2m` in [`crates/boot/src/trampoline32.rs`](../../crates/boot/src/trampoline32.rs).
+- **`KERNEL_EFI_PML4`-Guard (`[TD-17]`):** `EfiRuntimeCallGuard` in [`crates/kernel/src/mm/mod.rs`](../../crates/kernel/src/mm/mod.rs) schützt alle `GetVariable`/`SetVariable`-Aufrufe per `IrqSpinLock` und `CR3`-Sicherung ohne `SetVirtualAddressMap`.
+- **Ring-3-`SWAPGS` & Teardown (`[TD-18]`, `[TD-19]`):** Bedingte `CS & 3 == 3`-`swapgs`-Weichen in [`crates/kernel/src/arch/irq.rs`](../../crates/kernel/src/arch/irq.rs) und [`crates/kernel/src/arch/exceptions.rs`](../../crates/kernel/src/arch/exceptions.rs), `teardown_user_address_space` in [`crates/kernel/src/mm/paging.rs`](../../crates/kernel/src/mm/paging.rs), `KEEP(*(.note.ferrum.*))` in [`crates/kernel/kernel.ld`](../../crates/kernel/kernel.ld) und `ed25519::verify_strict_with`.
 
 ### 2.2 Phase 2 – Kernel-Modularisierung, `hud`-Split & Stack-Sentinel (`[TD-03]`–`[TD-05]`, `[TD-11]`, `6356d85`)
-- Monolithische `hud_loop.rs` (`3.592 LOC`) vollständig aufgeteilt in [`crates/kernel/src/hud/`](../crates/kernel/src/hud) (`geometry.rs`, `glass.rs`, `transition.rs`, `cursor.rs`, `dispatch.rs`, `loop_tick.rs`, `pacing.rs`) samt zentraler `Rgb`/`Bgr`- & Color-Key-sicherer Glas-Restauration.
-- `mm::stack_probe` befüllt `BSP`- und `IST1`-Stack mit `0xAA55_AA55_AA55_AA55`-Sentinels (`mem`-Telemetrie); [`scripts/check-stack-sizes.py`](../scripts/check-stack-sizes.py) prüft neben Einzelframes (`<= 2.048 B`) auch die statische Call-Chain gegen den `16-KiB`-Stack.
+- Monolithische `hud_loop.rs` (`3.592 LOC`) vollständig aufgeteilt in [`crates/kernel/src/hud/`](../../crates/kernel/src/hud) (`geometry.rs`, `glass.rs`, `transition.rs`, `cursor.rs`, `dispatch.rs`, `loop_tick.rs`, `pacing.rs`) samt zentraler `Rgb`/`Bgr`- & Color-Key-sicherer Glas-Restauration.
+- `mm::stack_probe` befüllt `BSP`- und `IST1`-Stack mit `0xAA55_AA55_AA55_AA55`-Sentinels (`mem`-Telemetrie); [`scripts/check-stack-sizes.py`](../../scripts/check-stack-sizes.py) prüft neben Einzelframes (`<= 2.048 B`) auch die statische Call-Chain gegen den `16-KiB`-Stack.
 
 ### 2.3 Phase 3 – Bootzeit-Offensive & `bootchart` (`[PERF-01]`, `[PERF-02]`, `[PERF-05]`, `[UX-03]`, `94eb95a`)
 - **Single-Pass-Splash im WB-RAM (`init_fast_single_pass`):** Spart `4–16 MiB` `prev_buffer` und senkt `splash_init_ms` auf realer Hardware um **`3,0–3,9×`** (`A1278`: `173 ms`, `A1425`: `385 ms`, `A1502`: `271 ms`, `A1181`: `324 ms`).
 - **Hardware-Dump-Caching:** `check_existing_hw_inventory_version` überspringt identische `<MODELL>-hardware.txt`-Dumps (`hw_dump: cached (skip)`).
-- **Auto-Mount-Dedup, parallele USB-Resets & `bootchart`:** Geprobte Volumes werden ohne Doppel-Mount übernommen (`12`-Sektor-`exFAT`-Batch-Read), `xHCI`-Root-Ports resetten parallel (`DefaultAddressZeroGuard` auf `EHCI`/`OHCI`, Lazy-Strings), Splash-Fade-Out überlappt mit Panel-Slide-In, und [`crates/kernel/src/shell/bootchart.rs`](../crates/kernel/src/shell/bootchart.rs) zeigt alle `RDTSC`-Bootstufen grafisch an.
+- **Auto-Mount-Dedup, parallele USB-Resets & `bootchart`:** Geprobte Volumes werden ohne Doppel-Mount übernommen (`12`-Sektor-`exFAT`-Batch-Read), `xHCI`-Root-Ports resetten parallel (`DefaultAddressZeroGuard` auf `EHCI`/`OHCI`, Lazy-Strings), Splash-Fade-Out überlappt mit Panel-Slide-In, und [`crates/kernel/src/shell/bootchart.rs`](../../crates/kernel/src/shell/bootchart.rs) zeigt alle `RDTSC`-Bootstufen grafisch an.
 
 ### 2.4 Phase 4 – `AMP light` (`AP1`-Media-Core), `< 1 ms` IRQ-Wakeup & `CoopScheduler` (`[PERF-03]`, `[PERF-04]`, `28168c3`)
-- [`crates/kernel/src/arch/smp.rs`](../crates/kernel/src/arch/smp.rs) & [`crates/kernel/src/media_worker.rs`](../crates/kernel/src/media_worker.rs): `AP1`-Bring-up per `INIT-SIPI-SIPI` (überlappt mit der `10-ms`-HPET-Kalibrierung), bevorzugter physischer Zweitkern, `16-KiB`-Stack + `4-KiB`-Guard-Page, temporäres `R+X`-Trampolin `0x8000`, reiner Integer-`ap1_asm_entry` (SSE2 + CPUID-geprüftes AVX + `IA32_PAT`-WC) und paralleles `GLYPH_ATLAS`-Prebake mit synchronem Audio-Pump-Handover und `cli; hlt`-Idle.
+- [`crates/kernel/src/arch/smp.rs`](../../crates/kernel/src/arch/smp.rs) & [`crates/kernel/src/media_worker.rs`](../../crates/kernel/src/media_worker.rs): `AP1`-Bring-up per `INIT-SIPI-SIPI` (überlappt mit der `10-ms`-HPET-Kalibrierung), bevorzugter physischer Zweitkern, `16-KiB`-Stack + `4-KiB`-Guard-Page, temporäres `R+X`-Trampolin `0x8000`, reiner Integer-`ap1_asm_entry` (SSE2 + CPUID-geprüftes AVX + `IA32_PAT`-WC) und paralleles `GLYPH_ATLAS`-Prebake mit synchronem Audio-Pump-Handover und `cli; hlt`-Idle.
 - Echte `CoopScheduler`-Taktung mit `RDTSC`-Messung und `< 1 ms`-Input-/PCI-IRQ-Breakout in `pace_frame`.
 
 ### 2.5 Phase 5 & 6 – Nerd-TTY-Cockpit, Bare-Metal-Inspektor, SMC/Batterie & QEMU-Smoke-Matrix (`[UX-04]`–`[UX-08]`, `[TD-10]`, `88a5773`, `7778343`)
 - **Nerd-TTY-Cockpit:** Echter Vim-Normal-Mode (`j`/`k`, `gg`/`G`, `Ctrl+U`/`D`, `/pattern` mit `n`/`N`, Cross-Session-Yank `yy`/`p`), rechtsbündiger `RPROMPT` (`µs`/Zyklen), `Ctrl+R`-Reverse-I-Search, Zero-Fork-Stream-Pipes (`| grep`, `| head`, `| wc`, `| xxd`, `> file`), `watch <ms> <cmd>`, Fullscreen-`:vsplit <dir>`, Non-Retina-Fullscreen-Font ohne Bold-Impasto, `version` und Streichung von `/exit`.
-- **Bare-Metal-Inspektor & SMC:** `ptwalk`, `cpuid`, whitelisted `msr`, `pci --dump`, `PTE_PRESENT`-geprüftes `xxd`, `elfinfo`, Read-Only-Apple-SMC (`smc`, `battery`, prozedurales Batterie-Symbol neben der Windrose) sowie `9/9`-QEMU-Smoke-Matrix in [`scripts/smoke-test-qemu.py`](../scripts/smoke-test-qemu.py).
+- **Bare-Metal-Inspektor & SMC:** `ptwalk`, `cpuid`, whitelisted `msr`, `pci --dump`, `PTE_PRESENT`-geprüftes `xxd`, `elfinfo`, Read-Only-Apple-SMC (`smc`, `battery`, prozedurales Batterie-Symbol neben der Windrose) sowie `9/9`-QEMU-Smoke-Matrix in [`scripts/smoke-test-qemu.py`](../../scripts/smoke-test-qemu.py).
 
 ### 2.6 Hardware-Stabilisierung aus Human-in-the-Loop-Tests (`0115136`, `24c35f7`, `7886eaa`)
 - **`A1278`/`A1425`/`A1502` (`> 4 GiB` RAM):** Root-`PML4` (`CR3`) strikt aus `ZonePolicy::Dma32Only` (`< 4 GiB`) alloziert (`is_trampoline_cr3_valid`), damit `mov cr3, eax` im 32-Bit-`AP1`-Trampolin auf `8/16-GiB`-MacBooks niemals abgeschnitten wird; neuer automatischer `-m 5G -smp 2`-Testfall in `smoke-test-qemu.py`.
@@ -68,5 +68,5 @@ Milestone 10 wurde entlang aller sechs Phasen von [`docs/planning/M10.md`](plann
 
 ## 4. Offene Punkte, Top-5-Tech-Debts & Ausblick
 
-- **Top-5-Tech-Debts aus M10 (`[TD-20]`–`[TD-24]`):** Vollständig priorisiert in [`docs/backlog-plan.md` §16](backlog-plan.md#16-technische-schulden-aus-milestone-10-top-5-tickets-stand-v0100) eingetragen (`x2APIC`/Broadwell-`INTR_REMAP`, Split von `hud/dispatch.rs`/`boot/main.rs`/`uefi.rs`, dauerhaftes `AP1`-Offloading + SMP-Crash-Test, `splash.rs`-Split & Stack-Call-Chain-Headroom sowie abschließende Hardware-Regression auf `A1181`–`A1502` mit `v0.10.118+7886eaa`).
-- **Ausblick auf Milestone 11 (`v0.11.0`):** Aktivierung des Higher-Half-Kernels (`0xFFFF_FFFF_8000_0000` + Direct Physical Map) auf Basis der M10-Architekturbrücke, `SYSCALL`/`SYSRET`, signiertes Ring-3-`ELF64` (`PT_NOTE`), Capability-IPC und Zero-Syscall-`ClockPage` gemäß [`docs/PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md).
+- **Top-5-Tech-Debts aus M10 (`[TD-20]`–`[TD-24]`):** Vollständig priorisiert in [`docs/backlog-plan.md` §16](../backlog-plan.md#16-technische-schulden-aus-milestone-10-top-5-tickets-stand-v0100) eingetragen (`x2APIC`/Broadwell-`INTR_REMAP`, Split von `hud/dispatch.rs`/`boot/main.rs`/`uefi.rs`, dauerhaftes `AP1`-Offloading + SMP-Crash-Test, `splash.rs`-Split & Stack-Call-Chain-Headroom sowie abschließende Hardware-Regression auf `A1181`–`A1502` mit `v0.10.118+7886eaa`).
+- **Ausblick auf Milestone 11 (`v0.11.0`):** Aktivierung des Higher-Half-Kernels (`0xFFFF_FFFF_8000_0000` + Direct Physical Map) auf Basis der M10-Architekturbrücke, `SYSCALL`/`SYSRET`, signiertes Ring-3-`ELF64` (`PT_NOTE`), Capability-IPC und Zero-Syscall-`ClockPage` gemäß [`docs/spec/PROCESS_IPC_SPEC.md`](../spec/PROCESS_IPC_SPEC.md).

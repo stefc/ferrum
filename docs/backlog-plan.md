@@ -2,7 +2,7 @@
 
 Bereinigter Stand nach Entfernung aller **39 erledigten `[x]`-Aufgaben** (zuletzt
 `[TD-29]`/[#52](https://github.com/stefc/ferrum/issues/52) auf allen 4 Ziel-MacBooks; Historie siehe
-`docs/milestone-*-abschlussbericht.md`, `docs/audio-benchmarks.md` und Git-Log).
+`docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchmarks.md` und Git-Log).
 Alle **39 offenen GitHub-Tickets** (inkl. der Top-5-Tech-Debt-/Architektur-Gap-Analyse `[TD-30]`–`[TD-34]`)
 sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Urgent`/`P1` hoch → `P2` mittel →
 `P3` niedrig / optional**, gemäß Risiko × Hebel) sortiert.
@@ -10,7 +10,7 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
 *(Hinweis zur ID-Trennung: Nach dem Merge von Branch `research` nach `dev` liegen sämtliche Planungsdokumente
 (`docs/*-plan.md`) und Blueprints (`assets/*.png`) direkt auf `dev`. Die Sicherheits-Konzepttickets `#10` und
 `#13` laufen in Abschnitt 3 (`[SEC]`) bewusst getrennt von den `dev`-Einträgen `[TD-20]` (`#44`) und `[TD-21]`
-(`#45`); `[PERF-06]` (`#16`, `docs/preemptive-scheduler-plan.md`) wurde bereits in M12 umgesetzt.)*
+(`#45`); `[PERF-06]` (`#16`, `docs/research/preemptive-scheduler-plan.md`) wurde bereits in M12 umgesetzt.)*
 
 ---
 
@@ -137,7 +137,8 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   `[TD-14]`/[#41](https://github.com/stefc/ferrum/issues/41)). Gleichzeitig koppelt `runtime.rs` rund
   `540 KiB` `static mut`-Puffer (`TTY_SERVER`, `GLYPH_ATLAS*`, `CURSOR_PLANE_BUF`, `ROW_SCRATCH_BUF`) fest an
   das statische `106`-Glyphen-Layout statt an eine saubere Zellraster-/Cache-Grenze gemäß
-  [`docs/FeTerm_SPEC.md`](FeTerm_SPEC.md). *Ziel:* Verwaiste M3-Stubs und pauschale `allow`-Gates entfernen,
+  [`docs/spec/FeTerm_SPEC.md`](spec/FeTerm_SPEC.md). *Ziel:* Verwaiste M3-Stubs und pauschale `allow`-Gates
+  entfernen,
   reine Datenlogik aus `runtime.rs`/`panic.rs` für `--lib` öffnen und die Atlas-/Zellraster-Schnittstelle für
   [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)
   ([#26](https://github.com/stefc/ferrum/issues/26)) entkoppeln.
@@ -171,7 +172,8 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Plan-Drift:** ([#40](https://github.com/stefc/ferrum/issues/40))
   [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs) alloziert beim ersten Session-Wechsel
   dauerhaft einen zweiten Vollbild-Sprite-Puffer (`~15,6 MiB` auf Retina), während
-  [`docs/tty-sessions-plan.md`](tty-sessions-plan.md) noch ein Ein-Puffer-Konzept beschreibt. *Ziel:*
+  [`docs/research/tty-sessions-plan.md`](research/tty-sessions-plan.md) noch ein Ein-Puffer-Konzept
+  beschreibt. *Ziel:*
   Retina-Messung auf `A1425`/`A1502`, optionale Freigabe/Band-Reduktion nach Animationsende sowie
   Doku-Abgleich.
 
@@ -270,7 +272,7 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   entkoppelt. Harte Abhängigkeiten (`mm::init` → `ACPI/SMP` → `VT-d` → `PCI-Scan`, `EHCI -> OHCI` auf `A1181`,
   `/boot/efi` vor Utility-Lesen) sowie die Lock-Hierarchie (`KernelLockRank`), das `16-KiB`-Stack-Budget und
   die QEMU-Smoke-Matrix (`-smp 1`, `-smp 2`, `-smp 4,cores=2,threads=2`, `intel-iommu`) bleiben strikt gewahrt
-  (Detailplan: [`docs/parallel-boot-steps-plan.md`](parallel-boot-steps-plan.md)).
+  (Detailplan: [`docs/research/parallel-boot-steps-plan.md`](research/parallel-boot-steps-plan.md)).
 
 ---
 
@@ -298,7 +300,7 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Bootzeit-Overhead, während `REQUIRE_SIGNED=1` in
   [`.github/workflows/release.yml`](../.github/workflows/release.yml) beide Richtungen
   (`require-signed-kernel` + `require-signed-bootloader`) gleichzeitig aktiviert. Detailplan:
-  [`docs/bootloader-signing-plan.md`](bootloader-signing-plan.md) (Visualisierung:
+  [`docs/research/bootloader-signing-plan.md`](research/bootloader-signing-plan.md) (Visualisierung:
   [`assets/bootloader-pe-signing-sequence.png`](../assets/bootloader-pe-signing-sequence.png)).
 - [ ] **Wechselseitige Release-SemVer-Prüfung (`PE/COFF .fver` ↔ `ELF64 PT_NOTE`) & dreiteilige Version unter
   dem Volume-Icon:** ([#13](https://github.com/stefc/ferrum/issues/13))
@@ -313,7 +315,7 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   `ferrum-kernel` den PE-Header seines Aufrufers im RAM gegenprüft und bei Konflikt mit lila Krabbe
   (`BOOT VERSION MISMATCH`) anhält. Zusätzlich leitet `scripts/version-info.py` den dreiteiligen SemVer-Teil
   automatisch für `.disk_label` / `.disk_label_2x` ab (Detailplan:
-  [`docs/version-check-plan.md`](version-check-plan.md), Visualisierung:
+  [`docs/research/version-check-plan.md`](research/version-check-plan.md), Visualisierung:
   [`assets/bootloader-kernel-version-sequence.png`](../assets/bootloader-kernel-version-sequence.png)).
 
 ---
@@ -353,7 +355,8 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   `*-boot.log` (Part 1) und `*-kernel.log` (Part 2) exakt paarweise korrelieren. Auf Medien ohne `/mnt/data`
   (`exFAT rw`) erfolgt ein sauberer, nicht-fataler Skip (`[BOOTLOG] skip`), während Host-Tests,
   `check-stack-sizes.py` und die Dual-`FAT32`/`exFAT`-QEMU-Smoke-Matrix die Persistenz samt `flush_disk()`
-  absichern (Detailplan: [`docs/kernel-bootlog-plan.md`](kernel-bootlog-plan.md), Visualisierung:
+  absichern (Detailplan: [`docs/research/kernel-bootlog-plan.md`](research/kernel-bootlog-plan.md),
+  Visualisierung:
   [`assets/kernel-bootlog-sequence.png`](../assets/kernel-bootlog-sequence.png)).
 - [ ] **`[UX-13]` `bootchart` mit Unicode-Block-Glyphen (`U+2580..=U+2595`) & prozeduralem Zell-Renderer
   (Aufwand `S`):** ([#59](https://github.com/stefc/ferrum/issues/59))
@@ -374,7 +377,7 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   [#58](https://github.com/stefc/ferrum/issues/58) und `M13` `FeTerm` /
   [#26](https://github.com/stefc/ferrum/issues/26)). Host-Unit-Tests sowie die QEMU-Smoke-Matrix sichern das
   Rendering samt `bootchart --ascii` ohne Regression auf `A1181`–`A1502` ab (Detailplan:
-  [`docs/bootchart-block-glyphs-plan.md`](bootchart-block-glyphs-plan.md), Visualisierung:
+  [`docs/research/bootchart-block-glyphs-plan.md`](research/bootchart-block-glyphs-plan.md), Visualisierung:
   [`assets/bootchart-block-glyphs-blueprint.png`](../assets/bootchart-block-glyphs-blueprint.png)).
 - [ ] **`[UX-09]` Cleanroom-Shell-Befehl `uname` (`-a`/`-A`/`-s`/`-r`/`-v`/`-m`/`-p`/`-i`/`-o`) &
   `ϜerrumΩΣ`-Glyphen im Terminal-`GlyphAtlas` (Aufwand `S`):**
@@ -387,7 +390,7 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   `ϜerrumΩΣ` auf dem seriellen `COM1`-Spiegelpfad zu ASCII `FerrumOS`. Parallel wird `GlyphAtlas` über
   [`scripts/gen-jetbrains-spline-font.py`](../scripts/gen-jetbrains-spline-font.py) von `106` auf `109` fest
   gebackene Glyphen (`Σ`, `Ω`, `Ϝ`) erweitert. Vollständiger Detailplan:
-  [`docs/uname-plan.md`](uname-plan.md).
+  [`docs/research/uname-plan.md`](research/uname-plan.md).
 - [ ] **`[UX-10]` ZIP-basiertes `.App`-Containerformat im VFS (`Magic-Probe`, Cleanroom RFC-1951-Inflate &
   Read-Only-Ordner, Aufwand `M`):** ([#14](https://github.com/stefc/ferrum/issues/14))
   Bislang behandelt das VFS sämtliche Dateien auf dem Bootlaufwerk (`/boot/efi`, `FAT32 ro`) flach als
@@ -398,7 +401,8 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   beim `cd`, `ls`, `stat` oder `cat`. Heap-allozierte Huffman-Tabellen (`< 1 KiB` Stack-Frame), ein
   `1-Slot`-Payload-Cache (`<= 8 MiB`) sowie strikte Zip-Slip-/Zip-Bomb-Grenzen sichern die Nutzung in Ring 3
   ab. Sämtliche Schreib- und Löschzugriffe im Container-Inneren brechen deterministisch mit
-  `FsError::ReadOnlyAppContainer` ab (Detailplan: [`docs/app-container-plan.md`](app-container-plan.md),
+  `FsError::ReadOnlyAppContainer` ab (Detailplan:
+  [`docs/research/app-container-plan.md`](research/app-container-plan.md),
   Visualisierung: [`assets/app-container-vfs-sequence.png`](../assets/app-container-vfs-sequence.png)).
 - [ ] **`[UX-14]` USB-exklusives `install`-Applet (ESP-Backup + `/EFI/FerrumOS/`, `1-GiB`-exFAT-Root `/` &
   Apple-EFI-NVRAM, Aufwand `L`):** ([#62](https://github.com/stefc/ferrum/issues/62))
@@ -412,7 +416,7 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Beibehalt des `Apple-APFS`/`HFS+`-Schutzes), `\EFI\FerrumOS\`-Auflösung in `ferrum-boot` sowie das Setzen
   der Apple-EFI-NVRAM-Variable `efi-boot-device-data` (`7C436110-...`, Ziel-ESP-GPT-GUID) mit anschließendem
   Reboot (vgl. `[TD-26]` [#49](https://github.com/stefc/ferrum/issues/49)). Vollständiger Detailplan:
-  [`docs/install-applet-plan.md`](install-applet-plan.md) (Visualisierung:
+  [`docs/research/install-applet-plan.md`](research/install-applet-plan.md) (Visualisierung:
   [`assets/install-applet-sequence.png`](../assets/install-applet-sequence.png)).
 - [ ] **Vollständiges Terminal (`M13`):** ([#26](https://github.com/stefc/ferrum/issues/26))
   VT100-/ANSI-Escape-Sequenzen (`vte`), Truecolor, Attribute und Nerd-Font-Private-Use-Glyphen jenseits von
@@ -437,7 +441,7 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   `v1.1`):** ([#33](https://github.com/stefc/ferrum/issues/33))
   Modellspezifischen Backlight-Pfad (Intel iGPU PWM auf `A1278`–`A1502`, SMC/NV-PWM auf `A1181`, No-Op in
   QEMU) und gedebouncte `1-B`-Variable `DisplayBrightness` (`BRIGHTNESS_MIN_BOOT = 0x10`) gemäß
-  [`docs/NVRAM_SPEC.md` §6](NVRAM_SPEC.md) umsetzen.
+  [`docs/spec/NVRAM_SPEC.md` §6](spec/NVRAM_SPEC.md) umsetzen.
 - [ ] **`Fn + PowerOn` für kontrollierten `ACPI S5 Poweroff`:**
   ([#32](https://github.com/stefc/ferrum/issues/32))
   `PM1a/b_STS.PWRBTN_STS` (strikt `RW1C`!) und HID-Power-Usages mit `apple_fn` verknüpfen, damit kurzes Tippen

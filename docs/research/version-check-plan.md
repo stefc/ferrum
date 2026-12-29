@@ -1,6 +1,6 @@
 # Plan: Wechselseitige Release-SemVer-Prüfung (`PE/COFF` ↔ `ELF64 PT_NOTE`) & Versionsanzeige unter dem Volume-Icon
 
-**Tracking:** Backlog-Ticket `[TD-21]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue [#13](https://github.com/stefc/ferrum/issues/13)
+**Tracking:** Backlog-Ticket `[TD-21]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue [#13](https://github.com/stefc/ferrum/issues/13)
 
 ## 1. Ziel & Hintergrund
 
@@ -14,7 +14,7 @@ Zwischen dem Dual-UEFI-Bootloader (`BOOTX64.EFI` als `PE32+` und `BOOTIA32.EFI` 
    - **Rückwärts (`Kernel → Bootloader`):** `ferrum-kernel` erhält über `BootInfo` (`FERRUM_BOOT_ABI_VERSION = 8`) Basisadresse und Größe des geladenen Bootloader-PE-Images (`EFI_LOADED_IMAGE_PROTOCOL`), prüft die Grenzen gegen `EfiLoaderCode` in der UEFI-Memory-Map, parst direkt im RAM den PE/COFF-Header (`OptionalHeader` + `.fver`-Section) des Aufrufers und stoppt bei Abweichung sofort mit lila Fehler-Krabbe und Spline-Banner (`BOOT VERSION MISMATCH`), bevor `mm::reclaim_boot_code_memory()` den Bootloader-RAM freigibt.
    - **Debug-Profil (`make build` / `make run-debug`, `cfg!(debug_assertions)`):** Header und Notes sind identisch eingebettet (kein Format-Drift), Abweichungen werden aber nur geloggt und blockieren den Start nicht.
 3. **Dreiteilige Version unter dem Volume-Icon (`.disk_label` / `.disk_label_2x`):**
-   - Der vordere dreiteilige Teil der SemVer (`<major>.<minor>.<git_height>`, z. B. `0.10.245`) wird automatisch aus einer gemeinsamen Quelle abgeleitet und unter dem Apple-EFI-Volume-Icon als **`ϜerrumΩΣ 0.10.245`** (ASCII-ContentDetails: `FerrumOS 0.10.245`) gerendert — inklusive Korrektur des bisherigen `BOOT_LABEL`-Overrides in [`.github/workflows/release.yml`](../.github/workflows/release.yml) und Synchronisation nach `System/Library/CoreServices/.disk_label*` auf dem USB-Stick.
+   - Der vordere dreiteilige Teil der SemVer (`<major>.<minor>.<git_height>`, z. B. `0.10.245`) wird automatisch aus einer gemeinsamen Quelle abgeleitet und unter dem Apple-EFI-Volume-Icon als **`ϜerrumΩΣ 0.10.245`** (ASCII-ContentDetails: `FerrumOS 0.10.245`) gerendert — inklusive Korrektur des bisherigen `BOOT_LABEL`-Overrides in [`.github/workflows/release.yml`](../../.github/workflows/release.yml) und Synchronisation nach `System/Library/CoreServices/.disk_label*` auf dem USB-Stick.
 
 ---
 
@@ -71,7 +71,7 @@ sequenceDiagram
 
 ### Skizze (Monochrom)
 
-![Sequenzdiagramm: Wechselseitige Bootloader- und Kernel-SemVer-Versionsprüfung](../assets/bootloader-kernel-version-sequence.png)
+![Sequenzdiagramm: Wechselseitige Bootloader- und Kernel-SemVer-Versionsprüfung](../../assets/bootloader-kernel-version-sequence.png)
 
 ---
 
@@ -79,13 +79,13 @@ sequenceDiagram
 
 > [!IMPORTANT]
 > **`BootInfo`-ABI-Erweiterung (`v7` → `v8`, Strukturgröße bleibt `400 Bytes`):**
-> Damit der Kernel nach `ExitBootServices()` das tatsächlich im RAM geladene PE/COFF-Image seines Aufrufers inspizieren kann (statt einem bloßen Versionsfeld im Handoff-Struct blind zu vertrauen), werden zwei der vier vorhandenen `reserved: [u64; 4]`-Slots in `BootInfo` ([`crates/common/src/lib.rs`](../crates/common/src/lib.rs)) in `bootloader_image_base: u64` und `bootloader_image_size: u64` (`reserved: [u64; 2]`) umgewandelt und `FERRUM_BOOT_ABI_VERSION` gemäß [`AGENTS.md`](../AGENTS.md) auf **`8`** erhöht. Die Gesamtgröße (`400 Bytes`) und alle vorherigen Feld-Offsets bleiben Cross-Bitness-identisch (`i686` & `x86_64`).
+> Damit der Kernel nach `ExitBootServices()` das tatsächlich im RAM geladene PE/COFF-Image seines Aufrufers inspizieren kann (statt einem bloßen Versionsfeld im Handoff-Struct blind zu vertrauen), werden zwei der vier vorhandenen `reserved: [u64; 4]`-Slots in `BootInfo` ([`crates/common/src/lib.rs`](../../crates/common/src/lib.rs)) in `bootloader_image_base: u64` und `bootloader_image_size: u64` (`reserved: [u64; 2]`) umgewandelt und `FERRUM_BOOT_ABI_VERSION` gemäß [`AGENTS.md`](../../AGENTS.md) auf **`8`** erhöht. Die Gesamtgröße (`400 Bytes`) und alle vorherigen Feld-Offsets bleiben Cross-Bitness-identisch (`i686` & `x86_64`).
 
 Ein zweiter zentraler Linker-Aspekt betrifft das `W^X`-Speicherlayout des Kernels:
 
 > [!NOTE]
 > **Platzierung von `.note.ferrum` innerhalb von `[__rodata_start, __rodata_end)`:**
-> In [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld) lag `.note.ferrum` bisher hinter `__bss_end`. Da `current_kernel_layout()` in [`crates/kernel/src/mm/mod.rs`](../crates/kernel/src/mm/mod.rs) nur `text`, `rodata` und `data_bss` als geschützte Kernel-Regionen mappt, wird `.note.ferrum` als eigene `@note`-Output-Section vor `__rodata_end` gezogen. So legt `rust-lld` gleichzeitig einen echten `PT_NOTE`-Program-Header (`p_type = 4`) an **und** mappt die Note in `mm::init()` strikt `R + NX` (`PagingStats::rwx_pages == 0`).
+> In [`crates/kernel/kernel.ld`](../../crates/kernel/kernel.ld) lag `.note.ferrum` bisher hinter `__bss_end`. Da `current_kernel_layout()` in [`crates/kernel/src/mm/mod.rs`](../../crates/kernel/src/mm/mod.rs) nur `text`, `rodata` und `data_bss` als geschützte Kernel-Regionen mappt, wird `.note.ferrum` als eigene `@note`-Output-Section vor `__rodata_end` gezogen. So legt `rust-lld` gleichzeitig einen echten `PT_NOTE`-Program-Header (`p_type = 4`) an **und** mappt die Note in `mm::init()` strikt `R + NX` (`PagingStats::rwx_pages == 0`).
 
 ---
 
@@ -94,12 +94,12 @@ Ein zweiter zentraler Linker-Aspekt betrifft das `W^X`-Speicherlayout des Kernel
 ### 4.1 Gemeinsame SemVer-Struktur, `#![forbid(unsafe_code)]`-PE/ELF-Parser & `BootInfo` ABI v8 (`ferrum-common`)
 
 #### `[NEW]` `scripts/version-info.py`
-Kleines Python-3-Stdlib-Skript als zentrale Versionsquelle für Image-/USB-Skripte und CI (identische Berechnung wie [`crates/common/build.rs`](../crates/common/build.rs)):
+Kleines Python-3-Stdlib-Skript als zentrale Versionsquelle für Image-/USB-Skripte und CI (identische Berechnung wie [`crates/common/build.rs`](../../crates/common/build.rs)):
 - `--core`: Gibt den vorderen dreiteiligen SemVer-Teil `<major>.<minor>.<git_height>` aus (z. B. `0.10.245`).
 - `--full`: Gibt `<major>.<minor>.<git_height>+<short_hash>` aus (z. B. `0.10.245+7778343`).
 - `--disk-label`: Gibt `ϜerrumΩΣ <major>.<minor>.<git_height>` aus; `--disk-label-ascii` gibt `FerrumOS <major>.<minor>.<git_height>` aus.
 
-#### `[MODIFY]` [`crates/common/build.rs`](../crates/common/build.rs)
+#### `[MODIFY]` [`crates/common/build.rs`](../../crates/common/build.rs)
 - Exportiert zusätzlich `FERRUM_VERSION_CORE={major}.{minor}.{height}`.
 - Generiert in `$OUT_DIR/embedded_version.rs`:
   1. `pub const EMBEDDED_VERSION_RECORD: FerrumVersionRecord` (mit geparstem `u16`-`major`, `u16`-`minor`, `u32`-`patch` [= `height`], 7-Byte-`build_hash` und NUL-gepaddetem `semver_utf8`).
@@ -137,7 +137,7 @@ Kleines Python-3-Stdlib-Skript als zentrale Versionsquelle für Image-/USB-Skrip
 - **`verify_exact_version_match(expected: &FerrumVersionRecord, actual: &FerrumVersionRecord) -> Result<(), VersionCheckError>`:**
   - Prüft die strikte Gleichheit von `major`, `minor`, `patch`, `build_hash`, `semver_len` und `semver_utf8`.
 
-#### `[MODIFY]` [`crates/common/src/lib.rs`](../crates/common/src/lib.rs)
+#### `[MODIFY]` [`crates/common/src/lib.rs`](../../crates/common/src/lib.rs)
 - Exportiert `pub const FERRUM_VERSION_CORE: &str = env!("FERRUM_VERSION_CORE");`, `pub mod version_check;` sowie `EMBEDDED_VERSION_RECORD`.
 - Erweitert `BootInfo` um `bootloader_image_base: u64` (Offset `368`) und `bootloader_image_size: u64` (Offset `376`), reduziert `reserved` auf `[u64; 2]` (Offset `384`), bumpt `FERRUM_BOOT_ABI_VERSION = 8` und aktualisiert die Compile-Time- & Unit-Test-Assertions (`size_of::<BootInfo>() == 400`).
 
@@ -152,11 +152,11 @@ Kleines Python-3-Stdlib-Skript als zentrale Versionsquelle für Image-/USB-Skrip
   ```
   Damit stehen `MajorImageVersion` und `MinorImageVersion` direkt im PE/COFF-`OptionalHeader` von `BOOTX64.EFI` und `BOOTIA32.EFI`.
 
-#### `[MODIFY]` [`crates/boot/src/uefi.rs`](../crates/boot/src/uefi.rs)
+#### `[MODIFY]` [`crates/boot/src/uefi.rs`](../../crates/boot/src/uefi.rs)
 - Erweitert `LoadedImageProtocol` bis `image_size: u64` inklusive Compile-Time-`offset_of!`-Assertions für **beide** Architekturen (`x86_64`: `image_base == 64`, `image_size == 72`; `i686` mit 8-Byte-`u64`-Alignment: `image_base == 32`, `image_size == 40`).
 - Neue Hilfsfunktion `query_loaded_image_range(image_handle: Handle, boot_services: *mut BootServices) -> Option<(u64, u64)>`, die `(image_base as usize as u64, image_size)` zurückliefert.
 
-#### `[MODIFY]` [`crates/boot/src/main.rs`](../crates/boot/src/main.rs)
+#### `[MODIFY]` [`crates/boot/src/main.rs`](../../crates/boot/src/main.rs)
 - Bettet den statischen SemVer-Block in die gemappte Read-Only-PE-Section `.fver` ein (`#[used]` schützt vor Linker-GC):
   ```rust
   #[used]
@@ -175,9 +175,9 @@ Kleines Python-3-Stdlib-Skript als zentrale Versionsquelle für Image-/USB-Skrip
 
 ### 4.3 ELF64-`PT_NOTE`-Einbettung & Rückwärts-Prüfung im Kernel (`ferrum-kernel`)
 
-#### `[NEW]` `crates/kernel/build.rs` & `[MODIFY]` [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld)
+#### `[NEW]` `crates/kernel/build.rs` & `[MODIFY]` [`crates/kernel/kernel.ld`](../../crates/kernel/kernel.ld)
 - `crates/kernel/build.rs` registriert `println!("cargo:rerun-if-changed=kernel.ld");`, damit Änderungen am Linker-Skript deterministisch neu gelinkt werden.
-- In [`crates/kernel/kernel.ld`](../crates/kernel/kernel.ld) wird `.note.ferrum` direkt vor `__rodata_end` platziert:
+- In [`crates/kernel/kernel.ld`](../../crates/kernel/kernel.ld) wird `.note.ferrum` direkt vor `__rodata_end` platziert:
   ```ld
     .rodata ALIGN(4096) : {
         __rodata_start = .;
@@ -203,15 +203,15 @@ Schlankes, mit `#[inline(never)]` vom `kernel_main`-Stackframe isoliertes Prüfm
   - Im **Release-Profil (`cfg!(not(debug_assertions))`)**: Ruft bei fehlender `EfiLoaderCode`-Abdeckung, ungültigem PE/`.fver`-Header oder abweichender SemVer sofort `panic::halt_version_mismatch(...) -> !` auf.
   - Im **Debug-Profil (`cfg!(debug_assertions)`)**: Schreibt nur eine `[VER] debug-mode: ...`-Diagnosezeile auf `COM1` und in `TTY_SERVER`.
 
-#### `[MODIFY]` [`crates/kernel/src/panic.rs`](../crates/kernel/src/panic.rs) & [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs)
-- Ergänzt in [`crates/kernel/src/panic.rs`](../crates/kernel/src/panic.rs) `#[cold] #[inline(never)] pub fn halt_version_mismatch(detail: &str) -> !`: sperrt Interrupts (`cli` + `apic::stop_on_crash()`), stoppt HDA-DMA (`SDCTL.RUN = 0`), färbt `logo_crab` **lila** (`ErrorSeverity::CriticalPurple`), zeichnet das Spline-Banner ohne `#`-Zeichen (`BOOT VERSION MISMATCH` + `detail`), gibt den Fehler auf `COM1` aus und hält die CPU per `hlt` an.
+#### `[MODIFY]` [`crates/kernel/src/panic.rs`](../../crates/kernel/src/panic.rs) & [`crates/kernel/src/main.rs`](../../crates/kernel/src/main.rs)
+- Ergänzt in [`crates/kernel/src/panic.rs`](../../crates/kernel/src/panic.rs) `#[cold] #[inline(never)] pub fn halt_version_mismatch(detail: &str) -> !`: sperrt Interrupts (`cli` + `apic::stop_on_crash()`), stoppt HDA-DMA (`SDCTL.RUN = 0`), färbt `logo_crab` **lila** (`ErrorSeverity::CriticalPurple`), zeichnet das Spline-Banner ohne `#`-Zeichen (`BOOT VERSION MISMATCH` + `detail`), gibt den Fehler auf `COM1` aus und hält die CPU per `hlt` an.
 - Ruft `version_guard::verify_caller_bootloader_version(boot_info, tty_srv)` in `run_pre_mm_steps` unmittelbar nach `panic::register_context(boot_info)` und `arch::init_protection(...)` auf (vor `mm::init()` und vor `mm::reclaim_boot_code_memory()`).
 
 ---
 
 ### 4.4 Dreiteilige SemVer unter dem Apple-EFI-Volume-Icon (`.disk_label` / `.disk_label_2x`)
 
-#### `[MODIFY]` [`scripts/make-usb-img.sh`](../scripts/make-usb-img.sh) & [`scripts/update-usb-efi.sh`](../scripts/update-usb-efi.sh)
+#### `[MODIFY]` [`scripts/make-usb-img.sh`](../../scripts/make-usb-img.sh) & [`scripts/update-usb-efi.sh`](../../scripts/update-usb-efi.sh)
 - Ersetzt die hartcodierten Fallback-Strings `ϜerrumΩΣ (v0.10.0)` / `FerrumOS (v0.10.0)` durch die automatische Ableitung über `scripts/version-info.py`:
   ```bash
   CORE_VERSION="$(python3 "${SCRIPT_DIR}/version-info.py" --core)"
@@ -219,10 +219,10 @@ Schlankes, mit `#[inline(never)]` vom `kernel_main`-Stackframe isoliertes Prüfm
   BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS ${CORE_VERSION}}"
   ```
 - Schreibt in `FERRUM.TXT` ebenfalls die exakte Voll- und Kernversion.
-- Kopiert in [`scripts/update-usb-efi.sh`](../scripts/update-usb-efi.sh) `.disk_label`, `.disk_label_2x` und `.disk_label.contentDetails` neben `EFI/BOOT/` zusätzlich auch nach `System/Library/CoreServices/`, sofern dieser blessed Ordner auf dem `FERRUMOS`-Stick existiert.
+- Kopiert in [`scripts/update-usb-efi.sh`](../../scripts/update-usb-efi.sh) `.disk_label`, `.disk_label_2x` und `.disk_label.contentDetails` neben `EFI/BOOT/` zusätzlich auch nach `System/Library/CoreServices/`, sofern dieser blessed Ordner auf dem `FERRUMOS`-Stick existiert.
 
-#### `[MODIFY]` [`.github/workflows/release.yml`](../.github/workflows/release.yml)
-- Entfernt den fehlerhaften Override `BOOT_LABEL="${GITHUB_REF_NAME#release/}"` (der bisher `ϜerrumΩΣ` abgeschnitten hat), sodass [`scripts/make-usb-img.sh`](../scripts/make-usb-img.sh) konsistent `ϜerrumΩΣ <major>.<minor>.<height>` unter dem Volume-Icon erzeugt.
+#### `[MODIFY]` [`.github/workflows/release.yml`](../../.github/workflows/release.yml)
+- Entfernt den fehlerhaften Override `BOOT_LABEL="${GITHUB_REF_NAME#release/}"` (der bisher `ϜerrumΩΣ` abgeschnitten hat), sodass [`scripts/make-usb-img.sh`](../../scripts/make-usb-img.sh) konsistent `ϜerrumΩΣ <major>.<minor>.<height>` unter dem Volume-Icon erzeugt.
 - Erweitert den `Verify bootable GPT/FAT32 image`-Step um drei automatische Prüfungen:
   1. PE-Header-Check auf `BOOTX64.EFI` & `BOOTIA32.EFI` (`OptionalHeader.ImageVersion` + `.fver`-SemVer == `version-info.py --full`).
   2. ELF64-`PT_NOTE`-Check auf den entpackten `kernel.a1181`..`kernel.a1502` (`PT_NOTE` `"FVER"` == `version-info.py --full`).
@@ -239,7 +239,7 @@ Schlankes, mit `#[inline(never)]` vom `kernel_main`-Stackframe isoliertes Prüfm
      - Cross-Bitness-ABI-v8-Layouttests (`size_of::<BootInfo>() == 400`, `size_of::<FerrumVersionRecord>() == 64`).
 2. **Workspace-, Clippy-, Stack- & Binärheader-Gates:**
    - `make check && make clippy && make image-release`
-   - Prüft alle Host-/Kernel-/UEFI-Crates mit `-D warnings`, [`scripts/check-stack-sizes.py`](../scripts/check-stack-sizes.py) (`<= 2.048 B` pro Funktion, `kernel_main <= 1.536 B`), `PagingStats::rwx_pages == 0` sowie per `llvm-readobj --coff-headers` / `llvm-readelf --notes` die eingebetteten `.fver`- bzw. `PT_NOTE`-Header und `.disk_label*` im erzeugten Image.
+   - Prüft alle Host-/Kernel-/UEFI-Crates mit `-D warnings`, [`scripts/check-stack-sizes.py`](../../scripts/check-stack-sizes.py) (`<= 2.048 B` pro Funktion, `kernel_main <= 1.536 B`), `PagingStats::rwx_pages == 0` sowie per `llvm-readobj --coff-headers` / `llvm-readelf --notes` die eingebetteten `.fver`- bzw. `PT_NOTE`-Header und `.disk_label*` im erzeugten Image.
 3. **QEMU/OVMF-End-to-End-Tests:**
    - **Release-Positivtest (`make esp-release`):** Bootet normal durch Vorwärts- und Rückwärtsprüfung (`[VER] Mutual SemVer match OK` auf `COM1`).
    - **Release-Negativtest A (Vorwärts):** Manipulierte `PT_NOTE`-SemVer in einer Kopie von `kernel.a1278` → `BOOTX64.EFI` verweigert den Kernel-Aufruf vor `ExitBootServices()` und loggt den Versionskonflikt in `<Modell>-boot.log`.
