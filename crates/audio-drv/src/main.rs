@@ -180,7 +180,7 @@ pub extern "C" fn applet_audio_drv_main() -> ! {
             OP_DRV_INJECT_FAULT_COMMON | OP_AUDIO_INJECT_FAULT => {
                 // Kontrollierter Ring-3-Fault für `drvkill audio` (Null-Deref -> #PF).
                 unsafe {
-                    let _ = core::ptr::read_volatile(0usize as *const u64);
+                    core::arch::asm!("mov {0}, [0]", out(reg) _, options(nostack, readonly));
                 }
                 let _ = sys_reply(msg.reply_cap, -3, [0; 5]);
             }

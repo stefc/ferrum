@@ -1274,7 +1274,7 @@ pub extern "C" fn drv_main() -> ! {
             OP_DRV_INJECT_FAULT_COMMON => {
                 // Gezielter Ring-3-#PF für den Live-Supervisor-Recovery-Test (`drvkill vfs`)!
                 unsafe {
-                    let _ = core::ptr::read_volatile(0usize as *const u64);
+                    core::arch::asm!("mov {0}, [0]", out(reg) _, options(nostack, readonly));
                 }
                 let _ = sys_reply(msg.reply_cap, -3, [0; 5]);
             }

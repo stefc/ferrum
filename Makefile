@@ -58,7 +58,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release user-signing-key coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
+.PHONY: help build release user-signing-key coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check driver-isolation-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -174,9 +174,13 @@ kernels: user-signing-key
 stack-check:
 	python3 scripts/check-stack-sizes.py
 
+driver-isolation-check:
+	python3 scripts/check-driver-isolation.py --strict
+
 kernels-release:
 	$(MAKE) PROFILE=release kernels
 	$(MAKE) stack-check
+	$(MAKE) driver-isolation-check
 
 esp: build kernels userutils drivers
 	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM/DRV $(ESP_DIR)/System/Library/CoreServices
@@ -291,6 +295,10 @@ check:
 	cargo check -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 	cargo check -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 	cargo check -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
+	cargo check -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
+	cargo check -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
+	cargo check -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
 
 fmt:
 	cargo fmt --all
@@ -340,6 +348,10 @@ clippy:
 	cargo clippy -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
 
 clean:
 	cargo clean
