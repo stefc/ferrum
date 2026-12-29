@@ -144,6 +144,45 @@ pub struct NvmeNamespaceDrive {
     first_err: Option<FirstStorageError>,
 }
 
+/// Gehärteter Controller-Disable-Pfad (`[TD-07]`): schreibt `CC.EN = 0` und pollt innerhalb des
+/// aus `CAP.TO` abgeleiteten Zeitbudgets auf `CSTS.RDY == 0` (sofortiger Abbruch bei `CSTS.CFS`).
+pub fn disable_controller_and_wait_rdy_clear<FReadCc, FWriteCc, FReadCsts, FStall>(
+    cap: u64,
+    mut read_cc: FReadCc,
+    mut write_cc: FWriteCc,
+    mut read_csts: FReadCsts,
+    mut stall_1ms: FStall,
+) -> Result<u64, StorageError>
+where
+    FReadCc: FnMut() -> u32,
+    FWriteCc: FnMut(u32),
+    FReadCsts: FnMut() -> u32,
+    FStall: FnMut(),
+{
+    let timeout_ms = decode_cap_timeout_ms(cap).max(1);
+    let cc_cur = read_cc();
+    let csts_cur = read_csts();
+    if (cc_cur & CC_EN) == 0 && (csts_cur & CSTS_RDY) == 0 {
+        return Ok(0);
+    }
+    write_cc(cc_cur & !CC_EN);
+    let mut waited = 0u64;
+    loop {
+        let csts = read_csts();
+        if (csts & CSTS_CFS) != 0 {
+            return Err(StorageError::DeviceError);
+        }
+        if (csts & CSTS_RDY) == 0 {
+            return Ok(waited);
+        }
+        if waited >= timeout_ms {
+            return Err(StorageError::Timeout);
+        }
+        stall_1ms();
+        waited += 1;
+    }
+}
+
 impl NvmeNamespaceDrive {
     /// Initialisiert den NVMe-Controller an `bar0` und bindet den ersten aktiven Namespace.
     ///
@@ -162,21 +201,17 @@ impl NvmeNamespaceDrive {
         }
         let timeout_ms = decode_cap_timeout_ms(cap);
 
-        // 1. Zwingender Reset: CC.EN = 0 -> warten auf CSTS.RDY == 0.
-        let cc_cur = unsafe { mmio_r32(bar0 + NVME_CC) };
-        let csts_cur = unsafe { mmio_r32(bar0 + NVME_CSTS) };
-        if (cc_cur & CC_EN) != 0 || (csts_cur & CSTS_RDY) != 0 {
-            unsafe { mmio_w32(bar0 + NVME_CC, cc_cur & !CC_EN) };
-            let mut waited = 0u64;
-            while (unsafe { mmio_r32(bar0 + NVME_CSTS) } & CSTS_RDY) != 0 {
-                if waited >= timeout_ms {
-                    return Err(StorageError::Timeout);
-                }
+        // 1. Gehärteter Reset (`[TD-07]`): CC.EN = 0 -> warten auf CSTS.RDY == 0 im CAP.TO-Budget.
+        let _ = disable_controller_and_wait_rdy_clear(
+            cap,
+            || unsafe { mmio_r32(bar0 + NVME_CC) },
+            |v| unsafe { mmio_w32(bar0 + NVME_CC, v) },
+            || unsafe { mmio_r32(bar0 + NVME_CSTS) },
+            || {
                 plat.stall_us(1_000);
                 on_wait();
-                waited += 1;
-            }
-        }
+            },
+        )?;
 
         // 2. Getrennte 4-KiB-DMA-Seiten für ASQ, ACQ, IOSQ1, IOCQ1, PRP-List & Bounce-Puffer.
         let alloc_or_fail =
@@ -544,6 +579,56 @@ impl NvmeNamespaceDrive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_reinit_waits_for_csts_rdy_clear_within_cap_to_budget() {
+        // CAP.TO = 2 -> 2 * 500 ms = 1000 ms Budget (Bits 31:24).
+        let cap: u64 = 2u64 << 24;
+        let cc = core::cell::Cell::new(CC_EN | CC_IOSQES_64B | CC_IOCQES_16B);
+        let polls = core::cell::Cell::new(0u64);
+
+        // 1. Controller benötigt 12 ms bis CSTS.RDY == 0 -> sauberer Re-Init!
+        let waited = disable_controller_and_wait_rdy_clear(
+            cap,
+            || cc.get(),
+            |v| cc.set(v),
+            || {
+                let p = polls.get();
+                polls.set(p + 1);
+                if p < 12 {
+                    CSTS_RDY
+                } else {
+                    0
+                }
+            },
+            || {},
+        )
+        .expect("reinit muss innerhalb CAP.TO gelingen");
+        assert_eq!(cc.get() & CC_EN, 0);
+        assert!(waited >= 10 && waited <= 15);
+
+        // 2. Hängender Controller (CSTS.RDY bleibt 1) -> Timeout innerhalb CAP.TO!
+        cc.set(CC_EN);
+        let err = disable_controller_and_wait_rdy_clear(
+            1u64 << 24, // 500 ms Budget
+            || cc.get(),
+            |v| cc.set(v),
+            || CSTS_RDY,
+            || {},
+        );
+        assert_eq!(err, Err(StorageError::Timeout));
+
+        // 3. Controller Fatal Status (CSTS.CFS = 1) -> sofortiger Abbruch mit DeviceError!
+        cc.set(CC_EN);
+        let err_cfs = disable_controller_and_wait_rdy_clear(
+            cap,
+            || cc.get(),
+            |v| cc.set(v),
+            || CSTS_RDY | CSTS_CFS,
+            || {},
+        );
+        assert_eq!(err_cfs, Err(StorageError::DeviceError));
+    }
 
     #[test]
     fn parses_identify_controller_and_namespace_512b_and_4kn() {

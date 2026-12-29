@@ -161,6 +161,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-storage-drv"
+version = "0.12.0"
+dependencies = [
+ "ferrum-common",
+ "ferrum-hal-storage",
+ "ferrum-user-rt",
+]
+
+[[package]]
 name = "ferrum-usb-drv"
 version = "0.12.0"
 dependencies = [
@@ -174,6 +183,14 @@ name = "ferrum-user-rt"
 version = "0.12.0"
 dependencies = [
  "ferrum-common",
+]
+
+[[package]]
+name = "ferrum-vfs-server"
+version = "0.12.0"
+dependencies = [
+ "ferrum-common",
+ "ferrum-user-rt",
 ]
 
 [[package]]

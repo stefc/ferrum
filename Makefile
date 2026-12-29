@@ -24,6 +24,10 @@ USERUTILS_DIR     := target/userutils
 DRIVERS_DIR       := target/drivers
 USB_DRV_RAW       := target/$(USER_SSE2_NAME)/$(PROFILE)/usb-drv
 USB_DRV_SIGNED    := $(DRIVERS_DIR)/usb-drv.elf
+STORAGE_DRV_RAW   := target/$(USER_SSE2_NAME)/$(PROFILE)/storage-drv
+STORAGE_DRV_SIGNED:= $(DRIVERS_DIR)/storage-drv.elf
+VFS_SRV_RAW       := target/$(USER_SSE2_NAME)/$(PROFILE)/vfs-server
+VFS_SRV_SIGNED    := $(DRIVERS_DIR)/vfs-server.elf
 COREUTILS_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/coreutils
 SHELLUTILS_RAW    := target/$(USER_SSE2_NAME)/$(PROFILE)/shellutils
 PROCUTILS_RAW     := target/$(USER_SSE2_NAME)/$(PROFILE)/procutils
@@ -136,6 +140,14 @@ drivers: user-signing-key
 	python3 scripts/sign-user-elf.py $(USB_DRV_RAW) -o $(USB_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/usb-drv/applets.txt
+	cargo build -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(STORAGE_DRV_RAW) -o $(STORAGE_DRV_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/storage-drv/applets.txt
+	cargo build -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(VFS_SRV_RAW) -o $(VFS_SRV_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/vfs-server/applets.txt
 
 drivers-release:
 	$(MAKE) PROFILE=release drivers

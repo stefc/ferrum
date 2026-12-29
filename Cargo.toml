@@ -23,6 +23,8 @@ members = [
     "crates/kbdutils",
     "crates/hudutils",
     "crates/usb-drv",
+    "crates/storage-drv",
+    "crates/vfs-server",
 ]
 
 [workspace.package]
