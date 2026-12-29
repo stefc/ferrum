@@ -14,6 +14,7 @@ USER_SSE2_TARGET  := targets/x86_64-unknown-none-user-sse2.json
 USER_SSE2_NAME    := x86_64-unknown-none-user-sse2
 BUILD_STD         := -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem
 USER_BUILD_STD    := -Z json-target-spec -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem
+DRIVER_BUILD_STD  := -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem
 PROFILE           ?= debug
 REQUIRE_SIGNED    ?= 0
 CARGO_FLAGS       := $(if $(filter release,$(PROFILE)),--release,)
@@ -57,7 +58,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release user-signing-key coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
+.PHONY: help build release user-signing-key coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check driver-isolation-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -138,19 +139,19 @@ userutils-release:
 
 drivers: user-signing-key
 	mkdir -p $(DRIVERS_DIR)
-	cargo build -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(USB_DRV_RAW) -o $(USB_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/usb-drv/applets.txt
-	cargo build -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(STORAGE_DRV_RAW) -o $(STORAGE_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/storage-drv/applets.txt
-	cargo build -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(VFS_SRV_RAW) -o $(VFS_SRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/vfs-server/applets.txt
-	cargo build -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(AUDIO_DRV_RAW) -o $(AUDIO_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/audio-drv/applets.txt
@@ -173,9 +174,13 @@ kernels: user-signing-key
 stack-check:
 	python3 scripts/check-stack-sizes.py
 
+driver-isolation-check:
+	python3 scripts/check-driver-isolation.py --strict
+
 kernels-release:
 	$(MAKE) PROFILE=release kernels
 	$(MAKE) stack-check
+	$(MAKE) driver-isolation-check
 
 esp: build kernels userutils drivers
 	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM/DRV $(ESP_DIR)/System/Library/CoreServices
@@ -214,6 +219,7 @@ test-qemu-smoke: image-release
 
 test:
 	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
+	cargo test -p ferrum-user-rt --features alloc
 	cargo test -p ferrum-boot --lib
 	cargo test -p ferrum-common --features splash
 	cargo test -p ferrum-hal-nvram --no-default-features
@@ -289,12 +295,17 @@ check:
 	cargo check -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 	cargo check -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
 	cargo check -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
+	cargo check -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
+	cargo check -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
+	cargo check -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
 
 fmt:
 	cargo fmt --all
 
 clippy:
 	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -- -D warnings
+	cargo clippy -p ferrum-user-rt --features alloc -- -D warnings
 	cargo clippy -p ferrum-common --features splash -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features --features "write,geo" -- -D warnings
@@ -337,6 +348,10 @@ clippy:
 	cargo clippy -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
 
 clean:
 	cargo clean

@@ -3,7 +3,11 @@ name = "ferrum-user-rt"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Schlankes no_std Userspace-SDK (SYSCALL, Leases, ClockPage, Discovery, Args, BufWriter) für FerrumOS Ring 3"
+description = "Schlankes no_std Userspace-SDK (SYSCALL, Leases, ClockPage, Discovery, Args, BufWriter, Ring-3-Heap) für FerrumOS Ring 3"
+
+[features]
+default = []
+alloc = []
 
 [dependencies]
 ferrum-common = { path = "../common" }

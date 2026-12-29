@@ -11,6 +11,8 @@
 pub use ferrum_common::uabi;
 pub use ferrum_common::uabi_wire;
 
+#[cfg(any(feature = "alloc", test))]
+pub mod alloc_rt;
 pub mod args;
 pub mod clock;
 pub mod discovery;

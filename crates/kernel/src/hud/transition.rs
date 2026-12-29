@@ -15,21 +15,7 @@ use core::fmt::Write;
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
-use ferrum_common::audio_dt::Song;
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
 use ferrum_common::BootInfo;
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_hal::audio::AudioOutput;
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -171,7 +157,7 @@ pub(crate) fn start_coupled_switch(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
     backbuffer: &[u32],
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut crate::drivers::audio_client::AudioDriverClient,
     plat: &KernelHalPlatform,
     spec: SwitchSpec,
 ) {
@@ -184,7 +170,7 @@ pub(crate) fn start_coupled_switch(
     if let Some(cur_dir) = rt.sessions.active_dir() {
         let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
         let atlas = dispatch::active_atlas(rt.sessions.is_fullscreen());
-        glass::stamp_footer_into_sprite(rt, cur_dir, atlas, &light, scale, audio_ctx.is_some());
+        glass::stamp_footer_into_sprite(rt, cur_dir, atlas, &light, scale, audio_ctx.is_active());
     }
     let from_geom_base = (
         rt.hud.panel_x as i32,
@@ -243,7 +229,7 @@ pub(crate) fn start_coupled_switch(
 pub(crate) fn trigger_compass_dir(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut crate::drivers::audio_client::AudioDriverClient,
     plat: &KernelHalPlatform,
     now_tsc: u64,
     target: tty::CompassDir,
@@ -415,7 +401,7 @@ pub(crate) fn trigger_hide_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
 pub(crate) fn trigger_close_active(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut crate::drivers::audio_client::AudioDriverClient,
     plat: &KernelHalPlatform,
     now_tsc: u64,
 ) {

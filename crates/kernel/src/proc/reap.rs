@@ -87,6 +87,7 @@ impl ProcessTable {
         }
 
         self.unmap_all_dynamic(slot_idx, backend);
+        self.free_all_heap_frames(slot_idx, backend);
 
         if code == 0 && image_id.is_valid() {
             let new_gen = self.bump_generation(slot_idx);
@@ -203,6 +204,22 @@ impl ProcessTable {
         }
     }
 
+    /// Entmappt und gibt sämtliche anonymen Ring-3-Heap-Seiten (`HeapPool`) eines Slots frei.
+    pub fn free_all_heap_frames<B: FrameBackend>(&mut self, slot_idx: usize, backend: &mut B) {
+        let max_pa = crate::mm::paging::detect_max_phys_bits();
+        let Some(p) = self.slots.get_mut(slot_idx).and_then(|s| s.as_mut()) else {
+            return;
+        };
+        let pml4 = p.pml4_phys;
+        for (va, phys) in p.heap_frames.drain(..) {
+            if pml4 != 0 {
+                let _ = unmap_user_4k(pml4, va, max_pa, backend);
+            }
+            backend.free_frame(phys);
+        }
+        p.heap_next_vaddr = crate::proc::table::USER_HEAP_START;
+    }
+
     /// Reißt einen Prozess-Slot vollständig nach `Dead` ab und gibt alle Buddy-Frames,
     /// Seitentabellen, PCID und den RO-Sharing-Refcount sauber frei.
     ///
@@ -232,6 +249,9 @@ impl ProcessTable {
             proc_box.pcid = 0;
         }
         free_rw_mappings(&mut proc_box.rw_mappings, backend);
+        for (_va, phys) in proc_box.heap_frames.drain(..) {
+            backend.free_frame(phys);
+        }
         for f in proc_box.user_stack_frames.drain(..) {
             backend.free_frame(f);
         }

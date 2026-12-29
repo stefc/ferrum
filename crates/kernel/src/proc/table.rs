@@ -26,6 +26,8 @@ pub use crate::proc::spawn::{map_user_4k, unmap_user_4k, walk_user_pte};
 pub const MAX_PROCESSES: usize = 32;
 
 pub const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_F000;
+pub const USER_HEAP_START: u64 = 0x0000_2000_0000_0000;
+pub const USER_HEAP_END: u64 = 0x0000_3FFF_FFFF_FFFF;
 pub const USER_DYN_MAP_START: u64 = 0x0000_4000_0000_0000;
 pub const USER_DYN_MAP_END: u64 = 0x0000_6FFF_FFFF_FFFF;
 pub const MAX_USER_STACK_PAGES: u16 = 16;
@@ -134,6 +136,7 @@ pub struct Process {
     pub quantum_subticks_left: u8,
     pub last_cpu: u8,
     pub in_runqueue: bool,
+    pub has_started: bool,
     pub pml4_phys: u64,
     pub pcid: u16,
     pub applet_idx: u16,
@@ -158,6 +161,8 @@ pub struct Process {
     pub user_stack_frames: Vec<u64>,
     pub rw_mappings: Vec<ProcessRwMapping>,
     pub dyn_mappings: Vec<DynamicMapping>,
+    pub heap_next_vaddr: u64,
+    pub heap_frames: Vec<(u64, u64)>,
     // IPC-Zustand (ohne Kernel-Heap-Allokation im Fastpath).
     pub ipc_reply_token: u64,
     pub ipc_wait_target: Option<ProcessId>,
@@ -189,6 +194,7 @@ impl Process {
             core::ptr::addr_of_mut!((*raw).quantum_subticks_left).write(0);
             core::ptr::addr_of_mut!((*raw).last_cpu).write(0);
             core::ptr::addr_of_mut!((*raw).in_runqueue).write(false);
+            core::ptr::addr_of_mut!((*raw).has_started).write(false);
             core::ptr::addr_of_mut!((*raw).pml4_phys).write(0);
             core::ptr::addr_of_mut!((*raw).pcid).write(0);
             core::ptr::addr_of_mut!((*raw).applet_idx).write(0);
@@ -213,6 +219,8 @@ impl Process {
             core::ptr::addr_of_mut!((*raw).user_stack_frames).write(Vec::new());
             core::ptr::addr_of_mut!((*raw).rw_mappings).write(Vec::new());
             core::ptr::addr_of_mut!((*raw).dyn_mappings).write(Vec::new());
+            core::ptr::addr_of_mut!((*raw).heap_next_vaddr).write(USER_HEAP_START);
+            core::ptr::addr_of_mut!((*raw).heap_frames).write(Vec::new());
             core::ptr::addr_of_mut!((*raw).ipc_reply_token).write(0);
             core::ptr::addr_of_mut!((*raw).ipc_wait_target).write(None);
             core::ptr::addr_of_mut!((*raw).ipc_deadline_ms).write(0);
@@ -263,6 +271,7 @@ impl Process {
         };
         (rw_pages
             + self.user_stack_frames.len()
+            + self.heap_frames.len()
             + kstack_pages
             + usize::from(self.fpu_state_phys != 0)
             + 4)

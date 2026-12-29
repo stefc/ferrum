@@ -4,21 +4,7 @@
 
 use core::fmt::Write;
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_common::audio_dt::Song;
 use ferrum_common::{BootInfo, HardwareTarget};
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_hal::audio::AudioOutput;
 use ferrum_hal::clock::{resolve_local_time, CmosRtc, RealtimeClock, SolarDayState, SolarRamCache};
 use ferrum_hal::framebuf::inspect_framebuffer_caching;
 #[cfg(any(feature = "target-a1278", feature = "target-a1425"))]
@@ -1004,7 +990,7 @@ pub(crate) fn init_pci_and_usb(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
     plat: &mut KernelHalPlatform,
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     tty_srv: &mut tty::TtySessionServer,
     mut on_progress: impl FnMut(&mut ferrum_common::BootAnimState, u64),
 ) {
@@ -1063,6 +1049,7 @@ pub(crate) fn init_pci_and_usb(
     tmp.truncate(n_funcs);
     rt.pci_devs = tmp;
     rt.pci_used_ecam = used_ecam;
+    crate::ipc::pci_cap::register_ecam_pci_bus(ecam_bus.clone());
     *rt.pci_bus.lock() = ecam_bus;
     rt.dmar_live_tes_mask = arch::acpi::probe_dmar_live_tes(&rt.acpi_info.dmar);
     crate::services::BOOT_STAGE_TIMELINE.lock().record(
@@ -1087,15 +1074,11 @@ pub(crate) fn init_pci_and_usb(
     serial_write_str(pci_msg.as_str());
     tty_srv.push_log_str(pci_msg.as_str());
 
-    let pump_plat = KernelHalPlatform::new(boot_info.anim.tsc_hz.max(boot_info.audio.tsc_hz));
     let anim_state = &mut rt.anim_state;
     let mut last_tick_tsc = crate::platform::read_tsc();
     let tick_gap_ticks = rt.tsc_hz / 80; // max. ~80 Hz GOP-Update während USB-Init
     let mut pump_audio = || {
-        if let Some((ref mut ao, sp)) = audio_ctx {
-            let song = unsafe { &mut **sp };
-            ao.pump(song, &pump_plat);
-        }
+        let _ = audio_ctx.pump(12);
         let now = crate::platform::read_tsc();
         if tick_gap_ticks == 0 || now.wrapping_sub(last_tick_tsc) >= tick_gap_ticks {
             last_tick_tsc = now;
@@ -1162,67 +1145,18 @@ pub(crate) fn init_pci_and_usb(
     );
     pump_audio();
 
-    let mut usb_msg = StackBuf::<192>::new();
-    let _ = writeln!(
-        usb_msg,
-        "[USB] {} controller(s) active, {} device(s) enumerated\n",
-        rt.usb.controllers.len(),
-        rt.usb.total_devices()
-    );
-    serial_write_str(usb_msg.as_str());
-    tty_srv.push_log_str(usb_msg.as_str());
-
-    for (ci, hc) in rt.usb.controllers.iter().enumerate() {
-        let mut hline = StackBuf::<160>::new();
+    if !rt.usb.boot_summary.is_empty() {
+        serial_write_str(&rt.usb.boot_summary);
+        tty_srv.push_log_str(&rt.usb.boot_summary);
+    } else {
+        let mut usb_msg = StackBuf::<128>::new();
         let _ = writeln!(
-            hline,
-            "[USB]  HC{} {} [{:02X}:{:02X}.{}] ports={} devs={} handoffs={}\n",
-            ci,
-            hc.kind.as_str(),
-            hc.bdf.bus,
-            hc.bdf.dev,
-            hc.bdf.func,
-            hc.controller.as_controller().port_count(),
-            hc.inventory.count,
-            hc.inventory.companion_handoffs
+            usb_msg,
+            "[USB] {} controller(s) active (Ring 3), {} device(s) enumerated\n",
+            rt.usb.controller_count,
+            rt.usb.total_devices()
         );
-        serial_write_str(hline.as_str());
-        tty_srv.push_log_str(hline.as_str());
-        for d in hc.inventory.as_slice() {
-            let mut rbuf = [0u8; 24];
-            let route_str = drivers::usb::format_route_path(d.route, &mut rbuf);
-            let kbd_tag = if rt.usb.is_bound_keyboard(ci, d.address) {
-                " [KBD]"
-            } else {
-                ""
-            };
-            let mut dline = StackBuf::<160>::new();
-            let _ = writeln!(
-                dline,
-                "[USB]   {}->A{} [{}] {:04X}:{:04X} {} '{}'{} (tt=A{}:P{})\n",
-                route_str,
-                d.address,
-                d.speed.as_str(),
-                d.vendor_id,
-                d.product_id,
-                d.iface_class.as_str(),
-                d.product_str(),
-                kbd_tag,
-                d.route.tt_hub_addr,
-                d.route.tt_port
-            );
-            serial_write_str(dline.as_str());
-            tty_srv.push_log_str(dline.as_str());
-        }
-    }
-    if !rt.usb.keyboards.is_empty() {
-        let mut kmsg = StackBuf::<160>::new();
-        let _ = writeln!(
-            kmsg,
-            "[KBD] {} USB HID boot keyboard(s) bound (layout=auto-de)\n",
-            rt.usb.keyboards.len()
-        );
-        serial_write_str(kmsg.as_str());
-        tty_srv.push_log_str(kmsg.as_str());
+        serial_write_str(usb_msg.as_str());
+        tty_srv.push_log_str(usb_msg.as_str());
     }
 }

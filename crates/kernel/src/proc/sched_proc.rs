@@ -73,6 +73,9 @@ struct PerCpuRing3Slot {
     last_fault_cr2: u64,
     last_fault_rip: u64,
     last_fault_valid: bool,
+    kernel_rpc_reply_valid: bool,
+    kernel_rpc_reply_status: i64,
+    kernel_rpc_reply_words: [u64; 4],
 }
 
 impl PerCpuRing3Slot {
@@ -97,6 +100,9 @@ impl PerCpuRing3Slot {
             last_fault_cr2: 0,
             last_fault_rip: 0,
             last_fault_valid: false,
+            kernel_rpc_reply_valid: false,
+            kernel_rpc_reply_status: 0,
+            kernel_rpc_reply_words: [0; 4],
         }
     }
 }
@@ -445,7 +451,44 @@ fn restore_kernel_address_space_for_cpu(cpu: usize) {
     crate::arch::syscall::set_current_pid_raw(0);
 }
 
-fn restore_kernel_address_space() {
+/// Speichert die Antwort eines Ring-3-Treiber-Servers auf ein synchrones `ProcessId::KERNEL_RPC`.
+pub(crate) fn store_kernel_rpc_reply(status: i64, words: [u64; 4]) {
+    let cpu = crate::arch::syscall::current_cpu_id();
+    unsafe {
+        let slot = per_cpu_ring3_mut(cpu);
+        slot.kernel_rpc_reply_valid = true;
+        slot.kernel_rpc_reply_status = status;
+        slot.kernel_rpc_reply_words = words;
+    }
+}
+
+/// Liest und konsumiert eine abgelegte `ProcessId::KERNEL_RPC`-Antwort auf der aktuellen CPU.
+pub(crate) fn take_kernel_rpc_reply() -> Option<(i64, [u64; 4])> {
+    let cpu = crate::arch::syscall::current_cpu_id();
+    unsafe {
+        let slot = per_cpu_ring3_mut(cpu);
+        if !slot.kernel_rpc_reply_valid {
+            return None;
+        }
+        slot.kernel_rpc_reply_valid = false;
+        Some((slot.kernel_rpc_reply_status, slot.kernel_rpc_reply_words))
+    }
+}
+
+/// Sichert den FPU/SSE-Zustand des aktuell laufenden Ring-3-Prozesses auf dieser CPU
+/// (zwingend vor `ReturnToRing0` bei `RecvBlocked`-Daemons, damit User-`XMM`-Register erhalten bleiben!).
+pub(crate) fn save_current_user_fpu() {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    {
+        let cpu = crate::arch::syscall::current_cpu_id();
+        let fpu_virt = CURRENT_FPU_VIRT[cpu].load(Ordering::Acquire);
+        if fpu_virt != 0 {
+            unsafe { fpu::save_fpu_state(fpu_virt as usize) };
+        }
+    }
+}
+
+pub(crate) fn restore_kernel_address_space() {
     restore_kernel_address_space_for_cpu(crate::arch::syscall::current_cpu_id());
 }
 
@@ -592,7 +635,10 @@ pub fn switch_active_user_process(
         unsafe { fpu::save_fpu_state(crate::mm::phys_to_virt(from_fpu)) };
     }
     if to_fpu != 0 {
-        unsafe { fpu::restore_fpu_state(crate::mm::phys_to_virt(to_fpu)) };
+        let cpu = crate::arch::syscall::current_cpu_id();
+        let to_fpu_virt = crate::mm::phys_to_virt(to_fpu);
+        unsafe { fpu::restore_fpu_state(to_fpu_virt) };
+        CURRENT_FPU_VIRT[cpu].store(to_fpu_virt as u64, Ordering::Release);
     }
     if to_pml4 != 0 {
         unsafe { crate::arch::cpu_caps::switch_cr3(to_pml4, to_pcid, true) };
@@ -825,6 +871,47 @@ core::arch::global_asm!(
     "    iretq",
     "1:",
     "    ret",
+    ".global resume_ring3_trampoline",
+    "resume_ring3_trampoline:",
+    // rdi = *const SyscallFrame, rsi = *mut Ring0ReturnCtx
+    "    mov qword ptr [rsi + 32], rbx",
+    "    mov qword ptr [rsi + 40], rbp",
+    "    mov qword ptr [rsi + 48], r12",
+    "    mov qword ptr [rsi + 56], r13",
+    "    mov qword ptr [rsi + 64], r14",
+    "    mov qword ptr [rsi + 72], r15",
+    "    pushfq",
+    "    pop rax",
+    "    mov qword ptr [rsi + 24], rax",
+    "    mov qword ptr [rsi + 16], rsp",
+    "    lea rax, [rip + 2f]",
+    "    mov qword ptr [rsi + 8], rax",
+    "    mov qword ptr [rsi + 0], 1",
+    "    cli",
+    "    push 0x1B",
+    "    push qword ptr [rdi + 120]",
+    "    push qword ptr [rdi + 48]",
+    "    push 0x23",
+    "    push qword ptr [rdi + 56]",
+    "    mov r15, qword ptr [rdi + 0]",
+    "    mov r14, qword ptr [rdi + 8]",
+    "    mov r13, qword ptr [rdi + 16]",
+    "    mov r12, qword ptr [rdi + 24]",
+    "    mov rbp, qword ptr [rdi + 32]",
+    "    mov rbx, qword ptr [rdi + 40]",
+    "    mov r11, qword ptr [rdi + 48]",
+    "    mov rcx, qword ptr [rdi + 56]",
+    "    mov r9,  qword ptr [rdi + 64]",
+    "    mov r8,  qword ptr [rdi + 72]",
+    "    mov r10, qword ptr [rdi + 80]",
+    "    mov rdx, qword ptr [rdi + 88]",
+    "    mov rsi, qword ptr [rdi + 96]",
+    "    mov rax, qword ptr [rdi + 112]",
+    "    mov rdi, qword ptr [rdi + 104]",
+    "    swapgs",
+    "    iretq",
+    "2:",
+    "    ret",
 );
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -835,6 +922,7 @@ extern "sysv64" {
         user_rflags: u64,
         ctx: *mut Ring0ReturnCtx,
     ) -> i64;
+    fn resume_ring3_trampoline(frame: *const SyscallFrame, ctx: *mut Ring0ReturnCtx) -> i64;
 }
 
 /// Führt einen vorbereiteten (`Ready`) Ring-3-Prozess synchron bis `sys_exit` oder Ring-3-Fault aus.
@@ -859,7 +947,7 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
         return Ring3RunOutcome::NotRunnable;
     }
 
-    let (prev_kstack, pml4, pcid, kstack_top, fpu_phys, user_rip, user_rsp, user_rflags) = {
+    let (prev_kstack, pml4, pcid, kstack_top, fpu_phys, mut resume_frame, was_started) = {
         let mut tbl = PROCESS_TABLE.lock();
         let prev_kstack = if prev_pid.is_valid() {
             let Some(prev_p) = tbl.get(prev_pid) else {
@@ -877,17 +965,19 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
         }
         p.state = ProcessState::Running;
         p.last_cpu = cpu as u8;
+        let started = p.has_started;
+        p.has_started = true;
         (
             prev_kstack,
             p.pml4_phys,
             p.pcid,
             p.kernel_stack_top,
             p.fpu_state_phys,
-            p.saved_frame.rcx,
-            p.saved_frame.user_rsp,
-            crate::arch::syscall::sanitize_user_rflags(p.saved_frame.r11),
+            p.saved_frame,
+            started,
         )
     };
+    resume_frame.r11 = crate::arch::syscall::sanitize_user_rflags(resume_frame.r11);
 
     // Bei geschachteltem Aufruf den äußeren Ring-0-FPU-Puffer auf den Heap sichern,
     // bevor `KERNEL_FPU_SAVE[cpu]` mit dem Ring-0-FPU-Zustand des Aufrufers überschrieben wird.
@@ -936,12 +1026,17 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
     }
 
     let ret = unsafe {
-        enter_ring3_trampoline(
-            user_rip,
-            user_rsp,
-            user_rflags,
-            core::ptr::addr_of_mut!(per_cpu_ring3_mut(cpu).ring0_return_ctx),
-        )
+        let ctx_ptr = core::ptr::addr_of_mut!(per_cpu_ring3_mut(cpu).ring0_return_ctx);
+        if was_started {
+            resume_ring3_trampoline(&resume_frame as *const SyscallFrame, ctx_ptr)
+        } else {
+            enter_ring3_trampoline(
+                resume_frame.rcx,
+                resume_frame.user_rsp,
+                resume_frame.r11,
+                ctx_ptr,
+            )
+        }
     };
 
     crate::arch::syscall::arm_preempt_state(cpu, 0, 2, prev_fpu_virt);
@@ -983,7 +1078,7 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[inline(never)]
 pub fn run_daemon_slice_on_cpu(cpu: usize, pid: ProcessId) -> Ring3RunOutcome {
-    let (pml4, pcid, kstack_top, fpu_phys, user_rip, user_rsp, user_rflags, prio) = {
+    let (pml4, pcid, kstack_top, fpu_phys, mut resume_frame, was_started, prio) = {
         let mut tbl = PROCESS_TABLE.lock();
         let Some(p) = tbl.get_mut(pid) else {
             return Ring3RunOutcome::NotRunnable;
@@ -995,17 +1090,19 @@ pub fn run_daemon_slice_on_cpu(cpu: usize, pid: ProcessId) -> Ring3RunOutcome {
         p.last_cpu = cpu as u8;
         p.in_runqueue = false;
         p.total_switches = p.total_switches.saturating_add(1);
+        let started = p.has_started;
+        p.has_started = true;
         (
             p.pml4_phys,
             p.pcid,
             p.kernel_stack_top,
             p.fpu_state_phys,
-            p.saved_frame.rcx,
-            p.saved_frame.user_rsp,
-            crate::arch::syscall::sanitize_user_rflags(p.saved_frame.r11),
+            p.saved_frame,
+            started,
             p.effective_priority,
         )
     };
+    resume_frame.r11 = crate::arch::syscall::sanitize_user_rflags(resume_frame.r11);
 
     unsafe {
         per_cpu_ring3_mut(cpu).last_fault_valid = false;
@@ -1040,12 +1137,17 @@ pub fn run_daemon_slice_on_cpu(cpu: usize, pid: ProcessId) -> Ring3RunOutcome {
     }
 
     let ret = unsafe {
-        enter_ring3_trampoline(
-            user_rip,
-            user_rsp,
-            user_rflags,
-            core::ptr::addr_of_mut!(per_cpu_ring3_mut(cpu).ring0_return_ctx),
-        )
+        let ctx_ptr = core::ptr::addr_of_mut!(per_cpu_ring3_mut(cpu).ring0_return_ctx);
+        if was_started {
+            resume_ring3_trampoline(&resume_frame as *const SyscallFrame, ctx_ptr)
+        } else {
+            enter_ring3_trampoline(
+                resume_frame.rcx,
+                resume_frame.user_rsp,
+                resume_frame.r11,
+                ctx_ptr,
+            )
+        }
     };
 
     crate::arch::syscall::arm_preempt_state(cpu, 0, 2, 0);

@@ -145,6 +145,7 @@ pub fn pic_spurious_count() -> u64 {
 
 /// Liefert die bisherige Interrupt-Anzahl für einen PCI-Vektor (`0x40..=0x4F`).
 #[inline]
+#[allow(dead_code)]
 pub fn pci_irq_count(vector: u8) -> u64 {
     let slot = (vector.wrapping_sub(VEC_PCI_BASE)) as usize;
     if slot < NUM_PCI_VECTORS {

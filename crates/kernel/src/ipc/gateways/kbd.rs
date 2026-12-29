@@ -65,7 +65,8 @@ fn dispatch_kbd_ro(
                         3u8
                     }
                 };
-                let max_devs = ctx.usb_sub.keyboards.len().min(16);
+                let max_devs = ctx.usb_sub.keyboard_count().min(16);
+                let diag = ctx.usb_sub.diag_snapshot();
                 let hdr = KbdStatusHeaderWire {
                     active_count: max_devs as u32,
                     policy_code: pol_code,
@@ -78,28 +79,26 @@ fn dispatch_kbd_ro(
                 let mut raw =
                     Vec::with_capacity(KbdStatusHeaderWire::SIZE + max_devs * KbdDeviceWire::SIZE);
                 raw.extend_from_slice(&hdr.to_bytes());
-                for k in ctx.usb_sub.keyboards.iter().take(max_devs) {
-                    let mut rbuf = [0u8; 24];
-                    let rpath = crate::drivers::usb::format_route_path(k.route, &mut rbuf);
-                    let lay_code = match ctx.input_sys.layout_policy.resolve(k.state.is_apple()) {
-                        crate::input::KeyboardLayoutKind::DeIso => 0u8,
-                        crate::input::KeyboardLayoutKind::MacDeIso => 1u8,
-                        crate::input::KeyboardLayoutKind::UsAnsi => 2u8,
-                    };
+                let lay_code = match ctx.input_sys.layout_policy.resolve(false) {
+                    crate::input::KeyboardLayoutKind::DeIso => 0u8,
+                    crate::input::KeyboardLayoutKind::MacDeIso => 1u8,
+                    crate::input::KeyboardLayoutKind::UsAnsi => 2u8,
+                };
+                for idx in 0..max_devs {
                     let dev = KbdDeviceWire {
-                        controller_idx: k.controller_idx as u8,
-                        dev_addr: k.dev_addr,
-                        ep_addr: k.ep_addr,
-                        interval_ms: k.interval_ms,
-                        vendor_id: k.vendor_id,
-                        product_id: k.product_id,
-                        max_packet: k.max_packet,
-                        led_mask: k.led_mask,
+                        controller_idx: 0,
+                        dev_addr: (idx + 1) as u8,
+                        ep_addr: 0x81,
+                        interval_ms: 8,
+                        vendor_id: 0,
+                        product_id: 0,
+                        max_packet: 8,
+                        led_mask: ctx.input_sys.led_mask,
                         layout_kind: lay_code,
-                        tt_hub_addr: k.route.tt_hub_addr,
-                        tt_port: k.route.tt_port,
-                        report_count: k.report_count,
-                        route_path: copy_fixed_str::<24>(rpath),
+                        tt_hub_addr: 0,
+                        tt_port: 0,
+                        report_count: diag.kbd_report_count,
+                        route_path: copy_fixed_str::<24>("usb-drv(R3)"),
                     };
                     raw.extend_from_slice(&dev.to_bytes());
                 }

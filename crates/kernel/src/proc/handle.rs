@@ -79,6 +79,12 @@ impl ProcessId {
         generation: 0,
     };
 
+    /// Reserviertes Sentinel für synchrone Ring-0 → Ring-3-Treiber-RPCs (`driver_rpc`).
+    pub const KERNEL_RPC: Self = Self {
+        slot: u16::MAX - 1,
+        generation: 1,
+    };
+
     #[inline]
     pub const fn new(slot: u16, generation: u16) -> Self {
         Self { slot, generation }
@@ -86,7 +92,7 @@ impl ProcessId {
 
     #[inline]
     pub const fn is_valid(self) -> bool {
-        self.slot != u16::MAX && self.generation != 0
+        self.slot != u16::MAX && self.slot != u16::MAX - 1 && self.generation != 0
     }
 
     /// Packt `(generation << 16) | slot` in 32 Bit für `PerCpuSyscallData.current_pid_raw`.
@@ -249,6 +255,11 @@ pub enum HandleEntry {
         dma_id: u32,
         rights: u16,
     },
+    /// Kontingentierter anonymer User-Heap-Seiten-Pool (`OP_HEAP_ALLOC_PAGES`, `Phase B`).
+    HeapPool {
+        max_pages: u32,
+        rights: u16,
+    },
 }
 
 impl HandleEntry {
@@ -271,7 +282,8 @@ impl HandleEntry {
             | Self::PciDevice { rights, .. }
             | Self::IrqControl { rights, .. }
             | Self::DmaPool { rights, .. }
-            | Self::DmaMem { rights, .. } => rights,
+            | Self::DmaMem { rights, .. }
+            | Self::HeapPool { rights, .. } => rights,
             Self::ReplyCap { .. } => RIGHT_CALL,
             Self::ProcessControl { .. } => RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
         }
@@ -453,6 +465,18 @@ impl HandleEntry {
                     rights: rights & requested_rights,
                 })
             }
+            Self::HeapPool { max_pages, rights } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::HeapPool {
+                    max_pages,
+                    rights: rights & requested_rights,
+                })
+            }
         }
     }
 
@@ -472,6 +496,7 @@ impl HandleEntry {
             Self::IrqControl { .. } => "IrqControl",
             Self::DmaPool { .. } => "DmaPool",
             Self::DmaMem { .. } => "DmaMem",
+            Self::HeapPool { .. } => "HeapPool",
         }
     }
 }

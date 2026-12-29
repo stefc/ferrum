@@ -316,6 +316,16 @@ pub fn format_capls_entries(pid: ProcessId, entries: &[(u32, HandleEntry)], out:
                     dma_id
                 );
             }
+            HandleEntry::HeapPool { max_pages, .. } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> max={}pg",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    max_pages
+                );
+            }
             HandleEntry::Empty => {}
         }
     }
@@ -823,11 +833,12 @@ pub fn boot_discover_and_selftest_utilities<F: FnMut(&str)>(
     let mut elf_files: Vec<String> = entries
         .into_iter()
         .filter(|e| {
-            e.kind == ferrum_hal::fs::FsNodeKind::File
-                && !e.name.starts_with('.')
-                && e.name.to_ascii_lowercase().ends_with(".elf")
+            let name = e.name_str();
+            e.kind == ferrum_common::uabi_wire::VFS_KIND_FILE
+                && !name.starts_with('.')
+                && name.to_ascii_lowercase().ends_with(".elf")
         })
-        .map(|e| e.name)
+        .map(|e| String::from(e.name_str()))
         .collect();
     // Deterministische Reihenfolge (`coreutils.elf`, `fsutils.elf`, `hudutils.elf`, `kbdutils.elf`),
     // ohne `sort_by_key` (`driftsort_main` = 4 KiB Stack!).

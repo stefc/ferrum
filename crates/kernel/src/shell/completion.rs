@@ -306,7 +306,7 @@ pub fn complete_line(
 
     if wants_dev && !(first_cmd == "mount" && token.starts_with('/')) {
         let mut names = Vec::new();
-        crate::drivers::storage::collect_device_names(&storage.disks, &mut names);
+        crate::drivers::storage::collect_device_names(storage, &mut names);
         let matches: Vec<String> = names.into_iter().filter(|n| n.starts_with(token)).collect();
         return finalize_matches(matches, token, start_byte, end_byte, true);
     }
@@ -335,12 +335,13 @@ pub fn complete_line(
     let name_low = name_prefix.to_ascii_lowercase();
     let mut matches: Vec<String> = entries
         .into_iter()
-        .filter(|e| e.name.to_ascii_lowercase().starts_with(&name_low))
+        .filter(|e| e.name_str().to_ascii_lowercase().starts_with(&name_low))
         .map(|e| {
-            let mut full = String::with_capacity(dir_prefix.len() + e.name.len() + 1);
+            let ename = e.name_str();
+            let mut full = String::with_capacity(dir_prefix.len() + ename.len() + 1);
             full.push_str(dir_prefix);
-            full.push_str(&e.name);
-            if e.kind == ferrum_hal::fs::FsNodeKind::Directory {
+            full.push_str(ename);
+            if e.kind == ferrum_common::uabi_wire::VFS_KIND_DIR {
                 full.push('/');
             }
             full

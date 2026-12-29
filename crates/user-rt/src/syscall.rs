@@ -390,6 +390,52 @@ pub fn sys_mem_map(handle: u32, hint_vaddr: u64, flags: u64) -> i64 {
     unsafe { syscall3(SYS_MEM_MAP, handle as u64, hint_vaddr, flags) }
 }
 
+/// Sendet ein asynchrones `O(1)`-64-Bit-Pulse-Muster an ein `Endpoint`-Handle (`SYS_PULSE`).
+#[inline]
+pub fn sys_pulse(endpoint_handle: u32, bits: u64) -> i64 {
+    unsafe { syscall2(SYS_PULSE, endpoint_handle as u64, bits) }
+}
+
+/// Liest `dst.len()` Bytes aus dem Client-Lease `lease_idx` ab `offset` (`SYS_LEASE_IO`, `LEASE_READ`).
+#[inline]
+pub fn sys_lease_read(reply_cap: u32, lease_idx: usize, offset: u32, dst: &mut [u8]) -> i64 {
+    if dst.is_empty() {
+        return 0;
+    }
+    unsafe {
+        syscall6_reply(
+            SYS_LEASE_IO,
+            reply_cap as u64,
+            lease_idx as u64,
+            offset as u64,
+            dst.as_mut_ptr() as u64,
+            dst.len() as u64,
+            0, // LEASE_DIR_READ
+        )
+        .status
+    }
+}
+
+/// Schreibt `src` in das Client-Lease `lease_idx` ab `offset` (`SYS_LEASE_IO`, `LEASE_WRITE`).
+#[inline]
+pub fn sys_lease_write(reply_cap: u32, lease_idx: usize, offset: u32, src: &[u8]) -> i64 {
+    if src.is_empty() {
+        return 0;
+    }
+    unsafe {
+        syscall6_reply(
+            SYS_LEASE_IO,
+            reply_cap as u64,
+            lease_idx as u64,
+            offset as u64,
+            src.as_ptr() as u64,
+            src.len() as u64,
+            1, // LEASE_DIR_WRITE
+        )
+        .status
+    }
+}
+
 /// Schreibt einen Byte-Slice per `LEASE_READ` an das `TtyWriteOnly`-Gateway.
 #[inline]
 pub fn tty_write(tty_handle: u32, bytes: &[u8]) -> i64 {
