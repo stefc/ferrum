@@ -411,6 +411,27 @@ fn run_pre_mm_steps(
     }
 }
 
+/// Protokolliert den SMP-/SMT-Bring-up-Status in einem eigenen Stack-Frame.
+#[inline(never)]
+fn log_smp_status(ap1_online: bool, online_cpus: u32) {
+    if ap1_online {
+        let topo = arch::topology::topology();
+        let mut smsg = StackBuf::<160>::new();
+        let _ = writeln!(
+            smsg,
+            "[SMP] AP1 online – online_cpus={}/{} (cores={} smt={} leaf0b={}) paralleles GLYPH_ATLAS-Prebake gestartet",
+            online_cpus,
+            topo.logical_count,
+            topo.phys_core_count,
+            u8::from(topo.smt_enabled),
+            u8::from(topo.used_leaf_0b),
+        );
+        serial_write_str(smsg.as_str());
+    } else {
+        serial_write_str("[SMP] Single-Core-Modus (AP1 nicht verfuegbar)\n");
+    }
+}
+
 /// Führt nach `mm::init()` die ACPI-/APIC-/Timer-Initialisierung und die Heap-Allokation
 /// von `KernelRuntimeState` in einem eigenen, schlanken Stack-Frame aus.
 #[inline(never)]
@@ -453,10 +474,8 @@ fn init_acpi_and_runtime(
             1.0f32
         };
         media_worker::MEDIA_CHANNEL.request_atlas_prebake(scale);
-        serial_write_str("[SMP] AP1 online – paralleles GLYPH_ATLAS-Prebake gestartet\n");
-    } else {
-        serial_write_str("[SMP] Single-Core-Modus (AP1 nicht verfuegbar)\n");
     }
+    log_smp_status(irq_init.ap1_online, irq_init.online_cpus);
     let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
     proc::init();
     log_acpi_and_irq_init(

@@ -71,6 +71,45 @@ static mut RING0_RETURN_CTX: Ring0ReturnCtx = Ring0ReturnCtx {
     r15: 0,
 };
 
+/// Aktive FPU-Sicherungsadresse des laufenden Ring-3-Prozesses je logischem Kern.
+static CURRENT_FPU_VIRT: [AtomicU64; crate::proc::sched::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::proc::sched::MAX_CPUS];
+
+/// Liefert die virtuelle FPU-Sicherungsadresse des auf `cpu_idx` laufenden Ring-3-Prozesses.
+#[inline]
+pub fn current_fpu_virt_for_cpu(cpu_idx: usize) -> u64 {
+    if cpu_idx < CURRENT_FPU_VIRT.len() {
+        CURRENT_FPU_VIRT[cpu_idx].load(Ordering::Acquire)
+    } else {
+        0
+    }
+}
+
+/// Füllt einen `ExceptionFrame` für die präemptive Rückkehr nach Ring 0 (`RING0_RETURN_CTX`).
+pub fn populate_ring0_return_exception_frame(frame: &mut ExceptionFrame, ret_val: i64) -> bool {
+    let ctx = unsafe { *core::ptr::addr_of!(RING0_RETURN_CTX) };
+    if ctx.active == 0 {
+        return false;
+    }
+    unsafe {
+        (*core::ptr::addr_of_mut!(RING0_RETURN_CTX)).active = 0;
+    }
+    restore_kernel_address_space();
+    frame.rax = ret_val as u64;
+    frame.rip = ctx.rip;
+    frame.cs = crate::arch::gdt::KERNEL_CODE_SELECTOR as u64;
+    frame.ss = crate::arch::gdt::KERNEL_DATA_SELECTOR as u64;
+    frame.rsp = ctx.rsp;
+    frame.rflags = ctx.rflags;
+    frame.rbx = ctx.rbx;
+    frame.rbp = ctx.rbp;
+    frame.r12 = ctx.r12;
+    frame.r13 = ctx.r13;
+    frame.r14 = ctx.r14;
+    frame.r15 = ctx.r15;
+    true
+}
+
 /// 64-Byte-aligned Kernel-FPU-Sicherungsbereich für Ring-0-SIMD-Erhalt während Ring-3-Läufen.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[repr(C, align(64))]
@@ -604,14 +643,23 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
     LAST_USER_FAULT_VALID.store(false, Ordering::Release);
 
     // Kernel-FPU sichern, sauberen User-FPU-Zustand laden.
+    let cpu = crate::arch::syscall::current_cpu_id();
     let kfpu_virt = unsafe { core::ptr::addr_of_mut!(KERNEL_FPU_SAVE.0) as usize };
+    let user_fpu_virt = if fpu_phys != 0 {
+        crate::mm::phys_to_virt(fpu_phys) as u64
+    } else {
+        0
+    };
     unsafe {
         fpu::save_fpu_state(kfpu_virt);
-        if fpu_phys != 0 {
-            fpu::restore_fpu_state(crate::mm::phys_to_virt(fpu_phys));
+        if user_fpu_virt != 0 {
+            fpu::restore_fpu_state(user_fpu_virt as usize);
         }
     }
 
+    CURRENT_FPU_VIRT[cpu].store(user_fpu_virt, Ordering::Release);
+    let _ = crate::proc::sched::context::note_enter_process(cpu, pid, pml4);
+    crate::arch::syscall::arm_preempt_state(cpu, 0, 2, user_fpu_virt);
     crate::arch::syscall::set_kernel_rsp(kstack_top);
     crate::arch::syscall::set_current_pid_raw(pid.pack());
     unsafe {
@@ -627,7 +675,76 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
         )
     };
 
+    crate::arch::syscall::arm_preempt_state(cpu, 0, 2, 0);
+    CURRENT_FPU_VIRT[cpu].store(0, Ordering::Release);
+
     // Kernel-FPU-Zustand wiederherstellen (CR3 & TSS.rsp0 wurden im Exit/Fault-Pfad restauriert).
+    unsafe {
+        fpu::restore_fpu_state(kfpu_virt);
+    }
+
+    if ret == FAULT_RETURN_SENTINEL {
+        Ring3RunOutcome::Faulted(last_user_fault().unwrap_or_default())
+    } else {
+        Ring3RunOutcome::Exited(ret)
+    }
+}
+
+/// Führt einen minimalen `W^X`-Ring-3-Diagnostik-Stub (`run schedtest`) mit optionalem
+/// präemptivem Timer-Quantum aus (`subticks_left > 0` aktiviert `0x30`-Preemption!).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+pub fn run_raw_ring3_stub(
+    pml4_phys: u64,
+    user_rip: u64,
+    user_rsp: u64,
+    fpu_phys: u64,
+    subticks_left: u32,
+    sibling_idle_cost: u32,
+) -> Ring3RunOutcome {
+    let cpu = crate::arch::syscall::current_cpu_id();
+    let kfpu_virt = unsafe { core::ptr::addr_of_mut!(KERNEL_FPU_SAVE.0) as usize };
+    let user_fpu_virt = if fpu_phys != 0 {
+        crate::mm::phys_to_virt(fpu_phys) as u64
+    } else {
+        0
+    };
+    let mut backend = KernelFrameBackend;
+    let Some((kstack_block, kstack_guard, kstack_top)) =
+        crate::proc::spawn::alloc_kernel_syscall_stack(&mut backend)
+    else {
+        return Ring3RunOutcome::NotRunnable;
+    };
+    LAST_USER_FAULT_VALID.store(false, Ordering::Release);
+
+    unsafe {
+        fpu::save_fpu_state(kfpu_virt);
+        if user_fpu_virt != 0 {
+            fpu::restore_fpu_state(user_fpu_virt as usize);
+        }
+    }
+
+    CURRENT_FPU_VIRT[cpu].store(user_fpu_virt, Ordering::Release);
+    crate::arch::syscall::set_kernel_rsp(kstack_top);
+    crate::arch::syscall::set_current_pid_raw(0);
+    crate::arch::syscall::arm_preempt_state(cpu, subticks_left, sibling_idle_cost, user_fpu_virt);
+    unsafe {
+        crate::arch::cpu_caps::switch_cr3(pml4_phys, 0, false);
+    }
+
+    let ret = unsafe {
+        enter_ring3_trampoline(
+            user_rip,
+            user_rsp,
+            crate::arch::syscall::DEFAULT_USER_RFLAGS,
+            core::ptr::addr_of_mut!(RING0_RETURN_CTX),
+        )
+    };
+
+    crate::arch::syscall::arm_preempt_state(cpu, 0, 2, 0);
+    CURRENT_FPU_VIRT[cpu].store(0, Ordering::Release);
+    restore_kernel_address_space();
+    crate::proc::spawn::free_kernel_syscall_stack(kstack_block, kstack_guard, &mut backend);
     unsafe {
         fpu::restore_fpu_state(kfpu_virt);
     }

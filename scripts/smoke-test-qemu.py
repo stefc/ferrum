@@ -2,7 +2,7 @@
 """Automatisierte Headless-QEMU/OVMF-Smoke-Matrix für FerrumOS (`[TD-10]`, `[TD-15]`).
 
 Prüft über `COM1` (mit GPT/FAT32-Image, ohne `vvfat`):
-- `a1278`: AHCI + xHCI/EHCI + Dual-Partition FAT32/exFAT (`-smp 2` & `-smp 1` sowie High-RAM `-m 5G -smp 2` `ZoneNormal + AP1`)
+- `a1278`: AHCI + xHCI/EHCI + Dual-Partition FAT32/exFAT (`-smp 2`, `-smp 1`, `-smp 4,cores=2,threads=2` HT sowie High-RAM `-m 5G -smp 2` `ZoneNormal + AP1`)
 - `a1502`: NVMe 512 B & 4Kn auf Root-Port Bus 04 (`-smp 2` & `-smp 1`)
 - `a1181`: `-cpu core2duo` (TCG ohne KVM) + OHCI-Bulk (`-smp 2` & `-smp 1`)
 """
@@ -262,7 +262,7 @@ def main() -> int:
         def base_cmd(
             vars_copy: Path,
             boot_copy: Path | None,
-            smp: int,
+            smp: int | str,
             accel_args: list[str],
             mem: str = "512M",
         ) -> list[str]:
@@ -310,7 +310,7 @@ def main() -> int:
         ]
 
         interactive_ring3_cmds: list[tuple[str, list[str]]] = [
-            ("version", ["FerrumOS v0.11.", "kernel.a1278", "BootInfo ABI v7"]),
+            ("version", ["FerrumOS v0.12.", "kernel.a1278", "BootInfo ABI v7"]),
             (
                 "utils",
                 [
@@ -367,7 +367,18 @@ def main() -> int:
                 "faulttest",
                 ["[PROC] 'faulttest' isolated Ring-3 fault: vec=14", "0 kernel impact"],
             ),
-            ("version", ["FerrumOS v0.11.", "kernel.a1278"]),
+            (
+                "run schedtest",
+                [
+                    "[SCHED-TEST] topo",
+                    "[SCHED-TEST] preempt_loop OK",
+                    "[SCHED-TEST] lazy_cr3_ipc OK",
+                    "[SCHED-TEST] fault_shootdown OK",
+                    "[SCHED-TEST] smp_ipi OK",
+                    "[SCHED-TEST] PASS",
+                ],
+            ),
+            ("version", ["FerrumOS v0.12.", "kernel.a1278"]),
         ]
 
         cases: list[
@@ -409,6 +420,69 @@ def main() -> int:
                 f"[SKIP] a1278 (High-RAM 5G ZoneNormal + AP1 + Ring3) -smp 2 "
                 f"(has_kvm={has_kvm}, MemAvailable={avail_mib} MiB < 6144 MiB)"
             )
+        ht_sched_cmds: list[tuple[str, list[str]]] = [
+            (
+                "run schedtest",
+                [
+                    "[SCHED-TEST] topo",
+                    "online_cpus=4",
+                    "bsr_ok=1",
+                    "[SCHED-TEST] preempt_loop OK",
+                    "[SCHED-TEST] lazy_cr3_ipc OK",
+                    "[SCHED-TEST] fault_shootdown OK",
+                    "[SCHED-TEST] smp_ipi OK",
+                    "tlb_ack_mask=0xe",
+                    "[SCHED-TEST] PASS",
+                ],
+            ),
+        ]
+        sched_single_cmds: list[tuple[str, list[str]]] = [
+            (
+                "run schedtest",
+                [
+                    "[SCHED-TEST] topo",
+                    "online_cpus=1",
+                    "bsr_ok=1",
+                    "[SCHED-TEST] preempt_loop OK",
+                    "[SCHED-TEST] lazy_cr3_ipc OK",
+                    "[SCHED-TEST] fault_shootdown OK",
+                    "[SCHED-TEST] smp_ipi SKIP",
+                    "[SCHED-TEST] PASS",
+                ],
+            ),
+        ]
+
+        # Explizite Hyper-Threading-Topologie (2C/4T) auf A1278 inkl. All-AP-Bring-up & schedtest!
+        v_ht = tmp / "vars-a1278-ht4.fd"
+        b_ht = tmp / "boot-a1278-ht4.img"
+        shutil.copy2(ovmf_vars_src, v_ht)
+        shutil.copy2(img, b_ht)
+        c_ht = base_cmd(v_ht, b_ht, "4,cores=2,threads=2", kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+        ]
+        cases.append(
+            (
+                "a1278 (HT 2C/4T + schedtest) -smp 4,cores=2,threads=2",
+                c_ht,
+                [
+                    "[KERNEL]",
+                    "[SMP] AP1 online",
+                    "online_cpus=4/4",
+                    "[USB]",
+                    "/boot/efi",
+                    *ring3_markers,
+                ],
+                args.timeout,
+                ["[PROC-ERR]"],
+                ht_sched_cmds,
+            )
+        )
+
         for smp in (2, 1):
             # 1) A1278: AHCI + xHCI/EHCI + optional exFAT USB + Ring3 coreutils.elf
             v = tmp / f"vars-a1278-s{smp}.fd"
@@ -445,7 +519,7 @@ def main() -> int:
                     markers,
                     args.timeout,
                     ["[PROC-ERR]"],
-                    interactive_ring3_cmds if smp == 2 else None,
+                    interactive_ring3_cmds if smp == 2 else sched_single_cmds,
                 )
             )
 

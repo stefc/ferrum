@@ -1,10 +1,11 @@
-//! Per-Prozess `FXSAVE`/`XSAVE`-Zustandssicherung für Ring-3-Preemption & Kontextwechsel.
+//! Per-Prozess `FXSAVE`/`XSAVE`/`XSAVEOPT`-Zustandssicherung für Ring-3-Preemption & Kontextwechsel.
 //!
 //! Hardware-Matrix:
 //! - **`A1181` (Core 2 Duo):** ausschließlich `FXSAVE64` / `FXRSTOR64` (`512 B`, SSE2;
-//!   `XSAVE`/`XRSTOR` werden auf `target-a1181` per `cfg` vollständig ausgeschlossen!).
-//! - **`A1278` / `A1425` / `A1502`:** `XSAVE64` / `XRSTOR64` mit `XCR0 = 0x7` (x87 + SSE + AVX),
-//!   strikt hinter `CPUID`-Prüfung (`has_xsave && has_avx`) mit automatischem `FXSAVE64`-Fallback.
+//!   `XSAVE`/`XSAVEOPT`/`XRSTOR` werden auf `target-a1181` per `cfg` vollständig ausgeschlossen!).
+//! - **`A1278` / `A1425` / `A1502` / `A1708`:** bevorzugt `XSAVEOPT64` (wenn `CPUID.0DH.1:EAX[0]`),
+//!   sonst `XSAVE64` / `XRSTOR64` mit `XCR0 = 0x7` (x87 + SSE + AVX), strikt hinter `CPUID`- und
+//!   Bereichsgrößen-Prüfung (`xsave_area_bytes <= FPU_AREA_BYTES`) mit automatischem `FXSAVE64`-Fallback.
 //!
 //! Im synchronen Register-IPC (`sys_call` / `sys_reply`) wird kein `FXSAVE`/`XSAVE` ausgeführt;
 //! der Sicherungs-/Wiederherstellungspfad greift gezielt beim Ring-0 ↔ Ring-3-Eintritt sowie bei
@@ -39,6 +40,41 @@ pub unsafe fn init_clean_fpu_area(area_virt: usize) {
     }
 }
 
+/// Prüft beim Booten, ob die per `CPUID.0DH.0:EBX` gemeldete `XSAVE`-Größe in [`FPU_AREA_BYTES`] passt.
+#[inline]
+pub const fn is_xsave_area_supported(xsave_area_bytes: u32) -> bool {
+    (xsave_area_bytes as usize) <= FPU_AREA_BYTES
+}
+
+/// Auswahl der FPU-Sicherungsinstruktion anhand von [`crate::arch::cpu_caps::CpuSecurityCaps`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum FpuSaveMode {
+    Fxsave,
+    Xsave,
+    XsaveOpt,
+}
+
+/// Bestimmt rein funktional die sichere FPU-Sicherungsinstruktion (unit-testbar).
+#[inline]
+#[cfg_attr(not(test), allow(dead_code))]
+pub const fn select_fpu_save_mode(
+    has_xsave: bool,
+    has_avx: bool,
+    has_xsaveopt: bool,
+    xsave_area_bytes: u32,
+) -> FpuSaveMode {
+    if has_xsave && has_avx && is_xsave_area_supported(xsave_area_bytes) {
+        if has_xsaveopt {
+            FpuSaveMode::XsaveOpt
+        } else {
+            FpuSaveMode::Xsave
+        }
+    } else {
+        FpuSaveMode::Fxsave
+    }
+}
+
 /// Sichert den aktuellen FPU-/SSE-(/AVX-)Zustand in `dst_virt` (`64-Byte`-aligned).
 ///
 /// # Safety
@@ -50,17 +86,32 @@ pub unsafe fn save_fpu_state(dst_virt: usize) {
     #[cfg(not(feature = "target-a1181"))]
     {
         let c = crate::arch::cpu_caps::caps();
-        if c.has_xsave && c.has_avx {
-            unsafe {
-                core::arch::asm!(
-                    "xsave64 [{ptr}]",
-                    ptr = in(reg) dst_virt,
-                    in("eax") 0x7u32,
-                    in("edx") 0u32,
-                    options(nostack, preserves_flags)
-                );
+        match select_fpu_save_mode(c.has_xsave, c.has_avx, c.has_xsaveopt, c.xsave_area_bytes) {
+            FpuSaveMode::XsaveOpt => {
+                unsafe {
+                    core::arch::asm!(
+                        "xsaveopt64 [{ptr}]",
+                        ptr = in(reg) dst_virt,
+                        in("eax") 0x7u32,
+                        in("edx") 0u32,
+                        options(nostack, preserves_flags)
+                    );
+                }
+                return;
             }
-            return;
+            FpuSaveMode::Xsave => {
+                unsafe {
+                    core::arch::asm!(
+                        "xsave64 [{ptr}]",
+                        ptr = in(reg) dst_virt,
+                        in("eax") 0x7u32,
+                        in("edx") 0u32,
+                        options(nostack, preserves_flags)
+                    );
+                }
+                return;
+            }
+            FpuSaveMode::Fxsave => {}
         }
     }
     unsafe {
@@ -90,7 +141,7 @@ pub unsafe fn restore_fpu_state(src_virt: usize) {
     #[cfg(not(feature = "target-a1181"))]
     {
         let c = crate::arch::cpu_caps::caps();
-        if c.has_xsave && c.has_avx {
+        if c.has_xsave && c.has_avx && is_xsave_area_supported(c.xsave_area_bytes) {
             unsafe {
                 core::arch::asm!(
                     "xrstor64 [{ptr}]",
@@ -138,5 +189,33 @@ mod tests {
         assert_eq!(xstate_bv, 0x3);
         // XMM-Registerbereich (Offset 160..416) muss komplett genullt sein.
         assert!(buf.0[160..416].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn fpu_save_mode_respects_xsaveopt_and_area_bound() {
+        assert_eq!(
+            select_fpu_save_mode(false, false, false, 512),
+            FpuSaveMode::Fxsave
+        );
+        assert_eq!(
+            select_fpu_save_mode(true, false, true, 576),
+            FpuSaveMode::Fxsave
+        );
+        assert_eq!(
+            select_fpu_save_mode(true, true, false, 832),
+            FpuSaveMode::Xsave
+        );
+        assert_eq!(
+            select_fpu_save_mode(true, true, true, 832),
+            FpuSaveMode::XsaveOpt
+        );
+        // Überlaufende XSAVE-Größe fällt sicher auf FXSAVE zurück.
+        assert_eq!(
+            select_fpu_save_mode(true, true, true, 2048),
+            FpuSaveMode::Fxsave
+        );
+        assert!(is_xsave_area_supported(832));
+        assert!(is_xsave_area_supported(FPU_AREA_BYTES as u32));
+        assert!(!is_xsave_area_supported(FPU_AREA_BYTES as u32 + 64));
     }
 }

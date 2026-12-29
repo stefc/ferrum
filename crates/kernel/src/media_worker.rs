@@ -293,17 +293,14 @@ pub fn ap1_main_loop() -> ! {
             continue;
         }
 
-        // Nach erfolgtem Handover in echten `hlt`-Tiefschlaf wechseln (0% CPU-/SMT-Last!).
+        // Nach erfolgtem Handover reiht sich AP1 als vollwertiger Scheduler-Thread in den
+        // `ARAT`-geprüften Idle-Loop (`STI; HLT`) ein!
         if matches!(
             MEDIA_CHANNEL.phase(),
             MediaPhase::HandoverAck | MediaPhase::HudIdleOrAudio
         ) {
             MEDIA_CHANNEL.enter_hud_idle();
-            loop {
-                unsafe {
-                    core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags));
-                }
-            }
+            crate::proc::sched::context::ap_scheduler_idle_loop(1)
         } else {
             core::hint::spin_loop();
         }

@@ -1,9 +1,12 @@
-//! Local APIC (xAPIC MMIO) und I/O-APIC Initialisierung & Routing.
+//! Local APIC (`xAPIC`-MMIO und voraktiviertes `x2APIC`-MSR) sowie I/O-APIC Initialisierung & Routing.
 //!
-//! Verwendet ausschließlich `UC`-MMIO-Mappings über [`crate::mm::map_mmio_uc`].
-//! Alle Registerzugriffe erfolgen über `read_volatile`/`write_volatile`.
+//! Stellt den statisch gedispatchten [`ApicOps`]-Layer (`eoi`, `send_ipi`) bereit:
+//! - **`xAPIC`-MMIO:** `A1181` .. `A1708` im Legacy-/MMIO-Modus (`UC` über [`crate::mm::map_mmio_uc`]).
+//! - **`x2APIC`-MSR:** voraktiviertes `IA32_APIC_BASE.EXTD` (MSR `0x800..0x83F`, kein MMIO-Zugriff!).
+//!
+//! Alle Registerzugriffe erfolgen über `read_volatile`/`write_volatile` bzw. `rdmsr`/`wrmsr`.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::acpi::{AcpiInfo, MAX_IOAPICS};
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -20,6 +23,42 @@ const APIC_BASE_EXTD_X2APIC: u64 = 1 << 10;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const APIC_BASE_ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+
+/// x2APIC MSR-Adressen (Intel SDM Vol. 3A §10.12.1.2).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_ID: u32 = 0x802;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_TPR: u32 = 0x808;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_EOI: u32 = 0x80B;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_SVR: u32 = 0x80F;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_ESR: u32 = 0x828;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_ICR: u32 = 0x830;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_LVT_TIMER: u32 = 0x832;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_LVT_THERMAL: u32 = 0x833;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_LVT_PERF: u32 = 0x834;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_LVT_LINT0: u32 = 0x835;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_LVT_LINT1: u32 = 0x836;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_LVT_ERROR: u32 = 0x837;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_TIMER_ICR: u32 = 0x838;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_TIMER_CCR: u32 = 0x839;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MSR_X2APIC_TIMER_DCR: u32 = 0x83E;
+
+/// MSR `IA32_TSC_DEADLINE` (Intel SDM Vol. 3A §10.5.4.1).
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub const MSR_IA32_TSC_DEADLINE: u32 = 0x6E0;
 
 /// Local-APIC-Register-Offsets (MMIO).
 const LAPIC_ID: usize = 0x020;
@@ -60,6 +99,8 @@ const LVT_MASKED: u32 = 1 << 16;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const LVT_MODE_PERIODIC: u32 = 1 << 17;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const LVT_MODE_TSC_DEADLINE: u32 = 0b10 << 17;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const SVR_ENABLE: u32 = 1 << 8;
 
 /// I/O-APIC indirekte Registerzugriffe.
@@ -73,9 +114,93 @@ const IOAPIC_REG_VER: u32 = 0x01;
 const IOAPIC_REG_REDTBL: u32 = 0x10;
 
 /// Virtuelle xAPIC-MMIO-Basisadresse (`Direct Physical Map`, wird auch direkt vom
-/// `global_asm!`-ISR für das EOI gelesen).
+/// `global_asm!`-ISR für das EOI gelesen; `0` im `x2APIC`-Modus).
 #[no_mangle]
 pub static LAPIC_MMIO_BASE: AtomicU64 = AtomicU64::new(0);
+
+/// `1`, sofern die Firmware den Local APIC im `x2APIC`-Modus (`IA32_APIC_BASE.EXTD`) übergeben hat.
+/// Wird auch direkt von den Zero-SIMD-`global_asm!`-IRQ-Stubs gelesen.
+#[no_mangle]
+pub static X2APIC_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Statisch gedispatchte Local-APIC-Schnittstelle (`xAPIC`-MMIO vs. `x2APIC`-MSR).
+///
+/// Bewusst ohne Trait-Objekte oder Heap-Allokation: alle Aufrufe verzweigen direkt über
+/// [`X2APIC_ACTIVE`].
+pub struct ApicOps;
+
+impl ApicOps {
+    /// Meldet, ob der aktive Local APIC im `x2APIC`-MSR-Modus läuft.
+    #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_x2apic() -> bool {
+        X2APIC_ACTIVE.load(Ordering::Relaxed)
+    }
+
+    /// Kodiert ein `x2APIC`-ICR-MSR-Wort (`MSR 0x830`: Bits `63:32` = 32-Bit-Ziel-APIC-ID).
+    #[inline]
+    pub const fn encode_x2apic_icr(target_apic_id: u32, command_or_vector: u32) -> u64 {
+        ((target_apic_id as u64) << 32) | (command_or_vector as u64)
+    }
+
+    /// Kodiert `xAPIC` `ICR_HI` (`0x310`: Bits `31:24` = 8-Bit-Ziel-APIC-ID).
+    #[inline]
+    pub const fn encode_xapic_icr_hi(target_apic_id: u32) -> u32 {
+        (target_apic_id & 0xFF) << 24
+    }
+
+    /// Sendet ein End-Of-Interrupt (`EOI`) an den lokalen APIC (`xAPIC` oder `x2APIC`).
+    #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn eoi() {
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        {
+            if X2APIC_ACTIVE.load(Ordering::Relaxed) {
+                unsafe { wrmsr(MSR_X2APIC_EOI, 0) };
+                return;
+            }
+            let base = LAPIC_MMIO_BASE.load(Ordering::Relaxed);
+            if base != 0 {
+                unsafe { lapic_write(base, LAPIC_EOI, 0) };
+            }
+        }
+    }
+
+    /// Sendet ein festes IPI (`Fixed`, Physical Dest) mit `vector` an `target_apic_id`.
+    #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn send_ipi(target_apic_id: u32, vector: u8) {
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        {
+            if X2APIC_ACTIVE.load(Ordering::Acquire) {
+                // Im x2APIC-Modus ist MSR 0x830 atomar ohne Delivery-Status-Polling.
+                unsafe {
+                    wrmsr(
+                        MSR_X2APIC_ICR,
+                        Self::encode_x2apic_icr(target_apic_id, vector as u32),
+                    )
+                };
+                return;
+            }
+            let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
+            if base == 0 {
+                return;
+            }
+            unsafe {
+                wait_icr_idle(base);
+                lapic_write(
+                    base,
+                    LAPIC_ICR_HI,
+                    Self::encode_xapic_icr_hi(target_apic_id),
+                );
+                lapic_write(base, LAPIC_ICR_LO, vector as u32);
+                wait_icr_idle(base);
+            }
+        }
+        #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+        let _ = (target_apic_id, vector);
+    }
+}
 
 /// Serialisiert indirekte I/O-APIC-Zugriffe (`IOREGSEL` + `IOWIN`) bei gesperrten Interrupts,
 /// damit kein `irq_stub_pci_*` zwischen Selektor-Write und Window-Read/Write funken kann.
@@ -153,17 +278,36 @@ unsafe fn ioapic_write(base: u64, reg: u32, val: u32) {
     }
 }
 
-/// Liefert die aktuelle Local-APIC-ID des BSP (`0`, falls nicht aktiv).
-pub fn lapic_id() -> u8 {
+/// Liefert die aktuelle 32-Bit-Local-APIC-ID des laufenden Kerns (`0`, falls nicht aktiv).
+#[inline]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn lapic_id_u32() -> u32 {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    if X2APIC_ACTIVE.load(Ordering::Relaxed) {
+        return unsafe { rdmsr(MSR_X2APIC_ID) as u32 };
+    }
     let base = LAPIC_MMIO_BASE.load(Ordering::Relaxed);
     if base == 0 {
         return 0;
     }
-    unsafe { ((lapic_read(base, LAPIC_ID) >> 24) & 0xFF) as u8 }
+    unsafe { (lapic_read(base, LAPIC_ID) >> 24) & 0xFF }
+}
+
+/// Liefert die aktuelle Local-APIC-ID des laufenden Kerns als `u8` (`0`, falls nicht aktiv).
+pub fn lapic_id() -> u8 {
+    lapic_id_u32() as u8
 }
 
 /// Maskiert den Local-APIC-Timer sofort im Crash-/Panic-Pfad (100 % lock- und heap-frei).
 pub fn stop_on_crash() {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    if X2APIC_ACTIVE.load(Ordering::Relaxed) {
+        unsafe {
+            let cur = rdmsr(MSR_X2APIC_LVT_TIMER) as u32;
+            wrmsr(MSR_X2APIC_LVT_TIMER, (cur | LVT_MASKED) as u64);
+        }
+        return;
+    }
     let base = LAPIC_MMIO_BASE.load(Ordering::Relaxed);
     if base == 0 {
         return;
@@ -174,12 +318,30 @@ pub fn stop_on_crash() {
     }
 }
 
-/// Aktiviert den Local APIC eines Sekundärkerns (`AP1`) ohne Timer-/LVT-Interrupts.
+/// Aktiviert den Local APIC eines Sekundärkerns (`AP1..AP_{N-1}`) ohne Timer-/LVT-Interrupts.
 ///
 /// # Safety
-/// Darf nur auf `AP1` aufgerufen werden, nachdem `BSP` [`LAPIC_MMIO_BASE`] gemappt hat.
+/// Darf nur auf einem AP aufgerufen werden, nachdem `BSP` [`init_lapic_and_ioapic`] abgeschlossen hat.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub unsafe fn enable_ap_lapic() {
+    if X2APIC_ACTIVE.load(Ordering::Acquire) {
+        unsafe {
+            wrmsr(MSR_X2APIC_TPR, 0);
+            wrmsr(MSR_X2APIC_LVT_TIMER, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_THERMAL, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_PERF, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_LINT0, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_LINT1, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_ERROR, VEC_APIC_ERROR as u64);
+            wrmsr(MSR_X2APIC_ESR, 0);
+            wrmsr(
+                MSR_X2APIC_SVR,
+                (SVR_ENABLE | (VEC_APIC_SPURIOUS as u32)) as u64,
+            );
+            wrmsr(MSR_X2APIC_EOI, 0);
+        }
+        return;
+    }
     let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
     if base == 0 {
         return;
@@ -210,21 +372,77 @@ unsafe fn wait_icr_idle(base: u64) {
     }
 }
 
-/// Sendet ein `INIT`-IPI (`assert + level`) an `target_apic_id` (`AP1`-Bring-up / Crash-Stop).
+/// Sendet ein `INIT`-IPI (`assert + level`) an eine 32-Bit-`target_apic_id`.
 ///
 /// # Safety
-/// Erfordert ein aktives xAPIC-MMIO-Mapping via [`init_lapic_and_ioapic`].
+/// Erfordert ein aktives `xAPIC`- oder `x2APIC`-Setup via [`init_lapic_and_ioapic`].
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-pub unsafe fn send_init_ipi(target_apic_id: u8) {
+pub unsafe fn send_init_ipi_u32(target_apic_id: u32) {
+    if X2APIC_ACTIVE.load(Ordering::Acquire) {
+        // Intel SDM Vol. 3A §10.12.9: x2APIC INIT-Assert über MSR 0x830.
+        unsafe {
+            wrmsr(
+                MSR_X2APIC_ICR,
+                ApicOps::encode_x2apic_icr(target_apic_id, 0x0000_C500),
+            )
+        };
+        return;
+    }
     let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
     if base == 0 {
         return;
     }
     unsafe {
         wait_icr_idle(base);
-        lapic_write(base, LAPIC_ICR_HI, (target_apic_id as u32) << 24);
+        lapic_write(
+            base,
+            LAPIC_ICR_HI,
+            ApicOps::encode_xapic_icr_hi(target_apic_id),
+        );
         // Delivery Mode = INIT (101b << 8 = 0x500), Level = Assert (1 << 14), Trigger = Level (1 << 15)
         lapic_write(base, LAPIC_ICR_LO, 0x0000_C500);
+        wait_icr_idle(base);
+    }
+}
+
+/// Sendet ein `INIT`-IPI (`assert + level`) an `target_apic_id` (`AP`-Bring-up / Crash-Stop).
+///
+/// # Safety
+/// Erfordert ein aktives `xAPIC`- oder `x2APIC`-Setup via [`init_lapic_and_ioapic`].
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
+pub unsafe fn send_init_ipi(target_apic_id: u8) {
+    unsafe { send_init_ipi_u32(target_apic_id as u32) };
+}
+
+/// Sendet ein `SIPI` (`Startup IPI`) mit `4-KiB`-Seitenvektor `vector` an eine 32-Bit-`target_apic_id`.
+///
+/// # Safety
+/// Vorher muss ein `INIT`-IPI gesendet und `10 ms` gewartet worden sein.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn send_sipi_u32(target_apic_id: u32, vector: u8) {
+    if X2APIC_ACTIVE.load(Ordering::Acquire) {
+        unsafe {
+            wrmsr(
+                MSR_X2APIC_ICR,
+                ApicOps::encode_x2apic_icr(target_apic_id, 0x0000_0600 | (vector as u32)),
+            );
+        }
+        return;
+    }
+    let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    unsafe {
+        wait_icr_idle(base);
+        lapic_write(
+            base,
+            LAPIC_ICR_HI,
+            ApicOps::encode_xapic_icr_hi(target_apic_id),
+        );
+        // Delivery Mode = Start-Up (110b << 8 = 0x600)
+        lapic_write(base, LAPIC_ICR_LO, 0x0000_0600 | (vector as u32));
         wait_icr_idle(base);
     }
 }
@@ -234,32 +452,26 @@ pub unsafe fn send_init_ipi(target_apic_id: u8) {
 /// # Safety
 /// Vorher muss ein `INIT`-IPI gesendet und `10 ms` gewartet worden sein.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[allow(dead_code)]
 pub unsafe fn send_sipi(target_apic_id: u8, vector: u8) {
-    let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
-    if base == 0 {
-        return;
-    }
-    unsafe {
-        wait_icr_idle(base);
-        lapic_write(base, LAPIC_ICR_HI, (target_apic_id as u32) << 24);
-        // Delivery Mode = Start-Up (110b << 8 = 0x600)
-        lapic_write(base, LAPIC_ICR_LO, 0x0000_0600 | (vector as u32));
-        wait_icr_idle(base);
-    }
+    unsafe { send_sipi_u32(target_apic_id as u32, vector) };
 }
 
-/// Sendet ein `INIT`-De-assert- bzw. Crash-Freeze-IPI an alle anderen Kerne (`All Excluding Self`).
+/// Sendet ein `INIT`-Crash-Freeze-IPI an alle anderen Kerne (`All Excluding Self`).
 pub fn broadcast_crash_stop_others() {
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     {
+        if X2APIC_ACTIVE.load(Ordering::Acquire) {
+            unsafe { wrmsr(MSR_X2APIC_ICR, 0x000C_4500u64) };
+            return;
+        }
         let base = LAPIC_MMIO_BASE.load(Ordering::Acquire);
         if base == 0 {
             return;
         }
         unsafe {
             wait_icr_idle(base);
-            // Shorthand = All Excluding Self (11b << 18 = 0x000C_0000), Delivery Mode = NMI (0x400)?
-            // INIT (0x500) mit Assert stoppt AP1 zuverlässig, ohne NMI-Rekursion im Crash-Handler.
+            // Shorthand = All Excluding Self (11b << 18 = 0x000C_0000), INIT Assert (0x4500).
             lapic_write(base, LAPIC_ICR_LO, 0x000C_4500);
             wait_icr_idle(base);
         }
@@ -270,9 +482,17 @@ pub fn broadcast_crash_stop_others() {
 /// Startwert (`0xFFFF_FFFF`) für die 10-ms-Kalibrierung.
 ///
 /// # Safety
-/// Erfordert ein aktives xAPIC-MMIO-Mapping via [`init_lapic_and_ioapic`].
+/// Erfordert ein aktives `xAPIC`- oder `x2APIC`-Setup via [`init_lapic_and_ioapic`].
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub unsafe fn timer_setup_oneshot_max(divide_conf: u32) {
+    if X2APIC_ACTIVE.load(Ordering::Relaxed) {
+        unsafe {
+            wrmsr(MSR_X2APIC_TIMER_DCR, (divide_conf & 0x0F) as u64);
+            wrmsr(MSR_X2APIC_LVT_TIMER, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_TIMER_ICR, u32::MAX as u64);
+        }
+        return;
+    }
     let base = LAPIC_MMIO_BASE.load(Ordering::Relaxed);
     if base == 0 {
         return;
@@ -293,6 +513,10 @@ pub unsafe fn timer_setup_oneshot_max(_divide_conf: u32) {}
 
 /// Liest den aktuellen Down-Counter des Local-APIC-Timers (`CCR`).
 pub fn timer_current_count() -> u32 {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    if X2APIC_ACTIVE.load(Ordering::Relaxed) {
+        return unsafe { rdmsr(MSR_X2APIC_TIMER_CCR) as u32 };
+    }
     let base = LAPIC_MMIO_BASE.load(Ordering::Relaxed);
     if base == 0 {
         return u32::MAX;
@@ -306,6 +530,17 @@ pub fn timer_current_count() -> u32 {
 /// Der IDT-Handler für `vector` muss vorher registriert worden sein.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub unsafe fn timer_start_periodic(vector: u8, divide_conf: u32, initial_count: u32) {
+    if X2APIC_ACTIVE.load(Ordering::Relaxed) {
+        unsafe {
+            wrmsr(MSR_X2APIC_TIMER_DCR, (divide_conf & 0x0F) as u64);
+            wrmsr(
+                MSR_X2APIC_LVT_TIMER,
+                ((vector as u32) | LVT_MODE_PERIODIC) as u64,
+            );
+            wrmsr(MSR_X2APIC_TIMER_ICR, initial_count.max(1) as u64);
+        }
+        return;
+    }
     let base = LAPIC_MMIO_BASE.load(Ordering::Relaxed);
     if base == 0 {
         return;
@@ -324,8 +559,45 @@ pub unsafe fn timer_start_periodic(vector: u8, divide_conf: u32, initial_count: 
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 pub unsafe fn timer_start_periodic(_vector: u8, _divide_conf: u32, _initial_count: u32) {}
 
-/// Initialisiert Local APIC (xAPIC-MMIO) und maskiert alle Redirection-Einträge
-/// sämtlicher in der `MADT` gemeldeter I/O-APICs definiert weg.
+/// Schaltet den Local-APIC-Timer auf den `TSC-Deadline`-Modus (`0b10`) um, führt das
+/// architektonisch vorgeschriebene `mfence; lfence` aus (Intel SDM Vol. 3A §10.5.4.1)
+/// und programmiert die erste Deadline über `MSR 0x6E0`.
+///
+/// # Safety
+/// Darf nur aufgerufen werden, wenn `CPUID.01H:ECX[24]` (`TSC-Deadline`) und
+/// `invariant_tsc` aktiv sind und der IDT-Handler für `vector` registriert wurde.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub unsafe fn timer_start_tsc_deadline(vector: u8, first_deadline_tsc: u64) {
+    let lvt = (vector as u32) | LVT_MODE_TSC_DEADLINE;
+    if X2APIC_ACTIVE.load(Ordering::Relaxed) {
+        unsafe { wrmsr(MSR_X2APIC_LVT_TIMER, lvt as u64) };
+    } else {
+        let base = LAPIC_MMIO_BASE.load(Ordering::Relaxed);
+        if base == 0 {
+            return;
+        }
+        unsafe { lapic_write(base, LAPIC_LVT_TIMER, lvt) };
+    }
+    unsafe {
+        // Intel SDM Vol. 3A §10.5.4.1: Serialisierung zwischen LVT-Write und WRMSR 0x6E0!
+        core::arch::asm!("mfence", "lfence", options(nostack, preserves_flags));
+        wrmsr(MSR_IA32_TSC_DEADLINE, first_deadline_tsc);
+    }
+}
+
+/// Setzt eine neue absolute `IA32_TSC_DEADLINE` (`MSR 0x6E0`).
+///
+/// # Safety
+/// Der Local-APIC-Timer muss zuvor über [`timer_start_tsc_deadline`] im Deadline-Modus laufen.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline]
+#[allow(dead_code)]
+pub unsafe fn timer_arm_tsc_deadline(deadline_tsc: u64) {
+    unsafe { wrmsr(MSR_IA32_TSC_DEADLINE, deadline_tsc) };
+}
+
+/// Initialisiert Local APIC (`xAPIC`-MMIO oder voraktiviertes `x2APIC`-MSR) und maskiert
+/// anschließend alle Redirection-Einträge sämtlicher in der `MADT` gemeldeter I/O-APICs.
 ///
 /// # Safety
 /// Darf nur einmalig bei `cli` nach `mm::init()` und `pic::remap_and_disable()`
@@ -335,62 +607,80 @@ pub unsafe fn init_lapic_and_ioapic(acpi: &AcpiInfo) -> ApicInitInfo {
     let mut info = ApicInitInfo::default();
     let msr = unsafe { rdmsr(MSR_IA32_APIC_BASE) };
     if (msr & APIC_BASE_EXTD_X2APIC) != 0 {
+        // Voraktiviertes x2APIC (z. B. A1502/A1708): kein MMIO-Mapping, direkt MSR 0x800..0x83F!
         info.x2apic_mode = true;
-        // x2APIC-Unterstützung kann bei Bedarf in späteren Milestones ergänzt werden.
-        return info;
-    }
-
-    if (msr & APIC_BASE_ENABLE) == 0 {
-        unsafe { wrmsr(MSR_IA32_APIC_BASE, msr | APIC_BASE_ENABLE) };
-    }
-
-    let msr_base = msr & APIC_BASE_ADDR_MASK;
-    let phys_base = if acpi.lapic_phys != 0 {
-        acpi.lapic_phys
-    } else if msr_base != 0 {
-        msr_base
+        LAPIC_MMIO_BASE.store(0, Ordering::Release);
+        X2APIC_ACTIVE.store(true, Ordering::Release);
+        unsafe {
+            wrmsr(MSR_X2APIC_TPR, 0);
+            wrmsr(MSR_X2APIC_LVT_TIMER, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_THERMAL, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_PERF, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_LINT0, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_LINT1, LVT_MASKED as u64);
+            wrmsr(MSR_X2APIC_LVT_ERROR, VEC_APIC_ERROR as u64);
+            wrmsr(MSR_X2APIC_ESR, 0);
+            wrmsr(
+                MSR_X2APIC_SVR,
+                (SVR_ENABLE | (VEC_APIC_SPURIOUS as u32)) as u64,
+            );
+            wrmsr(MSR_X2APIC_EOI, 0);
+            info.lapic_id = rdmsr(MSR_X2APIC_ID) as u8;
+        }
     } else {
-        0xFEE0_0000
-    };
+        X2APIC_ACTIVE.store(false, Ordering::Release);
+        if (msr & APIC_BASE_ENABLE) == 0 {
+            unsafe { wrmsr(MSR_IA32_APIC_BASE, msr | APIC_BASE_ENABLE) };
+        }
 
-    if !crate::mm::map_mmio_uc(phys_base, 4096) {
-        return info;
-    }
+        let msr_base = msr & APIC_BASE_ADDR_MASK;
+        let phys_base = if acpi.lapic_phys != 0 {
+            acpi.lapic_phys
+        } else if msr_base != 0 {
+            msr_base
+        } else {
+            0xFEE0_0000
+        };
 
-    let lapic_virt = crate::mm::phys_to_virt(phys_base) as u64;
-    LAPIC_MMIO_BASE.store(lapic_virt, Ordering::Release);
-    info.lapic_phys = phys_base;
+        if !crate::mm::map_mmio_uc(phys_base, 4096) {
+            return info;
+        }
 
-    unsafe {
-        // Task Priority = 0 (alle Interrupt-Prioritäten zulassen).
-        lapic_write(lapic_virt, LAPIC_TPR, 0);
-        // Flat Model für logische Zieladressierung.
-        lapic_write(lapic_virt, LAPIC_DFR, 0xFFFF_FFFF);
-        let ldr = lapic_read(lapic_virt, LAPIC_LDR) & 0x00FF_FFFF;
-        lapic_write(lapic_virt, LAPIC_LDR, ldr | (1 << 24));
+        let lapic_virt = crate::mm::phys_to_virt(phys_base) as u64;
+        LAPIC_MMIO_BASE.store(lapic_virt, Ordering::Release);
+        info.lapic_phys = phys_base;
 
-        // Alle LVT-Einträge zunächst definiert maskieren.
-        lapic_write(lapic_virt, LAPIC_LVT_TIMER, LVT_MASKED);
-        lapic_write(lapic_virt, LAPIC_LVT_THERMAL, LVT_MASKED);
-        lapic_write(lapic_virt, LAPIC_LVT_PERF, LVT_MASKED);
-        lapic_write(lapic_virt, LAPIC_LVT_LINT0, LVT_MASKED);
-        lapic_write(lapic_virt, LAPIC_LVT_LINT1, LVT_MASKED);
+        unsafe {
+            // Task Priority = 0 (alle Interrupt-Prioritäten zulassen).
+            lapic_write(lapic_virt, LAPIC_TPR, 0);
+            // Flat Model für logische Zieladressierung.
+            lapic_write(lapic_virt, LAPIC_DFR, 0xFFFF_FFFF);
+            let ldr = lapic_read(lapic_virt, LAPIC_LDR) & 0x00FF_FFFF;
+            lapic_write(lapic_virt, LAPIC_LDR, ldr | (1 << 24));
 
-        // APIC-Error-LVT auf 0xFE verdrahten und ESR zweimal zurücksetzen (Intel SDM §10.5.3).
-        lapic_write(lapic_virt, LAPIC_LVT_ERROR, VEC_APIC_ERROR as u32);
-        lapic_write(lapic_virt, LAPIC_ESR, 0);
-        lapic_write(lapic_virt, LAPIC_ESR, 0);
+            // Alle LVT-Einträge zunächst definiert maskieren.
+            lapic_write(lapic_virt, LAPIC_LVT_TIMER, LVT_MASKED);
+            lapic_write(lapic_virt, LAPIC_LVT_THERMAL, LVT_MASKED);
+            lapic_write(lapic_virt, LAPIC_LVT_PERF, LVT_MASKED);
+            lapic_write(lapic_virt, LAPIC_LVT_LINT0, LVT_MASKED);
+            lapic_write(lapic_virt, LAPIC_LVT_LINT1, LVT_MASKED);
 
-        // Software Enable + Spurious-Vektor 0xFF.
-        lapic_write(
-            lapic_virt,
-            LAPIC_SVR,
-            SVR_ENABLE | (VEC_APIC_SPURIOUS as u32),
-        );
-        // Einmaliges EOI, um eventuelle Firmware-Reste zu bereinigen.
-        lapic_write(lapic_virt, LAPIC_EOI, 0);
+            // APIC-Error-LVT auf 0xFE verdrahten und ESR zweimal zurücksetzen (Intel SDM §10.5.3).
+            lapic_write(lapic_virt, LAPIC_LVT_ERROR, VEC_APIC_ERROR as u32);
+            lapic_write(lapic_virt, LAPIC_ESR, 0);
+            lapic_write(lapic_virt, LAPIC_ESR, 0);
 
-        info.lapic_id = ((lapic_read(lapic_virt, LAPIC_ID) >> 24) & 0xFF) as u8;
+            // Software Enable + Spurious-Vektor 0xFF.
+            lapic_write(
+                lapic_virt,
+                LAPIC_SVR,
+                SVR_ENABLE | (VEC_APIC_SPURIOUS as u32),
+            );
+            // Einmaliges EOI, um eventuelle Firmware-Reste zu bereinigen.
+            lapic_write(lapic_virt, LAPIC_EOI, 0);
+
+            info.lapic_id = ((lapic_read(lapic_virt, LAPIC_ID) >> 24) & 0xFF) as u8;
+        }
     }
 
     // Alle I/O-APICs aus der MADT als UC mappen und sämtliche Leitungen maskieren.
@@ -603,3 +893,24 @@ pub unsafe fn set_ioapic_entry_masked(ioapic_base: u64, redtbl_lo_reg: u32, mask
 /// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 pub unsafe fn set_ioapic_entry_masked(_ioapic_base: u64, _redtbl_lo_reg: u32, _masked: bool) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apic_ops_icr_encoding_matches_xapic_and_x2apic_specs() {
+        assert_eq!(ApicOps::encode_xapic_icr_hi(0), 0);
+        assert_eq!(ApicOps::encode_xapic_icr_hi(6), 0x0600_0000);
+        assert_eq!(ApicOps::encode_xapic_icr_hi(0x1FF), 0xFF00_0000);
+        assert_eq!(ApicOps::encode_x2apic_icr(0, 0x31), 0x0000_0000_0000_0031);
+        assert_eq!(
+            ApicOps::encode_x2apic_icr(0x0000_0006, 0x32),
+            0x0000_0006_0000_0032
+        );
+        assert_eq!(
+            ApicOps::encode_x2apic_icr(0x1234_5678, 0x0000_0608),
+            0x1234_5678_0000_0608
+        );
+    }
+}
