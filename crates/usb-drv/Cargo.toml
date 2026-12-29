@@ -14,7 +14,7 @@ bench = false
 [dependencies]
 ferrum-common = { path = "../common" }
 ferrum-hal-usb = { path = "../hal-usb", default-features = false, features = ["ehci", "xhci", "ohci", "storage"] }
-ferrum-user-rt = { path = "../user-rt" }
+ferrum-user-rt = { path = "../user-rt", features = ["alloc"] }
 
 [lints]
 workspace = true

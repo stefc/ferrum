@@ -283,6 +283,9 @@ pub const OP_PCI_WRITE_CMD_SAFE: u16 = 0x0102;
 pub const OP_PCI_ENABLE_MSI_OR_INTX: u16 = 0x0103;
 /// `PciDevice`-RPC: Read-Only-BAR-Abfrage (`bar_idx` in `allowed_bars_mask`).
 pub const OP_PCI_QUERY_BAR: u16 = 0x0104;
+/// `PciDevice`-RPC: Kontrollierter 32-Bit-Config-Space-Write auf eigenen Nicht-Display-BDF
+/// (`offset >= 0x40` für PMCSR/USBLEGSUP/TCSEL/Intel-xHCI-Routing oder Audio-BAR0-Restore).
+pub const OP_PCI_WRITE_CFG32_DEV: u16 = 0x0105;
 
 /// `IrqControl`-RPC: Bindet `(endpoint_handle, pulse_bit)` an den IRQ-Vektor.
 pub const OP_IRQ_BIND_PULSE: u16 = 0x0201;

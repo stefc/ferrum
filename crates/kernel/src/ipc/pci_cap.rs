@@ -6,7 +6,8 @@
 //! `COMMAND.MSE`-Abschaltung und destruktives BAR-Sizing geschützt.
 
 use ferrum_common::uabi::{
-    OP_PCI_ENABLE_MSI_OR_INTX, OP_PCI_QUERY_BAR, OP_PCI_READ_CFG32, OP_PCI_WRITE_CMD_SAFE,
+    OP_PCI_ENABLE_MSI_OR_INTX, OP_PCI_QUERY_BAR, OP_PCI_READ_CFG32, OP_PCI_WRITE_CFG32_DEV,
+    OP_PCI_WRITE_CMD_SAFE,
 };
 use ferrum_common::PciConfigBus;
 
@@ -118,6 +119,34 @@ pub fn dispatch_pci_device_op<B: PciConfigBus>(
             // hier sichern wir zumindest sauberes `BME`/`MSE`-Readback ab.
             let cmd = (bus_hw.read_u32(bus, dev, func, 0x04) & 0xFFFF) as u64;
             Ok([cmd, bdf as u64, 0, 0, 0])
+        }
+        OP_PCI_WRITE_CFG32_DEV => {
+            if (rights & RIGHT_WRITE) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            // Display-Controller (`class == 0x03`) sind für freie Config-Writes strikt gesperrt!
+            if base_class == PCI_CLASS_DISPLAY {
+                return Err(Errno::InvalidArgs);
+            }
+            let offset = words[0];
+            let val = words[1] as u32;
+            let req_bdf = words[2];
+            if req_bdf != 0 && req_bdf != bdf as u64 {
+                return Err(Errno::InvalidHandle);
+            }
+            if offset >= 256 || (offset & 0x3) != 0 {
+                return Err(Errno::InvalidArgs);
+            }
+            let off_u8 = offset as u8;
+            // Erlaubt sind Geräte-spezifische Register >= 0x40 (PMCSR, USBLEGSUP, TCSEL,
+            // Intel-xHCI-Port-Routing 0xD0/0xD8) sowie BAR0-Restore (0x10/0x14) bei Audio (0x04).
+            let allowed =
+                off_u8 >= 0x40 || (base_class == 0x04 && (off_u8 == 0x10 || off_u8 == 0x14));
+            if !allowed {
+                return Err(Errno::InvalidArgs);
+            }
+            bus_hw.write_u32(bus, dev, func, off_u8, val);
+            Ok([val as u64, 0, 0, 0, 0])
         }
         _ => Err(Errno::InvalidArgs),
     }

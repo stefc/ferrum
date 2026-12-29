@@ -5,6 +5,7 @@
 //! - Sprint 7 (M7): USB-Hubs & HID-Tastatur/Trackpad.
 //! - Sprint 8 (M8): AHCI (SATA) & USB-Mass-Storage.
 
+pub mod audio_client;
 pub mod smc;
 
 #[cfg(any(

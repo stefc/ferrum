@@ -33,6 +33,9 @@ pub struct DmaMemObject {
     pub phys_base: u64,
     pub user_vaddr: u64,
     pub page_count: usize,
+    /// `true` für vorab vom Bootloader allozierte Handoff-Puffer (z. B. Audio-Ring/Song):
+    /// dürfen beim Prozess-Teardown NICHT an Buddy freigegeben werden (Stufe-B-UEFI-Reclaim!).
+    pub external_handoff: bool,
     pub active: bool,
 }
 
@@ -59,6 +62,7 @@ impl DmaMemTable {
                 phys_base: 0,
                 user_vaddr: 0,
                 page_count: 0,
+                external_handoff: false,
                 active: false,
             }; MAX_DMA_MEM_OBJECTS],
             next_id: 1,
@@ -135,10 +139,45 @@ impl DmaMemTable {
             phys_base,
             user_vaddr: 0,
             page_count,
+            external_handoff: false,
             active: true,
         };
         self.slots[slot_idx] = obj;
         Ok(obj)
+    }
+
+    /// Registriert einen vorab vom Bootloader angelegten physischen Handoff-Puffer
+    /// (z. B. HDA-PCM-Ring oder `Song` für `audio-drv.elf`) als `DmaMem`-Objekt.
+    pub fn register_external_handoff(
+        &mut self,
+        owner: ProcessId,
+        domain_id: u16,
+        bdf: u16,
+        phys_base: u64,
+        page_count: usize,
+    ) -> Result<u32, Errno> {
+        if phys_base == 0 || (phys_base & 0xFFF) != 0 || page_count == 0 {
+            return Err(Errno::InvalidArgs);
+        }
+        let slot_idx = self
+            .slots
+            .iter()
+            .position(|s| !s.active)
+            .ok_or(Errno::OutOfMemory)?;
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.slots[slot_idx] = DmaMemObject {
+            id,
+            owner,
+            domain_id,
+            bdf,
+            phys_base,
+            user_vaddr: 0,
+            page_count,
+            external_handoff: true,
+            active: true,
+        };
+        Ok(id)
     }
 
     /// Speichert die zu einem `DmaMemObject` gemappte User-VA (für `OP_DMA_ALLOC_MAPPED`/`OP_DMA_FREE_BY_ID`).
@@ -219,10 +258,13 @@ impl DmaMemTable {
             let s = self.slots[idx as usize];
             unmap_vtd(s.domain_id, s.phys_base, s.page_count);
         }
-        // Schritt 3: Erst jetzt die physischen Frames an den `ZoneDma32`-Buddy zurückgeben!
+        // Schritt 3: Erst jetzt die physischen Frames an den `ZoneDma32`-Buddy zurückgeben
+        // (externe Bootloader-Handoff-Puffer gehören Stufe-B-UEFI-Reclaim, nicht Buddy!).
         for &idx in &indices[..count] {
             let s = self.slots[idx as usize];
-            free_dma32(s.phys_base, s.page_count);
+            if !s.external_handoff {
+                free_dma32(s.phys_base, s.page_count);
+            }
         }
         count
     }

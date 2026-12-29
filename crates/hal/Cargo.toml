@@ -33,7 +33,7 @@ usb-storage = ["dep:ferrum-hal-usb", "ferrum-hal-usb/storage"]
 
 # 6. HAL-Komponente: Block-Storage (nur im Kernel aktiv, 0 Bytes in ferrum-boot!)
 storage-core = ["dep:ferrum-hal-storage"]
-storage-usb = ["storage-core", "usb-storage", "ferrum-hal-storage/usb-scsi"]
+storage-usb = ["storage-core", "ferrum-hal-storage/usb-scsi"]
 storage-ahci = ["storage-core", "ferrum-hal-storage/ahci"]
 storage-nvme = ["storage-core", "ferrum-hal-storage/nvme"]
 

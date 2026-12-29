@@ -74,6 +74,7 @@ impl BlockSubsystem {
     }
 
     /// Prüft, ob ein USB-Gerät `(hc_idx, dev_addr)` als Massenspeicher (`[MSC]`) gebunden ist.
+    #[allow(dead_code)]
     pub fn is_bound_usb_msc(&self, hc_idx: usize, dev_addr: u8) -> bool {
         self.disks.iter().any(|d| {
             matches!(

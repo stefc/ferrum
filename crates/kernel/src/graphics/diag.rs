@@ -434,207 +434,31 @@ fn emit_pci_usb_boxes(
         ));
     }
 
+    let diag = usb.diag_snapshot();
     let right_title = format!(
-        "USB ({} HC, {} dev)",
-        usb.controllers.len(),
-        usb.total_devices()
+        "USB ({} HC, {} dev, R3)",
+        diag.controller_count, diag.device_count
     );
     let mut right_rows: Vec<String> = Vec::with_capacity(max_rows);
-    if usb.controllers.is_empty() {
+    if diag.controller_count == 0 {
         right_rows.push(String::from("\x1b[2mNo active USB host controllers\x1b[0m"));
     } else {
-        let compact_hcs = usb.controllers.len() >= 3;
-        for (ci, hc) in usb.controllers.iter().enumerate() {
+        for ci in 0..(diag.controller_count as usize).min(4) {
             if right_rows.len() >= max_rows {
                 break;
             }
-            let c = hc.controller.as_controller();
-            let irq_txt = match hc.irq.mode {
-                crate::arch::pci_irq::PciIrqMode::Msi { vector } => {
-                    format!("MSI 0x{:02X}", vector)
-                }
-                crate::arch::pci_irq::PciIrqMode::MsiX { vector } => {
-                    format!("MSIX 0x{:02X}", vector)
-                }
-                crate::arch::pci_irq::PciIrqMode::IoApicGsi { gsi, .. } => format!("GSI {}", gsi),
-                crate::arch::pci_irq::PciIrqMode::PolledFallback => String::from("poll"),
-                crate::arch::pci_irq::PciIrqMode::None => String::from("none"),
-            };
-            let empty_diag = if hc.inventory.count == 0 {
-                let mut ccs_cnt = 0u8;
-                for p in 1..=c.port_count() {
-                    if c.port_status(p).connected {
-                        ccs_cnt = ccs_cnt.saturating_add(1);
-                    }
-                }
-                let err_txt = match hc.inventory.last_fail_err {
-                    Some(e) => format!(
-                        " {}:{}",
-                        hc.inventory.last_fail_step,
-                        match e {
-                            ferrum_hal::usb::UsbError::Timeout => "TMO",
-                            ferrum_hal::usb::UsbError::Stall => "STL",
-                            ferrum_hal::usb::UsbError::Babble => "BAB",
-                            ferrum_hal::usb::UsbError::TransactionError => "TXE",
-                            ferrum_hal::usb::UsbError::DmaAllocFailed => "DMA",
-                            ferrum_hal::usb::UsbError::NoSlots => "SLT",
-                            ferrum_hal::usb::UsbError::ProtocolError => "PRO",
-                            ferrum_hal::usb::UsbError::ControllerHalted => "HLT",
-                            ferrum_hal::usb::UsbError::Unsupported => "UNS",
-                            _ => "ERR",
-                        }
-                    ),
-                    None => String::new(),
-                };
-                Some((ccs_cnt, err_txt))
-            } else {
-                None
-            };
-            let hc_txt = if let Some((ccs_cnt, ref err_txt)) = empty_diag {
-                if compact_hcs {
-                    #[cfg(any(
-                        feature = "target-a1181",
-                        feature = "target-a1278",
-                        feature = "target-a1425"
-                    ))]
-                    if let crate::drivers::usb::ActiveUsbController::Ehci(ref ehci) = hc.controller
-                    {
-                        if ccs_cnt > 0 && hc.inventory.failed_ports > 0 {
-                            let d = ehci.debug_diag(1);
-                            let es = if d.first_err_sts != 0 {
-                                d.first_err_sts
-                            } else {
-                                d.usbsts
-                            };
-                            format!(
-                                "HC{} {:02X} {}{} p={:04X} s={:04X} l={:04X}",
-                                ci,
-                                hc.bdf.dev,
-                                err_txt.trim_start(),
-                                if !d.first_err_step.is_empty() {
-                                    format!("/{}", d.first_err_step)
-                                } else {
-                                    String::new()
-                                },
-                                d.portsc & 0xFFFF,
-                                es & 0xFFFF,
-                                (d.legsup_after >> 16) & 0xFFFF,
-                            )
-                        } else {
-                            format!(
-                                "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
-                                ci,
-                                hc.kind.as_str(),
-                                hc.bdf.bus,
-                                hc.bdf.dev,
-                                hc.bdf.func,
-                                c.port_count(),
-                                ccs_cnt,
-                                hc.inventory.failed_ports,
-                                err_txt
-                            )
-                        }
-                    } else {
-                        format!(
-                            "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
-                            ci,
-                            hc.kind.as_str(),
-                            hc.bdf.bus,
-                            hc.bdf.dev,
-                            hc.bdf.func,
-                            c.port_count(),
-                            ccs_cnt,
-                            hc.inventory.failed_ports,
-                            err_txt
-                        )
-                    }
-                    #[cfg(not(any(
-                        feature = "target-a1181",
-                        feature = "target-a1278",
-                        feature = "target-a1425"
-                    )))]
-                    format!(
-                        "HC{} {} {:02X}:{:02X}.{} ({}p c={} f={}{})",
-                        ci,
-                        hc.kind.as_str(),
-                        hc.bdf.bus,
-                        hc.bdf.dev,
-                        hc.bdf.func,
-                        c.port_count(),
-                        ccs_cnt,
-                        hc.inventory.failed_ports,
-                        err_txt
-                    )
-                } else {
-                    format!(
-                        "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
-                        ci,
-                        hc.kind.as_str(),
-                        hc.bdf.bus,
-                        hc.bdf.dev,
-                        hc.bdf.func,
-                        c.port_count(),
-                        irq_txt
-                    )
-                }
-            } else {
-                format!(
-                    "HC{} {} {:02X}:{:02X}.{} ({}p, {})",
-                    ci,
-                    hc.kind.as_str(),
-                    hc.bdf.bus,
-                    hc.bdf.dev,
-                    hc.bdf.func,
-                    c.port_count(),
-                    irq_txt
-                )
-            };
-            right_rows.push(format!("\x1b[1;34m{}\x1b[0m", hc_txt));
-
-            if let Some((ccs_cnt, err_txt)) = empty_diag {
-                if !compact_hcs && right_rows.len() < max_rows {
-                    right_rows.push(format!(
-                        " \x1b[2m└─ (0d ccs={} f={}{})\x1b[0m",
-                        ccs_cnt, hc.inventory.failed_ports, err_txt
-                    ));
-                }
-                continue;
-            }
-
-            for d in hc.inventory.as_slice() {
-                if right_rows.len() >= max_rows {
-                    break;
-                }
-                let name = if !d.product_str().is_empty() {
-                    d.product_str()
-                } else {
-                    d.iface_class.as_str()
-                };
-                let mut rbuf = [0u8; 24];
-                let route_str = crate::drivers::usb::format_route_path(d.route, &mut rbuf);
-                let kbd_badge = if usb.is_bound_keyboard(ci, d.address) {
-                    " [KBD]"
-                } else if storage.is_bound_usb_msc(ci, d.address) {
-                    " [MSC]"
-                } else {
-                    ""
-                };
-                let prefix = format!(
-                    " └─ {}->A{} {:04X}:{:04X} ",
-                    route_str, d.address, d.vendor_id, d.product_id
-                );
-                let avail_name = inner_w
-                    .saturating_sub(prefix.chars().count())
-                    .saturating_sub(kbd_badge.chars().count());
-                let mut short_name = String::from(name);
-                if short_name.len() > avail_name {
-                    short_name.truncate(avail_name);
-                }
-                right_rows.push(format!(
-                    "\x1b[32m{}{}{}\x1b[0m",
-                    prefix, short_name, kbd_badge
-                ));
-            }
+            let kind = ferrum_common::drv_ipc::UsbDiagSnapshot::kind_tag(diag.ctrl_kinds[ci]);
+            right_rows.push(format!(
+                "\x1b[1;34mHC{} {} ({}p, {} dev)\x1b[0m",
+                ci, kind, diag.ctrl_ports[ci], diag.ctrl_devs[ci]
+            ));
+        }
+        if right_rows.len() < max_rows {
+            let _ = inner_w;
+            right_rows.push(format!(
+                "\x1b[32m └─ KBD:{} rep={} [usb-drv.elf]\x1b[0m",
+                diag.keyboard_count, diag.kbd_report_count
+            ));
         }
     }
 

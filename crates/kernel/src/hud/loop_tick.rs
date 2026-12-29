@@ -9,22 +9,8 @@
 ))]
 use core::fmt::Write;
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_common::audio_dt::Song;
 use ferrum_common::splash::BootScreenRenderer;
 use ferrum_common::{BootInfo, HalPlatform};
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_hal::audio::AudioOutput;
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -265,7 +251,7 @@ fn step_settled_hud_and_shell(
     rt: &mut KernelRuntimeState,
     renderer: &mut BootScreenRenderer,
     fb_sink: &mut Option<LinearFramebuffer>,
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     plat: &mut KernelHalPlatform,
     now_tsc: u64,
 ) {
@@ -303,7 +289,7 @@ fn step_settled_hud_and_shell(
                         hmsg,
                         "[USB] hotplug: {} dev(s), {} kbd(s)\n",
                         total,
-                        rt.usb.keyboards.len()
+                        rt.usb.keyboard_count()
                     );
                     serial_write_str(hmsg.as_str());
                     if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
@@ -500,7 +486,14 @@ fn step_settled_hud_and_shell(
         glass::render_lock_pulse_rim(boot_info, rt, row_scratch, rem.clamp(0.0, 1.0));
     }
     let ftr_t0 = read_tsc();
-    step_footer_10hz(boot_info, rt, dir, row_scratch, ftr_t0, audio_ctx.is_some());
+    step_footer_10hz(
+        boot_info,
+        rt,
+        dir,
+        row_scratch,
+        ftr_t0,
+        audio_ctx.is_active(),
+    );
     if let Some(fh) = footer_sched_handle {
         rt.sched
             .record_duration(fh, read_tsc().wrapping_sub(ftr_t0), rt.tsc_hz);
@@ -519,7 +512,7 @@ fn step_phase_c_frame(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
     display: (&mut BootScreenRenderer, &mut Option<LinearFramebuffer>),
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     plat: &mut KernelHalPlatform,
     timing: (u64, u64),
 ) {
@@ -579,7 +572,8 @@ fn step_phase_c_frame(
     }
 }
 
-/// Führt pro Frame den One-Shot-Audio-Pump aus und beendet den Stream nach dem ersten Durchlauf.
+/// Führt pro Frame den One-Shot-Audio-Pump über `audio-drv.elf` in Ring 3 aus und triggert
+/// nach Abschluss des ersten Durchlaufs das Stufe-B-UEFI-Memory-Reclaim.
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -590,33 +584,9 @@ fn step_phase_c_frame(
 fn pump_audio_oneshot(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
-    plat: &KernelHalPlatform,
-    prev_song_pos: &mut usize,
-    song_drain_left_ms: &mut Option<u64>,
+    audio_ctx: &mut drivers::audio_client::AudioDriverClient,
 ) {
-    let mut stop_audio_now = false;
-    if let Some((ref mut audio_out, song_ptr)) = audio_ctx {
-        if let Some(ref mut left) = song_drain_left_ms {
-            if *left <= 16 {
-                audio_out.stop();
-                stop_audio_now = true;
-                serial_write_str("[KERNEL] Boot-Sound beendet (kein Loop)\n");
-            } else {
-                *left -= 16;
-            }
-        } else {
-            let song = unsafe { &mut **song_ptr };
-            audio_out.pump(song, plat);
-            let cur_pos = song.position();
-            if cur_pos < *prev_song_pos {
-                *song_drain_left_ms = Some(1_500);
-            }
-            *prev_song_pos = cur_pos;
-        }
-    }
-    if stop_audio_now {
-        *audio_ctx = None;
+    if audio_ctx.pump(16) {
         trigger_post_audio_reclaim(boot_info, rt);
     }
 }
@@ -740,29 +710,11 @@ pub(crate) fn run_main_loop(
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
-    mut audio_ctx: Option<(AudioOutput, *mut Song)>,
+    mut audio_ctx: drivers::audio_client::AudioDriverClient,
     mut plat: KernelHalPlatform,
 ) -> ! {
     rt.fade_start_tsc = read_tsc();
     rt.fade_start_progress = rt.anim_state.progress.clamp(0.0, 1.0);
-
-    #[cfg(any(
-        feature = "target-a1181",
-        feature = "target-a1278",
-        feature = "target-a1425",
-        feature = "target-a1502"
-    ))]
-    let mut prev_song_pos: usize = audio_ctx
-        .as_ref()
-        .map(|&(_, s)| unsafe { (*s).position() })
-        .unwrap_or(0);
-    #[cfg(any(
-        feature = "target-a1181",
-        feature = "target-a1278",
-        feature = "target-a1425",
-        feature = "target-a1502"
-    ))]
-    let mut song_drain_left_ms: Option<u64> = None;
 
     loop {
         let work_start_tsc = read_tsc();
@@ -772,14 +724,7 @@ pub(crate) fn run_main_loop(
             feature = "target-a1425",
             feature = "target-a1502"
         ))]
-        pump_audio_oneshot(
-            boot_info,
-            rt,
-            &mut audio_ctx,
-            &plat,
-            &mut prev_song_pos,
-            &mut song_drain_left_ms,
-        );
+        pump_audio_oneshot(boot_info, rt, &mut audio_ctx);
 
         let now_tsc = read_tsc();
         let fade_elapsed_ms = if rt.tsc_hz > 0 {
@@ -849,7 +794,7 @@ pub(crate) fn run_main_loop(
                         feature = "target-a1425",
                         feature = "target-a1502"
                     ))]
-                    if audio_ctx.is_none() {
+                    if !audio_ctx.is_active() {
                         trigger_post_audio_reclaim(boot_info, rt);
                     }
                 }
@@ -883,7 +828,7 @@ pub(crate) fn run_main_loop(
             feature = "target-a1425",
             feature = "target-a1502"
         ))]
-        let audio_active = audio_ctx.is_some();
+        let audio_active = audio_ctx.is_active();
         #[cfg(not(any(
             feature = "target-a1181",
             feature = "target-a1278",

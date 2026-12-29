@@ -341,20 +341,7 @@ mod tests {
         let fake_bot = Box::new(UsbBotHandle {
             controller_idx: 0,
             dev_addr: 1,
-            bot: ferrum_hal::usb::bot::BotTransport {
-                route: ferrum_hal::usb::UsbRouteInfo::from_root_port(1),
-                dev_addr: 1,
-                speed: ferrum_hal::usb::UsbSpeed::Full,
-                max_packet0: 64,
-                iface_num: 0,
-                in_ep_addr: 0x81,
-                out_ep_addr: 0x02,
-                pair: ferrum_hal::usb::UsbBulkPairHandle(0),
-                cmd_dma_phys: 0,
-                next_tag: 1,
-            },
-            bounce_cpu: 0,
-            bounce_dma: 0,
+            bot_idx: 0,
             info,
             first_err: None,
         });

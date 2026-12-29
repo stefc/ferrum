@@ -12,7 +12,9 @@ test = false
 bench = false
 
 [dependencies]
-ferrum-user-rt = { path = "../user-rt" }
+ferrum-common = { path = "../common" }
+ferrum-hal-audio = { path = "../hal-audio", default-features = false, features = ["intel-hda", "cirrus", "realtek"] }
+ferrum-user-rt = { path = "../user-rt", features = ["alloc"] }
 
 [lints]
 workspace = true

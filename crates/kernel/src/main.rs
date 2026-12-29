@@ -54,22 +54,8 @@ mod tty;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_common::audio_dt::Song;
 use ferrum_common::splash::BootScreenRenderer;
 use ferrum_common::{BootAnimState, BootInfo, BootMode};
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_hal::audio::AudioOutput;
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -207,7 +193,7 @@ fn build_renderer_boxed(
     Some(alloc::boxed::Box::new(r))
 }
 
-/// Übernimmt den laufenden Audio-Ring-DMA-Stream samt `Song`-Instanz vom Bootloader.
+/// Startet `audio-drv.elf` in Ring 3 und übergibt den laufenden HDA-Boot-Handoff (`0` HAL in Ring 0!).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -215,33 +201,8 @@ fn build_renderer_boxed(
     feature = "target-a1502"
 ))]
 #[inline(never)]
-fn resume_audio_handoff(
-    boot_info: &BootInfo,
-    plat: &mut KernelHalPlatform,
-) -> Option<(AudioOutput, *mut Song)> {
-    let now_tsc = read_tsc();
-    let mut handoff = boot_info.audio;
-    if handoff.sd_base != 0 {
-        handoff.sd_base = mm::phys_to_virt(handoff.sd_base) as u64;
-    }
-    if handoff.pcm_phys != 0 {
-        handoff.pcm_phys = mm::phys_to_virt(handoff.pcm_phys) as u64;
-    }
-    let song_ptr = if boot_info.audio.song_addr != 0 {
-        mm::phys_to_virt(boot_info.audio.song_addr) as *mut Song
-    } else {
-        core::ptr::null_mut()
-    };
-    let out = AudioOutput::resume_from_handoff(&handoff, now_tsc)?;
-    if song_ptr.is_null() {
-        return None;
-    }
-    let mut pci = X86PortPciBus;
-    if out.ensure_pci_mmio_ready(&mut pci, plat) {
-        serial_write_str("[KERNEL] Audio PCI/MMIO/SD_CTL.RUN reaktiviert!\n");
-    }
-    serial_write_str("[KERNEL] Audio-Handoff aktiv (Ring-DMA + Song uebernommen)\n");
-    Some((out, song_ptr))
+fn resume_audio_handoff(boot_info: &BootInfo) -> drivers::audio_client::AudioDriverClient {
+    drivers::audio_client::AudioDriverClient::start_from_boot_info(boot_info)
 }
 
 /// Ergebnis der Vor-Heap-Bootsteps (`6..7`), kompakt für die Übergabe an M5.
@@ -703,7 +664,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
-    let mut audio_ctx = resume_audio_handoff(boot_info, &mut plat);
+    let mut audio_ctx = resume_audio_handoff(boot_info);
 
     #[cfg(any(
         feature = "target-a1181",
@@ -756,9 +717,8 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             feature = "target-a1425",
             feature = "target-a1502"
         ))]
-        if let Some((ref mut ao, sp)) = audio_ctx {
-            let song = unsafe { &mut *sp };
-            ao.pump(song, &plat);
+        {
+            let _ = audio_ctx.pump(8);
         }
     });
 
