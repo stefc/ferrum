@@ -17,6 +17,21 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
 ## 1. `[TD]` Technische Schulden & Architektur-Hardening
 
 ### `P1` – Sicherheit, Speicher, DMA, Ring-3-SMP & Release-Gates
+- [ ] **`[TD-35]` `VT-d` Hardware-Root-Table-Commit (`RTADDR`/`GCMD_SRTP`/`GCMD_TE`) &
+  `FSTS`/`FRCD`-Fault-Handler (`Priority: High`):**
+  [`crates/kernel/src/mm/vtd.rs`](../crates/kernel/src/mm/vtd.rs) (`767 LOC`, `#![allow(dead_code)]`) baut
+  `3-/4-Level`-`SlDomainTable`s inkl. `RMRR`-1:1-Mapping und `ECAP.C`-`clflush` korrekt auf, programmiert aber
+  bewusst noch kein Live-`RTADDR_REG`/`GCMD_SRTP`-Umschalten auf Apple-Hardware (Schutz von `GSTS.IRES = 1`).
+  *Ziel:* Hardware-Commit mit `GCMD = (GSTS & 0x96FF_FFFF) | ...`, Context-Entries pro BDF und
+  `FSTS`/`FRCD`-Fault-Diagnose auf `A1278`–`A1502` aktivieren, `#![allow(dead_code)]` entfernen und per
+  `a1502_vtd`-Fault-Negativtest absichern.
+- [ ] **`[TD-36]` Echter MacBook-Hardware-Nachtest des finalen `0`-Symbol-Ring-3-Treiber-Stands
+  (`A1181`–`A1502`, `Priority: High`):**
+  Alle vier MacBooks (`A1181`, `A1278`, `A1425`, `A1502`) wurden am 29.12.2026 erfolgreich auf dem
+  M12-Zwischenstand `v0.12.175+5deda6d` (`boot.log`, `bootchart`, `ipcbench`, exFAT-Write) verifiziert; der
+  anschließende vollständige `0`-Symbol-Rückbau (`d2c1ad6`, alle 4 Treiber-ELFs live in Ring 3) lief bisher
+  nur in QEMU `12/12`. *Ziel:* USB-Stick-Gegentest von `d2c1ad6` auf allen 4 MacBooks inkl. Tastatur,
+  AHCI/NVMe/exFAT, Audio-One-Shot, `drvkill` und `bootchart`/`ipcbench`-Abgleich.
 - [x] **`[TD-30]` Per-CPU-Entkopplung des Ring-3-Laufzeitpfads & präemptive `PerCpuRunQueue`-Anbindung
   (`Priority: Urgent` →
   [`M12`](roadmap.md#sprint-12--microkernel-phase-b-hardware--bus---dma-treiber-in-ring-3-woche-3436)):**
@@ -93,6 +108,21 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   stromsparendes `1000-Hz`-`hlt`-Pacing *(getrennt von `#10` auf Branch `research`)*.
 
 ### `P2` – Laufzeit, IPC, Storage-Interrupts, SMP & Host-Testbarkeit
+- [ ] **`[TD-37]` Retina-Splash-Step-Overhead (`~350–400 ms` auf `A1425`/`A1502`) &
+  `A1425`-`USB-Enum`-Ausreißer (`+2.085 ms`, `Priority: Medium`):**
+  Die realen `v0.12.175+5deda6d`-Bootcharts ([`docs/audio-benchmarks.md` §7](audio-benchmarks.md)) zeigen auf
+  beiden Retina-MacBooks `105–127 ms` pro frühem Bootstep (`ACPI/APIC/IRQ` `118/106 ms` vs. `13–14 ms`
+  Non-Retina) sowie `+2.085 ms` `USB-Enum` auf `A1425` (`+828 ms` langsamer als das chipsatzgleiche `A1278`;
+  vgl. `[PERF-08]` [#60](https://github.com/stefc/ferrum/issues/60)). *Ziel:* Gedrosselte
+  Dirty-Rect-Splash-Updates auf Retina (`2560×1600`) und Per-Port-USB-Timing-Trace auf `A1425` zur
+  Ursachenbehebung.
+- [ ] **`[TD-38]` Monolithische Ring-3-Treiber-`main.rs` (`storage-drv` `1.521`, `vfs-server` `1.286`,
+  `usb-drv` `1.173 LOC`) & Treiber-Host-Tests (`Priority: Medium`):**
+  Durch den `0`-Symbol-Rückbau bündeln [`crates/storage-drv/src/main.rs`](../crates/storage-drv/src/main.rs),
+  [`crates/vfs-server/src/main.rs`](../crates/vfs-server/src/main.rs) und
+  [`crates/usb-drv/src/main.rs`](../crates/usb-drv/src/main.rs) RPC-Wire-Code, Controller-Bindung und
+  Zustandsautomaten in je einer `#![no_main]`-Datei ohne eigene `--lib`-Host-Tests. *Ziel:* In kleine
+  Teilmodule (`rpc.rs`, `bus.rs`, `state.rs`) aufteilen und Kern-State-Machines per Host-Unit-Tests absichern.
 - [ ] **`[TD-34]` Verwaiste M3-Stubs (`audio/`, `terminal/`, `lib.rs::init`), `--lib`-Host-Testlücke &
   Atlas-Entkopplung für `FeTerm` (`Priority: Medium` →
   [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
@@ -145,6 +175,13 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Doku-Abgleich.
 
 ### `P3` – Modularisierung, Stack-Headroom & Lint-Bereinigung
+- [ ] **`[TD-39]` Asynchrone Multi-Core-Treiber-RPC-Queues (`driver_rpc.rs`) & `ferrum-hal`-Feature-Cleanup
+  (`Priority: Low`):**
+  [`crates/kernel/src/ipc/driver_rpc.rs`](../crates/kernel/src/ipc/driver_rpc.rs) (`165 LOC`) bedient alle 4
+  Ring-3-Treiber synchron über ein `64-KiB`-`SharedMem`-Fenster, und
+  [`crates/hal/Cargo.toml`](../crates/hal/Cargo.toml) führt noch die von `ferrum-kernel` nicht mehr genutzten
+  Treiber-Umbrella-Features (`usb-*`/`storage-*`/`fs-*`). *Ziel:* Parallele `AP1..AP3`-Treiber-Ausführung
+  prüfen und ungenutzte `ferrum-hal`-Features bereinigen.
 - [ ] **`[TD-23]` `splash.rs`-Split (`4.929 LOC`) & Stack-Call-Chain-Headroom:**
   ([#47](https://github.com/stefc/ferrum/issues/47))
   [`crates/common/src/splash.rs`](../crates/common/src/splash.rs) ist mit `4.929 LOC` die größte Datei im Repo
@@ -188,6 +225,20 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   `release-fast`-Profil (`lto = "thin"`, `codegen-units = 16`) samt `sccache` sinkt die Bauzeit auf `~45 s`.
   Strikte Release-Optimierungen (`lto`/`codegen-units = 1`, `REQUIRE_SIGNED=1`) bleiben in
   [`.github/workflows/release.yml`](../.github/workflows/release.yml) unverändert.
+- [ ] **`[PERF-08]` A1502 `Block-Storage`-Init (`+1.097 ms`, `23×` langsamer als `A1278`) analysieren &
+  beschleunigen (`Priority: High`):** ([#60](https://github.com/stefc/ferrum/issues/60))
+  Auf dem realen MacBook Pro **A1502** (`v0.12.175+5deda6d`, `a1502.bootchart.txt`) benötigt `Block-Storage`
+  **`+1.097 ms`** (`A1278`: `+47 ms`, `A1181`: `+166 ms`, `A1425`: `+340 ms`), obwohl `A1502` beim
+  `USB-Enum` (`+634 ms`, nur `xHCI`) das schnellste Gerät ist. Im Code durchlaufen
+  [`crates/hal-storage/src/nvme/mod.rs`](../crates/hal-storage/src/nvme/mod.rs)
+  (`disable_controller_and_wait_rdy_clear`, `CC.EN=1`-`CSTS.RDY`-Polling mit `on_wait()`-Retina-Ticks sowie
+  synchrone Admin-Queue-Commands) und [`crates/storage-drv/src/main.rs`](../crates/storage-drv/src/main.rs)
+  (Ring-3-`USB-BOT`-Bind/`TUR`) sequentielle Warteschleifen (vgl. `[TD-07]`
+  [#35](https://github.com/stefc/ferrum/issues/35), `[TD-08]`
+  [#36](https://github.com/stefc/ferrum/issues/36)).
+  *Ziel:* Sub-Phasen-Zeitstempel innerhalb von `Block-Storage` (NVMe-Disable/Enable/`CSTS.RDY`,
+  Admin-Identify, `USB-BOT`/`TUR`, GPT-Scan) auf dem `A1502` messen, unnötige `on_wait()`-Stalls bzw. Timeouts
+  abbauen und die Dauer Richtung `< 200 ms` senken.
 
 ---
 

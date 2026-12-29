@@ -30,7 +30,7 @@ FAT32/exFAT.
 | **M9** | FAT32 (Read-Only für `/boot/efi`) & exFAT (Read/Write, per Default `rw`), Auto-Mount `/boot/efi` & `/mnt/data`, Shell (`cd`/`pwd`/`ls`/`cat`), Scrollback, `Tab`-Completion, 8 Kompass-ANSI-TTY-Sessions *(QEMU/OVMF verifiziert; echte MacBook-Hardware für finalen `v0.9.0`-Stand offen)* | 9 ✅ |
 | **M10** | Architektur- & TechDebt-Bereinigung (M11-DMA-/Higher-Half-/Ring-3-Brücke, `hud`-Split, Stack-Sentinel), Bootzeit-Offensive (`3,0–3,9×` schnellerer Single-Pass-Splash, `AMP light` `AP1`), Nerd-TTY-Cockpit (Vim-Normal-Mode, `RPROMPT`, Pipes, `watch`, `:vsplit`, Bare-Metal-Inspektor, SMC/`battery`) & `9/9`-QEMU-Smoke-Matrix *(QEMU `9/9` inkl. `5G`-SMP + `A1181` auf `v0.11.147+` verifiziert; Gegentest auf `A1278`/`A1425`/`A1502` offen)* | 10 ✅ |
 | **M11** | Prozessmodell, Higher-Half-Kernel + Direct Physical Map, `SYSCALL`/`SYSRET`, Ed25519-signiertes Ring-3-`ELF64` (`PT_NOTE` `SIG1`/`APP1`), Capability-IPC + `ClockPage`, 8 Ring-3-Utilities (`65` Applets per `__discover`) & Smooth-Scrolling ([`PROCESS_IPC_SPEC.md`](PROCESS_IPC_SPEC.md); *QEMU `9/9` **und alle 4 Ziel-MacBooks `A1181`/`A1278`/`A1425`/`A1502`** auf `v0.11.1` inkl. `ipcbench` verifiziert*) | 11 ✅ |
-| **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`MMIO`/`IRQ`-Pulses/`DmaMem`/`VT-d`, präemptive Ring-3-Server & Supervisor-Restart) | 12 |
+| **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`BootInfo v8`, `MMIO`/`IRQ`-Pulses/`DmaMem`/`VT-d`, präemptiver HT-SMP-Scheduler, `0`-Symbol-Ring-0-HAL-Rückbau & Supervisor-Restart `drvkill`; *QEMU `12/12` + `v0.12.175` auf allen 4 MacBooks `A1181`–`A1502` inkl. `bootchart`/`ipcbench` verifiziert; Hardware-Nachtest `0`-Symbol-Stand offen*) | 12 ✅ |
 | **M13** | Nerd-Font-Terminalemulator mit Font-Rendering, `vte`-Escape-Sequenzen, Truecolor & Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
 
@@ -378,7 +378,7 @@ reguläres Userspace-/Shell-Werkzeug ergänzt werden.)*
 [`docs/topics/v0.11.0.md`](topics/v0.11.0.md), Top-5-Tech-Debts `[TD-25]`–`[TD-29]` in
 [`docs/backlog-plan.md`](backlog-plan.md).
 
-## Sprint 12 – Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (Woche 34–36)
+## Sprint 12 – Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (Woche 34–36, `v0.12.0` auf `dev`) ✅
 
 **Ziel:** Hardwarenahe Bus-, Storage-, Dateisystem- und USB-Treiber aus Ring 0 in isolierte, präemptiv
 geschedulte und per Supervisor neustartbare Ring-3-Prozesse überführen
@@ -417,10 +417,14 @@ geschedulte und per Supervisor neustartbare Ring-3-Prozesse überführen
   `drvkill`-Live-Supervisor-Recovery *(QEMU `12/12` inkl. `verify-ferrum.py`, `40` interaktiver Ring-3-Befehle
   & `drvkill`-Recovery für alle 4 Server verifiziert; echte MacBook-Hardware `A1181`–`A1502` noch offen)*
 
-**Milestone M12:** Alle vier Hardware-/FS-Treiber (`audio-drv`, `usb-drv`, `storage-drv`, `vfs-server`) laufen
-mit `0` Ring-0-HAL-Symbolen vollständig isoliert in Ring 3 und überleben gezielte Prozess-Faults durch
-Supervisor-Neustart *(in QEMU `12/12` verifiziert; abschließende Hardware-Prüfung auf echten MacBooks
-`A1181`–`A1502` offen)*.
+**Milestone M12:** ✅ **Erreicht (`v0.12.0`)** – Alle vier Hardware-/FS-Treiber (`audio-drv`, `usb-drv`,
+`storage-drv`, `vfs-server`) laufen mit `0` Ring-0-HAL-Symbolen (`-161..174 KiB` Kernel-Größe) vollständig
+isoliert in Ring 3 und überleben gezielte Prozess-Faults (`drvkill`) durch Supervisor-Neustart *(in QEMU
+`12/12` verifiziert; Vorabstand `v0.12.175+5deda6d` am 29.12.2026 auf allen 4 echten MacBooks `A1181`–`A1502`
+inkl. `bootchart`/`ipcbench`/exFAT-Write bestätigt, Nachtest des finalen `0`-Symbol-Stands als `[TD-36]`
+offen)* – Abschlussbericht: [`docs/milestone-12-abschlussbericht.md`](milestone-12-abschlussbericht.md),
+Buchthemen: [`docs/topics/v0.12.0.md`](topics/v0.12.0.md), Top-5-Tech-Debts `[TD-35]`–`[TD-39]` + `[PERF-08]`
+([#60](https://github.com/stefc/ferrum/issues/60)) in [`docs/backlog-plan.md`](backlog-plan.md).
 
 ## Sprint 13 – Font-Rendering, Nerd-Font-Terminal & Shell-Gerüst (Woche 37–39)
 

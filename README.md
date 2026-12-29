@@ -6,9 +6,10 @@
   <img src="assets/bootscreen.gif" alt="ϜerrumΩΣ Bootscreen" width="640">
 </p>
 
-> **Status:** Aktive Entwicklung – **Milestone M11 (`v0.11.0`)** erreicht (Dual-EFI, 4 modellspezifische
-> Higher-Half-Kernel `A1181`–`A1502`, `SYSCALL`/`SYSRET`, Capability-IPC, `ClockPage`, 8 Ed25519-signierte
-> Ring-3-Utilities mit `65` Applets per `__discover` & „Forge Glass“ 8-Wege-ANSI-TTY-Cockpit).  
+> **Status:** Aktive Entwicklung – **Milestone M12 (`v0.12.0` – Microkernel `Phase B`)** erreicht (Dual-EFI,
+> `BootInfo v8`, 4 Higher-Half-Kernel mit **`0` Ring-0-Treiber-HAL-Symbolen** `664–693 KiB`, präemptiver
+> HT-SMP-Scheduler, Intel-`VT-d`-Domänen, Supervisor-Self-Healing `drvkill`, 8 Ed25519-signierte
+> Ring-3-Utilities & 4 signierte Ring-3-Treiber-ELFs `audio-drv`/`usb-drv`/`storage-drv`/`vfs-server`).  
 > **Sprache / Target:** Rust nightly · `no_std` · `x86_64-unknown-uefi` / `i686-unknown-uefi` +
 > `x86_64-unknown-none`
 
@@ -102,7 +103,7 @@ Sprint-Checklisten, Risiken und Arbeitsregeln stehen in [`docs/roadmap.md`](docs
 | **M9** | FAT32 (Read-Only `/boot/efi`) & exFAT (Read/Write `/mnt/data`), Shell, Scrollback, 8 Kompass-ANSI-TTY-Sessions | 9 ✅ |
 | **M10** | M11-Higher-Half-/DMA-Brücke, `hud`-Split, Stack-Sentinel, Single-Pass-Splash, `AMP light` (`AP1`) & Nerd-TTY-Cockpit | 10 ✅ |
 | **M11** | Prozessmodell, Higher-Half-Kernel, `SYSCALL`/`SYSRET`, signiertes Ring-3-`ELF64` (`PT_NOTE`), Capability-IPC, `ClockPage` & 8 Ring-3-Utilities (`65` Applets) | 11 ✅ |
-| **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`MMIO`, `IRQ`-Pulses, `DmaMem`, `VT-d`, Supervisor-Restart) | 12 |
+| **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`MMIO`, `IRQ`-Pulses, `DmaMem`, `VT-d`, `0`-Symbol-Ring-0-HAL-Rückbau & Supervisor-Restart `drvkill`) | 12 ✅ |
 | **M13** | Nerd-Font-Terminalemulator mit Font-Rendering, Escape-Sequenzen, Farben & Shell-Prompt | 13 |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
 
@@ -450,110 +451,117 @@ nächsten Milestone auf `dev`.
 
 ---
 
-## Architektur-Einordnung: ϜerrumΩΣ im Vergleich zu Linux, macOS & Windows
+## Architektur-Einordnung: ϜerrumΩΣ im Detailvergleich zu anderen Betriebssystemen
 
 Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten zweiphasigen
-Microkernel-Architektur (`Phase A` ab Milestone M11 für hardwarefreie Prozesse/Utilities, `Phase B` in
-**Milestone M12** für Ring-3-Bus-/DMA-Treiber) steht ϜerrumΩΣ näher an modernen 3.-Generations-Microkerneln
-wie **QNX Neutrino**, **seL4**, **Oxide Hubris** und **Fuchsia (Zircon)** als an den historisch gewachsenen
-Kernel-Designs der 1980er und 1990er Jahre:
+Microkernel-Architektur (`Phase A` ab Milestone M11 für hardwarefreie Ring-3-Utilities, `Phase B` in
+**Milestone M12 / `v0.12.0`** für `DeviceMmio`, `IrqControl`-Pulses, `DmaMem`, Ring-0-Intel-`VT-d`,
+präemptives HT-SMP-Scheduling und Supervisor-gestützte Ring-3-Treiber-Server) steht ϜerrumΩΣ konzeptionell
+näher an modernen 3.-Generations-Microkerneln wie **QNX Neutrino**, **seL4**, **Oxide Hubris**, **Redox OS**
+und **Fuchsia (Zircon)** als an den historisch gewachsenen Desktop-Kerneln der 1980er/1990er Jahre.
 
-| Dimension | Linux (`v6.x`) | macOS (`XNU`) | Windows (`NT`) | **ϜerrumΩΣ (Zielausbau `Phase A + B`)** |
+### 1. Vergleich mit großen Desktop- & Server-Betriebssystemen
+
+| Dimension | Linux (`v6.x`) | macOS (`XNU`) | Windows (`NT`) | **ϜerrumΩΣ (`v0.12.0` / `Phase B`)** |
 |---|---|---|---|---|
-| **Kernel-Typ** | Monolith (+ Module) | Hybrid (`Mach` + `BSD` + `IOKit` in Ring 0, neue Treiber via `DriverKit` in Ring 3) | Hybrid (`ntoskrnl` + `win32k`/FS/Net/Treiber meist in Ring 0, teils `UMDF`) | **Echter 3.-Gen.-Microkernel** (nur Scheduling, MMU, IRQ, IPC & ELF-Verify in Ring 0) |
-| **Ring-0-Größe (RAM)** | `~15 – 80+ MiB` | `~30 – 60+ MiB` | `~20 – 70+ MiB` | **`~135 KiB`** *(`< 100 KiB` LZ4-gepackt, passt komplett in den L2-Cache)* |
-| **Sprache & Memory-Safety** | C (Rust punktuell für neue Treiber) | C / C++ (`IOKit`) | C / C++ (Rust punktuell in `win32k`/Treibern) | **100 % Rust `#![no_std]`**, `#![forbid(unsafe_code)]` in Verifier/Parsern/Krypto |
-| **Rechte-Modell** | UID / Pfade (*Ambient Authority* + `seccomp` nachträglich) | UID / Mach-Ports + `Seatbelt`-Sandbox | ACLs / Handles / Tokens | **Reine Capabilities** (`HandleTable`, *0 Ambient Authority*) |
-| **Prozess-Start** | `fork` + `execve` + `ld.so` (`~300–2.000 µs`) | `posix_spawn` + `dyld` (`~500–3.000 µs`) | `NtCreateUserProcess` + DLL-Init (`~2.000–10.000 µs`) | **`< 40 µs` kalt** (`VerifiedElf`), **`< 3 µs` warm** (`Parked`-Pool) |
-| **Treiber-/FS-Crash** | Kernel Oops / Panic | Kernel Panic (außer `DriverKit`-Dexts) | BSOD (außer `UMDF`) | **`Faulted` → `PeerDead` → Supervisor-Restart** in Millisekunden |
+| **Kernel-Architektur** | Monolith + ladbare Ring-0-Module | Hybrid (`Mach` + `BSD` + `IOKit` in Ring 0; neue Treiber über `DriverKit` in Ring 3) | Hybrid (`ntoskrnl`, `win32k`, FS/Net/Treiber meist in Ring 0; teils `UMDF`) | **3.-Gen.-Microkernel** (Higher-Half-MMU, `VT-d`, SMP-Scheduler, IPC, ELF-Verifier & Supervisor in Ring 0; 8 Utilities + 4 Treiber-ELFs in Ring 3) |
+| **Ring-0-Codegröße (TCB)** | `~15 – 80+ MiB` (Millionen LOC) | `~30 – 60+ MiB` | `~20 – 70+ MiB` | **`664–693 KiB`** LZ4-gepackt mit **`0` Ring-0-Treiber-HAL-Symbolen** (`-20 %` in M12); Ziel nach Universal-Kernel: **`~135 KiB`** |
+| **Sprache & Memory-Safety** | C (Rust punktuell für neue Treiber) | C / C++ (`IOKit`) | C / C++ (Rust punktuell in `win32k`/Treibern) | **100 % Rust `#![no_std]`**, `#![forbid(unsafe_code)]` in ELF-Verifier, Ed25519, Splash & Parsern, `overflow-checks = true` im Release, `rwx_pages == 0` |
+| **Rechte- & Sicherheitsmodell** | UID/GID + Pfade (*Ambient Authority*; `seccomp`/LSM nachträglich) | UID + Mach-Ports + `Seatbelt`-Sandbox | ACLs, Access-Tokens, Integrity Levels | **Reine Capabilities** (`32`-Slot-`HandleTable`, `0` Ambient Authority), Ed25519-Pflicht (`FRLZ4K v2` + `PT_NOTE SIG1`), doppelter `WPROT`-Schutz gegen `Apple-APFS`/`HFS+` |
+| **Scheduling & CPU-Topologie** | `EEVDF` + NUMA + `RCU` für 1–1.000+ Kerne | Mach-Thread-Scheduler + QoS-Klassen (`P`/`E`-Cores) | Prioritäts-Dispatcher + Group-Affinität | **Pro-Kern-$O(1)$-`BSR`-Bitmap-MLFQ** (`32` Stufen, frei von `LZCNT`-Falle auf `A1181`–`A1425`), `CPUID.0BH`-HT-Core-Spreading (`2C/2T`..`2C/4T`), `Lazy-CR3`/FPU, `ARAT`-Idle |
+| **Prozess-Start & IPC-Latenz** | `fork`+`execve`+`ld.so` (`~300–2.000 µs`); `pipe`/Unix-Socket (`~1–5 µs`) | `posix_spawn`+`dyld` (`~500–3.000 µs`); Mach-IPC (`~5–15 µs`) | `NtCreateUserProcess`+DLL-Init (`~2.000–10.000 µs`); `ALPC` (`~3–10 µs`) | **Echte MacBook-Messwerte (`A1181`–`A1502`):** `ClockPage` **`8–10 ns`** (`30 ns` `A1181`), **Warm-Rebirth `8–11 µs`** (`17 µs` `A1181`), **Cold-Spawn `24–32 µs`** (`50 µs` `A1181`), `mem` RPC+Lease **`28–36 µs`** |
+| **Treiber-/FS-Absturz** | Kernel Oops / Panic | Kernel Panic (außer `DriverKit`-Dexts) | BSOD (außer `UMDF`) | Ring-3-`Faulted` (`CS & 3 == 3`) → `BME=0` / IRQ-Mask / `VT-d`-Flush → `PeerDead` → **Supervisor-Zero-Disk-Respawn** aus gepinntem `VerifiedElfCache` (`drvkill` live verifiziert) |
+| **Bootzeit bis interaktive Shell** | `~5 – 20 s` (UEFI → GRUB → Initramfs → systemd) | `~12 – 35 s` (EFI → XNU → launchd → GUI) | `~10 – 25 s` (UEFI → Winload → NT → Desktop) | **Echte MacBook-Messwerte (USB-Erstboot inkl. `hw_dump`):** **`3,1 s`** (`A1278`), **`3,9 s`** (`A1181`), **`4,8 s`** (`A1502`), **`5,4 s`** (`A1425`); `kernel_ready` **`2,35–4,33 s`** |
 
-### Wo ϜerrumΩΣ architektonisch im Vorteil ist
+### 2. Vergleich mit modernen Microkernel- & Rust-OS-Systemen
 
-1. **Vermeidet den historischen `Mach`-Engpass von macOS:** Apple musste `BSD`, Dateisysteme, Netzwerk und
-   `IOKit` bei `XNU` wieder in Ring 0 zurückholen, weil klassisches Mach-IPC pro Nachricht Kernel-Heap und
-   teure Page-Table-/Copy-on-Write-Operationen benötigte (`> 5–10 µs`). ϜerrumΩΣ überträgt `40 Bytes` direkt
-   in CPU-Registern mit Direct Time-Slice-Handoff und `PCID` (`< 1 µs`, `0 B` Kernel-Heap), nutzt
-   Single-Copy-Leases über die Direct Physical Map und bindet Bulk-Streams über lockfreie
-   `SharedMem`-Ringbuffer + `O(1)`-Pulses an.
-2. **Minimale Trusted Computing Base (TCB):** Historisch entstehen rund 70 % aller kritischen Kernel-CVEs
-   großer Betriebssysteme durch C/C++-Speicherfehler in Ring-0-Treibern, Dateisystemen oder
-   Grafik-/Font-Parsern. Im Zielausbau von ϜerrumΩΣ laufen Fonts, Compositor, `FAT32`/`exFAT`, USB und Storage
-   isoliert in Ring 3 – während der `~135-KiB`-Kern durchgängig in Rust mit `W^X` (`rwx_pages == 0`),
-   `overflow-checks = true` und `16-KiB`-Stack-Guards gehärtet ist.
-3. **Echtzeit- & Latenz-Disziplin:** Zero-SIMD-IRQ-Stubs, Priority Inheritance entlang synchroner IPC-Ketten,
-   `< 3 µs` Warm-Rebirth aus dem `Parked`-Pool und eine Bootzeit im `< 2-s`-Zielkorridor bis zur interaktiven
-   `120-Hz`-Konsole.
-4. **Kein historischer POSIX-/Win32-Ballast:** Kein `fork()`-Copy-on-Write-Churn vor `exec()`, kein
-   Dynamic-Linker-Overhead, kein `/proc`-Textparsing.
+| Dimension | **QNX Neutrino** | **seL4** | **Oxide Hubris** | **Redox OS** | **Fuchsia (Zircon)** | **ϜerrumΩΣ (`v0.12.0`)** |
+|---|---|---|---|---|---|---|
+| **Einsatzfokus** | Kommerzielles POSIX-Echtzeit-OS (Automotive/Industrie) | Formal verifizierter Sicherheits-Microkernel | Embedded-Management-Controller (ARM/RISC-V) | Allgemeines POSIX-ähnliches Rust-Desktop-OS | Googles Capability-OS (IoT/Displays/Desktop) | **Fokussiertes Bare-Metal-Rust-OS für Legacy-Intel-MacBooks (`A1181`–`A1708`)** |
+| **Sprache** | C | C (formal bewiesen in Isabelle/HOL) | 100 % Rust (`no_std`) | 100 % Rust (`no_std` + `relibc`) | C++ | **100 % Rust (`no_std`)** |
+| **IPC-Design** | Synchrones `MsgSend`/`Receive`/`Reply` + IOV + Pulses | Kurze synchrone Endpoints + Notifications | Strikt synchrones `SEND`/`RECV`/`REPLY` + `Lease` | URL-basierte *Schemes* (`file:`, `pci:`, …) über `read`/`write` | Asynchrone `Channels` + `FIFOs` + `VMOs` + `Ports` | **Hubris/QNX-Hybrid:** `40 B` Register-`CALL`/`RECV`/`REPLY` + `LeaseDesc` (Direct PhysMap) + `64-Bit`-Pulses + `SharedMem` + Zero-Syscall-`ClockPage` |
+| **Prozess- & Speicher-Dynamik** | Dynamisch (POSIX + Dynamic Linker) | Komplett statisch/delegiert (*Untyped Memory* in Ring 3) | **100 % statisch** zur Compile-Zeit (kein dynamischer Loader) | Dynamisch (ELF + `relibc` + Demand Paging) | Dynamisch (ELF + `VMO`-Paging) | **Pragmatische Mitte:** statische, Ed25519-signierte Multi-Applet-ELFs + `Parked`-Warm-Pool + gepinnter `VerifiedElfCache` (kein Dynamic Linker, kein `fork`) |
+| **Hardware- & DMA-Isolation** | Ring-3-`devu-*`/`devb-*` + IOMMU | Vollständige Capability- & IOMMU-Isolation | MPU-Regionen + Supervisor-Restart | Ring-3-Treiber-Schemes (IOMMU im Aufbau) | Ring-3-Driver-Framework + IOMMU | **`DeviceMmio` + `PciDevice` + `IrqControl` + `DmaMem` + Ring-0-Intel-`VT-d`** (`GSTS.IRES`-Erhalt für Apple EFI) + Supervisor (**`0` Ring-0-HAL-Symbole** erreicht!) |
+| **Verifikations-/Safety-Grad** | `ISO 26262 ASIL D` zertifiziert | Mathematischer Korrektheitsbeweis (Functional + IFC) | Statische Compile-Time-Garantien, kein Kernel-Heap | Praktische Rust-Safety | Praktische C++-Isolation + Fuzzing | Praktische Rust-Safety + `W^X` + `16-KiB`-Stack-Guard + Ed25519-Kette + `12/12`-QEMU- & 4-MacBook-Hardware-Matrix *(keine formale Verifikation/Zertifizierung)* |
 
-### Ehrliche Grenzen: Wo Linux, macOS & Windows in einer anderen Liga spielen
+### 3. Architektur-Stärken: Wo ϜerrumΩΣ bewusst anders (und schneller) ist
 
-1. **Virtuelles Speichermanagement:** Demand Paging, Copy-on-Write, RAM-Kompression, Swapping auf SSD und
-   globale Unified Page Caches erlauben auf den großen Systemen starkes Memory-Overcommit – ϜerrumΩΣ setzt
-   bewusst auf explizite, deterministische physische RAM-Zuteilung.
-2. **ACPI-AML-Interpreter & tiefes Laptop-Power-Management:** Vollständige AML-Bytecode-Ausführung (`ACPICA`),
-   feingranulare `C-States`/`SpeedStep`/`HWP`, aktive Lüfter-/Thermal-Regelung und `ACPI S3` Suspend-to-RAM
-   (Deckel-Standby) sorgen unter macOS/Linux/Windows aktuell noch für deutlich längere Akkulaufzeiten.
-3. **Massives SMP & NUMA:** Lockless-`RCU`-Pfadstrukturen und komplexe Multi-Socket-Scheduler skalieren dort
-   auf hunderte Kerne, während ϜerrumΩΣ gezielt auf minimale Latenz für die `2–4` Kerne der unterstützten
-   Intel-MacBooks (`A1181`–`A1708`) optimiert ist.
-4. **Hardware-Breite, 3D-GPU-Stacks & Ökosystem:** `Metal`/`DirectX 12`/`Vulkan`, tausende Gerätetreiber sowie
-   Binärkompatibilität zu Millionen bestehenden POSIX-/Win32-Anwendungen.
+1. **Vermeidet den historischen `Mach`-Engpass von macOS (`XNU`):** Apple musste `BSD`, Dateisysteme,
+   Netzwerk und `IOKit` bei `XNU` wieder in Ring 0 zurückholen, weil klassisches Mach-IPC pro Nachricht
+   Kernel-Heap und teure Page-Table-/Copy-on-Write-Umbauten kostete (`> 5–15 µs`). ϜerrumΩΣ überträgt
+   `40 Bytes` direkt in CPU-Registern ohne Kernel-Heap, koppelt Bulk-Transfers über `SMAP`-geprüfte
+   `LeaseDesc`-Fenster (Direct Physical Map) sowie `SharedMem` + `O(1)`-Pulses an und erreicht auf echten
+   2012–2015er MacBooks **`8–11 µs`** für einen kompletten Warm-Prozess-Durchlauf (`rebirth → date → park`)
+   bzw. **`28–36 µs`** für ein vollständiges Ring-3-`mem`-Kommando inkl. RPC und Lease.
+2. **Zero-Syscall-Telemetrie nach QNX-`syspage`-/`vDSO`-Vorbild (`ClockPage`):** Eine lesbar gemappte
+   `ClockPage` mit Seqlock und `lfence; rdtsc` (bewusst ohne `rdtscp`, damit sie auch auf dem 2008er Core 2
+   Duo `A1181` läuft) liefert Zeitstempel in exakt **`27` CPU-Zyklen (`8–10 ns`)** auf Ivy Bridge / Broadwell
+   und **`67` Zyklen (`30 ns`)** auf dem `A1181` — ganz ohne Ringwechsel.
+3. **Zero-Disk-Supervisor-Recovery löst das klassische Microkernel-Henne-Ei-Problem:** Anders als Systeme,
+   die einen abgestürzten USB- oder Storage-Treiber erst wieder von genau jenem ausgefallenen Dateisystem
+   nachladen müssten, lädt `ferrum-boot` die 4 signierten Treiber-ELFs (`EFI/FERRUM/DRV/*.elf`) vor
+   `ExitBootServices()` per `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` in `BootInfo v8` und pinnt sie im
+   `VerifiedElfCache` im RAM — ein Restart nach Treiber-Fault kostet kein einziges Byte Disk-I/O.
+4. **Minimale Angriffsfläche & durchgängige Krypto-Kette:** Historisch entstehen rund 70 % aller kritischen
+   Kernel-CVEs großer Betriebssysteme durch C/C++-Speicherfehler in Ring-0-Treibern, Dateisystemen oder
+   Font-Parsern. ϜerrumΩΣ kombiniert Rust-Speichersicherheit, `W^X` (`rwx_pages == 0`), `overflow-checks =
+   true` im Release, `16-KiB`-Stack-Budget (`<= 2.048 B`/Funktion), `0` Ambient Authority und verpflichtende
+   Ed25519-Prüfung (auf echter Hardware nur **`+1,5–2,5 ms`** Overhead).
+5. **Saubere Abdeckung über 11 Jahre Intel-CPU-Evolution (`A1181` bis `A1708`):** Ohne
+   Legacy-Treiber-Altlasten
+   berücksichtigt der Kernel gezielt alle fünf Generationsgrenzen zwischen Core 2 Duo und Kaby Lake
+   (`BSR`/`BSF`
+   statt `LZCNT`-Falle, `ARAT`-geprüftes `HLT`-Idle, `Lazy-CR3` bei fehlendem `PCID`,
+   `xAPIC`/`x2APIC`-Abstraktion,
+   `FXSAVE64` vs. `XSAVEOPT64`) sowie reale Apple-EFI-Eigenheiten (z. B. Erhalt von `VT-d GSTS.IRES = 1` auf
+   `A1278`–`A1502`).
+
+### 4. Ehrliche Grenzen: Wo Linux, macOS, Windows & QNX weit voraus sind
+
+1. **Virtuelles Speichermanagement & Unified Page Cache:** Demand Paging, Copy-on-Write, RAM-Kompression,
+   Swapping auf SSD und dynamische Datei-Caches ermöglichen auf Linux/macOS/Windows starkes Memory-Overcommit
+   und hohen Datei-Durchsatz — ϜerrumΩΣ setzt bewusst auf explizite, deterministische physische Zuteilung
+   (`ZoneDma32` / `ZoneNormal`).
+2. **Vollständiges Power-, Thermal- & Standby-Management:** Ein vollständiger ACPI-AML-Interpreter (`ACPICA`),
+   tiefe `C-States`/`MWAIT`, `Intel SpeedStep`/`HWP`, aktive SMC-Lüfterkurven, Display-Backlight und
+   `ACPI S3` Suspend-to-RAM (Deckel-Standby) fehlen noch und sind erst nach `v1.0` eingeplant.
+3. **Massives SMP, NUMA & Multi-Thread-Server:** Lockless-`RCU` und Multi-Socket-Scheduler skalieren bei
+   Linux/Windows/QNX auf hunderte Kerne und hochgradig parallele Multi-Thread-Server-Pools; ϜerrumΩΣ zielt
+   bewusst auf minimale Latenz für `2C/2T` bis `2C/4T` der Intel-MacBooks.
+4. **Hardware-Breite, 3D-GPU, Netzwerk & Ökosystem:** `Vulkan`/`Metal`/`DirectX 12`, WLAN/Bluetooth/TCP-IP
+   (erst als IPv6-Only-Konzept in [`docs/NETWORK_SPEC.md`](docs/NETWORK_SPEC.md) skizziert), tausende
+   Fremdtreiber sowie POSIX-/Win32-Binärkompatibilität liegen klar außerhalb des `v1.0`-Scopes.
+5. **Formale Verifikation & harte Echtzeit-Garantien (WCET):** Anders als **seL4** (maschinell bewiesene
+   Korrektheit) oder **QNX Neutrino** (`ISO 26262 ASIL D` + garantierte Worst-Case-Interrupt-Sperrzeiten im
+   einstelligen Mikrosekundenbereich) liefert ϜerrumΩΣ praxisnahe Rust-Sicherheit und sehr niedrige typische
+   Latenzen, aber keine formale Zertifizierung.
+
+### 5. Aktuelle Standortbestimmung (`v0.12.0` / `Phase B`) im Vergleich zu QNX Neutrino
+
+Gegenüber dem früheren `v0.11.0`-Stand (`Phase A`, ca. `25–30 %` Gesamtreife vs. QNX) hat **Milestone M12
+(`v0.12.0`)** die beiden größten architektonischen Lücken gezielt geschlossen — **präemptives
+HT-SMP-Scheduling**
+und die **Ring-3-Treiber-/IOMMU-/Supervisor-Schicht**:
+
+| Dimension | QNX Neutrino (Referenz) | **ϜerrumΩΣ (Ist-Stand `v0.12.0` / `Phase B`)** | Reifegrad vs. QNX |
+|---|---|---|---|
+| **IPC-Mechanik & Zeitbasis** | Synchrones `MsgSend`/`Receive`/`Reply`, Multipart-IOVs, Pulses, Shared Memory, `syspage` | 3-stufiges Register-IPC (`40 B`), `SMAP`-sichere `LeaseDesc`, `64-Bit`-Pulses, `SharedMem`, Zero-Syscall-`ClockPage` (`8–10 ns` auf `A1278`–`A1502`) | **~85 %** *(fehlen noch Multi-Thread-Receive-Pools)* |
+| **Scheduling & SMP** | Voll präemptiver, tickless Hard-Real-Time-SMP-Scheduler, POSIX-Threads, Adaptive Partitioning | Präemptiver Pro-Kern-$O(1)$-`BSR`-Bitmap-Scheduler (`32` Stufen), `CPUID.0BH`-HT-Topologie (`2C/2T`..`2C/4T`), Core-Spreading, `ApicOps` (`xAPIC`/`x2APIC`), `TSC-Deadline`, `Lazy-CR3`/FPU, `ARAT`-Idle, paralleles All-AP-Bring-up | **~65 %** *(Sprung von `~25 %`; offen: mehrere Threads pro Prozess & harte WCET-Schranken)* |
+| **Isolation & Security** | MMU-Prozessisolation, Abilities/Pathspace, C-Codebasis, `ISO 26262 ASIL D` | `#![no_std]` Rust, 4-Level-`PML4` + `PCID`/`SMEP`/`SMAP`, `W^X` (`rwx_pages == 0`), `0` Ambient Authority, Ed25519-Pflicht, **Ring-0-Intel-`VT-d`-Domänen** (`DMAR` + `RMRR` + `GSTS.IRES`-Erhalt) | **Konzeptionell moderner** *(ohne formale Safety-Zertifizierung)* |
+| **Treiber-Architektur & Recovery** | Reine Ring-3-Treiber (`devu-*`, `devb-*`, `io-pkt`), IOMMU & Neustart im laufenden Betrieb | `BootInfo v8`-Preload, `DeviceMmio`, `PciDevice`, `IrqControl`-Pulses, `DmaMem`, `UserHalPlatform`, Ring-0-Supervisor (`drvkill` Live-Restart in QEMU `12/12` verifiziert) & 4 echte Ring-3-Treiber-ELFs (**`0` Ring-0-HAL-Symbole** per `llvm-nm --strict`!) | **~85 %** *(Sprung von `~20 %`; offen: Hardware-`VT-d`-Commit `[TD-35]` & echte Hardware-Verifikation des `0`-Symbol-Stands `[TD-36]`)* |
+| **System-Umfang** | Vollständiges POSIX-RTOS, Dynamic Linker, Netzwerkstack, Multi-Window-Compositor | Bewusst **kein POSIX** (`fork`, `/proc`-Textparsing vermieden), 8 signierte Ring-3-Utilities (`65+` Applets), `FAT32`/`exFAT`, Nerd-TTY-Cockpit (8 Kompass-Sessions); `FeTerm`/`FGF` folgen in M13 | Bewusst fokussiertes MacBook-Bare-Metal-System statt generisches POSIX-RTOS |
 
 ### Gesamturteil
 
 Als universeller Desktop- oder Server-Ersatz will und kann ϜerrumΩΣ nicht mit Jahrzehnten an Treiber- und
-Ökosystem-Arbeit konkurrieren. **Als fokussierter, hardwarenaher Rust-Microkernel für eine klar definierte
-MacBook-Plattform ist die Architektur jedoch hervorragend aufgestellt:** Sie vereint von Tag 1 an genau jene
-Prinzipien – winziger, auditierbarer Ring-0-Kern (`< 150 KiB`), strikte Capability-Isolation, `< 1 µs`
-Register-IPC und `< 3 µs` Warm-Spawning –, die etablierte Systeme heute über `DriverKit`, `UMDF` oder
-punktuelle Rust-Module erst nachträglich einführen. Mit Milestone M12 (`Phase B`) wandern nun auch die
-Hardwaretreiber vor `v1.0` nach Ring 3; welche weiteren Ausbaustufen nach `v1.0` (z. B. Universal-Kernel und
-Laptop-Power-Management) folgen, ist im Ausblick von [`docs/roadmap.md`](docs/roadmap.md) festgehalten.
+Ökosystem-Arbeit von Linux, macOS oder Windows konkurrieren. **Als fokussierter, hardwarenaher
+Rust-Microkernel für eine klar definierte Intel-MacBook-Plattform (`A1181`–`A1708`) ist die Architektur mit
+`v0.12.0` jedoch außergewöhnlich konsequent aufgestellt:** Sie verbindet reale, auf vier MacBook-Generationen
+gemessene Mikrosekunden-Latenzen (`8–10 ns` `ClockPage`, `8–11 µs` Warm-Rebirth, `3,1–5,4 s` USB-Boot) mit
+Capabilities, Ed25519-Verifikation, `VT-d`-DMA-Isolation und Supervisor-Recovery — Prinzipien, die große
+Bestandssysteme heute über `DriverKit`, `UMDF` oder vereinzelte Rust-Module nur schrittweise nachrüsten
+können.
 
----
-
-## Standortbestimmung: Ist-Stand (`v0.11.0`) im Vergleich zu QNX Neutrino
-
-Während der obige Vergleich den Zielausbau (`Phase A + B`) gegenüber monolithischen bzw. hybriden
-Desktop-Kerneln betrachtet, lohnt sich für den **aktuell erreichten Implementierungsstand (Milestone M11 /
-`v0.11.0`, Microkernel `Phase A`)** der direkte Abgleich mit dem klassischen Echtzeit-Microkernel **QNX
-Neutrino (`procnto`)**. Aktuell steht ϜerrumΩΣ dabei auf dem Niveau eines **„Hybrid-Microkernels auf halber
-Strecke“**: Die IPC- und Sicherheits-DNA ist bereits nah an QNX (und in Teilen moderner), während
-User-Space-Treiber, präemptives Ring-3-Scheduling und Self-Healing im direkt anschließenden **Milestone M12
-(`Phase B`)** folgen.
-
-| Dimension | QNX Neutrino (Referenz) | **ϜerrumΩΣ (Ist-Stand `v0.11.0` / `Phase A`)** | Reifegrad vs. QNX |
-|---|---|---|---|
-| **IPC-Mechanik** | Synchrones `MsgSend` / `MsgReceive` / `MsgReply`, Multipart-IOVs, asynchrone Pulses, Shared Memory | 3-stufiges IPC (`CALL` / `RECV` / `REPLY` mit `40 B` Register-Payload), `LeaseDesc` über Direct Physical Map, `O(1)` 64-Bit-Pulses, `SharedMem` ([`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md)) | **~80 %** (inkl. Zero-Syscall-`ClockPage` analog zur QNX-`syspage`) |
-| **Priority Inversion** | Vollständige transitive Priority Inheritance über Threads & Server-Ketten | Transitive Priority Inheritance entlang aktiver `Call`/`Reply`-Ketten (bis Tiefe `4`) + einmalige `ReplyCap`s & `WouldDeadlock`-Erkennung | **~65 %** (Mechanik aktiv, noch ohne Multi-Thread-Server-Pools) |
-| **Isolation & Security** | MMU-Prozessisolation, Abilities/Pathspace, C-Codebasis, Safety-zertifiziert (`ISO 26262 ASIL D`) | `#![no_std]` Rust, eigene 4-Level-`PML4` + `PCID`/`SMEP`/`SMAP`, striktes `W^X` (`rwx_pages == 0`), **0 Ambient Authority** (`32`-Slot-Capability-Tabelle), `#![forbid(unsafe_code)]`-ELF64-Verifier mit **Ed25519-Signaturpflicht** | **Konzeptionell moderner** (Hubris-inspiriert), natürlich ohne formale Safety-Zertifizierung |
-| **Treiber-Architektur** | **Reiner Microkernel:** PCI, USB (`devu-*`), Block/FS (`devb-*`), Audio, Netzwerk & Grafik laufen als isolierte, im Betrieb **neustartbare Ring-3-Prozesse** (+ IOMMU) | **Noch Hybrid (`Phase A`):** Die 8 Utilities (`~65–70` Befehle) laufen isoliert in Ring 3; USB, AHCI/NVMe, FAT32/exFAT, HDA-Audio & Grafik verbleiben noch **in Ring 0** hinter 14 Capability-Gateways ([`crates/kernel/src/ipc/gateways/mod.rs`](crates/kernel/src/ipc/gateways/mod.rs)) | **~20 %** *(größter Abstand: ein Treiber-Crash betrifft in `Phase A` noch Ring 0)* |
-| **Scheduling & SMP** | Voll präemptiver, tickless Hard-Real-Time-SMP-Scheduler auf allen Kernen, POSIX-Threads (`pthread`), Adaptive Partitioning | `1000-Hz`-`CoopScheduler` in Ring 0, synchrones Ring-3-Ausführen mit `50 ms` Slice-Limit ([`crates/kernel/src/proc/sched_proc.rs`](crates/kernel/src/proc/sched_proc.rs)) + `ParkedPool` (`8` warme Hüllen); `AP1` nur als Boot-Helfer (`AMP light`), danach `hlt` | **~25 %** (noch kein paralleles Multi-Core-Preemptive-Multitasking / keine Threads pro Prozess) |
-| **System-Umfang** | Vollständiges POSIX-RTOS, Dynamic Linker, `io-pkt`-Netzwerkstack, Multi-Window-Compositor (`screen`) | Bewusst **kein POSIX** (`fork`, `/proc`-Textparsing vermieden), statische SSE2-ELFs, Nerd-TTY-Cockpit (8 Kompass-Sessions), noch kein Netzwerk/Window-Manager | Bewusst anderer Fokus (schlankes MacBook-Bare-Metal-System statt generisches POSIX-RTOS) |
-
-### Was gegenüber QNX bereits steht – und was bis `Phase B` noch fehlt
-
-1. **Bereits erreicht (`Phase A`, ~75 % des IPC- & Capability-Fundaments):**
-   - Das heapfreie Rendezvous-IPC-Herz (`CALL`/`RECV`/`REPLY` + Leases + Pulses + Priority Inheritance) läuft
-     produktiv in Rust.
-   - Hubris-inspirierte Capabilities, Ed25519-signierte Multi-Entry-ELFs und der `Parked`-Warm-Pool vermeiden
-     klassische QNX-/POSIX-Kosten (`fork`/`exec`, Dynamic Linking, globale `/dev`-Pfad-Auflösung).
-   - Alle regulären Shell-Befehle und Pipe-Filter (`grep`, `wc`, `xxd`, `cpuid`, `ls`, …) laufen isoliert in
-     Ring 3 – verifiziert in der `9/9`-QEMU-Smoke-Matrix sowie auf echter `A1181`-Hardware *(der abschließende
-     M11-Hardware-Gegentest auf `A1278`, `A1425` und `A1502` ist laut
-     [`docs/milestone-11-abschlussbericht.md`](docs/milestone-11-abschlussbericht.md) noch offen)*.
-2. **Noch offen zum vollwertigen Echtzeit-Microkernel (Fokus für Milestone M12 / `Phase B`, aktuell ~25–30 %
-   Gesamtreife vs. QNX):**
-   - **Ring-3-Hardwaretreiber & `VT-d` (M12):** Auslagerung von USB, AHCI/NVMe, Dateisystemen und Audio aus
-     Ring 0 über MMIO-BAR-Capabilities, IRQ-zu-Pulse-Forwarding, `ZoneDma32`-Puffer und Intel `VT-d` (vgl.
-     Sprint 12 in [`docs/roadmap.md`](docs/roadmap.md)), damit fehlerhafte Treiber per Supervisor ohne Reboot
-     neu gestartet werden können.
-   - **Präemptives Multi-Core-SMP & Hintergrund-Daemons:** Übergang von synchron angestoßenen
-     Ring-3-Kurzläufern zu dauerhaft parallel über alle CPU-Kerne verteilten Ring-3-Resource-Managern.
-   - **Harte Echtzeit-Schranken (WCET):** Trotz Zero-SIMD-IRQ-Fastpaths und `< 1 ms` Input-Breakout ist der
-     Kernel (noch) nicht auf garantierte Worst-Case-Interrupt-Sperrzeiten im einstelligen Mikrosekundenbereich
-     ausgelegt.
 
 ---
 

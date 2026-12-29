@@ -142,7 +142,54 @@ auf allen vier physischen Ziel-MacBooks gebootet und inkl. `ipcbench` (`RDTSC`-M
   vs. `3,9 s` Gesamt-Bootzeit; auf `A1425` lief `ipcbench` ebenfalls fehlerfrei durch (Einzelwerte nicht
   separat mitgeschrieben).
 
-## 7. Noch offen
+## 7. M12 / `v0.12.175+5deda6d` End-to-End-`bootchart` & Ring-3-`ipcbench` auf echter Hardware (29.12.2026)
+
+Am **29.12.2026** wurde der M12-Stand **`v0.12.175+5deda6d`** (`BootInfo v8` + Preload von 4
+Ring-3-Treiber-ELFs,
+präemptiver HT-SMP-Scheduler, `DMAR`/`VT-d`, `drvkill`) auf **allen vier physischen Ziel-MacBooks** vom
+`FERRUMOS`-USB-Stick gebootet; jedes Gerät schrieb seine eigenen `bootchart`- und `ipcbench`-Dateien über den
+exFAT-Treiber direkt auf `/mnt/data`:
+
+| Modell | Log-Datei (`2026-12-29`) | `splash_init` | `FRLZ4K v1` | `kernel_ready` | `ui_settled` | `ClockPage` | `Cold Spawn` | `Warm Rebirth` (Ø 5) | Ring-3 `mem` (`RPC+Lease`) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **A1278** (`MacBookPro9,2`, `2550 MHz`) | `A1278-20261229-124113-boot.log` | **`173 ms`** | `19.510 µs` | **`2.351 ms`** | **`3.114 ms`** | `10 ns` (`27 cyc`) | `32 µs` | `11 µs` | `36 µs` |
+| **A1181** (`MacBook5,2`, `2220 MHz`) | `A1181-20261229-125129-boot.log` | `361 ms` | `25.804 µs` | `2.977 ms` | `3.891 ms` | `30 ns` (`67 cyc`) | `50 µs` | `17 µs` | `64 µs` |
+| **A1502** (`MacBookPro12,1`, `2966 MHz`, Retina) | `A1502-20261229-123753-boot.log` | `290 ms` | `16.941 µs` | `3.810 ms` | `4.796 ms` | `9 ns` (`27 cyc`) | **`24 µs`** | **`8 µs`** | **`28 µs`** |
+| **A1425** (`MacBookPro10,2`, `3051 MHz`, Retina) | `A1425-20261229-124329-boot.log` | `398 ms` | **`15.824 µs`** | `4.331 ms` | `5.390 ms` | **`8 ns`** (`27 cyc`) | `31 µs` | `11 µs` | `30 µs` |
+
+### `bootchart`-Phasenvergleich & Ausreißer-Befund (`v0.12.175+5deda6d`)
+
+| Boot-Phase (Delta) | **A1278** (`1280×800`) | **A1181** (`1280×800`) | **A1425** (Retina) | **A1502** (Retina) |
+|---|---:|---:|---:|---:|
+| `Kernel-Entry` *(Erstboot inkl. `hw_dump`)* | `+766 ms` | `+861 ms` | `+1.002 ms` | `+1.274 ms` |
+| `GDT/IDT/TSS` | `+39 ms` | `+68 ms` | **`+124 ms`** | **`+105 ms`** |
+| `MM/PAT-WC/SLUB` | `+40 ms` | `+70 ms` | **`+125 ms`** | **`+107 ms`** |
+| `ACPI/APIC/IRQ` | `+13 ms` | `+14 ms` | **`+118 ms`** | **`+106 ms`** |
+| `PCIe/ECAM/DMAR` | `+53 ms` | `+82 ms` | **`+127 ms`** | **`+114 ms`** |
+| `USB-Enum` | `+1.257 ms` | `+1.206 ms` | **`+2.085 ms`** | **`+634 ms`** |
+| `Block-Storage` | **`+47 ms`** | `+166 ms` | `+340 ms` | **`+1.097 ms`** |
+| `VFS-AutoMount` | **`+88 ms`** | `+355 ms` | `+260 ms` | `+236 ms` |
+| `Kernel-Ready` | `+48 ms` | `+155 ms` | `+150 ms` | `+137 ms` |
+| `HUD/Atlas-Bake` | `+194 ms` | `+330 ms` | `+494 ms` | `+417 ms` |
+| `UI-Settled` | `+569 ms` | `+584 ms` | `+565 ms` | `+569 ms` |
+
+- **Ausreißer 1 – `A1502` `Block-Storage = +1.097 ms` (`23×` langsamer als `A1278`):** Trotz schnellster
+  `USB-Enum` (`+634 ms`, nur `xHCI`) verliert der `A1502` über `1 s` in `Block-Storage` (Apple-NVMe
+  `144D:A801` / `USB-BOT`-Warteschleifen; erfasst als `[PERF-08]`,
+  [#60](https://github.com/stefc/ferrum/issues/60)).
+- **Ausreißer 2 – `A1425` `USB-Enum = +2.085 ms` (`+828 ms` langsamer als chipsatzgleiches `A1278`):**
+  Erfasst in `[TD-37]`.
+- **Ausreißer 3 – Retina-Splash-Step-Overhead (`~350–400 ms` auf `A1425`/`A1502`):** Alle vier frühen
+  Kernel-Stufen (`GDT`, `MM`, `ACPI`, `PCIe`) liegen auf beiden Retina-Geräten bei `105–127 ms` statt
+  `13–82 ms` auf `1280×800` (besonders sichtbar bei `ACPI/APIC/IRQ`: `13 ms` vs. `118/106 ms`; erfasst in
+  `[TD-37]`).
+- **Stabile `ClockPage`:** Exakt `27` Zyklen (`8–10 ns`) auf allen drei Core-i-MacBooks (`A1278`, `A1425`,
+  `A1502`), `67` Zyklen (`30 ns`) auf Core 2 Duo (`A1181`).
+
+## 8. Noch offen
+- **Hardware-Nachtest `0`-Symbol-Stand (`d2c1ad6`, `[TD-36]`):** Gegentest der finalen Ring-3-Live-Treiber
+  (`audio-drv`/`usb-drv`/`storage-drv`/`vfs-server` bei `0` Ring-0-HAL-Symbolen) auf `A1181`–`A1502` inkl.
+  `bootchart`/`ipcbench`-Abgleich gegen `5deda6d`.
 - **Hardware-Stand (`v0.4.31+3c0b004`):** Auf den drei getesteten MacBooks (**A1278**, **A1425**, **A1502**)
   wurden im Footer **`120 fps`** und **`~1,5 s` Bootdauer** beobachtet (vorher `~60 fps` / `3–4 s`). Exakte
   `frame_us`-Einzelwerte pro Modell stehen noch aus.
