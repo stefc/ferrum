@@ -22,18 +22,21 @@ vgl. Skills `ferrum-qemu-testing` & `rust-uefi-qemu-testing`):
 1. **Formatierung, Host-Tests & Clippy-Matrix:**
    - `make check`
    - `make test`
-   - `make clippy` (inkl. featurelosem Host-Clippy `cargo clippy -p ferrum-kernel --lib -- -D warnings`, 0 Warnungen)
+   - `make clippy` (inkl. featurelosem Host-Clippy `cargo clippy -p ferrum-kernel --lib -- -D warnings`, 0
+     Warnungen)
 2. **Release-Build & Stack-Budget-Gate:**
    - `make image-release` (baut Dual-EFI `BOOTX64.EFI`/`BOOTIA32.EFI`, alle vier `kernel.a1181`..`a1502`
-     und führt `python3 scripts/check-stack-sizes.py` aus: `<= 2.048 B` pro Funktion, `kernel_main <= 1.536 B`).
+     und führt `python3 scripts/check-stack-sizes.py` aus: `<= 2.048 B` pro Funktion,
+     `kernel_main <= 1.536 B`).
 3. **Core-2-Duo-ISA-Gate (`A1181`):**
    - Prüfen, dass `target/i686-unknown-uefi-sse2/release/ferrum-boot.efi` (`BOOTIA32.EFI`) und
-     `target/x86_64-unknown-none-core2/release/ferrum-kernel` (`kernel.a1181`) **0** AVX/VEX/SSE4.1-Instruktionen
+     `target/x86_64-unknown-none-core2/release/ferrum-kernel` (`kernel.a1181`) **0**
+     AVX/VEX/SSE4.1-Instruktionen
      enthalten (`/usr/bin/llvm-objdump -d`).
-   - **Feature-Isolations-Gate (bei modellspezifischen Cargo-Features):** Per `llvm-nm` prüfen,
-     dass ausgeschlossene Targets **0** Fremd-/Altcode-Symbole enthalten (z. B. `0` `nvme` in
-     `core2`/`ivy`, `0` `ahci` in `broadwell`) und `BOOTX64.EFI`/`BOOTIA32.EFI` **0**
-     Kernel-only-HAL-Symbole (z. B. `ferrum_hal_storage`) einlinken.
+   - **Feature- & Treiber-Isolations-Gate:** Per `python3 scripts/check-driver-isolation.py --strict`
+     nachweisen, dass alle 4 Kernel **`total_ring0_hal_symbols = 0`** (keine Symbole aus
+     `ferrum_hal_{usb,storage,fs,audio}`) einlinken, sowie per `scripts/verify-ferrum.py` alle
+     PE-/Kernel-/Utility-/Treiber-Artefakte in `target/ferrumos.img` prüfen.
 4. **QEMU/OVMF-End-to-End-Lauf:**
    - Auf einer Kopie von `target/ferrumos.img` in QEMU/OVMF-KVM booten (mit aktiven Geräten an jedem im
      Milestone relevanten Controller).
@@ -41,14 +44,18 @@ vgl. Skills `ferrum-qemu-testing` & `rust-uefi-qemu-testing`):
      und Shell-Befehle arbeiten fehlerfrei.
 5. **Ehrliche Hardware-Status-Aufnahme:**
    - Für jedes Zielgerät (**A1181**, **A1278**, **A1425**, **A1502**) exakt festhalten, was auf echter
-     Hardware verifiziert wurde und welche Tests noch offen sind (niemals vermuten oder stillschweigend abhaken).
-   - Falls der `FERRUMOS`-Stick steckt: per `udisksctl mount -b /dev/sdX1` (`BypassSandbox: true`,
-     sofern noch nicht gemountet) die neuesten `<MODELL>-*-boot.log` und `<MODELL>-hardware.txt`
-     auslesen und Messwerte in `docs/audio-benchmarks.md` sowie exakte PCI-IDs im Abschlussbericht
-     festhalten.
-   - **Stick am Ende des Closeouts immer sauber aushängen:** Ist ein `FERRUMOS`-USB-Stick beim Closeout
-     gemountet (unabhängig davon, ob man ihn selbst gemountet hat), vor dem Abschlussbericht bzw.
-     Closeout-Commit `sync && udisksctl unmount -b /dev/sdX1` ausführen.
+     Hardware verifiziert wurde und welche Tests noch offen sind (niemals vermuten oder stillschweigend
+     abhaken).
+   - Falls der `FERRUMOS`-Stick steckt: sowohl **Partition 1** (`FAT32`, `*-boot.log` &
+     `*-hardware.txt`) **als auch Partition 2** (`exFAT` `FERRUM-DATA`, z. B. `*.bootchart.txt` &
+     `*.ipcbench.txt`) rein lesend (`udisksctl mount -o ro -b /dev/sdX1` & `/dev/sdX2`,
+     `BypassSandbox: true`) auslesen, die Messwerte über alle 4 MacBooks systematisch auf
+     Performance-Ausreißer (z. B. `Block-Storage`, `USB-Enum`, Retina-Splash-Overhead) vergleichen und
+     in `docs/audio-benchmarks.md` sowie `docs/milestone-<N>-abschlussbericht.md` festhalten.
+   - **Stick am Ende des Closeouts immer sauber aushängen:** Sind Partitionen des `FERRUMOS`-USB-Sticks
+     beim Closeout gemountet (unabhängig davon, ob man sie selbst gemountet hat), vor dem
+     Abschlussbericht bzw. Closeout-Commit `sync && udisksctl unmount` für **alle** gemounteten
+     Stick-Partitionen (`sdX1` und `sdX2`) ausführen.
 
 ## 2. Abschlussbericht anlegen (`docs/milestone-<N>-abschlussbericht.md`)
 
@@ -105,7 +112,8 @@ Schwerpunkte** des Sprints an:
   später `release/vX.Y.Z` samt Commit-Hash und Diff-Stat) sowie ein kurzes Leitmotiv.
 - **Genau drei Themen (`## Thema 1` bis `## Thema 3`):**
   1. *Technischer Kontext & Architekturentscheidung* (Problem, getroffene Wahl, Hardware-/Sicherheitsgrund),
-  2. *Original-Codeschnipsel* direkt aus dem aktuellen Repo-Stand mit Dateipfad und Zeilenangabe (keine erfundenen Beispiele, keine lokalen `/home/...`-Pfade),
+  2. *Original-Codeschnipsel* direkt aus dem aktuellen Repo-Stand mit Dateipfad und Zeilenangabe (keine
+     erfundenen Beispiele, keine lokalen `/home/...`-Pfade),
   3. *Kurze Erläuterung* der zentralen Mechanik bzw. Invariante.
 - **Staging:** `docs/topics/vX.Y.Z.md` zusammen mit `docs/milestone-<N>-abschlussbericht.md` im
   Abschluss-Commit auf `dev` mitnehmen.
@@ -120,7 +128,8 @@ Schwerpunkte** des Sprints an:
      `docs/topics/vX.Y.Z.md`, `docs/backlog-plan.md`, `docs/roadmap.md`) per
      `python3 scripts/wrap-markdown.py -w 110 <pfade>` sauber umbrechen und mit `--check` prüfen.
 2. Gezielt stagen (`git add <pfade>`, kein blindes `git add -A`), mit klarer deutscher/englischer
-   Commit-Nachricht auf `dev` committen (z. B. `docs(m<N>): Milestone-<N>-Abschlussbericht und Roadmap-Update`)
+   Commit-Nachricht auf `dev` committen (z. B.
+   `docs(m<N>): Milestone-<N>-Abschlussbericht und Roadmap-Update`)
    und nach `origin/dev` pushen.
 3. **Pflicht-Gate: CI auf `dev` muss grün sein:**
    - Nach dem Push den GitHub-Actions-Workflow `CI` (`.github/workflows/ci.yml`) für den aktuellen
@@ -128,8 +137,10 @@ Schwerpunkte** des Sprints an:
      `gh run watch <run-id> --exit-status`).
    - *Sandbox-Hinweis:* `git push origin dev` sowie `gh run list`/`gh run watch` benötigen
      `BypassSandbox: true` (erst sandboxed versuchen, bei Blockade gezielt nur diesen Einzelbefehl
-     erhöhen; beim `gh run list`-Aufruf `--json databaseId,...` nutzen, damit die ID nicht abgeschnitten wird).
-   - **Ein Milestone gilt erst als abgeschlossen, wenn der CI-Lauf auf `dev` nachweislich grün (`success`) ist.**
+     erhöhen; beim `gh run list`-Aufruf `--json databaseId,...` nutzen, damit die ID nicht abgeschnitten
+     wird).
+   - **Ein Milestone gilt erst als abgeschlossen, wenn der CI-Lauf auf `dev` nachweislich grün (`success`)
+     ist.**
    - Schlägt die CI fehl, muss der Fehler zuerst auf `dev` behoben, erneut gepusht und per grünem
      CI-Lauf verifiziert werden, bevor der Milestone abgeschlossen gemeldet oder ein Release gestartet wird.
 

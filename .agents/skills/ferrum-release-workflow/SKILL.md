@@ -30,6 +30,15 @@ Vor dem Start des Releases auf `dev` sicherstellen:
    - `Cargo.toml` (`[workspace.package] version`) sowie `BOOT_LABEL` / `BOOT_LABEL_ASCII` in
      `scripts/make-usb-img.sh` und `scripts/update-usb-efi.sh` zeigen bereits auf `X.Y.Z`.
    - `config/kernel-signing.pub` ist unverändert bzw. passt zum GitHub-Actions-Secret `FERRUM_SIGNING_KEY`.
+4. **`release.yml`-Artefakt- & SemVer-Audit (Pflicht vor PR `dev` → `main`!):**
+   - Prüfe `.github/workflows/release.yml` gezielt auf Vollständigkeit gegenüber neuen Artefakt-Klassen
+     des abgeschlossenen Milestones: alle Build-Targets (`make release`, `make kernels-release`,
+     `make userutils-release`, `make drivers-release`), alle Parameter an `scripts/make-usb-img.sh`
+     (inkl. `target/drivers`), vollständige Signaturprüfung über
+     `python3 scripts/verify-ferrum.py --pubkey config/kernel-signing.pub "${EFI_OUT}" "${IMG_OUT}"` sowie
+     SemVer-`TAG="v${PKG_VER}"` und `BOOT_LABEL` aus `Cargo.toml` (zwingend für zweistellige
+     `release/vX.Y`-Branches!). Fehlende Einträge zuerst auf `dev` korrigieren, bevor `dev` nach `main`
+     gemergt wird.
 
 ## 1. PR `dev` → `main` erstellen und mergen
 
@@ -51,7 +60,8 @@ Vor dem Start des Releases auf `dev` sicherstellen:
      MERGE_SHA=$(git commit-tree <release-sha>^{tree} -p <origin-dev-sha> -p <origin-main-sha> -m "Merge remote-tracking branch 'origin/main' into dev")
      git push origin "${MERGE_SHA}:refs/heads/dev"
      ```
-     *(Danach den lokalen unpushten Merge-Commit ggf. mit `git reset --soft <lokaler-folgestand>` zurücknehmen, ohne fremde Commits zu überschreiben.)*
+     *(Danach den lokalen unpushten Merge-Commit ggf. mit `git reset --soft <lokaler-folgestand>`
+     zurücknehmen, ohne fremde Commits zu überschreiben.)*
 4. PR in `main` mergen (`gh pr merge <nr> --merge`) und lokalen Stand holen (`git fetch origin main`).
 
 ## 2. Pflichtschritt: Zweistelligen `release/vX.Y`-Branch pushen (CI-Trigger & SemVer-Tag `vX.Y.Z`!)
@@ -99,7 +109,8 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
    git fetch origin tag vX.Y.Z
    gh release view vX.Y.Z --json tagName,targetCommitish,assets
    ```
-   *(Hinweis: kein `git fetch --tags origin`, da das historische lokale `v0.1.0`-Tag abweichen kann und den Exit-Code `1` auslöst.)*
+   *(Hinweis: kein `git fetch --tags origin`, da das historische lokale `v0.1.0`-Tag abweichen kann und den
+   Exit-Code `1` auslöst.)*
    Sicherstellen, dass Tag `vX.Y.Z` auf den gemergten `main`-Commit zeigt und alle erwarteten Assets
    (Image/Archive, Checksums) vorhanden sind.
 2. **Signierte Artefakte & Checksums prüfen:**
@@ -112,7 +123,13 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
      mcopy -i ferrumos.img@@1048576 ::/EFI/BOOT/kernel.a1181 ::/EFI/BOOT/kernel.a1278 ::/EFI/BOOT/kernel.a1425 ::/EFI/BOOT/kernel.a1502 .
      mdir -i ferrumos.img@@1048576 ::/EFI/FERRUM
      ```
-   - Zusätzlich prüfen, dass alle 8 Ed25519-signierten Ring-3-Utilities (`coreutils.elf`..`hudutils.elf`) unter `::/EFI/FERRUM/` enthalten sind.
+   - Zusätzlich prüfen, dass alle 8 Ed25519-signierten Ring-3-Utilities (`coreutils.elf`..`hudutils.elf`)
+     unter `::/EFI/FERRUM/` sowie alle 4 signierten Ring-3-Treiber-ELFs
+     (`audio-drv.elf`, `storage-drv.elf`, `usb-drv.elf`, `vfs-server.elf`) unter `::/EFI/FERRUM/DRV/`
+     enthalten sind — am schnellsten über die komplette End-to-End-Prüfung:
+     ```bash
+     python3 scripts/verify-ferrum.py --sha256sums SHA256SUMS.txt --pubkey config/kernel-signing.pub ferrum-boot.efi ferrumos.img
+     ```
    - Temporäres Verzeichnis `/tmp/ferrum-rel-verify` anschließend wieder entfernen.
    - Versionsprüfung in `BOOTX64.EFI`: Eingebettet ist `vX.Y.<commits>+<short_hash>` (nicht bloß
      `X.Y.0` wie in `FERRUM.TXT`) — gegen `b"X.Y."` / `b"<short_hash>"` und Byte-Gleichheit mit
@@ -122,12 +139,14 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
 
 ## 4. QEMU-Screenshot erzeugen & strukturierte Release-Notes pflegen
 
-Jedes Release erhält strukturierte Release-Notes und einen aktuellen Screenshot der laufenden Version aus QEMU/OVMF:
+Jedes Release erhält strukturierte Release-Notes und einen aktuellen Screenshot der laufenden Version aus
+QEMU/OVMF:
 
 1. Bevorzugt direkt eine Kopie des in Schritt 3 heruntergeladenen, Ed25519-signierten Release-`ferrumos.img`
    (`/tmp/ferrum-rel-verify/ferrumos.img` → `/tmp/ferrumos-shot.img`) nutzen — das spart einen lokalen
    Release-Rebuild/Worktree und zeigt garantiert exakt den finalen Release-Commit-Hash im HUD. (Nur falls
-   das Image noch nicht vorliegt: `make image-release` bzw. temporärer Worktree `git worktree add --detach /tmp/ferrum-rel vX.Y.Z`.)
+   das Image noch nicht vorliegt: `make image-release` bzw. temporärer Worktree
+   `git worktree add --detach /tmp/ferrum-rel vX.Y.Z`.)
 2. Auf einer **Kopie** (`/tmp/ferrumos-shot.img`) mit Dual-USB-Topologie in QEMU booten, damit das HUD auch
    `PCIe / PCI FABRIC` und `USB CONTROLLERS & DEVICES` (`MSIX`, `QEMU USB Keyboard` & `Tablet`) zeigt und
    `target/ferrumos.img` sauber bleibt:
@@ -143,10 +162,12 @@ Jedes Release erhält strukturierte Release-Notes und einen aktuellen Screenshot
    ~8 s bis zum eingerasteten HUD warten, `screendump /tmp/vX.Y.Z.ppm` + `quit` über den Monitor-Socket
    senden, per `magick /tmp/vX.Y.Z.ppm /tmp/ferrum-vX.Y.Z.png` konvertieren und das PNG kurz visuell prüfen.
 3. **Release-Notes-Checkliste (`/tmp/vX.Y.Z-notes.md`):**
-   - **Highlights:** 3–6 knappe Bulletpoints zu den neuen Funktionen des Milestones + Link auf `docs/milestone-<N>-abschlussbericht.md`.
+   - **Highlights:** 3–6 knappe Bulletpoints zu den neuen Funktionen des Milestones + Link auf
+     `docs/milestone-<N>-abschlussbericht.md`.
    - **Hardware-Status-Tabelle:** Ehrliche Übersicht für `QEMU/OVMF`, `A1181`, `A1278`, `A1425`, `A1502`
      (verifiziert vs. offen).
-   - **Bekannte Einschränkungen / Hinweise:** Offene Follow-ups, Speicher-Sicherheitsregel oder bekannte Quirks.
+   - **Bekannte Einschränkungen / Hinweise:** Offene Follow-ups, Speicher-Sicherheitsregel oder bekannte
+     Quirks.
    - **Screenshot am Ende einbetten:**
      `![ferrum-vX.Y.Z](https://github.com/stefc/ferrum/releases/download/vX.Y.Z/ferrum-vX.Y.Z.png)`
 4. Screenshot hochladen und Notes über `--notes-file` (ohne `$(...)`-Command-Substitution) setzen:
@@ -166,12 +187,15 @@ Wenn der `FERRUMOS`-USB-Stick für Hardware-Tests eingesteckt ist, den finalen R
    - `EFI/BOOT/BOOTX64.EFI` + `EFI/BOOT/BOOTIA32.EFI`
    - **`System/Library/CoreServices/boot.efi`** (+ `.disk_label*`), sofern vorhanden (Apple EFI bootet
      diesen blessed Pfad vorrangig vor `EFI/BOOT/BOOTX64.EFI`!)
-   - Alle `EFI/BOOT/kernel.a1181`..`kernel.a1502`, **`EFI/FERRUM/*.elf`** (alle 8 signierten Ring-3-Utilities), `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
+   - Alle `EFI/BOOT/kernel.a1181`..`kernel.a1502`, **`EFI/FERRUM/*.elf`** (8 signierte Ring-3-Utilities),
+     **`EFI/FERRUM/DRV/*.elf`** (4 signierte Ring-3-Treiber-ELFs), `.disk_label*`, `FERRUM.TXT`,
+     `.VolumeIcon.icns`
    - Vorzugsweise direkt die aus dem verifizierten, Ed25519-signierten Release-`ferrumos.img@@1048576`
      per `mcopy` nach `/tmp/ferrum-rel-stage` extrahierten Dateien (nicht den lokalen Dev-Build)
-     synchronisieren, inkl. `.disk_label*` auch unter `System/Library/CoreServices/`, sofern vorhanden.
-3. Eingebetteten Versionsstring (`X.Y.Z+<hash>`) in `BOOTX64.EFI` und `boot.efi` gegenprüfen, `sync`
-   ausführen und per `udisksctl unmount -b /dev/sdX1` sauber aushängen.
+     synchronisieren, inkl. `.disk_label*` (`+h`) auch unter `System/Library/CoreServices/`, sofern vorhanden.
+3. Direkt auf dem gemounteten Stick per
+   `python3 scripts/verify-ferrum.py --pubkey config/kernel-signing.pub <mount>`
+   gegenprüfen, `sync` ausführen und per `udisksctl unmount -b /dev/sdX1` sauber aushängen.
 
 ## 6. `dev` auf die nächste Version & nächste Icon-Farbe vorbereiten
 
@@ -179,15 +203,18 @@ Zurück auf Branch `dev`:
 
 1. **Versionsnummer erhöhen (`vX.(Y+1).0`):**
    - `Cargo.toml` (`[workspace.package] version = "X.(Y+1).0"`)
-   - `Cargo.lock` synchronisieren (`cargo check -p ferrum-common` mit direktem Rust-Nightly-`PATH`), da `Cargo.lock` getrackt wird
+   - `Cargo.lock` synchronisieren (`cargo check -p ferrum-common` mit direktem Rust-Nightly-`PATH`), da
+     `Cargo.lock` getrackt wird
    - `scripts/make-usb-img.sh` (`BOOT_LABEL` & `BOOT_LABEL_ASCII`)
    - `scripts/update-usb-efi.sh` (`BOOT_LABEL` & `BOOT_LABEL_ASCII`)
 2. **Volume-Icon (`assets/ferrum.png`) auf die nächste Farbe aus `assets/icons.webp` (`01`..`15`) umstellen:**
-   - Aktuellen Farbstand per HSL (`magick <img.png> -alpha off -colorspace HSL -format "H=%[fx:round(mean.r*360)]°\n" info:`)
+   - Aktuellen Farbstand per HSL
+     (`magick <img.png> -alpha off -colorspace HSL -format "H=%[fx:round(mean.r*360)]°\n" info:`)
      gegen den Vorgänger-Release und `assets/icons.webp` prüfen, damit der Farbton garantiert **vorwärts**
      in der Palette wandert (Referenzwerte: `v0.4` = `04` Azur `203°`, `v0.5` = `05` Türkis `188°`,
      `v0.6` = `06` Mintgrün `168°`, `v0.7` = `07` Smaragdgrün `152°`, `v0.8` = `08` Grün `136°`,
-     `v0.9` = `09` `120°`, `v0.10` = `10` `104°`, `v0.11` = `11` `89°`, `v0.12` = `12` `73°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
+     `v0.9` = `09` `120°`, `v0.10` = `10` `104°`, `v0.11` = `11` `89°`, `v0.12` = `12` `73°`,
+     `v0.13` = `13` Goldgelb `57°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
    - Im `magick`-Format-String keine `% `-Sequenzen verwenden; exakt `"H=%[fx:round(mean.r*360)]°\n"` nutzen.
    - Farbton unter Erhalt des Alpha-Kanals zuerst auf eine Vorschau-Datei verschieben
      (`magick assets/ferrum.png -modulate 100,100,<hue_faktor> /tmp/ferrum-next.png`), visuell + per HSL

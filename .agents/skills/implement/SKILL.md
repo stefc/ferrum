@@ -100,12 +100,14 @@ Starte genau einen autonomen Subagenten (`invoke_subagent` mit `TypeName: "self"
 - **Pflichtlektüre vor dem ersten Edit:**
   - `<wt>/AGENTS.md`
   - `<wt>/.agents/skills/ferrum-hardware-bringup/SKILL.md`
-  - Skill `ferrum-qemu-testing` + globaler Skill `rust-uefi-qemu-testing` (u. a. Nightly-`PATH` ohne Rustup-Proxy!)
+  - Skill `ferrum-qemu-testing` + globaler Skill `rust-uefi-qemu-testing` (u. a. Nightly-`PATH` ohne
+    Rustup-Proxy!)
   - `<wt>/docs/planning/M<N>.md` und alle Phasenpläne `1..n`
   - relevanter Spezifikations-Kontext laut Plan (z. B. `docs/PROCESS_IPC_SPEC.md`,
     `docs/NVRAM_SPEC.md`, `docs/backlog-plan.md`).
 - **Build- & Repo-Invarianten:**
-  - Vor `cargo`/`make`: `export PATH="${HOME}/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin:${PATH}"`
+  - Vor `cargo`/`make`:
+    `export PATH="${HOME}/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin:${PATH}"`
   - Code-Kommentare, neue Doku und Commit-Messages auf **Deutsch**; keine lokalen Benutzerpfade.
   - Keine Build-Artefakte (`target/`, `*.efi`, `*.img`, `*.raw`, `*.log`, `config/*.key`) committen.
   - `overflow-checks = true`, `alloc_zeroed`-Niche-Sicherheit, Zero-SIMD-IRQs,
@@ -121,16 +123,24 @@ Starte genau einen autonomen Subagenten (`invoke_subagent` mit `TypeName: "self"
      auf Branch `implement` anlegen (z. B. `feat(m<N>): Phase <k> – <Kurztitel>`).
   4. **Sofort nach dem Commit** den Aufrufer über `send_message` an
      `<caller_conversation_id>` kurz benachrichtigen:
-     > `Phase <k>/<n> abgeschlossen — Commit <hash> (<Titel>) | Checks: <kurzes Ergebnis> | Weiter mit: Phase <k+1> (<Kurztitel>)`
+     >
+     `Phase <k>/<n> abgeschlossen — Commit <hash> (<Titel>) | Checks: <kurzes Ergebnis> | Weiter mit: Phase <k+1> (<Kurztitel>)`
      Danach **ohne Rückfrage** direkt mit Phase `k + 1` fortfahren (außer bei einem echten
      Blocker, der nicht im Worktree lösbar ist).
 - **End-Abnahme nach Phase `n`:**
   - Alle Definition-of-Done-Gates aus `M<N>.md` komplett ausführen (typisch `make check`,
     `make test`, `make clippy`, `make esp-release`/`make image-release`,
-    `python3 scripts/check-stack-sizes.py` (Frames & Call-Chain), `llvm-nm`
-    Feature-/Bootloader-Isolation, `llvm-objdump` Core-2-Duo-ISA-Check und bei
-    Bare-Metal-/SMP-Milestones `make test-qemu-smoke` inkl. aktivem QEMU-Aufruf aller neu
-    hinzugefügten Shell-/Bench-Befehle sowie Fault-/Eviction-Pfade).
+    `python3 scripts/check-stack-sizes.py` (Frames & Call-Chain),
+    `python3 scripts/check-driver-isolation.py --strict` (`0` Ring-0-HAL-Symbole),
+    `scripts/verify-ferrum.py`, `llvm-objdump` Core-2-Duo-ISA-Check (`forbidden=0` über alle
+    Ring-3-ELFs + `kernel.a1181` + `BOOTIA32.EFI`) und bei Bare-Metal-/SMP-Milestones
+    `make test-qemu-smoke` inkl. aktivem QEMU-Aufruf aller neu hinzugefügten Shell-/Bench-Befehle
+    sowie Fault-/Eviction-Pfade).
+  - **Strikte Ziel-Gate-Regel (keine „Übergangs-Reste“):** Definiert der Plan ein quantitatives
+    Architektur- oder Sicherheits-Gate (z. B. `0` Ring-0-HAL-Symbole per `--strict`, `forbidden=0`),
+    darf die Abschlussphase **nicht** mit einer weichen/nicht-strikten Variante oder verbliebenen
+    Übergangs-Resten als abgeschlossen gemeldet werden — das Gate muss im `--strict`-Modus mit
+    Exit-Code `0` bestehen und in `Makefile`/CI verankert sein.
   - Sauberes `git -C <wt> status --short` sicherstellen (keine uncommitteten Reste).
   - **Keinen** Merge nach `dev` und keinen `git push` im Subagenten durchführen.
   - Abschlussbericht per `send_message` an `<caller_conversation_id>` senden:
