@@ -2,7 +2,8 @@
 name: ferrum-release-workflow
 description: >-
   Use this skill whenever preparing, merging, tagging, verifying, or publishing a FerrumOS GitHub
-  release (`dev` -> `main` -> `release/vX.Y.Z`), formatting release notes, backfilling QEMU
+  release (`dev` -> `main` -> `release/vX.Y` with SemVer tag `vX.Y.Z`, hotfixes landing on the
+  same `release/vX.Y` branch and tagging `vX.Y.(Z+1)`), formatting release notes, backfilling QEMU
   screenshots into release descriptions, syncing the final release to the FERRUMOS USB stick,
   or bumping `dev` to the next version and volume icon color after a release.
 ---
@@ -53,24 +54,41 @@ Vor dem Start des Releases auf `dev` sicherstellen:
      *(Danach den lokalen unpushten Merge-Commit ggf. mit `git reset --soft <lokaler-folgestand>` zurücknehmen, ohne fremde Commits zu überschreiben.)*
 4. PR in `main` mergen (`gh pr merge <nr> --merge`) und lokalen Stand holen (`git fetch origin main`).
 
-## 2. Pflichtschritt: `release/vX.Y.Z`-Branch pushen (CI-Trigger!)
+## 2. Pflichtschritt: Zweistelligen `release/vX.Y`-Branch pushen (CI-Trigger & SemVer-Tag `vX.Y.Z`!)
 
-> **Wichtig:** `.github/workflows/release.yml` triggert auf `push` auf Branches `release/v*`! Ein bloßes
-> `gh release create` auf `main` legt weder den Release-Branch an noch baut es die CI-Release-Assets.
+> **Release-Branch-Konvention (ab `v0.11+` / künftigen Releases):**
+> - Der Release-Branch trägt **nur zwei Versionsstellen**: **`release/vX.Y`** (z. B. `release/v0.11`,
+>   `release/v0.12`) — **kein** Patch-Suffix wie `release/v0.11.0`.
+> - **Hotfixes** (`hotfix/vX.Y.(Z+1)-<slug>`, vgl. Skill `hotfix`) landen direkt in **demselben**
+>   Branch `release/vX.Y`.
+> - Die **reale SemVer-Version** wird ausschließlich per **Git-Tag** markiert: **`vX.Y.0`**, nach dem
+>   ersten Hotfix **`vX.Y.1`**, danach **`vX.Y.2`** usw. (abgeleitet aus `Cargo.toml`
+>   `[workspace.package] version`!).
+> - **Wichtig:** `.github/workflows/release.yml` triggert auf `push` auf Branches `release/v*`! Ein
+>   bloßes `gh release create` auf `main` legt weder den Release-Branch an noch baut es die
+>   CI-Release-Assets. *(Hinweis für `.github/workflows/release.yml`: Vor dem ersten
+>   zweistelligen `release/vX.Y`-Push sicherstellen, dass `TAG` und `BOOT_LABEL` im Workflow aus
+>   `Cargo.toml` `[workspace.package] version` statt aus `${GITHUB_REF_NAME#release/}` gelesen
+>   werden — sonst würde das Tag nur `vX.Y` statt `vX.Y.Z` heißen!)*
 
 ```bash
-git push origin origin/main:refs/heads/release/vX.Y.Z
+git push origin origin/main:refs/heads/release/vX.Y
 ```
 
 - **Release-Gates in `release.yml` (ab `v0.6.0`):** Das Workflow-Secret `FERRUM_SIGNING_KEY` muss zu
   `config/kernel-signing.pub` passen; gebaut wird mit `REQUIRE_SIGNED=1`, Dual-EFI (`BOOTX64.EFI` +
   `BOOTIA32.EFI`), `scripts/check-stack-sizes.py` sowie kryptografischer `FRLZ4K v2`-Prüfung aller
   vier Kernels (`a1181`..`a1502`).
-- Workflow überwachen (`gh run list --branch release/vX.Y.Z` / `gh run watch <id> --exit-status`), bis der
-  `Release`-Workflow grün durchgelaufen ist.
-- **Hinweis bei späterem Rebuild eines bestehenden `release/vX.Y.Z`-Branches:** `softprops/action-gh-release@v2`
-  behält hochgeladene Assets (`ferrum-vX.Y.Z.png`), setzt aber den Release-Body zurück – danach prüfen,
-  ob Release-Notes und Screenshot-Link noch im Body stehen, und ggf. über `--notes-file` erneut setzen.
+- Workflow überwachen (`gh run list --branch release/vX.Y` / `gh run watch <id> --exit-status`), bis der
+  `Release`-Workflow grün durchgelaufen ist und Tag **`vX.Y.Z`** erzeugt hat.
+- **Hinweis bei Hotfix-Builds / späterem Rebuild auf `release/vX.Y`:** Jedes Patch-Release erhöht
+  zuvor `Cargo.toml` (`version = "X.Y.(Z+1)"`) und bekommt sein eigenes Tag `vX.Y.(Z+1)`; wird
+  ein bestehendes Tag erneut gebaut, behält `softprops/action-gh-release@v2` hochgeladene Assets
+  (`ferrum-vX.Y.Z.png`), setzt aber den Release-Body zurück – danach prüfen, ob Release-Notes und
+  Screenshot-Link noch im Body stehen, und ggf. über `--notes-file` erneut setzen.
+- **Historische Bestands-Branches:** Ältere dreistellige Branches (`release/v0.1.0`..`release/v0.11.0`)
+  bleiben aus Historiengründen unverändert; alle neuen Releases und künftigen Hotfix-Linien nutzen
+  `release/vX.Y`.
 
 ## 3. Release-Asset- & Tag-Verifikation
 

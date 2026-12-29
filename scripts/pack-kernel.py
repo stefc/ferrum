@@ -54,6 +54,116 @@ TARGET_IDS = {
     "a1425": 3,
     "a1502": 4,
 }
+TARGET_NAMES = {v: k for k, v in TARGET_IDS.items()}
+
+
+def _resolve_pubkey_bytes(ed_mod, pubkey_arg: str | None) -> bytes:
+    if pubkey_arg:
+        cleaned = pubkey_arg.strip()
+        if len(cleaned) == 64 and all(c in "0123456789abcdefABCDEF" for c in cleaned):
+            return bytes.fromhex(cleaned)
+        return ed_mod.load_key_bytes(cleaned, 32)
+    default_pub = os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config", "kernel-signing.pub")
+    )
+    return ed_mod.load_key_bytes(default_pub, 32)
+
+
+def verify_packed_kernel(
+    container_path: str,
+    pubkey_arg: str | None = None,
+    allow_unsigned_v1: bool = False,
+) -> dict:
+    """Prüft einen gepackten FRLZ4K-Kernel (Ed25519-Signatur, LZ4, CRC-32 & ELF64-W^X)."""
+    with open(container_path, "rb") as fh:
+        data = fh.read()
+    if len(data) < HEADER_V1_SIZE:
+        raise ValueError("Datei zu kurz fuer einen FRLZ4K-Header.")
+
+    magic = data[:8]
+    ed_mod = _load_ed25519_module()
+    pubkey = _resolve_pubkey_bytes(ed_mod, pubkey_arg)
+
+    if magic == MAGIC_V2:
+        if len(data) < HEADER_V2_SIZE:
+            raise ValueError("Abgeschnittener FRLZ4K-v2-Header.")
+        _m, raw_len, comp_len, expected_crc, flags, signature = struct.unpack_from(
+            HEADER_V2_FMT, data, 0
+        )
+        if flags & ~0xFF:
+            raise ValueError(f"Unbekannte FRLZ4K-v2-Flags: 0x{flags:08X}")
+        target_id = flags & 0xFF
+        target_name = TARGET_NAMES.get(target_id, f"unknown({target_id})")
+        payload = data[HEADER_V2_SIZE:]
+        if len(payload) != comp_len:
+            raise ValueError(
+                f"FRLZ4K-v2-Payload-Laenge ({len(payload)}) != Header ({comp_len})."
+            )
+        signed_msg = SIGN_DOMAIN + data[:HEADER_V1_SIZE] + payload
+        if not ed_mod.ed25519_verify(pubkey, signed_msg, signature):
+            raise ValueError("Ed25519-Signaturpruefung fuer FRLZ4K v2 fehlgeschlagen!")
+        version = 2
+        signed = True
+    elif magic == MAGIC_V1:
+        if not allow_unsigned_v1:
+            raise ValueError(
+                "Unsignierter FRLZ4K-v1-Container (Dev/CI) — fuer Release-Verifikation abgelehnt "
+                "(nutze --allow-unsigned-dev fuer Dev-Builds)."
+            )
+        _m, raw_len, comp_len, expected_crc, flags = struct.unpack_from(HEADER_V1_FMT, data, 0)
+        if flags != 0:
+            raise ValueError(f"Unerwartete FRLZ4K-v1-Flags: 0x{flags:08X}")
+        target_id = 0
+        target_name = "any"
+        payload = data[HEADER_V1_SIZE:]
+        if len(payload) != comp_len:
+            raise ValueError(
+                f"FRLZ4K-v1-Payload-Laenge ({len(payload)}) != Header ({comp_len})."
+            )
+        version = 1
+        signed = False
+    else:
+        raise ValueError(f"Unbekannter FRLZ4K-Header: {magic!r}")
+
+    if raw_len == 0 or raw_len > MAX_KERNEL_RAW_BYTES:
+        raise ValueError(f"Ungueltige unkomprimierte Groesse: {raw_len}")
+
+    elf_bytes = lz4_decompress_block(payload, raw_len)
+    actual_crc = zlib.crc32(elf_bytes) & 0xFFFF_FFFF
+    if actual_crc != expected_crc:
+        raise ValueError(
+            f"CRC-32-Abweichung nach LZ4-Entpacken: 0x{actual_crc:08X} != 0x{expected_crc:08X}"
+        )
+    validate_elf64_x86_64(elf_bytes)
+
+    # PT_LOAD W^X-Check auf dem entpackten ELF64-Kernel
+    e_entry, e_phoff = struct.unpack_from("<QQ", elf_bytes, 24)
+    e_phentsize, e_phnum = struct.unpack_from("<HH", elf_bytes, 54)
+    load_count = 0
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        p_type, p_flags, _poff, p_vaddr, _ppaddr, _pfsz, _pmsz, _palign = struct.unpack_from(
+            "<IIQQQQQQ", elf_bytes, off
+        )
+        if p_type == 1:  # PT_LOAD
+            load_count += 1
+            if (p_flags & 0x3) == 0x3:  # PF_X (1) | PF_W (2)
+                raise ValueError(f"W^X-Verstoss im entpackten Kernel-ELF64 @ 0x{p_vaddr:x}")
+
+    has_user_pubkey = pubkey in elf_bytes
+    return {
+        "version": version,
+        "signed": signed,
+        "target_id": target_id,
+        "target_name": target_name,
+        "compressed_bytes": len(data),
+        "uncompressed_bytes": raw_len,
+        "crc32": actual_crc,
+        "entry": e_entry,
+        "loads": load_count,
+        "embeds_user_pubkey": has_user_pubkey,
+        "pubkey_hex": pubkey.hex(),
+    }
 
 
 def _load_ed25519_module():
@@ -277,7 +387,7 @@ def pack_kernel(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Packt einen FerrumOS-ELF64-Kernel als FRLZ4K v1 (Dev/CI) oder v2 (Ed25519-signiert)."
+        description="Packt oder verifiziert einen FerrumOS-ELF64-Kernel (FRLZ4K v1 Dev/CI oder v2 Ed25519-signiert)."
     )
     parser.add_argument("--target", help="Explizite KernelTargetId (any|a1181|a1278|a1425|a1502)")
     parser.add_argument(
@@ -285,9 +395,45 @@ def main() -> int:
         action="store_true",
         help="Erzwingt Ed25519-Signierung als FRLZ4K v2 über FERRUM_SIGNING_KEY",
     )
-    parser.add_argument("input_elf", help="Pfad zum unkomprimierten ELF64-Kernel")
-    parser.add_argument("output_img", help="Zielpfad (z. B. kernel.a1278)")
+    parser.add_argument(
+        "--verify",
+        metavar="KERNEL_IMG",
+        help="Prüft einen gepackten FRLZ4K-Kernel-Container (Ed25519-Signatur, LZ4, CRC-32 & ELF64-W^X)",
+    )
+    parser.add_argument(
+        "--pubkey",
+        help="Pfad zur Public-Key-Datei oder 64-stelliger Hex-String (Default: config/kernel-signing.pub)",
+    )
+    parser.add_argument(
+        "--allow-unsigned-dev",
+        action="store_true",
+        help="Erlaubt beim --verify auch unsignierte FRLZ4K-v1-Container aus Dev/CI-Builds",
+    )
+    parser.add_argument("input_elf", nargs="?", help="Pfad zum unkomprimierten ELF64-Kernel")
+    parser.add_argument("output_img", nargs="?", help="Zielpfad (z. B. kernel.a1278)")
     args = parser.parse_args()
+
+    if args.verify:
+        info = verify_packed_kernel(
+            args.verify,
+            pubkey_arg=args.pubkey,
+            allow_unsigned_v1=args.allow_unsigned_dev,
+        )
+        sig_state = (
+            f"Ed25519 OK (pubkey={info['pubkey_hex'][:16]}...)"
+            if info["signed"]
+            else "UNSIGNED (FRLZ4K v1 dev/ci)"
+        )
+        print(
+            f"VERIFY OK: {args.verify} (FRLZ4K v{info['version']}, target={info['target_name']}, "
+            f"{info['compressed_bytes']} -> {info['uncompressed_bytes']} B, "
+            f"crc32=0x{info['crc32']:08X}, entry=0x{info['entry']:X}, "
+            f"loads={info['loads']}, W^X=OK, {sig_state})"
+        )
+        return 0
+
+    if not args.input_elf or not args.output_img:
+        parser.error("Beim Packen müssen input_elf und output_img angegeben werden.")
     pack_kernel(args.input_elf, args.output_img, args.target, force_sign=args.sign)
     return 0
 

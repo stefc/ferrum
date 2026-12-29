@@ -110,7 +110,7 @@ ferrum/
 ├── assets/                          # Bootscreen-GIF, Volume-Icon (ferrum.png), Diagramme & FGF-Showcase
 ├── config/
 │   ├── cities.yml                   # Städte-/Zeitzonen- & H3-Koordinatenliste
-│   └── kernel-signing.pub           # Eingebetteter Ed25519-Public-Key für FRLZ4K-v2-Kernel
+│   └── kernel-signing.pub           # Offizieller Ed25519-Public-Key (Kernel FRLZ4K v2 & Ring-3-ELF64)
 ├── crates/
 │   ├── boot/                        # Dual-EFI-Bootloader (ferrum-boot: 64-/32-Bit-EFI, ELF64, GOP/UGA)
 │   ├── common/                      # no_std-Typen, BootInfo-ABI, Ed25519, FRLZ4K, Splash-Font & Audio-Synth
@@ -145,7 +145,9 @@ ferrum/
 │   ├── make-usb-img.sh              # Erstellt bootfähige GPT/FAT32-USB-Images (auch Multi-Target)
 │   ├── update-usb-efi.sh            # Aktualisiert EFI-Binaries, Kernel & Labels auf vorhandenem USB-Stick
 │   ├── make-volume-icon.sh          # Apple-EFI-.VolumeIcon.icns-Pipeline (inkl. make-disk-label.sh)
-│   ├── pack-kernel.py               # LZ4-Kernel-Packer & Ed25519-Signierung (FRLZ4K v1/v2)
+│   ├── pack-kernel.py               # LZ4-Kernel-Packer, Ed25519-Signierung & Verifikation (FRLZ4K v1/v2)
+│   ├── sign-user-elf.py             # Bettet APP1/SIG1-PT_NOTE in Ring-3-ELF64 ein & prüft Ed25519
+│   ├── verify-ferrum.py             # Prüft Bootloader-PE, FRLZ4K/ELF64-Kernel, Ring-3-ELFs & ferrumos.img
 │   ├── check-stack-sizes.py         # Prüft maximale Release-Kernel-Stack-Größen
 │   ├── run-qemu.sh                  # QEMU + OVMF Start-Skript
 │   └── ...                          # Key-Hilfsskripte, USB-Mount-Helfer & Font-/FGF-Generatoren
@@ -179,6 +181,79 @@ sudo dd if=ferrumos.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
 Danach den Stick in das Ziel-MacBook (`A1181`, `A1278`, `A1425` oder `A1502`) einstecken und beim Einschalten die **Option**-Taste (`Alt`) gedrückt halten.
+
+---
+
+## Offizieller Public Key & Verifikation von Release-Artefakten
+
+Alle offiziellen ϜerrumΩΣ-Releases werden in GitHub Actions mit einem einzigen **Ed25519-Schlüsselpaar** (RFC 8032 / ZIP-215) signiert. Der zugehörige 32-Byte-Public-Key liegt im Repository unter [`config/kernel-signing.pub`](config/kernel-signing.pub):
+
+```text
+2d32a9620500e32819be4730cb1b490a4c630dbf5b17643a5d29e5697a241c04
+```
+
+### Dreistufige Vertrauenskette
+
+| Stufe | Artefakt | Binärformat | Was geprüft wird |
+|---|---|---|---|
+| **1. Bootloader (Root of Trust)** | `ferrum-boot.efi`, `EFI/BOOT/BOOTX64.EFI`, `BOOTIA32.EFI`, `System/Library/CoreServices/boot.efi` | Microsoft **PE32+ (`x86_64`)** bzw. **PE32 (`i386`)**, `EFI_APPLICATION` | SHA-256 gegen `SHA256SUMS.txt`, gültige PE/COFF-Header, striktes **PE-`W^X`** (keine Sektion gleichzeitig `WRITE \| EXECUTE`) sowie exakte Einbettung des offiziellen 32-Byte-Ed25519-Public-Keys in `.rdata` *(Legacy-MacBooks `A1181`–`A1502` besitzen kein UEFI-Secure-Boot/Authenticode)*. |
+| **2. Kernel** | `EFI/BOOT/kernel.a1181`, `kernel.a1278`, `kernel.a1425`, `kernel.a1502` | **`FRLZ4K v2`**-Container (`88 B` Header + LZ4-gepacktes Higher-Half-**`ELF64`**) | **Ed25519-Signatur** über `"FerrumOS-Kernel-v2\0" \|\| header[0..24] \|\| lz4_payload` vor dem Entpacken, danach LZ4-Dekomprimierung, IEEE-CRC-32, `ELF64`-`W^X` und eingebetteter User-ELF-Public-Key im entpackten Kernel. |
+| **3. Ring-3-Utilities** | `EFI/FERRUM/coreutils.elf` .. `hudutils.elf` (`8` Binaries, `65` Applets) | Statisches Lower-Half-**`ELF64`** mit `PT_NOTE` (`FERRUM`: `APP1` + `SIG1`) | **Ed25519-Signatur** (`SIG1`, `key_id = 1`) über `"ferrum-elf64-v1\0" \|\| Header \|\| APP1 \|\| alle PT_LOAD-Segmente`, `0` `PT_INTERP`, `4-KiB`-Alignment, Lower-Half-Adressgrenzen und striktes **`W^X`**. |
+
+### Artefakte prüfen mit `scripts/verify-ferrum.py`
+
+Das Skript [`scripts/verify-ferrum.py`](scripts/verify-ferrum.py) benötigt ausschließlich die **Python-3-Standardbibliothek** (für komplette `ferrumos.img`-Abbilder zusätzlich `mtools`/`mcopy`) und erkennt PE-Bootloader, `FRLZ4K`-Kernel, `ELF64`-Binaries, GPT-Images sowie gemountete USB-Sticks automatisch. Ohne `--pubkey` wird [`config/kernel-signing.pub`](config/kernel-signing.pub) genutzt; alternativ kann der 64-stellige Hex-Key direkt übergeben werden:
+
+#### Komplettes Release (`ferrumos.img` + `ferrum-boot.efi`) oder USB-Stick auf einmal prüfen
+
+```bash
+# Prüft SHA256SUMS.txt, BOOTX64.EFI, BOOTIA32.EFI, boot.efi, alle 4 Kernel & alle 8 Ring-3-ELFs
+python3 scripts/verify-ferrum.py ferrum-boot.efi ferrumos.img \
+  --sha256sums SHA256SUMS.txt \
+  --pubkey 2d32a9620500e32819be4730cb1b490a4c630dbf5b17643a5d29e5697a241c04
+
+# Oder direkt einen eingehängten FERRUMOS-USB-Stick prüfen
+python3 scripts/verify-ferrum.py /run/media/$USER/FERRUMOS
+```
+
+#### 1. UEFI-Bootloader (`PE32+` / `PE32`) verifizieren
+
+```bash
+# Release-Download inkl. SHA256SUMS-Abgleich, PE-W^X & eingebettetem Root-of-Trust-Public-Key
+python3 scripts/verify-ferrum.py ferrum-boot.efi --sha256sums SHA256SUMS.txt
+
+# Einzelne 64-Bit- oder 32-Bit-EFI-Bootloader vom Stick / aus target/ prüfen
+python3 scripts/verify-ferrum.py \
+  /run/media/$USER/FERRUMOS/EFI/BOOT/BOOTX64.EFI \
+  /run/media/$USER/FERRUMOS/EFI/BOOT/BOOTIA32.EFI \
+  /run/media/$USER/FERRUMOS/System/Library/CoreServices/boot.efi
+```
+
+#### 2. Kernel (`FRLZ4K v2`-Container oder entpacktes `ELF64`) verifizieren
+
+```bash
+# Gepackten Release-Kernel prüfen (Ed25519-Signatur, LZ4-Entpacken, CRC-32 & inneres Kernel-ELF64)
+python3 scripts/verify-ferrum.py /run/media/$USER/FERRUMOS/EFI/BOOT/kernel.a1278
+
+# Alternativ direkt mit dem Kernel-Packer:
+python3 scripts/pack-kernel.py --verify /run/media/$USER/FERRUMOS/EFI/BOOT/kernel.a1278 \
+  --pubkey config/kernel-signing.pub
+
+# Lokalen Dev-Build (unsignierter FRLZ4K v1 oder rohes entpacktes Higher-Half-Kernel-ELF64) auf Struktur & W^X prüfen:
+python3 scripts/verify-ferrum.py --allow-unsigned-dev \
+  target/x86_64-unknown-none-ivy/release/ferrum-kernel
+```
+
+#### 3. Ring-3-Utilities (`ELF64` mit `PT_NOTE` `SIG1`/`APP1`) verifizieren
+
+```bash
+# Ein einzelnes oder alle 8 Ring-3-Utilities prüfen
+python3 scripts/verify-ferrum.py /run/media/$USER/FERRUMOS/EFI/FERRUM/*.elf
+
+# Alternativ direkt über das User-ELF-Signierskript:
+python3 scripts/sign-user-elf.py --verify /run/media/$USER/FERRUMOS/EFI/FERRUM/coreutils.elf \
+  --pubkey config/kernel-signing.pub --key-id 1
+```
 
 ---
 
