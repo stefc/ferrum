@@ -8,6 +8,7 @@
 //! - `services`: `HeapStatsReadOnly`, `TtyWriteOnly` & `ipctrace`-Ringpuffer
 
 pub mod clock_page;
+pub mod dma_mem;
 pub mod gateways;
 pub mod irq_ctrl;
 pub mod lease;
@@ -381,6 +382,73 @@ fn dispatch_sys_call(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> Sy
                 services::IpcTraceKind::Call,
                 caller,
                 vector as u32,
+                packed.op_code,
+                status,
+                crate::platform::read_tsc().wrapping_sub(t0),
+            );
+            SyscallReturnMode::SysretUser
+        }
+        HandleEntry::DmaPool {
+            domain_id,
+            bdf,
+            max_pages,
+            rights,
+        } => {
+            let res = dma_mem::dispatch_dma_pool(
+                caller,
+                domain_id,
+                bdf,
+                max_pages,
+                rights,
+                packed.op_code,
+                words,
+            );
+            let status = match res {
+                Ok(rep) => {
+                    frame.rax = 0;
+                    frame.rsi = rep[0];
+                    frame.rdx = rep[1];
+                    frame.r10 = rep[2];
+                    frame.r8 = rep[3];
+                    frame.r9 = rep[4];
+                    0i64
+                }
+                Err(e) => {
+                    frame.rax = e.as_u64();
+                    e as i64
+                }
+            };
+            services::record_trace(
+                services::IpcTraceKind::Call,
+                caller,
+                domain_id as u32,
+                packed.op_code,
+                status,
+                crate::platform::read_tsc().wrapping_sub(t0),
+            );
+            SyscallReturnMode::SysretUser
+        }
+        HandleEntry::DmaMem { dma_id, rights } => {
+            let res = dma_mem::dispatch_dma_mem(dma_id, rights, packed.op_code);
+            let status = match res {
+                Ok(rep) => {
+                    frame.rax = 0;
+                    frame.rsi = rep[0];
+                    frame.rdx = rep[1];
+                    frame.r10 = rep[2];
+                    frame.r8 = rep[3];
+                    frame.r9 = rep[4];
+                    0i64
+                }
+                Err(e) => {
+                    frame.rax = e.as_u64();
+                    e as i64
+                }
+            };
+            services::record_trace(
+                services::IpcTraceKind::Call,
+                caller,
+                dma_id,
                 packed.op_code,
                 status,
                 crate::platform::read_tsc().wrapping_sub(t0),

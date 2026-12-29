@@ -289,6 +289,33 @@ pub fn format_capls_entries(pid: ProcessId, entries: &[(u32, HandleEntry)], out:
                     if level_triggered { "level" } else { "edge" }
                 );
             }
+            HandleEntry::DmaPool {
+                domain_id,
+                bdf,
+                max_pages,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> dom={} bdf=0x{:04x} max={}pg",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    domain_id,
+                    bdf,
+                    max_pages
+                );
+            }
+            HandleEntry::DmaMem { dma_id, .. } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> dma#{}",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    dma_id
+                );
+            }
             HandleEntry::Empty => {}
         }
     }

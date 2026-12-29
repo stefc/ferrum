@@ -81,6 +81,7 @@ impl ProcessTable {
 
         self.wake_peers_on_death(pid);
         crate::ipc::irq_ctrl::mask_and_unbind_all_for_pid(pid);
+        let _ = crate::ipc::dma_mem::teardown_all_for_pid(pid);
         if let Some(sup) = supervisor {
             self.deliver_pulse_internal(sup, PULSE_CHILD_EXIT);
         }
@@ -140,6 +141,7 @@ impl ProcessTable {
 
         self.wake_peers_on_death(pid);
         crate::ipc::irq_ctrl::mask_and_unbind_all_for_pid(pid);
+        let _ = crate::ipc::dma_mem::teardown_all_for_pid(pid);
         if let Some(sup) = supervisor {
             self.deliver_pulse_internal(sup, PULSE_CHILD_FAULT);
         }
@@ -213,6 +215,7 @@ impl ProcessTable {
         let dead_pid = proc_box.id;
         let max_pa = crate::mm::paging::detect_max_phys_bits();
         crate::ipc::irq_ctrl::mask_and_unbind_all_for_pid(dead_pid);
+        let _ = crate::ipc::dma_mem::teardown_all_for_pid(dead_pid);
         proc_box.handles.clear_all();
         proc_box.state = ProcessState::Dead;
         proc_box.in_runqueue = false;

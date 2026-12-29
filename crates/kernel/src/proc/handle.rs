@@ -237,6 +237,18 @@ pub enum HandleEntry {
         level_triggered: bool,
         rights: u16,
     },
+    /// Kontingentierter `ZoneDma32`-DMA-Pool gebunden an eine `VT-d`-Domäne (`Phase B`).
+    DmaPool {
+        domain_id: u16,
+        bdf: u16,
+        max_pages: u16,
+        rights: u16,
+    },
+    /// Einzelner physisch zusammenhängender `ZoneDma32`-DMA-Puffer (`Phase B`).
+    DmaMem {
+        dma_id: u32,
+        rights: u16,
+    },
 }
 
 impl HandleEntry {
@@ -257,7 +269,9 @@ impl HandleEntry {
             | Self::VerifiedElf { rights, .. }
             | Self::DeviceMmio { rights, .. }
             | Self::PciDevice { rights, .. }
-            | Self::IrqControl { rights, .. } => rights,
+            | Self::IrqControl { rights, .. }
+            | Self::DmaPool { rights, .. }
+            | Self::DmaMem { rights, .. } => rights,
             Self::ReplyCap { .. } => RIGHT_CALL,
             Self::ProcessControl { .. } => RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
         }
@@ -408,6 +422,37 @@ impl HandleEntry {
                     rights: rights & requested_rights,
                 })
             }
+            Self::DmaPool {
+                domain_id,
+                bdf,
+                max_pages,
+                rights,
+            } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::DmaPool {
+                    domain_id,
+                    bdf,
+                    max_pages,
+                    rights: rights & requested_rights,
+                })
+            }
+            Self::DmaMem { dma_id, rights } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::DmaMem {
+                    dma_id,
+                    rights: rights & requested_rights,
+                })
+            }
         }
     }
 
@@ -425,6 +470,8 @@ impl HandleEntry {
             Self::DeviceMmio { .. } => "DeviceMmio",
             Self::PciDevice { .. } => "PciDevice",
             Self::IrqControl { .. } => "IrqControl",
+            Self::DmaPool { .. } => "DmaPool",
+            Self::DmaMem { .. } => "DmaMem",
         }
     }
 }

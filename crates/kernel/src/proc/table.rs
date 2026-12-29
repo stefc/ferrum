@@ -87,6 +87,7 @@ impl ProcessState {
 pub enum DynamicMappingKind {
     RamSharedOrKernelPage = 0,
     DeviceMmioBar = 1,
+    DmaBuffer = 2,
 }
 
 /// Verfolgt dynamische `sys_mem_map`-Bereiche eines Prozesses zum vollständigen Unmap beim Parken.

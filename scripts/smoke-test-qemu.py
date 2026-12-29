@@ -624,6 +624,61 @@ def main() -> int:
                 )
             )
 
+        # 4) A1502 + Intel VT-d (`intel-iommu`, M12 Phase 3): prüft DMAR-Parsing & aktive Ring-0-VT-d-Engine!
+        v_vtd = tmp / "vars-a1502-vtd.fd"
+        b_vtd = tmp / "boot-a1502-vtd.img"
+        shutil.copy2(ovmf_vars_src, v_vtd)
+        shutil.copy2(img, b_vtd)
+        c_vtd = [
+            "qemu-system-x86_64",
+            *a1502_cpu_args,
+            "-machine",
+            "q35,kernel-irqchip=split",
+            "-device",
+            "intel-iommu,intremap=off,caching-mode=on",
+            "-m",
+            "512M",
+            "-smp",
+            "2",
+            "-vga",
+            "std",
+            "-display",
+            "none",
+            "-serial",
+            "stdio",
+            "-no-reboot",
+            "-no-shutdown",
+            "-drive",
+            f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
+            "-drive",
+            f"if=pflash,format=raw,file={v_vtd}",
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro12,,1",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+            "-drive",
+            f"if=none,id=bootusb,format=raw,file={b_vtd}",
+            "-device",
+            "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+            "-drive",
+            f"if=none,id=nvme0,format=raw,file={disk_nvme_512}",
+            "-device",
+            "nvme,serial=FERRUMVTD01,drive=nvme0,logical_block_size=512,physical_block_size=512",
+        ]
+        vtd_markers = ["[KERNEL]", "[VTD] active", "[PCI]", "[USB]", "/boot/efi", *ring3_markers]
+        cases.append(
+            (
+                "a1502_vtd (Intel VT-d intel-iommu + NVMe + xHCI) -smp 2",
+                c_vtd,
+                vtd_markers,
+                max(args.timeout, 25.0),
+                ["[PROC-ERR]", "[VTD-ERR]"],
+                None,
+            )
+        )
+
         failed = 0
         for name, cmd, markers, to_s, forbidden, interactive in cases:
             ok, msg = run_case(name, cmd, markers, to_s, forbidden, interactive)

@@ -310,6 +310,48 @@ pub fn handle_sys_mem_map<B: FrameBackend>(
             });
             Ok(vaddr)
         }
+        HandleEntry::DmaMem { dma_id, rights } => {
+            if (rights & RIGHT_READ) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            if want_write && (rights & RIGHT_WRITE) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            let obj = {
+                let d = crate::ipc::dma_mem::DMA_MEM_TABLE.lock();
+                *d.get(dma_id).ok_or(Errno::InvalidHandle)?
+            };
+            let pages = obj.page_count;
+            let p = table.get_mut(caller_pid).ok_or(Errno::InvalidHandle)?;
+            let vaddr = choose_dyn_vaddr(&p.dyn_mappings, hint_vaddr, pages)?;
+            let mut pte_flags = PTE_PRESENT | PTE_USER | PTE_NX;
+            if want_write {
+                pte_flags |= PTE_WRITABLE;
+            }
+            for i in 0..pages {
+                let va = vaddr + (i as u64) * 4096;
+                let pa = obj.phys_base + (i as u64) * 4096;
+                if !map_user_4k(p.pml4_phys, va, pa, pte_flags, max_phys_bits, backend) {
+                    for j in 0..i {
+                        let _ = unmap_user_4k(
+                            p.pml4_phys,
+                            vaddr + (j as u64) * 4096,
+                            max_phys_bits,
+                            backend,
+                        );
+                    }
+                    return Err(Errno::OutOfMemory);
+                }
+                crate::arch::cpu_caps::tlb_flush_vaddr(p.pcid, va);
+            }
+            p.dyn_mappings.push(DynamicMapping {
+                vaddr,
+                page_count: pages,
+                writable: want_write,
+                kind: DynamicMappingKind::DmaBuffer,
+            });
+            Ok(vaddr)
+        }
         _ => Err(Errno::InvalidHandle),
     }
 }

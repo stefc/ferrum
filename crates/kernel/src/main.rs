@@ -446,6 +446,35 @@ fn log_stage_a_boot_code_reclaim(reclaimed_code_pages: u64, tty_srv: &mut tty::T
     tty_srv.push_log_str(rmsg.as_str());
 }
 
+/// Protokolliert den Intel-`VT-d`-Initialisierungsstatus in einem eigenen Stack-Frame (`Phase 3`).
+#[inline(never)]
+fn log_vtd_init_status(vtd: &mm::vtd::VtdSummary, tty_srv: &mut tty::TtySessionServer) {
+    let mut vmsg = StackBuf::<160>::new();
+    match vtd.mode {
+        mm::vtd::VtdMode::ActiveDomains => {
+            let _ = writeln!(
+                vmsg,
+                "[VTD] active drhd=0x{:X} ver=0x{:X} gsts=0x{:08X} sl={}L coherent={} cm={} rmrr={}",
+                vtd.drhd_phys,
+                vtd.version,
+                vtd.gsts,
+                vtd.levels,
+                u8::from(vtd.coherent),
+                u8::from(vtd.caching_mode),
+                vtd.rmrr_count,
+            );
+        }
+        mm::vtd::VtdMode::BypassDirectDma32 => {
+            let _ = writeln!(
+                vmsg,
+                "[VTD] mode=bypass (no DMAR table, ZoneDma32 direct DMA)"
+            );
+        }
+    }
+    serial_write_str(vmsg.as_str());
+    tty_srv.push_log_str(vmsg.as_str());
+}
+
 /// Legt `AcpiInfo` direkt auf dem Heap ab, um das Stack-Frame von `init_acpi_and_runtime`
 /// deutlich unter `1.400 B` zu halten (`[TD-33]`).
 #[inline(never)]
@@ -455,11 +484,9 @@ fn init_acpi_boxed(rsdp_addr: u64) -> alloc::boxed::Box<arch::acpi::AcpiInfo> {
             as *mut arch::acpi::AcpiInfo
     };
     assert!(!raw.is_null(), "OOM allocating AcpiInfo");
-    let info = arch::acpi::init(rsdp_addr);
-    unsafe {
-        raw.write(info);
-        alloc::boxed::Box::from_raw(raw)
-    }
+    let mut boxed = unsafe { alloc::boxed::Box::from_raw(raw) };
+    arch::acpi::init_into(rsdp_addr, &mut boxed);
+    boxed
 }
 
 /// Führt nach `mm::init()` die ACPI-/APIC-/Timer-Initialisierung und die Heap-Allokation
@@ -505,6 +532,8 @@ fn init_acpi_and_runtime(
         irq_if_flag,
         tty_srv,
     );
+    let vtd_summary = mm::vtd::init(&acpi_info_box);
+    log_vtd_init_status(&vtd_summary, tty_srv);
     drop(acpi_info_box);
 
     let serial_client = tty::SerialTtyClient::probe();
