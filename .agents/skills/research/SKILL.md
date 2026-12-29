@@ -39,8 +39,11 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
 ## 2. Cleanroom-Recherche & Planungsdokument (`docs/<slug>-plan.md`)
 
 1. **Code-IST- & Invarianten-Audit:**
-   - Prüfe den aktuellen Codebestand (auf `dev` bzw. `<wt>`), `AGENTS.md`, `docs/roadmap.md` und
-     `docs/backlog-plan.md` (höchste vergebene `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Nummer).
+   - Prüfe den aktuellen Codebestand (auf `<orig>`/`dev` **und** `<wt>`), `AGENTS.md`, `docs/roadmap.md`
+     sowie die höchste vergebene `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Nummer über **beide** Worktrees
+     hinweg (`rg -o "\[(TD|PERF|UX)-[0-9]+\]" <orig>/docs/backlog-plan.md <wt>/docs/backlog-plan.md | sort -u` →
+     `max(dev, research) + 1`), damit langlebige `research`-Commits beim späteren Merge niemals mit
+     Milestone-Closeout-Tickets auf `dev` kollidieren.
    - Wahre das **Cleanroom-Prinzip** (`MIT OR Apache-2.0`: für öffentlich dokumentierte UNIX-/CLI-Optionen
      bei Bedarf nach öffentlichen Manpages / POSIX-Spezifikationen im Internet via `search_web` suchen —
      niemals lokale Host-Binaries per `--help`/`strings`/Disassembly oder GPL-Quellen inspizieren) sowie alle

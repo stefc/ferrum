@@ -53,6 +53,11 @@ bereits in der Planungs- und QEMU-Phase abzufangen.
      vor **und** nach jedem Key `wait_smc_idle` mit `16-µs`-LPC-Settle-Pacing und `16-ms`-Timeout
      nutzen, `B0*`-Battery-Keys per Auto-Endianness + `BRSC`-Fallback dekodieren und bereits
      erfolgreiche Keys über `succeeded_keys_mask` gegen spätere Einzel-Timeouts schützen.
+6. **CPU-Generationsgrenzen & Hyper-Threading (`A1181` `2C/2T` .. `A1708` `2C/4T`) bei SMP/Scheduler/Timer:**
+   - **Kein `LZCNT`/`TZCNT` vor Haswell (`A1502`):** Auf `A1181`–`A1425` dekodiert `F3 0F BD` ohne `#UD` still als `REP BSR` → für Prioritäts-/Idle-Bitmaps explizit `BSR`/`BSF` (`mask != 0`) nutzen.
+   - **`ARAT` & Idle-States:** Vor Schlafzuständen jenseits `C1` zwingend `CPUID.06H:EAX[2]` (`ARAT`) prüfen (`A1181` ohne `ARAT` → nur `STI; HLT`, sonst stoppt der Local-APIC-Timer!).
+   - **Hyper-Threading (`2C/4T` auf `A1278`..`A1708`):** SMT-Siblings über `CPUID.0BH` (`01H`/`04H`-Fallback auf `A1181`) statt starrer APIC-ID-XOR-Masken ermitteln, Prozesse per Core-Spreading zuerst auf freie physische Kerne verteilen (`idle_phys` vor `idle_logical`), Spinlocks mit `PAUSE` versehen und TLB-Shootdowns pro logischem HT-Thread adressieren.
+   - **APIC & FPU:** Voraktiviertes `x2APIC` (`IA32_APIC_BASE.EXTD` auf `A1502`/`A1708`) neben `xAPIC`-MMIO abfangen; `FXSAVE64` (`512 B`, `A1181`) strikt von `XSAVE`/`XSAVEOPT` (`CPUID.0DH`, `align(64)`) trennen.
 
 ## 2. QEMU-Topologie: Jeder Treiberpfad muss lokal DMA ausführen
 
@@ -62,8 +67,10 @@ Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf ec
   Full-Speed-`usb-hub` direkt an `ehci.0`).
 - **Storage (ab M8):** Sowohl `ICH9 AHCI` als auch `-device nvme` ausschließlich mit separaten
   temporären Test-Images (`/tmp/*.raw`) in QEMU einbinden (niemals echte Host-/Mac-Volumes!).
-- **Core-2-Duo-ISA-Gate (`A1181`):** `BOOTIA32.EFI` und `x86_64-unknown-none-core2/release/ferrum-kernel`
-  per `/usr/bin/llvm-objdump -d` auf `0` AVX/VEX/SSE4.1-Instruktionen prüfen.
+- **Core-2-Duo- & Ivy-Bridge-ISA-Gate (`A1181`–`A1425`):** `BOOTIA32.EFI` und `x86_64-unknown-none-core2/release/ferrum-kernel`
+  per `/usr/bin/llvm-objdump -d` auf `0` AVX/VEX/SSE4.1/`invpcid`-Instruktionen sowie `core2`- **und**
+  `ivy/ferrum-kernel` auf `0` `lzcnt`/`tzcnt`-Instruktionen prüfen; SMP-/Scheduler-Änderungen zusätzlich
+  mit expliziter QEMU-HT-Topologie (`-smp 4,cores=2,threads=2`) testen.
 - **QEMU-`-smbios`- & Image-Pfad-Stolpersteine:** In `-smbios`-Argumenten müssen Kommas in
   Apple-Modellstrings verdoppelt werden (`MacBookPro9,,2`, `MacBookPro12,,1`, `MacBook5,,2`).
   Beim Prüfen von `target/ferrumos.img` per `mcopy` liegen `.disk_label*` unter `::/EFI/BOOT/`.
