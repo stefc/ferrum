@@ -1,29 +1,40 @@
 # M7 – Phase 5: Lock-freie Input-Event-Queue, Deutsches Tastaturlayout (`PC-DE` / `Mac-DE` / `US`) & Key-Repeat
 
-**Master-Plan:** [`M7.md`](M7.md) · **Vorherige Phase:** [`M7-phase-4-usb-interrupt-hid-keyboard.md`](M7-phase-4-usb-interrupt-hid-keyboard.md) ·
+**Master-Plan:** [`M7.md`](M7.md) · **Vorherige Phase:**
+[`M7-phase-4-usb-interrupt-hid-keyboard.md`](M7-phase-4-usb-interrupt-hid-keyboard.md) ·
 **Nächste Phase:** [`M7-phase-6-forge-glass-live-console.md`](M7-phase-6-forge-glass-live-console.md)  
-**Ziel-Release:** `v0.7.0` · **Voraussetzungen:** Unabhängig in Welle 1 implementierbar (konsumiert die `HidKeyTransition`-Semantik aus Phase 4)
+**Ziel-Release:** `v0.7.0` · **Voraussetzungen:** Unabhängig in Welle 1 implementierbar (konsumiert die
+`HidKeyTransition`-Semantik aus Phase 4)
 
 ---
 
 ## 1. Zielsetzung & Motivation
 
-Phase 5 implementiert die komplette hardwareunabhängige Tastatur-Verarbeitungsschicht des Kernels in einem neuen, rein in sicherem Rust
+Phase 5 implementiert die komplette hardwareunabhängige Tastatur-Verarbeitungsschicht des Kernels in einem
+neuen, rein in sicherem Rust
 (`#![forbid(unsafe_code)]` innerhalb von `input/`) geschriebenen Modulbaum `crates/kernel/src/input/` gemäß
 [`docs/roadmap.md` Sprint 7](../roadmap.md):
 
-1. **Zentrale Input-Event-Queue (`InputEventQueue<128>`):** Entkoppelt den USB-HID-Treiber-Poll sauber vom Konsolen-/Shell-Konsumenten, puffert
+1. **Zentrale Input-Event-Queue (`InputEventQueue<128>`):** Entkoppelt den USB-HID-Treiber-Poll sauber vom
+   Konsolen-/Shell-Konsumenten, puffert
    schnelle Tastenanschläge ohne Allokationen und zählt etwaige Drops transparent mit.
 2. **Vollständiges deutsches Tastaturlayout (`DeIso` + `MacDeIso`) & `UsAnsi`-Fallback:**
-   - Deckt das klassische **deutsche 105-Tasten-PC-ISO-Layout (`DeIso`)** für externe USB-Tastaturen komplett ab (`QWERTZ`, `ä ö ü Ä Ö Ü ß`,
-     `Shift`-Ziffernreihe `! " § $ % & / ( ) = ?`, `AltGr`-Ebene `@ € µ { [ ] } \ ~ |`, `< > |` auf Usage `0x64` sowie **Dead-Key-Automaten** für `^`
+   - Deckt das klassische **deutsche 105-Tasten-PC-ISO-Layout (`DeIso`)** für externe USB-Tastaturen komplett
+     ab (`QWERTZ`, `ä ö ü Ä Ö Ü ß`,
+     `Shift`-Ziffernreihe `! " § $ % & / ( ) = ?`, `AltGr`-Ebene `@ € µ { [ ] } \ ~ |`, `< > |` auf Usage
+     `0x64` sowie **Dead-Key-Automaten** für `^`
      und `` ´ `` / `` ` ` ).
-   - Ergänzt ein dediziertes **Apple-MacBook-Deutsch-Layout (`MacDeIso`)**, das automatisch aktiviert wird (bzw. per `kbd layout` umschaltbar ist),
-     wenn die Eingabe von einer Apple-Tastatur (`VID == 0x05AC`) stammt: behandelt den physischen Apple-ISO-Keycode-Tausch zwischen `0x35` (`< > |`
-     unten links) und `0x64` (`^ °` oben links) und unterstützt alle auf MacBook-Tastaturen aufgedruckten **`Option`-Kombinationen** (`Option+L = @`,
-     `Option+5/6 = [ ]`, `Option+7 = |`, `Option+Shift+7 = \`, `Option+8/9 = { }`, `Option+N = ~`, `Option+E = €`) **parallel** zu
+   - Ergänzt ein dediziertes **Apple-MacBook-Deutsch-Layout (`MacDeIso`)**, das automatisch aktiviert wird
+     (bzw. per `kbd layout` umschaltbar ist),
+     wenn die Eingabe von einer Apple-Tastatur (`VID == 0x05AC`) stammt: behandelt den physischen
+     Apple-ISO-Keycode-Tausch zwischen `0x35` (`< > |`
+     unten links) und `0x64` (`^ °` oben links) und unterstützt alle auf MacBook-Tastaturen aufgedruckten
+     **`Option`-Kombinationen** (`Option+L = @`,
+     `Option+5/6 = [ ]`, `Option+7 = |`, `Option+Shift+7 = \`, `Option+8/9 = { }`, `Option+N = ~`,
+     `Option+E = €`) **parallel** zu
      `Right-Option+Q = @`!
-3. **Deterministisches Software-Key-Repeat (`KeyRepeatEngine`):** Angetrieben vom `1000-Hz`-APIC-Timer (`400 ms` Ansprechverzögerung, `33 ms` /
+3. **Deterministisches Software-Key-Repeat (`KeyRepeatEngine`):** Angetrieben vom `1000-Hz`-APIC-Timer
+   (`400 ms` Ansprechverzögerung, `33 ms` /
    `~30 Hz` Wiederholrate, live anpassbar via `kbd rate`).
 
 ---
@@ -32,23 +43,31 @@ Phase 5 implementiert die komplette hardwareunabhängige Tastatur-Verarbeitungss
 
 > [!IMPORTANT]
 > **1. Warum Software-Key-Repeat im Kernel statt USB-HID-`SET_IDLE` Auto-Repeat?**
-> Viele billige externe USB-Tastaturen und manche interne Apple-HID-Controller ignorieren nicht-null `SET_IDLE`-Raten oder senden unregelmäßige
+> Viele billige externe USB-Tastaturen und manche interne Apple-HID-Controller ignorieren nicht-null
+> `SET_IDLE`-Raten oder senden unregelmäßige
 > Report-Stürme ohne Unterscheidung zwischen gehaltenen Modifiern und Zeichentasten.
-> - Mit `SET_IDLE(0)` sendet die USB-Hardware **nur echte physikalische Zustandsänderungen**, während `KeyRepeatEngine::tick(now_ms)` auf Basis
->   unseres HPET-kalibrierten `1000-Hz`-APIC-Timers auf **allen** vier MacBooks und in QEMU exakt identisches, ruckelfreies Typematic-Verhalten
+> - Mit `SET_IDLE(0)` sendet die USB-Hardware **nur echte physikalische Zustandsänderungen**, während
+>   `KeyRepeatEngine::tick(now_ms)` auf Basis
+>   unseres HPET-kalibrierten `1000-Hz`-APIC-Timers auf **allen** vier MacBooks und in QEMU exakt identisches,
+>   ruckelfreies Typematic-Verhalten
 >   (`Last-Key-Wins`) garantiert.
 
 > [!NOTE]
 > **2. `CapsLock`- vs. `Shift`-Semantik & Dead-Key-Ergonomie für die Shell:**
-> - **`CapsLock`** invertiert die Groß-/Kleinschreibung **ausschließlich bei Buchstaben** (`a..z` sowie `ä, ö, ü` → `A..Z`, `Ä, Ö, Ü`), lässt aber die
->   Ziffernreihe (`1..0`), `< >` und Satzzeichen unverändert (`CapsLock + 7` bleibt `'7'`, nicht `'/'` — exakt wie unter Linux und macOS!). Bei jedem
->   `CapsLock`-Press liefert der Übersetzer ein `LedSyncRequest`-Flag, damit der USB-Treiber die physische `CapsLock`-LED der Tastatur per
+> - **`CapsLock`** invertiert die Groß-/Kleinschreibung **ausschließlich bei Buchstaben** (`a..z` sowie
+>   `ä, ö, ü` → `A..Z`, `Ä, Ö, Ü`), lässt aber die
+>   Ziffernreihe (`1..0`), `< >` und Satzzeichen unverändert (`CapsLock + 7` bleibt `'7'`, nicht `'/'` — exakt
+>   wie unter Linux und macOS!). Bei jedem
+>   `CapsLock`-Press liefert der Übersetzer ein `LedSyncRequest`-Flag, damit der USB-Treiber die physische
+>   `CapsLock`-LED der Tastatur per
 >   `SET_REPORT` umschaltet.
-> - **Dead-Keys (`^` und `` ´ `` / `` ` ``):** Im deutschen Layout sind `^` (ohne Shift) und `` ´ `` / `` ` `` Tottasten. In einer
+> - **Dead-Keys (`^` und `` ´ `` / `` ` ``):** Im deutschen Layout sind `^` (ohne Shift) und `` ´ `` / `` ` ``
+>   Tottasten. In einer
 >   Betriebssystem-Shell braucht man `^` und `` ` ` ständig als Einzelzeichen:
 >   - `DeadKey + Space` → gibt sofort das Einzelzeichen (`'^'` bzw. `` '`' `` / `'´'`) aus.
 >   - `DeadKey + gleicher DeadKey` → gibt das Zeichen sofort aus (`^^` → `'^'`).
->   - `DeadKey + passender Vokal` → falls im Latin-1/ASCII-Zielumfang oder Fallback, sonst `DeadKey-Zeichen` gefolgt vom getippten Zeichen (kein
+>   - `DeadKey + passender Vokal` → falls im Latin-1/ASCII-Zielumfang oder Fallback, sonst `DeadKey-Zeichen`
+>     gefolgt vom getippten Zeichen (kein
 >     Zeichen geht jemals stumm verloren!).
 
 ---
@@ -72,7 +91,8 @@ flowchart LR
 ### 4.1 Event-Typen & Ring-Queue (`crates/kernel/src/input/{mod.rs,event.rs}`)
 
 #### [NEW] `crates/kernel/src/input/event.rs` & `crates/kernel/src/input/mod.rs`
-- `#![forbid(unsafe_code)]` für das gesamte `input`-Modul (Synchronisation erfolgt über das bereits sichere `crate::mm::sync::IrqSpinLock`).
+- `#![forbid(unsafe_code)]` für das gesamte `input`-Modul (Synchronisation erfolgt über das bereits sichere
+  `crate::mm::sync::IrqSpinLock`).
 - **Kerntypen:**
   ```rust
   #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,9 +153,11 @@ flowchart LR
   }
   ```
 - **`InputEventQueue<const N: usize = 128>`:**
-  - Statisch dimensionierter Ringpuffer (`events: [InputEvent; N]`, `head`, `tail`, `len`, `total_pushed: u64`, `dropped_overflow: u64`) ohne jede
+  - Statisch dimensionierter Ringpuffer (`events: [InputEvent; N]`, `head`, `tail`, `len`,
+    `total_pushed: u64`, `dropped_overflow: u64`) ohne jede
     Heap-Allokation.
-  - Bietet `push(&mut self, ev: InputEvent) -> bool`, `pop(&mut self) -> Option<InputEvent>`, `clear(&mut self)` sowie einen kleinen Diagnose-Ring der
+  - Bietet `push(&mut self, ev: InputEvent) -> bool`, `pop(&mut self) -> Option<InputEvent>`,
+    `clear(&mut self)` sowie einen kleinen Diagnose-Ring der
     letzten `16` rohen Events für `kbd --events`.
 
 ---
@@ -147,13 +169,17 @@ flowchart LR
   - **Sondertasten & Navigation (layoutunabhängig):**
     - `0x28` / `0x58` (KP Enter) → `DecodedKey::Enter`
     - `0x29` → `DecodedKey::Escape`
-    - `0x2A` → `DecodedKey::Backspace`, `0x4C` → `DecodedKey::Delete` (`MacDeIso`: zusätzlich `Fn+Backspace` falls gemeldet)
+    - `0x2A` → `DecodedKey::Backspace`, `0x4C` → `DecodedKey::Delete` (`MacDeIso`: zusätzlich `Fn+Backspace`
+      falls gemeldet)
     - `0x2B` → `DecodedKey::Tab`, `0x2C` → `DecodedKey::Unicode(' ')`
-    - `0x4F..=0x52` → `ArrowRight`, `ArrowLeft`, `ArrowDown`, `ArrowUp` (auf `MacDeIso`: `Cmd+Left/Right` → `Home`/`End`!)
+    - `0x4F..=0x52` → `ArrowRight`, `ArrowLeft`, `ArrowDown`, `ArrowUp` (auf `MacDeIso`: `Cmd+Left/Right` →
+      `Home`/`End`!)
     - `0x4A` / `0x4D` → `Home` / `End`, `0x4B` / `0x4E` → `PageUp` / `PageDown`
     - `0x3A..=0x45` → `Function(1..=12)`
-  - **`Ctrl`-Kombinationen:** `Ctrl + a..z` (ohne `AltGr`!) erzeugt deterministisch `DecodedKey::Control(1..=26)` (`Ctrl+C = 0x03`, `Ctrl+D = 0x04`,
-    `Ctrl+A = 0x01`, `Ctrl+E = 0x05`, `Ctrl+L = 0x0C`, `Ctrl+U = 0x15`, `Ctrl+W = 0x17`) — beachtet dabei den **`Y`/`Z`-Tausch** des aktiven deutschen
+  - **`Ctrl`-Kombinationen:** `Ctrl + a..z` (ohne `AltGr`!) erzeugt deterministisch
+    `DecodedKey::Control(1..=26)` (`Ctrl+C = 0x03`, `Ctrl+D = 0x04`,
+    `Ctrl+A = 0x01`, `Ctrl+E = 0x05`, `Ctrl+L = 0x0C`, `Ctrl+U = 0x15`, `Ctrl+W = 0x17`) — beachtet dabei den
+    **`Y`/`Z`-Tausch** des aktiven deutschen
     Layouts, sodass `Ctrl+Z` und `Ctrl+Y` auf der physisch beschrifteten Taste liegen!
   - **`DeIso`-Spezifika (Auswahl kritischer Shell-/Programmierer-Zeichen):**
     - `0x1C` → `'z'` / `'Z'`, `0x1D` → `'y'` / `'Y'`
@@ -165,12 +191,16 @@ flowchart LR
     - `0x30` (`+`) → `'+'` / `'*'` / `AltGr -> '~'`; `0x31` (`#`) → `'#'` / `'\''`
     - `0x36` (`,`) → `','` / `';'`; `0x37` (`.`) → `'.'` / `':'`; `0x38` (`-`) → `'-'` / `'_'`
     - `0x64` (`Non-US \ and |`) → `'<'` / `'>'` / `AltGr -> '|'`
-    - `0x35` (oben links) → Dead-Key `^` (mit `Shift` sofort `'°'`); `0x2E` (neben `ß`) → Dead-Key `'´'` (mit `Shift` Dead-Key `` '`' ``).
+    - `0x35` (oben links) → Dead-Key `^` (mit `Shift` sofort `'°'`); `0x2E` (neben `ß`) → Dead-Key `'´'` (mit
+      `Shift` Dead-Key `` '`' ` ).
   - **`MacDeIso`-Erweiterung (für `VID == 0x05AC`):**
-    - Tauscht vor dem Lookup Usage `0x35` und `0x64` (auf deutschen Apple-ISO-Keyboards sendet die Taste links neben `Left Shift` `0x35` für `< >` und
+    - Tauscht vor dem Lookup Usage `0x35` und `0x64` (auf deutschen Apple-ISO-Keyboards sendet die Taste links
+      neben `Left Shift` `0x35` für `< >` und
       die Taste unter `Esc` `0x64` für `^ °`!).
-    - Unterstützt `Left Option` und `Right Option` für die Mac-Sonderzeichen: `Option+L -> '@'`, `Option+Q -> '@'`, `Option+5 -> '['`,
-      `Option+6 -> ']'`, `Option+7 -> '|'`, `Option+Shift+7 -> '\\'`, `Option+8 -> '{'`, `Option+9 -> '}'`, `Option+N -> '~'` (sofort, ohne Dead-Key),
+    - Unterstützt `Left Option` und `Right Option` für die Mac-Sonderzeichen: `Option+L -> '@'`,
+      `Option+Q -> '@'`, `Option+5 -> '['`,
+      `Option+6 -> ']'`, `Option+7 -> '|'`, `Option+Shift+7 -> '\\'`, `Option+8 -> '{'`, `Option+9 -> '}'`,
+      `Option+N -> '~'` (sofort, ohne Dead-Key),
       `Option+E -> '€'`, `Option+M -> 'µ'`.
 
 ---

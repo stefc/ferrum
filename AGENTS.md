@@ -5,7 +5,7 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 # ϜerrumΩΣ – Agenten-Regeln
 
 ## Sprache & Kommunikation
-- Antworte auf Deutsch und halte Repo-Dokumentation (`README.md`, `docs/*`) sowie Code-Kommentare auf Deutsch.
+- **Sprache, Markdown-Lesbarkeit & Blueprint-Skizzen:** Antworte auf Deutsch und halte Repo-Dokumentation (`README.md`, `docs/*`) sowie Code-Kommentare auf Deutsch. Formatiere neue oder bearbeitete Markdown-Dokumente vor der Abnahme mit `python3 scripts/wrap-markdown.py -w 110 <pfade>` (und `--check`; Tabellen/Codeblöcke/Überschriften bleiben unberührt). Planungsdokumente (`docs/planning/M<N>.md`, `docs/<slug>-plan.md`) erhalten mindestens eine visuell per `read_file` geprüfte monochrome Blueprint-PNG-Zeichnung unter `assets/*.png` (`rsvg-convert`, Punktraster `#f7f7f5`, schraffierte Boxen, vgl. Skills `research` & `ferrum-milestone-kickoff`).
 - Gib ehrlich an, welche Tests/Prüfungen tatsächlich gelaufen sind und welche noch offen sind (z. B. echte MacBook-Hardware).
 - **Backlog- & GitHub-Ticket-Kürze (`docs/backlog-plan.md`, Skill `research`):** Halte jeden neuen Backlog-Punkt in `docs/backlog-plan.md` sowie den sichtbaren Haupttext zugehöriger GitHub-Tickets auf **maximal 4 Sätze** begrenzt (mit Code-IST-Abgleich und `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Querverweisen; optionale PNG-Skizze im Ticket direkt daneben, vollständiges Planungsdokument `docs/<slug>-plan.md` ungekürzt in einem `<details>`-Block angehängt). Freigegebene Einzel-Feature- oder Architektur-Pläne außerhalb eines aktiven `/implement`-Milestones werden standardmäßig über `.agents/skills/research/SKILL.md` im `.worktrees/research`-Worktree (`docs/` + `backlog-plan.md` + GitHub-Ticket) archiviert statt direkt auf `dev` implementiert.
 

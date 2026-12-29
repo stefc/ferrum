@@ -178,8 +178,10 @@ Passt ein offenes oder neu erfasstes Ticket fachlich in einen kommenden Mileston
 Führe nach jeder Änderung an `docs/backlog-plan.md` oder `docs/roadmap.md` innerhalb der Sandbox
 diese Prüfungen aus:
 
-1. **Pfad-Hygiene (`0` lokale Benutzer- oder `file://`-Pfade):**
+1. **Pfad-Hygiene & Zeilenumbruch (`0` lokale Benutzer-/ `file://`-Pfade, `<= 110` Zeichen):**
    ```bash
+   python3 scripts/wrap-markdown.py -w 110 docs/backlog-plan.md docs/roadmap.md
+   python3 scripts/wrap-markdown.py -w 110 --check docs/backlog-plan.md docs/roadmap.md
    ! rg -n "file://|/home/" docs/backlog-plan.md docs/roadmap.md
    ```
 2. **Vollständigkeits- & Link-Invariante:**

@@ -92,8 +92,10 @@ Reihenfolge zur Vermeidung eines Henne-Ei-Problems zwischen Ticketnummer `#<N>` 
      sowie die gewünschten Labels (z. B. `enhancement`). Notiere die vergebene Nummer `#<N>` und Node-ID.
 2. **Markdown-Dateien finalisieren, prüfen, committen & pushen:**
    - Trage `#<N>` in `<wt>/docs/<slug>-plan.md` und `<wt>/docs/backlog-plan.md` ein.
-   - Prüfe auf verbotene lokale Pfade:
+   - Prüfe auf verbotene lokale Pfade und sauberen Zeilenumbruch (`<= 110` Zeichen für Fließtext/Listen/Alerts):
      ```bash
+     python3 scripts/wrap-markdown.py -w 110 <wt>/docs/<slug>-plan.md <wt>/docs/backlog-plan.md
+     python3 scripts/wrap-markdown.py -w 110 --check <wt>/docs/<slug>-plan.md <wt>/docs/backlog-plan.md
      ! rg -n "file://|/home/" <wt>/docs/<slug>-plan.md <wt>/docs/backlog-plan.md
      ```
    - Stage **ausschließlich** die zu diesem Thema gehörenden Dateien (`docs/<slug>-plan.md`,

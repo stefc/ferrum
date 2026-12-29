@@ -1,10 +1,13 @@
 # Audio- & Boot-Performance-Verlauf
 
-Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf dem ϜerrumΩΣ-Test-USB-Stick fest, damit Fortschritte über Hardware- und Optimierungsschritte hinweg nachvollziehbar bleiben.
+Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf dem ϜerrumΩΣ-Test-USB-Stick
+fest, damit Fortschritte über Hardware- und Optimierungsschritte hinweg nachvollziehbar bleiben.
 
 > **Hinweis zur Vergleichbarkeit:**
 > - Bis einschließlich `v0.2.0` wurde `Pre-Render X ms / 2000 ms Audio` über die ersten `2.000 ms` gemessen.
-> - Ab `v0.3.0` (Early-DMA-Start) werden getrennt die HDA-Initialisierung (`Init X us`) und der erste Audio-Block (`Block0 Y us / 500 ms Audio` ab `BOOT_START_FRAME`) geloggt. Die Spalte *Normiert auf `2.000 ms`* ist bei `Block0` eine lineare `×4`-Hochrechnung und dient als Richtwert.
+> - Ab `v0.3.0` (Early-DMA-Start) werden getrennt die HDA-Initialisierung (`Init X us`) und der erste
+>   Audio-Block (`Block0 Y us / 500 ms Audio` ab `BOOT_START_FRAME`) geloggt. Die Spalte *Normiert auf
+>   `2.000 ms`* ist bei `Block0` eine lineare `×4`-Hochrechnung und dient als Richtwert.
 
 ## 1. MacBook Pro A1278 (`MacBookPro9,2`, `i5-3210M @ 2.50 GHz`, `1280×800`, `CS4206`)
 
@@ -28,7 +31,8 @@ Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf
 
 **Entwicklung auf dem A1278:**
 - **Soft-FP → AVX (v0.2.0):** `775–777 ms` → `41 ms` (~**19× schneller**).
-- **AVX (v0.2.0) → AVX + Optimierung (v0.3.0):** `41 ms` → ~`13,8 ms` hochgerechnet (~**3,0× schneller**, ca. **−66 %** Rechenzeit).
+- **AVX (v0.2.0) → AVX + Optimierung (v0.3.0):** `41 ms` → ~`13,8 ms` hochgerechnet (~**3,0× schneller**, ca.
+  **−66 %** Rechenzeit).
 - **Gesamt (Soft-FP → v0.3.0):** ~**56× schneller**.
 - **Time-to-first-sound (v0.3.0):** `19.540 µs + 3.459 µs = 22.999 µs` (~`23,0 ms`) bis DMA-Start.
 - **Echtzeit-Reserve (v0.3.0):** `3,459 ms` für `500 ms` Audio ≈ **0,69 %** CPU-Last (~145× Echtzeit).
@@ -78,7 +82,8 @@ Dieses Dokument hält reale Messwerte aus den `<timestamp>-boot.log`-Dateien auf
 
 ## 4. HAL-/DMA-Verifikation (v0.3.0 Regression)
 
-Alle drei Zielgeräte laufen mit `EFI_PCI_IO_PROTOCOL`-DMA (`alloc=0x0 map=0x0`, `ok=2`), nativem CORB/RIRB (`STS_preIC=0x0`, kein `(via IC)`) und sofort anlaufendem Stream (`SD_STS=0x20`, `SD_CTL=0x140002`):
+Alle drei Zielgeräte laufen mit `EFI_PCI_IO_PROTOCOL`-DMA (`alloc=0x0 map=0x0`, `ok=2`), nativem CORB/RIRB
+(`STS_preIC=0x0`, kein `(via IC)`) und sofort anlaufendem Stream (`SD_STS=0x20`, `SD_CTL=0x140002`):
 
 | Modell | Log-Datei | Strategie | Codec-SSID | `pci_io` | GPIO | `LPIB_2ms` | Init | `Block0` (500 ms) |
 |---|---|---|---|---|---|---:|---:|---:|
@@ -86,11 +91,14 @@ Alle drei Zielgeräte laufen mit `EFI_PCI_IO_PROTOCOL`-DMA (`alloc=0x0 map=0x0`,
 | **A1425** (`MacBookPro10,2`) | `A1425-20261220-132113-boot.log` | `intel-hda` | `106B:3B00` | `ja` (`ok=2`) | `0xE` | `24` | `19.289 µs` | `2.756 µs` |
 | **A1502** (`MacBookPro12,1`) | `A1502-20261220-131750-boot.log` | `cirrus-cs4208` | `106B:7B00` | `ja` (`ok=2`) | `0x1` | `20` | `31.776 µs` | `2.412 µs` |
 
-*(Nebenbefund: Auf dem A1502 meldet `8086:9CA0` keine PCIe-Capability (`cap 0x0`), auf Legacy-Offset `0x78` steht `0x800` – mit `EFI_PCI_IO_PROTOCOL` und `clflush`/`mfence` ohne Auswirkung.)*
+*(Nebenbefund: Auf dem A1502 meldet `8086:9CA0` keine PCIe-Capability (`cap 0x0`), auf Legacy-Offset `0x78`
+steht `0x800` – mit `EFI_PCI_IO_PROTOCOL` und `clflush`/`mfence` ohne Auswirkung.)*
 
 ## 5. GOP-Framebuffer-Cache (MTRR-Befund ab v0.3.0)
 
-Die neue MTRR-Diagnose (`ferrum_hal::video::inspect_framebuffer_caching`) zeigt auf **allen drei getesteten MacBooks** und in QEMU/OVMF, dass die Firmware den GOP-Framebuffer als **`UC (Uncacheable)`** statt `WC (Write-Combining)` mappt:
+Die neue MTRR-Diagnose (`ferrum_hal::video::inspect_framebuffer_caching`) zeigt auf **allen drei getesteten
+MacBooks** und in QEMU/OVMF, dass die Firmware den GOP-Framebuffer als **`UC (Uncacheable)`** statt
+`WC (Write-Combining)` mappt:
 
 | Modell | GOP-Auflösung / BAR | MTRR-Typ | Variable Range (`base` / `mask`) | Default-Typ |
 |---|---|---|---|---|
@@ -99,11 +107,18 @@ Die neue MTRR-Diagnose (`ferrum_hal::video::inspect_framebuffer_caching`) zeigt 
 | **A1502** (`MacBookPro12,1`) | `2560×1600` @ `0xB0000000` | **`UC`** | `0xA0000000` / `0x7FE0000000` (`vcnt=10`) | `WB` |
 | **QEMU/OVMF** | `1280×800` @ `0x80000000` | **`UC`** | `0x80000000` / `0x7F80000000` (`vcnt=8`) | `WB` |
 
-**Konsequenz:** Bei `UC` fallen auch Non-Temporal Streaming-Stores (`vmovntdq`) auf langsame, uncombinierte PCIe-Writes zurück. Der größte verbleibende Grafik-Sprung auf Retina (**A1425** `51,9 s`, **A1502** `22,3 s` Bootdauer-Ziel) liegt daher im **Umschalten des GOP-BARs auf `Write-Combining (WC)`** (spätestens über eigene PAT-Seitentabellen in Milestone 4).
+**Konsequenz:** Bei `UC` fallen auch Non-Temporal Streaming-Stores (`vmovntdq`) auf langsame, uncombinierte
+PCIe-Writes zurück. Der größte verbleibende Grafik-Sprung auf Retina (**A1425** `51,9 s`, **A1502** `22,3 s`
+Bootdauer-Ziel) liegt daher im **Umschalten des GOP-BARs auf `Write-Combining (WC)`** (spätestens über eigene
+PAT-Seitentabellen in Milestone 4).
 
 ## 6. M11 / `v0.11.1` End-to-End-Bootzeit & Ring-3-`ipcbench` auf echter Hardware (`0.11.155+b0f1689`)
 
-Am **2026-12-29** wurde das offiziell Ed25519-signierte Release **`v0.11.1`** (`0.11.155+b0f1689`, `FRLZ4K v2` + 8 signierte Ring-3-Utilities in `/EFI/FERRUM/*.elf`, inkl. `#18`-Re-Entranz-Fix) vom `FERRUMOS`-USB-Stick auf allen vier physischen Ziel-MacBooks gebootet und inkl. `ipcbench` (`RDTSC`-Mikrobenchmarks in `procutils.elf` → `ProcGateway::OP_PROC_IPCBENCH`) verifiziert (`[TD-29]`, [#52](https://github.com/stefc/ferrum/issues/52)):
+Am **2026-12-29** wurde das offiziell Ed25519-signierte Release **`v0.11.1`** (`0.11.155+b0f1689`, `FRLZ4K v2`
++ 8 signierte Ring-3-Utilities in `/EFI/FERRUM/*.elf`, inkl. `#18`-Re-Entranz-Fix) vom `FERRUMOS`-USB-Stick
+auf allen vier physischen Ziel-MacBooks gebootet und inkl. `ipcbench` (`RDTSC`-Mikrobenchmarks in
+`procutils.elf` → `ProcGateway::OP_PROC_IPCBENCH`) verifiziert (`[TD-29]`,
+[#52](https://github.com/stefc/ferrum/issues/52)):
 
 | Modell | Log-Datei (`2026-12-29`) | Bootzeit (USB, Erstboot inkl. `hw_dump`) | `FRLZ4K v2` (`Ed25519` + `LZ4` + `CRC-32`) | `splash_init_ms` | `ClockPage` Seqlock (`ns/op`) | `Cold spawn` → `date` → `park` (`µs`) | `Warm rebirth` → `date` → `park` (`µs`, Ø 5) | Ring-3 `mem` (`RPC + Lease`, `µs`) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -112,12 +127,26 @@ Am **2026-12-29** wurde das offiziell Ed25519-signierte Release **`v0.11.1`** (`
 | **A1502** (`MacBookPro12,1`, `2962 MHz`) | `A1502-20261229-095916-boot.log` | **`4,4 s`** | `16.150 µs` *(+1,6 ms vs. `v1`)* | `281 ms` | **`9 ns/op`** | **`26 µs`** | **`8 µs`** | **`29 µs`** |
 | **A1425** (`MacBookPro10,2`, `3052 MHz`) | `A1425-20261229-100304-boot.log` | **`5,4 s`** | **`15.017 µs`** *(+1,5 ms vs. `v1`)* | `387 ms` | *(OK)* | *(OK)* | *(OK)* | *(OK)* |
 
-- **`FRLZ4K v2` Ed25519-Overhead im UEFI-Bootloader:** Der Vergleich zu den unsignierten `FRLZ4K v1`-Läufen aus `v0.10.116` zeigt, dass die vollständige `#![forbid(unsafe_code)]`-Ed25519-Signaturprüfung über `~835 KiB` gepackten Kernel vor dem Entpacken nur **`1,5 ms` (`A1425`/`A1502`) bis `2,5 ms` (`A1181` Core 2 Duo)** kostet.
-- **Erstboot-Hinweis (`<MODELL>-hardware.txt: ok`):** Da `0.11.155+b0f1689` auf allen vier Geräten zum ersten Mal gebootet wurde, enthalten die gemessenen Gesamt-Bootzeiten (`3,2–5,4 s`) jeweils auch den einmaligen Read-Only-PCI/ACPI-Scan + FAT32-Write für `<MODELL>-hardware.txt` (ab dem zweiten Boot derselben Version gecacht).
-- **Kürzeste IPC-/Spawn-Latenzen (`A1502`, Broadwell):** `9 ns/op` Zero-Syscall-`ClockPage`, `8 µs` Warm-Rebirth aus dem `Parked`-Pool (`26 µs` Kalt-Spawn inkl. 4-Level-`PML4`-Aufbau, `29 µs` `mem`-RPC+Lease).
-- **Ivy Bridge (`A1278`) vs. Core 2 Duo (`A1181` ohne `PCID`):** `10 µs` vs. `15 µs` Warm-Rebirth und `3,2 s` vs. `3,9 s` Gesamt-Bootzeit; auf `A1425` lief `ipcbench` ebenfalls fehlerfrei durch (Einzelwerte nicht separat mitgeschrieben).
+- **`FRLZ4K v2` Ed25519-Overhead im UEFI-Bootloader:** Der Vergleich zu den unsignierten `FRLZ4K v1`-Läufen
+  aus `v0.10.116` zeigt, dass die vollständige `#![forbid(unsafe_code)]`-Ed25519-Signaturprüfung über
+  `~835 KiB` gepackten Kernel vor dem Entpacken nur **`1,5 ms` (`A1425`/`A1502`) bis `2,5 ms` (`A1181` Core 2
+  Duo)** kostet.
+- **Erstboot-Hinweis (`<MODELL>-hardware.txt: ok`):** Da `0.11.155+b0f1689` auf allen vier Geräten zum ersten
+  Mal gebootet wurde, enthalten die gemessenen Gesamt-Bootzeiten (`3,2–5,4 s`) jeweils auch den einmaligen
+  Read-Only-PCI/ACPI-Scan + FAT32-Write für `<MODELL>-hardware.txt` (ab dem zweiten Boot derselben Version
+  gecacht).
+- **Kürzeste IPC-/Spawn-Latenzen (`A1502`, Broadwell):** `9 ns/op` Zero-Syscall-`ClockPage`, `8 µs`
+  Warm-Rebirth aus dem `Parked`-Pool (`26 µs` Kalt-Spawn inkl. 4-Level-`PML4`-Aufbau, `29 µs`
+  `mem`-RPC+Lease).
+- **Ivy Bridge (`A1278`) vs. Core 2 Duo (`A1181` ohne `PCID`):** `10 µs` vs. `15 µs` Warm-Rebirth und `3,2 s`
+  vs. `3,9 s` Gesamt-Bootzeit; auf `A1425` lief `ipcbench` ebenfalls fehlerfrei durch (Einzelwerte nicht
+  separat mitgeschrieben).
 
 ## 7. Noch offen
-- **Hardware-Stand (`v0.4.31+3c0b004`):** Auf den drei getesteten MacBooks (**A1278**, **A1425**, **A1502**) wurden im Footer **`120 fps`** und **`~1,5 s` Bootdauer** beobachtet (vorher `~60 fps` / `3–4 s`). Exakte `frame_us`-Einzelwerte pro Modell stehen noch aus.
-- `v0.3.0+`-Messwerte (inkl. `EFI_PCI_IO_PROTOCOL`-DMA) für **A1502 (`MacBookPro11,1`)** und **A1708 (`MacBookPro14,1`)** fehlen noch.
-- Direkte Messung der gesamten `2.000 ms`-Audio-Zeit auf echter Hardware (derzeit nur `Block0` über `500 ms` geloggt; dichtere Passagen können von der `×4`-Hochrechnung abweichen).
+- **Hardware-Stand (`v0.4.31+3c0b004`):** Auf den drei getesteten MacBooks (**A1278**, **A1425**, **A1502**)
+  wurden im Footer **`120 fps`** und **`~1,5 s` Bootdauer** beobachtet (vorher `~60 fps` / `3–4 s`). Exakte
+  `frame_us`-Einzelwerte pro Modell stehen noch aus.
+- `v0.3.0+`-Messwerte (inkl. `EFI_PCI_IO_PROTOCOL`-DMA) für **A1502 (`MacBookPro11,1`)** und **A1708
+  (`MacBookPro14,1`)** fehlen noch.
+- Direkte Messung der gesamten `2.000 ms`-Audio-Zeit auf echter Hardware (derzeit nur `Block0` über `500 ms`
+  geloggt; dichtere Passagen können von der `×4`-Hochrechnung abweichen).

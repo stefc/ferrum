@@ -79,6 +79,9 @@ Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezi
     (`vgl. [UX-02]`, `ergänzt [PERF-03]`) statt Duplikate anzulegen.
 - Trage neue Tickets erst in `docs/backlog-plan.md` ein, wenn der Nutzer das Festhalten angefragt
   oder der Auswahl zugestimmt hat.
+- Formatiere geänderte Markdown-Dateien anschließend mit
+  `python3 scripts/wrap-markdown.py -w 110 docs/backlog-plan.md` und prüfe per `--check`, damit keine
+  überlangen Zeilen entstehen.
 
 ## 4. GitHub-Ticket-Format für Planungsdokumente (`<= 4` Sätze, PNG daneben & `<details>`-Vollanhang)
 

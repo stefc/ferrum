@@ -6,14 +6,19 @@
   <img src="assets/bootscreen.gif" alt="ϜerrumΩΣ Bootscreen" width="640">
 </p>
 
-> **Status:** Aktive Entwicklung – **Milestone M11 (`v0.11.0`)** erreicht (Dual-EFI, 4 modellspezifische Higher-Half-Kernel `A1181`–`A1502`, `SYSCALL`/`SYSRET`, Capability-IPC, `ClockPage`, 8 Ed25519-signierte Ring-3-Utilities mit `65` Applets per `__discover` & „Forge Glass“ 8-Wege-ANSI-TTY-Cockpit).  
-> **Sprache / Target:** Rust nightly · `no_std` · `x86_64-unknown-uefi` / `i686-unknown-uefi` + `x86_64-unknown-none`
+> **Status:** Aktive Entwicklung – **Milestone M11 (`v0.11.0`)** erreicht (Dual-EFI, 4 modellspezifische
+> Higher-Half-Kernel `A1181`–`A1502`, `SYSCALL`/`SYSRET`, Capability-IPC, `ClockPage`, 8 Ed25519-signierte
+> Ring-3-Utilities mit `65` Applets per `__discover` & „Forge Glass“ 8-Wege-ANSI-TTY-Cockpit).  
+> **Sprache / Target:** Rust nightly · `no_std` · `x86_64-unknown-uefi` / `i686-unknown-uefi` +
+> `x86_64-unknown-none`
 
 ---
 
 ## Warum ϜerrumΩΣ?
 
-Alte Apple-Intel-MacBooks gehören längst nicht zum Elektroschrott – die Hardware ist robust, gut verarbeitet und für viele Aufgaben weiterhin mehr als ausreichend. Doch ohne aktuelle Betriebssystem-Updates werden diese Geräte zunehmend unsicher oder unbrauchbar.
+Alte Apple-Intel-MacBooks gehören längst nicht zum Elektroschrott – die Hardware ist robust, gut verarbeitet
+und für viele Aufgaben weiterhin mehr als ausreichend. Doch ohne aktuelle Betriebssystem-Updates werden diese
+Geräte zunehmend unsicher oder unbrauchbar.
 
 **ϜerrumΩΣ** verfolgt das Ziel, diese **Legacy-Hardware auch in Zukunft sinnvoll weiterzunutzen** – mit einem:
 
@@ -25,7 +30,12 @@ Betriebssystem von Grund auf.
 
 ### Warum jetzt? Die Rolle von AI
 
-Ein vollständiges Betriebssystem samt UEFI-Bootloader, Speicherverwaltung, Interrupt-Handling, USB-/AHCI-/Intel-HDA-Treibern, FAT32-Dateisystem, eigenem Terminalemulator mit Nerd-Font-Rendering und Shell aus dem Nichts zu entwickeln, war für Einzelpersonen oder kleine Community-Teams früher kaum zu stemmen. **Ein Projekt dieser Tiefe und Breite zu produzieren, ist erst durch AI-gestützte Entwicklung überhaupt realistisch möglich geworden.** ϜerrumΩΣ versteht sich bewusst als offenes Experiment und Beweisstück dafür, was Mensch + AI im Low-Level-Systems-Engineering heute erreichen können.
+Ein vollständiges Betriebssystem samt UEFI-Bootloader, Speicherverwaltung, Interrupt-Handling,
+USB-/AHCI-/Intel-HDA-Treibern, FAT32-Dateisystem, eigenem Terminalemulator mit Nerd-Font-Rendering und Shell
+aus dem Nichts zu entwickeln, war für Einzelpersonen oder kleine Community-Teams früher kaum zu stemmen. **Ein
+Projekt dieser Tiefe und Breite zu produzieren, ist erst durch AI-gestützte Entwicklung überhaupt realistisch
+möglich geworden.** ϜerrumΩΣ versteht sich bewusst als offenes Experiment und Beweisstück dafür, was Mensch +
+AI im Low-Level-Systems-Engineering heute erreichen können.
 
 ---
 
@@ -56,7 +66,8 @@ Der Ziel-Bootablauf von **ϜerrumΩΣ v1.0** auf dem Startgerät **A1278**:
 
 ## Unterstützte & geplante Hardware-Targets
 
-ϜerrumΩΣ **beginnt mit dem MacBook Pro A1278** als primärem Entwicklungs- und Referenzgerät. Die Architektur ist jedoch darauf ausgelegt, das System schrittweise auf weitere Legacy-MacBooks auszudehnen:
+ϜerrumΩΣ **beginnt mit dem MacBook Pro A1278** als primärem Entwicklungs- und Referenzgerät. Die Architektur
+ist jedoch darauf ausgelegt, das System schrittweise auf weitere Legacy-MacBooks auszudehnen:
 
 | Modell | Baureihe | Status | Hinweise |
 |---|---|---|---|
@@ -68,13 +79,15 @@ Der Ziel-Bootablauf von **ϜerrumΩΣ v1.0** auf dem Startgerät **A1278**:
 
 Details zur Hardware-Strategie findest du in [`docs/hardware-targets.md`](docs/hardware-targets.md).
 
-> **Sicherheitshinweis:** Beim Testen auf echter Hardware ausschließlich auf **eigene Test-Medien** (USB-Stick oder dedizierte Testpartition) schreiben – das produktive macOS-Volume bleibt unangetastet.
+> **Sicherheitshinweis:** Beim Testen auf echter Hardware ausschließlich auf **eigene Test-Medien** (USB-Stick
+> oder dedizierte Testpartition) schreiben – das produktive macOS-Volume bleibt unangetastet.
 
 ---
 
 ## Milestones (Roadmap bis v1.0)
 
-Der Entwicklungsplan umfasst **14 Sprints à 3 Wochen** (~42 Wochen bei Teilzeit). Die vollständigen Sprint-Checklisten, Risiken und Arbeitsregeln stehen in [`docs/roadmap.md`](docs/roadmap.md).
+Der Entwicklungsplan umfasst **14 Sprints à 3 Wochen** (~42 Wochen bei Teilzeit). Die vollständigen
+Sprint-Checklisten, Risiken und Arbeitsregeln stehen in [`docs/roadmap.md`](docs/roadmap.md).
 
 | Meilenstein | Beschreibung | Ende Sprint |
 |---|---|---|
@@ -165,12 +178,17 @@ ferrum/
 
 ## Fertiges Image herunterladen
 
-Auf GitHub wird für jedes Release automatisch ein fertiges, geprüftes 64-MiB-GPT/FAT32-Universal-USB-Image (`ferrumos.img` mit Dual-EFI und Kernels für `A1181`, `A1278`, `A1425`, `A1502`) unter dem Release **`latest`** bereitgestellt:
+Auf GitHub wird für jedes Release automatisch ein fertiges, geprüftes 64-MiB-GPT/FAT32-Universal-USB-Image
+(`ferrumos.img` mit Dual-EFI und Kernels für `A1181`, `A1278`, `A1425`, `A1502`) unter dem Release
+**`latest`** bereitgestellt:
 
-- **Direkt-Download (Universal):** [`ferrumos.img`](https://github.com/stefc/ferrum/releases/latest/download/ferrumos.img)
-- **Alle Releases & Prüfsummen (`SHA256SUMS.txt`):** [GitHub Releases](https://github.com/stefc/ferrum/releases)
+- **Direkt-Download (Universal):**
+  [`ferrumos.img`](https://github.com/stefc/ferrum/releases/latest/download/ferrumos.img)
+- **Alle Releases & Prüfsummen (`SHA256SUMS.txt`):**
+  [GitHub Releases](https://github.com/stefc/ferrum/releases)
 
-> **Achtung:** Alle Daten auf dem gewählten USB-Stick (`/dev/sdX`) werden überschrieben! Gerät vorher z. B. mit `lsblk` prüfen und niemals das interne macOS-Volume auswählen.
+> **Achtung:** Alle Daten auf dem gewählten USB-Stick (`/dev/sdX`) werden überschrieben! Gerät vorher z. B.
+> mit `lsblk` prüfen und niemals das interne macOS-Volume auswählen.
 
 ```bash
 # Optional: Prüfsumme prüfen (im Verzeichnis mit SHA256SUMS.txt)
@@ -180,13 +198,16 @@ sha256sum -c SHA256SUMS.txt
 sudo dd if=ferrumos.img of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-Danach den Stick in das Ziel-MacBook (`A1181`, `A1278`, `A1425` oder `A1502`) einstecken und beim Einschalten die **Option**-Taste (`Alt`) gedrückt halten.
+Danach den Stick in das Ziel-MacBook (`A1181`, `A1278`, `A1425` oder `A1502`) einstecken und beim Einschalten
+die **Option**-Taste (`Alt`) gedrückt halten.
 
 ---
 
 ## Offizieller Public Key & Verifikation von Release-Artefakten
 
-Alle offiziellen ϜerrumΩΣ-Releases werden in GitHub Actions mit einem einzigen **Ed25519-Schlüsselpaar** (RFC 8032 / ZIP-215) signiert. Der zugehörige 32-Byte-Public-Key liegt im Repository unter [`config/kernel-signing.pub`](config/kernel-signing.pub):
+Alle offiziellen ϜerrumΩΣ-Releases werden in GitHub Actions mit einem einzigen **Ed25519-Schlüsselpaar** (RFC
+8032 / ZIP-215) signiert. Der zugehörige 32-Byte-Public-Key liegt im Repository unter
+[`config/kernel-signing.pub`](config/kernel-signing.pub):
 
 ```text
 2d32a9620500e32819be4730cb1b490a4c630dbf5b17643a5d29e5697a241c04
@@ -202,7 +223,11 @@ Alle offiziellen ϜerrumΩΣ-Releases werden in GitHub Actions mit einem einzige
 
 ### Artefakte prüfen mit `scripts/verify-ferrum.py`
 
-Das Skript [`scripts/verify-ferrum.py`](scripts/verify-ferrum.py) benötigt ausschließlich die **Python-3-Standardbibliothek** (für komplette `ferrumos.img`-Abbilder zusätzlich `mtools`/`mcopy`) und erkennt PE-Bootloader, `FRLZ4K`-Kernel, `ELF64`-Binaries, GPT-Images sowie gemountete USB-Sticks automatisch. Ohne `--pubkey` wird [`config/kernel-signing.pub`](config/kernel-signing.pub) genutzt; alternativ kann der 64-stellige Hex-Key direkt übergeben werden:
+Das Skript [`scripts/verify-ferrum.py`](scripts/verify-ferrum.py) benötigt ausschließlich die
+**Python-3-Standardbibliothek** (für komplette `ferrumos.img`-Abbilder zusätzlich `mtools`/`mcopy`) und
+erkennt PE-Bootloader, `FRLZ4K`-Kernel, `ELF64`-Binaries, GPT-Images sowie gemountete USB-Sticks automatisch.
+Ohne `--pubkey` wird [`config/kernel-signing.pub`](config/kernel-signing.pub) genutzt; alternativ kann der
+64-stellige Hex-Key direkt übergeben werden:
 
 #### Komplettes Release (`ferrumos.img` + `ferrum-boot.efi`) oder USB-Stick auf einmal prüfen
 
@@ -261,7 +286,8 @@ python3 scripts/sign-user-elf.py --verify /run/media/$USER/FERRUMOS/EFI/FERRUM/c
 
 ### Voraussetzungen
 
-- [Rust](https://rustup.rs/) (`nightly` inkl. `rust-src` und Target `x86_64-unknown-uefi` – über `rust-toolchain.toml` definiert)
+- [Rust](https://rustup.rs/) (`nightly` inkl. `rust-src` und Target `x86_64-unknown-uefi` – über
+  `rust-toolchain.toml` definiert)
 - `qemu-system-x86_64`
 - OVMF / EDK2 UEFI-Firmware (`edk2-ovmf` bzw. `ovmf`)
 
@@ -282,9 +308,15 @@ Alle verfügbaren Befehle zeigt `make help`.
 
 ## Kernel-Signierung (Ed25519-Schlüsselpaar mit OpenSSH)
 
-Alle gepackten Kernel-Images (`kernel.a1181`, `kernel.a1278`, `kernel.a1425`, `kernel.a1502`) werden in Dev/CI standardmäßig als unsignierte `FRLZ4K v1`-Container gebaut und in Release-Builds (`REQUIRE_SIGNED=1` / `.github/workflows/release.yml`) durch `scripts/pack-kernel.py` im `FRLZ4K v2`-Format mit **Ed25519 (RFC 8032)** signiert sowie beim Booten in `ferrum-boot` (`--features require-signed-kernel`) vor dem Entpacken strikt geprüft.
+Alle gepackten Kernel-Images (`kernel.a1181`, `kernel.a1278`, `kernel.a1425`, `kernel.a1502`) werden in Dev/CI
+standardmäßig als unsignierte `FRLZ4K v1`-Container gebaut und in Release-Builds (`REQUIRE_SIGNED=1` /
+`.github/workflows/release.yml`) durch `scripts/pack-kernel.py` im `FRLZ4K v2`-Format mit **Ed25519 (RFC
+8032)** signiert sowie beim Booten in `ferrum-boot` (`--features require-signed-kernel`) vor dem Entpacken
+strikt geprüft.
 
-Da `scripts/pack-kernel.py`, `crates/common/build.rs` und die GitHub-Workflows den 32-Byte-Seed (Private Key) bzw. den 32-Byte-Public-Key als **64 Hex-Zeichen** erwarten (nicht direkt im OpenSSH-PEM-Format), wird ein mit OpenSSH erzeugtes Schlüsselpaar in zwei kurzen Schritten in Hex-Form extrahiert.
+Da `scripts/pack-kernel.py`, `crates/common/build.rs` und die GitHub-Workflows den 32-Byte-Seed (Private Key)
+bzw. den 32-Byte-Public-Key als **64 Hex-Zeichen** erwarten (nicht direkt im OpenSSH-PEM-Format), wird ein mit
+OpenSSH erzeugtes Schlüsselpaar in zwei kurzen Schritten in Hex-Form extrahiert.
 
 ### 1. Neues Schlüsselpaar mit OpenSSH erzeugen
 
@@ -294,11 +326,18 @@ KEY_FILE="/tmp/ferrum-kernel-signing"
 ssh-keygen -t ed25519 -f "$KEY_FILE" -N "" -C "ferrum-kernel-signing"
 ```
 
-> **Wichtig:** Bei `ssh-keygen` **immer** explizit einen eigenen Dateinamen per `-f <dateiname>` angeben (z. B. `-f /tmp/ferrum-kernel-signing`), damit kein bestehender Standard-SSH-Schlüssel (`~/.ssh/id_ed25519`) überschrieben wird. `-N ""` (ohne Passphrase) ist notwendig, damit der 32-Byte-Ed25519-Seed im nächsten Schritt direkt aus dem unverschlüsselten OpenSSH-Container ausgelesen werden kann. Die temporären OpenSSH-Dateien anschließend wieder löschen.
+> **Wichtig:** Bei `ssh-keygen` **immer** explizit einen eigenen Dateinamen per `-f <dateiname>` angeben (z.
+> B. `-f /tmp/ferrum-kernel-signing`), damit kein bestehender Standard-SSH-Schlüssel (`~/.ssh/id_ed25519`)
+> überschrieben wird. `-N ""` (ohne Passphrase) ist notwendig, damit der 32-Byte-Ed25519-Seed im nächsten
+> Schritt direkt aus dem unverschlüsselten OpenSSH-Container ausgelesen werden kann. Die temporären
+> OpenSSH-Dateien anschließend wieder löschen.
 
 ### 2. Private Key (Seed) und Public Key als 64 Hex-Zeichen extrahieren
 
-Das Hilfsskript [`scripts/extract-openssh-signing-key.py`](scripts/extract-openssh-signing-key.py) (nur Python-3-Standardbibliothek) liest Private- und Public-Key aus `"$KEY_FILE"`, schreibt sie nach `target/dev-keys/kernel-signing.key` (`0600`) bzw. `config/kernel-signing.pub` und lässt sich anschließend gegen `scripts/gen-dev-signing-key.py` gegenprüfen:
+Das Hilfsskript [`scripts/extract-openssh-signing-key.py`](scripts/extract-openssh-signing-key.py) (nur
+Python-3-Standardbibliothek) liest Private- und Public-Key aus `"$KEY_FILE"`, schreibt sie nach
+`target/dev-keys/kernel-signing.key` (`0600`) bzw. `config/kernel-signing.pub` und lässt sich anschließend
+gegen `scripts/gen-dev-signing-key.py` gegenprüfen:
 
 ```bash
 python3 scripts/extract-openssh-signing-key.py "$KEY_FILE"
@@ -327,13 +366,16 @@ FERRUM_SIGNING_PUBKEY=config/kernel-signing.pub \
 make esp-release
 ```
 
-> **Hinweis für lokale Entwicklung ohne eigenen Release-Key:** Im Standard-Dev-/CI-Build (`make esp-release` ohne `FERRUM_SIGNING_KEY`) wird deterministisch das unsignierte `FRLZ4K v1`-Format erzeugt — ganz ohne privaten Schlüssel. Nur Release-Builds (`REQUIRE_SIGNED=1`) erzwingen Ed25519-signierte `FRLZ4K v2`-Kernel.
+> **Hinweis für lokale Entwicklung ohne eigenen Release-Key:** Im Standard-Dev-/CI-Build (`make esp-release`
+> ohne `FERRUM_SIGNING_KEY`) wird deterministisch das unsignierte `FRLZ4K v1`-Format erzeugt — ganz ohne
+> privaten Schlüssel. Nur Release-Builds (`REQUIRE_SIGNED=1`) erzwingen Ed25519-signierte `FRLZ4K v2`-Kernel.
 
 ---
 
 ## NVRAM-Konfiguration unter macOS
 
-ϜerrumΩΣ speichert seine kompakte **5-Byte-Konfiguration** gemäß [`docs/NVRAM_SPEC.md`](docs/NVRAM_SPEC.md) unter der privaten Vendor-GUID `a4197816-64ad-4d16-b3aa-c177894e8021`:
+ϜerrumΩΣ speichert seine kompakte **5-Byte-Konfiguration** gemäß [`docs/NVRAM_SPEC.md`](docs/NVRAM_SPEC.md)
+unter der privaten Vendor-GUID `a4197816-64ad-4d16-b3aa-c177894e8021`:
 
 | Variable | Größe | Inhalt |
 |---|---|---|
@@ -341,7 +383,8 @@ make esp-release
 | `ChimeVolume` | 1 Byte | Bit `7`: Mute; Bits `0..6`: Lautstärke `0..127` (Default `%40` = `64/127`) |
 | `GeoPosition` | 3 Bytes | H3-Resolution-6-Zelle (Little-Endian, z. B. für Sonnenaufgang/-untergang in UTC; `%00%00%00`=unbekannt) |
 
-> **Hinweis:** Der Bootloader liest ausschließlich `BootConfig` und `ChimeVolume` (nur lesend). `GeoPosition` wird erst im Kernel ausgewertet.
+> **Hinweis:** Der Bootloader liest ausschließlich `BootConfig` und `ChimeVolume` (nur lesend). `GeoPosition`
+> wird erst im Kernel ausgewertet.
 
 ### Beispiel 1: ChimeSound AC/DC (`Chime 1`) & Ort Hamburg
 
@@ -383,13 +426,20 @@ nvram a4197816-64ad-4d16-b3aa-c177894e8021:GeoPosition
 sudo nvram -d a4197816-64ad-4d16-b3aa-c177894e8021:BootConfig
 ```
 
-> **Tipp:** Beim Ändern der Chime-Auswahl unter macOS werden die unteren 6 Timing-Bits von `BootConfig` überschrieben, sofern man sie nicht übernimmt – ϜerrumΩΣ lernt die Bootdauer dann beim nächsten Start automatisch neu.
+> **Tipp:** Beim Ändern der Chime-Auswahl unter macOS werden die unteren 6 Timing-Bits von `BootConfig`
+> überschrieben, sofern man sie nicht übernimmt – ϜerrumΩΣ lernt die Bootdauer dann beim nächsten Start
+> automatisch neu.
 
 ---
 
 ## Agenten-Skills & Entwicklungs-Workflow
 
-Die vier Workspace-Skills unter `.agents/skills/` bilden den gesamten FerrumOS-Milestone-Lebenszyklus ab: von der Planung und Hardware-Vorprüfung (`ferrum-milestone-kickoff`) über die 1-Loop-Treiberentwicklung (`ferrum-hardware-bringup`) bis zum verifizierten Abschluss mit Abschlussbericht und Top-5-Tech-Debt-Audit (`ferrum-milestone-closeout`). Den Abschluss bildet `ferrum-release-workflow` für Merge nach `main`, signierten CI-Release-Build, QEMU-Screenshot, USB-Stick-Sync sowie den Versions- und Icon-Bump für den nächsten Milestone auf `dev`.
+Die vier Workspace-Skills unter `.agents/skills/` bilden den gesamten FerrumOS-Milestone-Lebenszyklus ab: von
+der Planung und Hardware-Vorprüfung (`ferrum-milestone-kickoff`) über die 1-Loop-Treiberentwicklung
+(`ferrum-hardware-bringup`) bis zum verifizierten Abschluss mit Abschlussbericht und Top-5-Tech-Debt-Audit
+(`ferrum-milestone-closeout`). Den Abschluss bildet `ferrum-release-workflow` für Merge nach `main`,
+signierten CI-Release-Build, QEMU-Screenshot, USB-Stick-Sync sowie den Versions- und Icon-Bump für den
+nächsten Milestone auf `dev`.
 
 | Skill | Pfad | Zweck |
 |---|---|---|
@@ -402,7 +452,11 @@ Die vier Workspace-Skills unter `.agents/skills/` bilden den gesamten FerrumOS-M
 
 ## Architektur-Einordnung: ϜerrumΩΣ im Vergleich zu Linux, macOS & Windows
 
-Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten zweiphasigen Microkernel-Architektur (`Phase A` ab Milestone M11 für hardwarefreie Prozesse/Utilities, `Phase B` in **Milestone M12** für Ring-3-Bus-/DMA-Treiber) steht ϜerrumΩΣ näher an modernen 3.-Generations-Microkerneln wie **QNX Neutrino**, **seL4**, **Oxide Hubris** und **Fuchsia (Zircon)** als an den historisch gewachsenen Kernel-Designs der 1980er und 1990er Jahre:
+Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten zweiphasigen
+Microkernel-Architektur (`Phase A` ab Milestone M11 für hardwarefreie Prozesse/Utilities, `Phase B` in
+**Milestone M12** für Ring-3-Bus-/DMA-Treiber) steht ϜerrumΩΣ näher an modernen 3.-Generations-Microkerneln
+wie **QNX Neutrino**, **seL4**, **Oxide Hubris** und **Fuchsia (Zircon)** als an den historisch gewachsenen
+Kernel-Designs der 1980er und 1990er Jahre:
 
 | Dimension | Linux (`v6.x`) | macOS (`XNU`) | Windows (`NT`) | **ϜerrumΩΣ (Zielausbau `Phase A + B`)** |
 |---|---|---|---|---|
@@ -415,27 +469,59 @@ Mit der in [`docs/PROCESS_IPC_SPEC.md`](docs/PROCESS_IPC_SPEC.md) spezifizierten
 
 ### Wo ϜerrumΩΣ architektonisch im Vorteil ist
 
-1. **Vermeidet den historischen `Mach`-Engpass von macOS:** Apple musste `BSD`, Dateisysteme, Netzwerk und `IOKit` bei `XNU` wieder in Ring 0 zurückholen, weil klassisches Mach-IPC pro Nachricht Kernel-Heap und teure Page-Table-/Copy-on-Write-Operationen benötigte (`> 5–10 µs`). ϜerrumΩΣ überträgt `40 Bytes` direkt in CPU-Registern mit Direct Time-Slice-Handoff und `PCID` (`< 1 µs`, `0 B` Kernel-Heap), nutzt Single-Copy-Leases über die Direct Physical Map und bindet Bulk-Streams über lockfreie `SharedMem`-Ringbuffer + `O(1)`-Pulses an.
-2. **Minimale Trusted Computing Base (TCB):** Historisch entstehen rund 70 % aller kritischen Kernel-CVEs großer Betriebssysteme durch C/C++-Speicherfehler in Ring-0-Treibern, Dateisystemen oder Grafik-/Font-Parsern. Im Zielausbau von ϜerrumΩΣ laufen Fonts, Compositor, `FAT32`/`exFAT`, USB und Storage isoliert in Ring 3 – während der `~135-KiB`-Kern durchgängig in Rust mit `W^X` (`rwx_pages == 0`), `overflow-checks = true` und `16-KiB`-Stack-Guards gehärtet ist.
-3. **Echtzeit- & Latenz-Disziplin:** Zero-SIMD-IRQ-Stubs, Priority Inheritance entlang synchroner IPC-Ketten, `< 3 µs` Warm-Rebirth aus dem `Parked`-Pool und eine Bootzeit im `< 2-s`-Zielkorridor bis zur interaktiven `120-Hz`-Konsole.
-4. **Kein historischer POSIX-/Win32-Ballast:** Kein `fork()`-Copy-on-Write-Churn vor `exec()`, kein Dynamic-Linker-Overhead, kein `/proc`-Textparsing.
+1. **Vermeidet den historischen `Mach`-Engpass von macOS:** Apple musste `BSD`, Dateisysteme, Netzwerk und
+   `IOKit` bei `XNU` wieder in Ring 0 zurückholen, weil klassisches Mach-IPC pro Nachricht Kernel-Heap und
+   teure Page-Table-/Copy-on-Write-Operationen benötigte (`> 5–10 µs`). ϜerrumΩΣ überträgt `40 Bytes` direkt
+   in CPU-Registern mit Direct Time-Slice-Handoff und `PCID` (`< 1 µs`, `0 B` Kernel-Heap), nutzt
+   Single-Copy-Leases über die Direct Physical Map und bindet Bulk-Streams über lockfreie
+   `SharedMem`-Ringbuffer + `O(1)`-Pulses an.
+2. **Minimale Trusted Computing Base (TCB):** Historisch entstehen rund 70 % aller kritischen Kernel-CVEs
+   großer Betriebssysteme durch C/C++-Speicherfehler in Ring-0-Treibern, Dateisystemen oder
+   Grafik-/Font-Parsern. Im Zielausbau von ϜerrumΩΣ laufen Fonts, Compositor, `FAT32`/`exFAT`, USB und Storage
+   isoliert in Ring 3 – während der `~135-KiB`-Kern durchgängig in Rust mit `W^X` (`rwx_pages == 0`),
+   `overflow-checks = true` und `16-KiB`-Stack-Guards gehärtet ist.
+3. **Echtzeit- & Latenz-Disziplin:** Zero-SIMD-IRQ-Stubs, Priority Inheritance entlang synchroner IPC-Ketten,
+   `< 3 µs` Warm-Rebirth aus dem `Parked`-Pool und eine Bootzeit im `< 2-s`-Zielkorridor bis zur interaktiven
+   `120-Hz`-Konsole.
+4. **Kein historischer POSIX-/Win32-Ballast:** Kein `fork()`-Copy-on-Write-Churn vor `exec()`, kein
+   Dynamic-Linker-Overhead, kein `/proc`-Textparsing.
 
 ### Ehrliche Grenzen: Wo Linux, macOS & Windows in einer anderen Liga spielen
 
-1. **Virtuelles Speichermanagement:** Demand Paging, Copy-on-Write, RAM-Kompression, Swapping auf SSD und globale Unified Page Caches erlauben auf den großen Systemen starkes Memory-Overcommit – ϜerrumΩΣ setzt bewusst auf explizite, deterministische physische RAM-Zuteilung.
-2. **ACPI-AML-Interpreter & tiefes Laptop-Power-Management:** Vollständige AML-Bytecode-Ausführung (`ACPICA`), feingranulare `C-States`/`SpeedStep`/`HWP`, aktive Lüfter-/Thermal-Regelung und `ACPI S3` Suspend-to-RAM (Deckel-Standby) sorgen unter macOS/Linux/Windows aktuell noch für deutlich längere Akkulaufzeiten.
-3. **Massives SMP & NUMA:** Lockless-`RCU`-Pfadstrukturen und komplexe Multi-Socket-Scheduler skalieren dort auf hunderte Kerne, während ϜerrumΩΣ gezielt auf minimale Latenz für die `2–4` Kerne der unterstützten Intel-MacBooks (`A1181`–`A1708`) optimiert ist.
-4. **Hardware-Breite, 3D-GPU-Stacks & Ökosystem:** `Metal`/`DirectX 12`/`Vulkan`, tausende Gerätetreiber sowie Binärkompatibilität zu Millionen bestehenden POSIX-/Win32-Anwendungen.
+1. **Virtuelles Speichermanagement:** Demand Paging, Copy-on-Write, RAM-Kompression, Swapping auf SSD und
+   globale Unified Page Caches erlauben auf den großen Systemen starkes Memory-Overcommit – ϜerrumΩΣ setzt
+   bewusst auf explizite, deterministische physische RAM-Zuteilung.
+2. **ACPI-AML-Interpreter & tiefes Laptop-Power-Management:** Vollständige AML-Bytecode-Ausführung (`ACPICA`),
+   feingranulare `C-States`/`SpeedStep`/`HWP`, aktive Lüfter-/Thermal-Regelung und `ACPI S3` Suspend-to-RAM
+   (Deckel-Standby) sorgen unter macOS/Linux/Windows aktuell noch für deutlich längere Akkulaufzeiten.
+3. **Massives SMP & NUMA:** Lockless-`RCU`-Pfadstrukturen und komplexe Multi-Socket-Scheduler skalieren dort
+   auf hunderte Kerne, während ϜerrumΩΣ gezielt auf minimale Latenz für die `2–4` Kerne der unterstützten
+   Intel-MacBooks (`A1181`–`A1708`) optimiert ist.
+4. **Hardware-Breite, 3D-GPU-Stacks & Ökosystem:** `Metal`/`DirectX 12`/`Vulkan`, tausende Gerätetreiber sowie
+   Binärkompatibilität zu Millionen bestehenden POSIX-/Win32-Anwendungen.
 
 ### Gesamturteil
 
-Als universeller Desktop- oder Server-Ersatz will und kann ϜerrumΩΣ nicht mit Jahrzehnten an Treiber- und Ökosystem-Arbeit konkurrieren. **Als fokussierter, hardwarenaher Rust-Microkernel für eine klar definierte MacBook-Plattform ist die Architektur jedoch hervorragend aufgestellt:** Sie vereint von Tag 1 an genau jene Prinzipien – winziger, auditierbarer Ring-0-Kern (`< 150 KiB`), strikte Capability-Isolation, `< 1 µs` Register-IPC und `< 3 µs` Warm-Spawning –, die etablierte Systeme heute über `DriverKit`, `UMDF` oder punktuelle Rust-Module erst nachträglich einführen. Mit Milestone M12 (`Phase B`) wandern nun auch die Hardwaretreiber vor `v1.0` nach Ring 3; welche weiteren Ausbaustufen nach `v1.0` (z. B. Universal-Kernel und Laptop-Power-Management) folgen, ist im Ausblick von [`docs/roadmap.md`](docs/roadmap.md) festgehalten.
+Als universeller Desktop- oder Server-Ersatz will und kann ϜerrumΩΣ nicht mit Jahrzehnten an Treiber- und
+Ökosystem-Arbeit konkurrieren. **Als fokussierter, hardwarenaher Rust-Microkernel für eine klar definierte
+MacBook-Plattform ist die Architektur jedoch hervorragend aufgestellt:** Sie vereint von Tag 1 an genau jene
+Prinzipien – winziger, auditierbarer Ring-0-Kern (`< 150 KiB`), strikte Capability-Isolation, `< 1 µs`
+Register-IPC und `< 3 µs` Warm-Spawning –, die etablierte Systeme heute über `DriverKit`, `UMDF` oder
+punktuelle Rust-Module erst nachträglich einführen. Mit Milestone M12 (`Phase B`) wandern nun auch die
+Hardwaretreiber vor `v1.0` nach Ring 3; welche weiteren Ausbaustufen nach `v1.0` (z. B. Universal-Kernel und
+Laptop-Power-Management) folgen, ist im Ausblick von [`docs/roadmap.md`](docs/roadmap.md) festgehalten.
 
 ---
 
 ## Standortbestimmung: Ist-Stand (`v0.11.0`) im Vergleich zu QNX Neutrino
 
-Während der obige Vergleich den Zielausbau (`Phase A + B`) gegenüber monolithischen bzw. hybriden Desktop-Kerneln betrachtet, lohnt sich für den **aktuell erreichten Implementierungsstand (Milestone M11 / `v0.11.0`, Microkernel `Phase A`)** der direkte Abgleich mit dem klassischen Echtzeit-Microkernel **QNX Neutrino (`procnto`)**. Aktuell steht ϜerrumΩΣ dabei auf dem Niveau eines **„Hybrid-Microkernels auf halber Strecke“**: Die IPC- und Sicherheits-DNA ist bereits nah an QNX (und in Teilen moderner), während User-Space-Treiber, präemptives Ring-3-Scheduling und Self-Healing im direkt anschließenden **Milestone M12 (`Phase B`)** folgen.
+Während der obige Vergleich den Zielausbau (`Phase A + B`) gegenüber monolithischen bzw. hybriden
+Desktop-Kerneln betrachtet, lohnt sich für den **aktuell erreichten Implementierungsstand (Milestone M11 /
+`v0.11.0`, Microkernel `Phase A`)** der direkte Abgleich mit dem klassischen Echtzeit-Microkernel **QNX
+Neutrino (`procnto`)**. Aktuell steht ϜerrumΩΣ dabei auf dem Niveau eines **„Hybrid-Microkernels auf halber
+Strecke“**: Die IPC- und Sicherheits-DNA ist bereits nah an QNX (und in Teilen moderner), während
+User-Space-Treiber, präemptives Ring-3-Scheduling und Self-Healing im direkt anschließenden **Milestone M12
+(`Phase B`)** folgen.
 
 | Dimension | QNX Neutrino (Referenz) | **ϜerrumΩΣ (Ist-Stand `v0.11.0` / `Phase A`)** | Reifegrad vs. QNX |
 |---|---|---|---|
@@ -449,24 +535,39 @@ Während der obige Vergleich den Zielausbau (`Phase A + B`) gegenüber monolithi
 ### Was gegenüber QNX bereits steht – und was bis `Phase B` noch fehlt
 
 1. **Bereits erreicht (`Phase A`, ~75 % des IPC- & Capability-Fundaments):**
-   - Das heapfreie Rendezvous-IPC-Herz (`CALL`/`RECV`/`REPLY` + Leases + Pulses + Priority Inheritance) läuft produktiv in Rust.
-   - Hubris-inspirierte Capabilities, Ed25519-signierte Multi-Entry-ELFs und der `Parked`-Warm-Pool vermeiden klassische QNX-/POSIX-Kosten (`fork`/`exec`, Dynamic Linking, globale `/dev`-Pfad-Auflösung).
-   - Alle regulären Shell-Befehle und Pipe-Filter (`grep`, `wc`, `xxd`, `cpuid`, `ls`, …) laufen isoliert in Ring 3 – verifiziert in der `9/9`-QEMU-Smoke-Matrix sowie auf echter `A1181`-Hardware *(der abschließende M11-Hardware-Gegentest auf `A1278`, `A1425` und `A1502` ist laut [`docs/milestone-11-abschlussbericht.md`](docs/milestone-11-abschlussbericht.md) noch offen)*.
-2. **Noch offen zum vollwertigen Echtzeit-Microkernel (Fokus für Milestone M12 / `Phase B`, aktuell ~25–30 % Gesamtreife vs. QNX):**
-   - **Ring-3-Hardwaretreiber & `VT-d` (M12):** Auslagerung von USB, AHCI/NVMe, Dateisystemen und Audio aus Ring 0 über MMIO-BAR-Capabilities, IRQ-zu-Pulse-Forwarding, `ZoneDma32`-Puffer und Intel `VT-d` (vgl. Sprint 12 in [`docs/roadmap.md`](docs/roadmap.md)), damit fehlerhafte Treiber per Supervisor ohne Reboot neu gestartet werden können.
-   - **Präemptives Multi-Core-SMP & Hintergrund-Daemons:** Übergang von synchron angestoßenen Ring-3-Kurzläufern zu dauerhaft parallel über alle CPU-Kerne verteilten Ring-3-Resource-Managern.
-   - **Harte Echtzeit-Schranken (WCET):** Trotz Zero-SIMD-IRQ-Fastpaths und `< 1 ms` Input-Breakout ist der Kernel (noch) nicht auf garantierte Worst-Case-Interrupt-Sperrzeiten im einstelligen Mikrosekundenbereich ausgelegt.
+   - Das heapfreie Rendezvous-IPC-Herz (`CALL`/`RECV`/`REPLY` + Leases + Pulses + Priority Inheritance) läuft
+     produktiv in Rust.
+   - Hubris-inspirierte Capabilities, Ed25519-signierte Multi-Entry-ELFs und der `Parked`-Warm-Pool vermeiden
+     klassische QNX-/POSIX-Kosten (`fork`/`exec`, Dynamic Linking, globale `/dev`-Pfad-Auflösung).
+   - Alle regulären Shell-Befehle und Pipe-Filter (`grep`, `wc`, `xxd`, `cpuid`, `ls`, …) laufen isoliert in
+     Ring 3 – verifiziert in der `9/9`-QEMU-Smoke-Matrix sowie auf echter `A1181`-Hardware *(der abschließende
+     M11-Hardware-Gegentest auf `A1278`, `A1425` und `A1502` ist laut
+     [`docs/milestone-11-abschlussbericht.md`](docs/milestone-11-abschlussbericht.md) noch offen)*.
+2. **Noch offen zum vollwertigen Echtzeit-Microkernel (Fokus für Milestone M12 / `Phase B`, aktuell ~25–30 %
+   Gesamtreife vs. QNX):**
+   - **Ring-3-Hardwaretreiber & `VT-d` (M12):** Auslagerung von USB, AHCI/NVMe, Dateisystemen und Audio aus
+     Ring 0 über MMIO-BAR-Capabilities, IRQ-zu-Pulse-Forwarding, `ZoneDma32`-Puffer und Intel `VT-d` (vgl.
+     Sprint 12 in [`docs/roadmap.md`](docs/roadmap.md)), damit fehlerhafte Treiber per Supervisor ohne Reboot
+     neu gestartet werden können.
+   - **Präemptives Multi-Core-SMP & Hintergrund-Daemons:** Übergang von synchron angestoßenen
+     Ring-3-Kurzläufern zu dauerhaft parallel über alle CPU-Kerne verteilten Ring-3-Resource-Managern.
+   - **Harte Echtzeit-Schranken (WCET):** Trotz Zero-SIMD-IRQ-Fastpaths und `< 1 ms` Input-Breakout ist der
+     Kernel (noch) nicht auf garantierte Worst-Case-Interrupt-Sperrzeiten im einstelligen Mikrosekundenbereich
+     ausgelegt.
 
 ---
 
 ## Mitwirken
 
-ϜerrumΩΣ ist ein öffentliches Open-Source-Projekt – Beiträge, Hardware-Tests (insbesondere auf A1278 und den geplanten Zielgeräten), Bug-Reports und Ideen sind herzlich willkommen!
+ϜerrumΩΣ ist ein öffentliches Open-Source-Projekt – Beiträge, Hardware-Tests (insbesondere auf A1278 und den
+geplanten Zielgeräten), Bug-Reports und Ideen sind herzlich willkommen!
 
-Bitte lies vor dem ersten Pull Request [`CONTRIBUTING.md`](CONTRIBUTING.md) und den [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
+Bitte lies vor dem ersten Pull Request [`CONTRIBUTING.md`](CONTRIBUTING.md) und den
+[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 
 ---
 
 ## Lizenz
 
-ϜerrumΩΣ steht wahlweise unter der [MIT-Lizenz](LICENSE-MIT) oder der [Apache-Lizenz 2.0](LICENSE-APACHE) (`MIT OR Apache-2.0`).
+ϜerrumΩΣ steht wahlweise unter der [MIT-Lizenz](LICENSE-MIT) oder der [Apache-Lizenz 2.0](LICENSE-APACHE)
+(`MIT OR Apache-2.0`).
