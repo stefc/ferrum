@@ -1772,6 +1772,17 @@ pub(crate) fn execute_vim_cmd(
             drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
             arch::power::reboot(&rt.acpi_info);
         }
+        tty::VimCmd::SetHexMode(enable) => {
+            let msg = if enable {
+                "[FETERM] viewport=honeycomb (orient=1 FlatTop)\n"
+            } else {
+                "[FETERM] viewport=rect (orient=0)\n"
+            };
+            serial_write_str(msg);
+            if let Some(sess) = rt.sessions.active_session_mut() {
+                sess.server.push_log_str(msg);
+            }
+        }
         tty::VimCmd::Unknown(name) => {
             let mut err_msg = alloc::string::String::with_capacity(name.len() + 32);
             let _ = write!(err_msg, "[ERR] Unbekannter Befehl: :{}", name);

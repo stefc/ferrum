@@ -4,8 +4,8 @@
 //!   `OP_HUD_SET_LIGHT`, `OP_HUD_REFRESH_PANEL`
 
 use ferrum_common::uabi::{
-    OP_HUD_REFRESH_PANEL, OP_HUD_REPLAY_SLIDE, OP_HUD_SET_FPS, OP_HUD_SET_LIGHT, OP_HUD_STATUS,
-    OP_HUD_TEST_GEN7,
+    OP_HUD_FONTS_STATUS, OP_HUD_REFRESH_PANEL, OP_HUD_REPLAY_SLIDE, OP_HUD_SET_FPS,
+    OP_HUD_SET_LIGHT, OP_HUD_STATUS, OP_HUD_TEST_GEN7,
 };
 
 use crate::proc::handle::{Errno, KernelServiceKind, RIGHT_READ, RIGHT_WRITE};
@@ -30,6 +30,23 @@ pub fn dispatch(
                 return Err(Errno::InvalidHandle);
             }
             dispatch_hud_ro(op_code, client_pml4, leases)
+        }
+        OP_HUD_FONTS_STATUS => {
+            if (rights & RIGHT_READ) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            let st = crate::graphics::fgf_cache::GLOBAL_FONT_SET.lock().status();
+            let w0 = (st.primary_bytes as u64 & 0xFFFF_FFFF)
+                | ((st.primary_glyphs as u64) << 32)
+                | ((st.primary_tier as u64) << 48)
+                | (u64::from(st.primary_loaded) << 56);
+            let w1 = (st.primary_crc32 as u64) | ((st.error_count as u64) << 32);
+            let w2 = (st.fallback_bytes as u64 & 0xFFFF_FFFF)
+                | ((st.fallback_glyphs as u64) << 32)
+                | ((st.fallback_tier as u64) << 48)
+                | (u64::from(st.fallback_loaded) << 56);
+            let w3 = st.fallback_crc32 as u64;
+            Ok([w0, w1, w2, w3, 0])
         }
         OP_HUD_SET_FPS | OP_HUD_REPLAY_SLIDE | OP_HUD_SET_LIGHT | OP_HUD_REFRESH_PANEL => {
             if (rights & RIGHT_WRITE) == 0 {
@@ -163,6 +180,20 @@ fn dispatch_hud_ro(
             {
                 Ok([0, 0, 0, 0, 0])
             }
+        }
+        OP_HUD_FONTS_STATUS => {
+            let st = crate::graphics::fgf_cache::GLOBAL_FONT_SET.lock().status();
+            let w0 = (st.primary_bytes as u64 & 0xFFFF_FFFF)
+                | ((st.primary_glyphs as u64) << 32)
+                | ((st.primary_tier as u64) << 48)
+                | (u64::from(st.primary_loaded) << 56);
+            let w1 = (st.primary_crc32 as u64) | ((st.error_count as u64) << 32);
+            let w2 = (st.fallback_bytes as u64 & 0xFFFF_FFFF)
+                | ((st.fallback_glyphs as u64) << 32)
+                | ((st.fallback_tier as u64) << 48)
+                | (u64::from(st.fallback_loaded) << 56);
+            let w3 = st.fallback_crc32 as u64;
+            Ok([w0, w1, w2, w3, 0])
         }
         _ => Err(Errno::InvalidArgs),
     }
