@@ -18,6 +18,9 @@ pub const MAX_BOOT_MODULES: usize = 16;
 /// Flag-Bit für einen Ring-3-Hardware-/System-Treiber (`EFI/FERRUM/DRV/*.elf`).
 pub const BOOT_MOD_FLAG_DRIVER: u32 = 1 << 0;
 
+/// Flag-Bit für eine vorab geladene `FGF v1.0`-Font-Datei (`EFI/FERRUM/FONTS/*.fgf`).
+pub const BOOT_MOD_FLAG_FONT: u32 = 1 << 1;
+
 /// Kopfeintrag der Boot-Modul-Tabelle am Beginn von `BootInfo::boot_modules_addr` (`16 B`).
 ///
 /// Unmittelbar dahinter folgen `count` Einträge vom Typ [`BootModuleDesc`].
@@ -101,3 +104,30 @@ const _: () = {
     assert!(core::mem::offset_of!(BootModuleDesc, data_len) == 32);
     assert!(core::mem::offset_of!(BootModuleDesc, flags) == 36);
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BootInfo;
+
+    #[test]
+    fn font_and_driver_flags_preserve_400b_bootinfo_v8() {
+        assert_eq!(BOOT_MOD_FLAG_DRIVER, 1 << 0);
+        assert_eq!(BOOT_MOD_FLAG_FONT, 1 << 1);
+        assert_eq!(BOOT_MOD_FLAG_DRIVER & BOOT_MOD_FLAG_FONT, 0);
+
+        assert_eq!(core::mem::size_of::<BootInfo>(), 400);
+        assert_eq!(core::mem::offset_of!(BootInfo, boot_modules_addr), 368);
+        assert_eq!(core::mem::offset_of!(BootInfo, boot_modules_bytes), 376);
+        assert_eq!(core::mem::size_of::<BootModuleTableHeader>(), 16);
+        assert_eq!(core::mem::size_of::<BootModuleDesc>(), 40);
+
+        let drv = BootModuleDesc::from_name("usb-drv.elf", 0x1000_0000, 8192, BOOT_MOD_FLAG_DRIVER);
+        let font =
+            BootModuleDesc::from_name("jetbrains-mono.fgf", 0x1001_0000, 20576, BOOT_MOD_FLAG_FONT);
+        assert_eq!(drv.name_str(), "usb-drv.elf");
+        assert_eq!(drv.flags, BOOT_MOD_FLAG_DRIVER);
+        assert_eq!(font.name_str(), "jetbrains-mono.fgf");
+        assert_eq!(font.flags, BOOT_MOD_FLAG_FONT);
+    }
+}

@@ -15,6 +15,7 @@ extern crate alloc;
 #[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 mod arch;
 mod drivers;
+mod feterm;
 mod fs;
 #[cfg_attr(
     not(all(

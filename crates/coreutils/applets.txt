@@ -16,3 +16,4 @@ bootchart=applet_bootchart:0x0009:4
 sysinfo=applet_sys_stream:0x0009:4
 dmesg=applet_dmesg:0x0089:4
 power=applet_power:0x2001:4
+uname=applet_uname:0x0009:4

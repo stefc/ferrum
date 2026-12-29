@@ -49,14 +49,15 @@ pub fn serial_write_byte(byte: u8) {
     let _ = byte;
 }
 
-/// Schreibt eine ASCII-Zeichenkette auf `COM1` (`0x3F8`).
+/// Schreibt eine Zeichenkette auf `COM1` (`0x3F8`) mit allokationsfreier
+/// ASCII-Transliteration des Markennamens (`ϜerrumΩΣ` -> `FerrumOS`, `#11`).
 pub fn serial_write_str(s: &str) {
-    for &b in s.as_bytes() {
+    crate::shell::uname::transliterate_com1_ascii(s, |b| {
         if b == b'\n' {
             serial_write_byte(b'\r');
         }
         serial_write_byte(b);
-    }
+    });
 }
 
 /// Plattform-Adapter für den Kernel ohne UEFI Boot Services.

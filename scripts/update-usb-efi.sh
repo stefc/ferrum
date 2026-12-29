@@ -165,6 +165,22 @@ if [[ -d "${DRIVERS_DIR}" ]]; then
   fi
 fi
 
+FONTS_DIR="${REPO_ROOT}/target/fonts"
+if [[ -d "${FONTS_DIR}" ]]; then
+  shopt -s nullglob
+  FONT_FILES=("${FONTS_DIR}"/*.fgf)
+  shopt -u nullglob
+  if [[ "${#FONT_FILES[@]}" -gt 0 ]]; then
+    sudo mkdir -p "${MOUNT_DIR}/EFI/FERRUM/FONTS"
+    for ffile in "${FONT_FILES[@]}"; do
+      fbase="$(basename "${ffile}")"
+      sudo cp "${ffile}" "${MOUNT_DIR}/EFI/FERRUM/FONTS/${fbase}"
+      sudo cmp -s "${ffile}" "${MOUNT_DIR}/EFI/FERRUM/FONTS/${fbase}"
+      echo "OK: ${fbase} -> ${PART}:/EFI/FERRUM/FONTS/${fbase} aktualisiert und geprüft."
+    done
+  fi
+fi
+
 if [[ -x "${LABEL_SCRIPT}" ]] && \
    (command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1) && \
    command -v python3 >/dev/null 2>&1; then

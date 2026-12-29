@@ -7,3 +7,4 @@ fps=applet_fps:0x1801:4
 gpu=applet_gpu:0x1801:4
 light=applet_light:0x1801:4
 hud=applet_hud:0x1801:4
+fonts=applet_fonts:0x0801:4

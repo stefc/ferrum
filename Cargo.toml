@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/font",
+    "crates/uabi",
     "crates/common",
     "crates/hal",
     "crates/hal-audio",

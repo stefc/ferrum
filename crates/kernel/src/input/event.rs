@@ -12,6 +12,8 @@ pub enum KeyboardLayoutKind {
     MacDeIso,
     /// US-Englisches ANSI-Layout (QWERTY).
     UsAnsi,
+    /// US-Englisches Apple-MacBook-ANSI-Layout (QWERTY + `Cmd+Left/Right -> Home/End`, kein `0x35`/`0x64`-Swap).
+    MacUsAnsi,
 }
 
 /// Richtlinie zur Layout-Auswahl pro angeschlossener Tastatur.
@@ -20,6 +22,9 @@ pub enum LayoutPolicy {
     /// Wählt automatisch [`KeyboardLayoutKind::MacDeIso`] für Apple-Tastaturen
     /// (`VID == 0x05AC`), sonst [`KeyboardLayoutKind::DeIso`].
     AutoDe,
+    /// Wählt automatisch [`KeyboardLayoutKind::MacUsAnsi`] für Apple-Tastaturen
+    /// (`VID == 0x05AC`), sonst [`KeyboardLayoutKind::UsAnsi`].
+    AutoUs,
     /// Erzwingt ein festes Layout unabhängig vom Hersteller.
     Fixed(KeyboardLayoutKind),
 }
@@ -36,9 +41,47 @@ impl LayoutPolicy {
                     KeyboardLayoutKind::DeIso
                 }
             }
+            Self::AutoUs => {
+                if is_apple {
+                    KeyboardLayoutKind::MacUsAnsi
+                } else {
+                    KeyboardLayoutKind::UsAnsi
+                }
+            }
             Self::Fixed(kind) => kind,
         }
     }
+
+    /// Schaltet per `Cmd + Space` verzögerungsfrei zwischen `DE` und `US` um (`#29`).
+    #[inline]
+    pub const fn toggle_de_us(self) -> Self {
+        match self {
+            Self::AutoDe
+            | Self::Fixed(KeyboardLayoutKind::DeIso | KeyboardLayoutKind::MacDeIso) => Self::AutoUs,
+            Self::AutoUs
+            | Self::Fixed(KeyboardLayoutKind::UsAnsi | KeyboardLayoutKind::MacUsAnsi) => {
+                Self::AutoDe
+            }
+        }
+    }
+
+    /// Kurzes Layout-Badge für HUD & Prompt (`"DE"` vs. `"US"`).
+    #[inline]
+    pub const fn badge_str(self) -> &'static str {
+        match self {
+            Self::AutoDe
+            | Self::Fixed(KeyboardLayoutKind::DeIso | KeyboardLayoutKind::MacDeIso) => "DE",
+            Self::AutoUs
+            | Self::Fixed(KeyboardLayoutKind::UsAnsi | KeyboardLayoutKind::MacUsAnsi) => "US",
+        }
+    }
+}
+
+/// Prüft, ob ein USB-HID-Tastendruck der globale `Cmd + Space`-Layout-Umschalter (`#29`) ist
+/// (nur bei `Press` mit `GUI`/`Cmd` und ohne `Ctrl`/`Alt`).
+#[inline]
+pub const fn is_cmd_space_toggle(usage: u8, mods: Modifiers, action: KeyAction) -> bool {
+    matches!(action, KeyAction::Press) && usage == 0x2C && mods.gui() && !mods.ctrl() && !mods.alt()
 }
 
 /// Art einer Tastenaktion.

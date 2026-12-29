@@ -23,9 +23,21 @@ fn git_output(args: &[&str]) -> Option<String> {
     }
 }
 
+fn git_path(rel: &str) -> Option<PathBuf> {
+    let raw = git_output(&["rev-parse", "--git-path", rel])?;
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        Some(p)
+    } else {
+        env::current_dir().ok().map(|cwd| cwd.join(p))
+    }
+}
+
 fn register_git_rerun_hints() {
-    let git_dir = Path::new("../../.git");
-    let head_path = git_dir.join("HEAD");
+    // Worktree-sicher (`git rev-parse --git-path` löst `.git`-Dateien in `.worktrees/*` exakt auf).
+    let Some(head_path) = git_path("HEAD") else {
+        return;
+    };
     if !head_path.exists() {
         return;
     }
@@ -33,15 +45,16 @@ fn register_git_rerun_hints() {
 
     if let Ok(head) = fs::read_to_string(&head_path) {
         if let Some(git_ref) = head.trim().strip_prefix("ref: ") {
-            let ref_path = git_dir.join(git_ref);
-            if ref_path.exists() {
-                println!("cargo:rerun-if-changed={}", ref_path.display());
-            } else {
-                let packed_refs = git_dir.join("packed-refs");
-                if packed_refs.exists() {
-                    println!("cargo:rerun-if-changed={}", packed_refs.display());
+            if let Some(ref_path) = git_path(git_ref) {
+                if ref_path.exists() {
+                    println!("cargo:rerun-if-changed={}", ref_path.display());
                 }
             }
+        }
+    }
+    if let Some(packed_refs) = git_path("packed-refs") {
+        if packed_refs.exists() {
+            println!("cargo:rerun-if-changed={}", packed_refs.display());
         }
     }
 }

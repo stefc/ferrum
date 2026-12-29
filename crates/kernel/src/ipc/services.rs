@@ -28,7 +28,8 @@ pub const OP_TTY_WRITE: u16 = ferrum_common::uabi::OP_TTY_WRITE;
 pub const MAX_TTY_LEASE_BYTES: usize = 4096;
 
 /// Obergrenze für gesammelte Ring-3-Ausgaben pro synchronem Shell-Aufruf (`256 KiB`).
-pub const MAX_TTY_CAPTURE_BYTES: usize = 256 * 1024;
+/// Maximale Pipeline-/Capture-Größe für mehrstufige Streaming-Pipelines (`4 MiB`, hebt das alte `64-KiB`-Limit auf `#51`).
+pub const MAX_TTY_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Kapazität des kompakten `ipctrace`-Ringpuffers.
 pub const IPC_TRACE_CAP: usize = 32;
@@ -509,7 +510,16 @@ pub fn dispatch_kernel_service(
                     };
                     if !capture_only {
                         if echo {
-                            crate::platform::serial_write_str(text);
+                            if text.contains("ϜerrumΩΣ") {
+                                let mut ascii_buf =
+                                    alloc::string::String::with_capacity(text.len());
+                                crate::shell::uname::transliterate_com1_ascii(text, |b| {
+                                    ascii_buf.push(b as char);
+                                });
+                                crate::platform::serial_write_str(&ascii_buf);
+                            } else {
+                                crate::platform::serial_write_str(text);
+                            }
                         }
                         let mut inbox = crate::services::TTY_LOG_INBOX.lock();
                         for line in text.lines() {

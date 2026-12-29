@@ -310,7 +310,7 @@ def main() -> int:
         ]
 
         interactive_ring3_cmds: list[tuple[str, list[str]]] = [
-            ("version", ["FerrumOS v0.12.", "kernel.a1278", "BootInfo ABI v8"]),
+            ("version", ["FerrumOS v0.13.", "kernel.a1278", "BootInfo ABI v8"]),
             (
                 "utils",
                 [
@@ -360,6 +360,38 @@ def main() -> int:
             ("hud", ["[HUD] Forge Glass"]),
             ("light", ["[LIGHT]"]),
             (
+                "fonts",
+                [
+                    "[FGF FONTS]",
+                    "errors=0",
+                    "jetbrains-mono.fgf",
+                    "loaded=true",
+                    "tier=3",
+                    "glyphs=150",
+                    "boot.fgf",
+                    "tier=1",
+                    "glyphs=101",
+                ],
+            ),
+            ("uname -a", ["FerrumOS", "kernel.a1278", "x86_64"]),
+            (
+                "uname -A",
+                [
+                    "System",
+                    "FerrumOS",
+                    "Release",
+                    "Version",
+                    "kernel.a1278",
+                    "Machine",
+                    "Platform",
+                    "MacBookPro9,2",
+                ],
+            ),
+            ("bootchart", ["Kernel-Ready", "HUD/Atlas-Bake", "UI-Settled"]),
+            ("bootchart --ascii", ["Kernel-Ready", "HUD/Atlas-Bake", "UI-Settled"]),
+            ("cat /boot/efi/EFI/FERRUM/FONTS/jetbrains-mono.fgf | xxd | head 2", ["00000000:"]),
+            ("cat /boot/efi/EFI/BOOT/kernel.a1278 | xxd | head 2", ["00000000:"]),
+            (
                 "run fsutils stat /boot/efi/FERRUM.TXT",
                 ["[FS] /boot/efi/FERRUM.TXT kind=File", "[PROC] 'stat' exited with code=0"],
             ),
@@ -408,7 +440,7 @@ def main() -> int:
                     "Ring-3 mem (RPC+Lease)",
                 ],
             ),
-            ("version", ["FerrumOS v0.12.", "kernel.a1278"]),
+            ("version", ["FerrumOS v0.13.", "kernel.a1278"]),
         ]
 
         cases: list[

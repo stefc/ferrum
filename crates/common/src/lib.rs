@@ -21,6 +21,8 @@ pub mod boot_mod;
 pub mod drv_ipc;
 pub mod ed25519;
 pub mod elf_verify;
+#[cfg(feature = "tier1")]
+pub use ferrum_font as fgf;
 #[cfg(feature = "font")]
 pub mod font;
 pub mod kimg;
@@ -28,8 +30,8 @@ pub mod pixel;
 #[cfg(feature = "splash")]
 pub mod splash;
 pub mod synth;
-pub mod uabi;
-pub mod uabi_wire;
+pub use ferrum_uabi as uabi;
+pub use ferrum_uabi::wire as uabi_wire;
 pub mod uelf;
 
 include!(concat!(env!("OUT_DIR"), "/kernel_signing_pubkey.rs"));

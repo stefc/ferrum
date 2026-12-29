@@ -8,8 +8,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
-pub use ferrum_common::uabi;
-pub use ferrum_common::uabi_wire;
+pub use ferrum_uabi as uabi;
+pub use ferrum_uabi::wire as uabi_wire;
 
 #[cfg(any(feature = "alloc", test))]
 pub mod alloc_rt;

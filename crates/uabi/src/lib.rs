@@ -7,7 +7,10 @@
 //! - Sämtliche `Phase-A`-`KernelService`-Gateway-Op-Codes („Pseudo-Inboxes“)
 //! - `ExecArgsHeader` für die `Parked`-kompatible Übergabe von `verb`, `args` und `cwd`
 
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+
+pub mod wire;
 
 /// Protokollversion für [`CommandDescriptor`].
 pub const DISCOVERY_ABI_VERSION: u8 = 1;
@@ -138,6 +141,7 @@ pub const OP_KBD_SET_RATE: u16 = 0x0011;
 /// `HudGateway` (Slot `7`): Status/Gen7-Test (`RIGHT_READ`) und FPS/Slide/Light/Refresh (`RIGHT_WRITE`).
 pub const OP_HUD_STATUS: u16 = 0x0001;
 pub const OP_HUD_TEST_GEN7: u16 = 0x0002;
+pub const OP_HUD_FONTS_STATUS: u16 = 0x0003;
 pub const OP_HUD_SET_FPS: u16 = 0x0010;
 pub const OP_HUD_REPLAY_SLIDE: u16 = 0x0011;
 pub const OP_HUD_SET_LIGHT: u16 = 0x0012;

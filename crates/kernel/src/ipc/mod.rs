@@ -14,6 +14,7 @@ pub mod gateways;
 pub mod irq_ctrl;
 pub mod lease;
 pub mod pci_cap;
+pub mod pipe_stream;
 pub mod pulse;
 pub mod services;
 pub mod shmem;

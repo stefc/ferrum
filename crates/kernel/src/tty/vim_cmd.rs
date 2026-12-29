@@ -37,6 +37,7 @@ pub enum VimCmd {
     ListSessions,
     Clear,
     Reboot,
+    SetHexMode(bool),
     Noop,
     Unknown(String),
 }
@@ -129,6 +130,8 @@ pub fn parse_vim_command(raw: &str) -> VimCmd {
         "sessions" | "ls" => VimCmd::ListSessions,
         "clear" => VimCmd::Clear,
         "reboot" => VimCmd::Reboot,
+        "hex" => VimCmd::SetHexMode(true),
+        "rect" => VimCmd::SetHexMode(false),
         other => VimCmd::Unknown(String::from(other)),
     }
 }

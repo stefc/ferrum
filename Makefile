@@ -23,6 +23,7 @@ ESP_DIR           := target/esp
 KERNELS_DIR       := target/kernels
 USERUTILS_DIR     := target/userutils
 DRIVERS_DIR       := target/drivers
+FONTS_DIR         := target/fonts
 USB_DRV_RAW       := target/$(USER_SSE2_NAME)/$(PROFILE)/usb-drv
 USB_DRV_SIGNED    := $(DRIVERS_DIR)/usb-drv.elf
 STORAGE_DRV_RAW   := target/$(USER_SSE2_NAME)/$(PROFILE)/storage-drv
@@ -58,7 +59,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release user-signing-key coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check driver-isolation-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
+.PHONY: help build release user-signing-key fonts fonts-release coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check driver-isolation-check isa-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -93,6 +94,11 @@ user-signing-key:
 		python3 scripts/gen-dev-signing-key.py --ensure $(DEV_USER_KEY_PFX); \
 	fi
 
+fonts:
+	python3 scripts/build-fgf-fonts.py --out-dir $(FONTS_DIR)
+
+fonts-release: fonts
+
 coreutils: user-signing-key
 	mkdir -p $(USERUTILS_DIR)
 	cargo build -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
@@ -103,33 +109,33 @@ coreutils: user-signing-key
 coreutils-release:
 	$(MAKE) PROFILE=release coreutils
 
-userutils: coreutils
+userutils: user-signing-key
 	mkdir -p $(USERUTILS_DIR)
-	cargo build -p ferrum-shellutils --bin shellutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build \
+		-p ferrum-coreutils -p ferrum-shellutils -p ferrum-procutils -p ferrum-fsutils \
+		-p ferrum-hwutils -p ferrum-cpuutils -p ferrum-kbdutils -p ferrum-hudutils \
+		--target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(COREUTILS_RAW) -o $(COREUTILS_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/coreutils/applets.txt
 	python3 scripts/sign-user-elf.py $(SHELLUTILS_RAW) -o $(SHELLUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/shellutils/applets.txt
-	cargo build -p ferrum-procutils --bin procutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(PROCUTILS_RAW) -o $(PROCUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/procutils/applets.txt
-	cargo build -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(FSUTILS_RAW) -o $(FSUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/fsutils/applets.txt
-	cargo build -p ferrum-hwutils --bin hwutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(HWUTILS_RAW) -o $(HWUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/hwutils/applets.txt
-	cargo build -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(CPUUTILS_RAW) -o $(CPUUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/cpuutils/applets.txt
-	cargo build -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(KBDUTILS_RAW) -o $(KBDUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/kbdutils/applets.txt
-	cargo build -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(HUDUTILS_RAW) -o $(HUDUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/hudutils/applets.txt
@@ -139,19 +145,18 @@ userutils-release:
 
 drivers: user-signing-key
 	mkdir -p $(DRIVERS_DIR)
-	cargo build -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
+	cargo build \
+		-p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv \
+		--target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(USB_DRV_RAW) -o $(USB_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/usb-drv/applets.txt
-	cargo build -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(STORAGE_DRV_RAW) -o $(STORAGE_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/storage-drv/applets.txt
-	cargo build -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(VFS_SRV_RAW) -o $(VFS_SRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/vfs-server/applets.txt
-	cargo build -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
 	python3 scripts/sign-user-elf.py $(AUDIO_DRV_RAW) -o $(AUDIO_DRV_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/audio-drv/applets.txt
@@ -166,8 +171,8 @@ kernels: user-signing-key
 	python3 scripts/pack-kernel.py target/$(KERNEL_CORE2_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1181
 	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1278
-	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
-	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1425
+	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) --target-dir target/kernel-a1425 $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
+	python3 scripts/pack-kernel.py target/kernel-a1425/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1425
 	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1502
 
@@ -177,13 +182,16 @@ stack-check:
 driver-isolation-check:
 	python3 scripts/check-driver-isolation.py --strict
 
+isa-check:
+	python3 scripts/check-isa-gates.py
+
 kernels-release:
 	$(MAKE) PROFILE=release kernels
 	$(MAKE) stack-check
 	$(MAKE) driver-isolation-check
 
-esp: build kernels userutils drivers
-	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM/DRV $(ESP_DIR)/System/Library/CoreServices
+esp: build kernels userutils drivers fonts
+	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM/DRV $(ESP_DIR)/EFI/FERRUM/FONTS $(ESP_DIR)/System/Library/CoreServices
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
 	cp $(EFI_NAMED) $(ESP_DIR)/System/Library/CoreServices/boot.efi
@@ -191,9 +199,10 @@ esp: build kernels userutils drivers
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 	cp $(USERUTILS_DIR)/*.elf $(ESP_DIR)/EFI/FERRUM/
 	cp $(DRIVERS_DIR)/*.elf $(ESP_DIR)/EFI/FERRUM/DRV/
+	cp $(FONTS_DIR)/*.fgf $(ESP_DIR)/EFI/FERRUM/FONTS/
 
-esp-release: release kernels-release userutils-release drivers-release
-	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM/DRV $(ESP_DIR)/System/Library/CoreServices
+esp-release: release kernels-release userutils-release drivers-release fonts-release
+	mkdir -p $(ESP_DIR)/EFI/BOOT $(ESP_DIR)/EFI/FERRUM/DRV $(ESP_DIR)/EFI/FERRUM/FONTS $(ESP_DIR)/System/Library/CoreServices
 	rm -f $(ESP_DIR)/EFI/BOOT/*-kernel.img
 	cp $(EFI_NAMED) $(EFI_DEST)
 	cp $(EFI_NAMED) $(ESP_DIR)/System/Library/CoreServices/boot.efi
@@ -201,12 +210,13 @@ esp-release: release kernels-release userutils-release drivers-release
 	cp $(KERNELS_DIR)/kernel.a* $(ESP_DIR)/EFI/BOOT/
 	cp $(USERUTILS_DIR)/*.elf $(ESP_DIR)/EFI/FERRUM/
 	cp $(DRIVERS_DIR)/*.elf $(ESP_DIR)/EFI/FERRUM/DRV/
+	cp $(FONTS_DIR)/*.fgf $(ESP_DIR)/EFI/FERRUM/FONTS/
 
-image: build kernels userutils drivers
-	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(USERUTILS_DIR) $(DRIVERS_DIR)
+image: build kernels userutils drivers fonts
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(USERUTILS_DIR) $(DRIVERS_DIR) $(FONTS_DIR)
 
-image-release: release kernels-release userutils-release drivers-release
-	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(USERUTILS_DIR) $(DRIVERS_DIR)
+image-release: release kernels-release userutils-release drivers-release fonts-release
+	./scripts/make-usb-img.sh $(EFI_NAMED) $(IMG_OUT) $(KERNELS_DIR) $(EFI32_NAMED) $(USERUTILS_DIR) $(DRIVERS_DIR) $(FONTS_DIR)
 
 run: esp-release
 	./scripts/run-qemu.sh $(ESP_DIR)
@@ -218,6 +228,10 @@ test-qemu-smoke: image-release
 	python3 scripts/smoke-test-qemu.py --image $(IMG_OUT)
 
 test:
+	cargo test -p ferrum-font --no-default-features --features tier1
+	cargo test -p ferrum-font --no-default-features --features tier2
+	cargo test -p ferrum-font --no-default-features --features tier3
+	cargo test -p ferrum-uabi
 	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
 	cargo test -p ferrum-user-rt --features alloc
 	cargo test -p ferrum-boot --lib
@@ -255,6 +269,11 @@ test:
 
 check:
 	cargo fmt --all -- --check
+	cargo check -p ferrum-font --no-default-features --features tier0
+	cargo check -p ferrum-font --no-default-features --features tier1
+	cargo check -p ferrum-font --no-default-features --features tier2
+	cargo check -p ferrum-font --no-default-features --features tier3
+	cargo check -p ferrum-uabi
 	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
 	cargo check -p ferrum-common --features splash
 	cargo check -p ferrum-hal-nvram --no-default-features
@@ -304,6 +323,11 @@ fmt:
 	cargo fmt --all
 
 clippy:
+	cargo clippy -p ferrum-font --no-default-features --features tier0 -- -D warnings
+	cargo clippy -p ferrum-font --no-default-features --features tier1 -- -D warnings
+	cargo clippy -p ferrum-font --no-default-features --features tier2 -- -D warnings
+	cargo clippy -p ferrum-font --no-default-features --features tier3 -- -D warnings
+	cargo clippy -p ferrum-uabi -- -D warnings
 	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -- -D warnings
 	cargo clippy -p ferrum-user-rt --features alloc -- -D warnings
 	cargo clippy -p ferrum-common --features splash -- -D warnings

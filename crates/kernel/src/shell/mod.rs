@@ -7,9 +7,11 @@
 pub mod bootchart;
 pub mod completion;
 pub mod inspect_cmds;
+pub mod parser;
 pub mod pipe;
 pub mod proc_cmds;
 pub mod registry;
+pub mod uname;
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod diag_cmds;
