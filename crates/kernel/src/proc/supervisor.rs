@@ -367,6 +367,9 @@ pub fn ingest_boot_modules(boot_info: &ferrum_common::BootInfo) -> usize {
 
     for i in 0..count {
         let desc = unsafe { *desc_base.add(i) };
+        if (desc.flags & ferrum_common::boot_mod::BOOT_MOD_FLAG_DRIVER) == 0 {
+            continue;
+        }
         if desc.data_phys == 0 || desc.data_len < 64 {
             continue;
         }

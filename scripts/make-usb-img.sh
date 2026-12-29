@@ -21,6 +21,8 @@ KERNELS_DIR="${3:-${SCRIPT_DIR}/../target/kernels}"
 EFI32_BIN="${4:-$(dirname "${EFI_BIN}")/ferrumOs.efi32}"
 USERUTILS_PATH="${5:-${SCRIPT_DIR}/../target/userutils}"
 DRIVERS_PATH="${6:-${SCRIPT_DIR}/../target/drivers}"
+FONTS_PATH="${7:-${SCRIPT_DIR}/../target/fonts}"
+ASSETS_CACHE_DIR="${SCRIPT_DIR}/../target/assets"
 
 if [[ -z "${EFI_BIN}" || -z "${OUT_IMG}" ]]; then
   echo "Verwendung: $0 <ferrumOs.efi64> <output.img> [kernels-dir] [ferrumOs.efi32]" >&2
@@ -139,6 +141,24 @@ if [[ -d "${DRIVERS_PATH}" ]]; then
   fi
 fi
 
+# FGF-v1.0-Fonts (`boot.fgf`, `jetbrains-mono.fgf`) unter ::/EFI/FERRUM/FONTS/ ablegen.
+FONT_COUNT=0
+if [[ -d "${FONTS_PATH}" ]]; then
+  shopt -s nullglob
+  FONT_FILES=("${FONTS_PATH}"/*.fgf)
+  shopt -u nullglob
+  if [[ "${#FONT_FILES[@]}" -gt 0 ]]; then
+    if [[ "${UTIL_COUNT}" -eq 0 && "${DRV_COUNT}" -eq 0 ]]; then
+      mmd -i "${PART_IMG}" ::/EFI/FERRUM
+    fi
+    mmd -i "${PART_IMG}" ::/EFI/FERRUM/FONTS
+    for fgf_file in "${FONT_FILES[@]}"; do
+      mcopy -i "${PART_IMG}" "${fgf_file}" "::/EFI/FERRUM/FONTS/$(basename "${fgf_file}")"
+      FONT_COUNT=$((FONT_COUNT + 1))
+    done
+  fi
+fi
+
 # Optional kleine Kennungsdatei mit Version ablegen
 VERSION="unbekannt"
 if [[ -f "${SCRIPT_DIR}/../Cargo.toml" ]]; then
@@ -153,41 +173,45 @@ printf "FerrumOS Version: %s\nBootloader64: ferrumOs.efi64 (/EFI/BOOT/BOOTX64.EF
   "${UTIL_COUNT}" > "${INFO_FILE}"
 mcopy -i "${PART_IMG}" "${INFO_FILE}" ::/FERRUM.TXT
 
-# Apple-EFI-Startup-Manager-Icon (.VolumeIcon.icns) generieren und ins Root der ESP kopieren
-GEN_ICON=""
-trap 'rm -f "${PART_IMG}" "${INFO_FILE}" ${GEN_ICON:+"${GEN_ICON}"}' EXIT
+# Apple-EFI-Startup-Manager-Icon (.VolumeIcon.icns) aus Cache (`target/assets/`) oder frisch generieren
+mkdir -p "${ASSETS_CACHE_DIR}"
+CACHED_ICON="${ASSETS_CACHE_DIR}/VolumeIcon.icns"
 
 if [[ -f "${ICON_SRC}" && -x "${ICON_SCRIPT}" ]] && \
    (command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1) && \
    command -v python3 >/dev/null 2>&1; then
-  GEN_ICON="$(mktemp --tmpdir ferrum-volume-icon-XXXXXX.icns)"
-  "${ICON_SCRIPT}" "${ICON_SRC}" "${GEN_ICON}"
-  mcopy -i "${PART_IMG}" "${GEN_ICON}" ::/.VolumeIcon.icns
+  if [[ ! -f "${CACHED_ICON}" || "${ICON_SRC}" -nt "${CACHED_ICON}" || "${ICON_SCRIPT}" -nt "${CACHED_ICON}" ]]; then
+    "${ICON_SCRIPT}" "${ICON_SRC}" "${CACHED_ICON}"
+  fi
+  mcopy -i "${PART_IMG}" "${CACHED_ICON}" ::/.VolumeIcon.icns
 elif [[ -f "${VOLUME_ICON}" ]]; then
   mcopy -i "${PART_IMG}" "${VOLUME_ICON}" ::/.VolumeIcon.icns
 else
   echo "Hinweis: Kein Volume-Icon eingebunden (benötigt assets/ferrum.png + ImageMagick + python3)." >&2
 fi
 
-# Apple-EFI-Boot-Label (.disk_label / .disk_label_2x) neben BOOTX64.EFI ablegen
-LABEL_1X=""
-LABEL_2X=""
-LABEL_TXT=""
-trap 'rm -f "${PART_IMG}" "${INFO_FILE}" ${GEN_ICON:+"${GEN_ICON}"} ${LABEL_1X:+"${LABEL_1X}"} ${LABEL_2X:+"${LABEL_2X}"} ${LABEL_TXT:+"${LABEL_TXT}"}' EXIT
+# Apple-EFI-Boot-Label (.disk_label / .disk_label_2x) über `target/assets/`-Cache ablegen
+LABEL_KEY="$(printf '%s|%s' "${BOOT_LABEL}" "${BOOT_LABEL_ASCII}" | sha256sum | cut -c1-12)"
+CACHED_LBL_1X="${ASSETS_CACHE_DIR}/disk_label_${LABEL_KEY}.bin"
+CACHED_LBL_2X="${ASSETS_CACHE_DIR}/disk_label_2x_${LABEL_KEY}.bin"
+CACHED_LBL_TXT="${ASSETS_CACHE_DIR}/disk_label_${LABEL_KEY}.txt"
 
 if [[ -x "${LABEL_SCRIPT}" ]] && \
    (command -v magick >/dev/null 2>&1 || command -v convert >/dev/null 2>&1) && \
    command -v python3 >/dev/null 2>&1; then
-  LABEL_1X="$(mktemp --tmpdir ferrum-disk-label-XXXXXX.bin)"
-  LABEL_2X="$(mktemp --tmpdir ferrum-disk-label-2x-XXXXXX.bin)"
-  LABEL_TXT="$(mktemp --tmpdir ferrum-disk-label-XXXXXX.txt)"
-  "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_1X}" 1
-  "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${LABEL_2X}" 2
-  printf "%s\n" "${BOOT_LABEL_ASCII}" > "${LABEL_TXT}"
+  if [[ ! -f "${CACHED_LBL_1X}" || "${LABEL_SCRIPT}" -nt "${CACHED_LBL_1X}" ]]; then
+    "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${CACHED_LBL_1X}" 1
+  fi
+  if [[ ! -f "${CACHED_LBL_2X}" || "${LABEL_SCRIPT}" -nt "${CACHED_LBL_2X}" ]]; then
+    "${LABEL_SCRIPT}" "${BOOT_LABEL}" "${CACHED_LBL_2X}" 2
+  fi
+  if [[ ! -f "${CACHED_LBL_TXT}" ]]; then
+    printf "%s\n" "${BOOT_LABEL_ASCII}" > "${CACHED_LBL_TXT}"
+  fi
   for dir_prefix in "::" "::/EFI/BOOT" "::/System/Library/CoreServices"; do
-    mcopy -i "${PART_IMG}" "${LABEL_1X}" "${dir_prefix}/.disk_label"
-    mcopy -i "${PART_IMG}" "${LABEL_2X}" "${dir_prefix}/.disk_label_2x"
-    mcopy -i "${PART_IMG}" "${LABEL_TXT}" "${dir_prefix}/.disk_label.contentDetails"
+    mcopy -i "${PART_IMG}" "${CACHED_LBL_1X}" "${dir_prefix}/.disk_label"
+    mcopy -i "${PART_IMG}" "${CACHED_LBL_2X}" "${dir_prefix}/.disk_label_2x"
+    mcopy -i "${PART_IMG}" "${CACHED_LBL_TXT}" "${dir_prefix}/.disk_label.contentDetails"
   done
   if command -v mattrib >/dev/null 2>&1; then
     mattrib +h -i "${PART_IMG}" \
@@ -202,7 +226,7 @@ rm -f "${OUT_IMG}"
 truncate -s "${DISK_SIZE_MIB}M" "${OUT_IMG}"
 if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]]; then
   EXFAT_IMG="$(mktemp --tmpdir ferrum-exfat-XXXXXX.img)"
-  trap 'rm -f "${PART_IMG}" "${INFO_FILE}" ${GEN_ICON:+"${GEN_ICON}"} ${LABEL_1X:+"${LABEL_1X}"} ${LABEL_2X:+"${LABEL_2X}"} ${LABEL_TXT:+"${LABEL_TXT}"} "${EXFAT_IMG}"' EXIT
+  trap 'rm -f "${PART_IMG}" "${INFO_FILE}" "${EXFAT_IMG}"' EXIT
   truncate -s "${EXFAT_SIZE_MIB}M" "${EXFAT_IMG}"
   mkfs.exfat -L "${EXFAT_LABEL}" "${EXFAT_IMG}" >/dev/null
   # 'ntfs' setzt in parted den GPT-Typ Microsoft Basic Data (EBD0A0A2-B9E5-4433-87C0-68B6B72699C7) für exFAT

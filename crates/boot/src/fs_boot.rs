@@ -1,6 +1,7 @@
-//! Preloading signierter Ring-3-Treiber-ELFs (`\EFI\FERRUM\DRV\*.elf`) vor `ExitBootServices()`.
+//! Preloading signierter Ring-3-Treiber-ELFs (`\EFI\FERRUM\DRV\*.elf`) und `FGF v1.0`-Fonts
+//! (`\EFI\FERRUM\FONTS\*.fgf`) vor `ExitBootServices()`.
 //!
-//! Lädt alle vorhandenen `*.elf`-Dateien rein über `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`
+//! Lädt alle vorhandenen `*.elf`- und `*.fgf`-Dateien rein über `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`
 //! (`0 B` USB-/Storage-/FS-Treibercode im Bootloader!) in einen zusammenhängenden
 //! `EfiLoaderData`-Block unterhalb von `4 GiB` (`BootInfo` ABI v8).
 
@@ -8,7 +9,7 @@ use core::ffi::c_void;
 
 use ferrum_common::boot_mod::{
     BootModuleDesc, BootModuleTableHeader, BOOT_MODULE_MAGIC, BOOT_MODULE_VERSION,
-    BOOT_MOD_FLAG_DRIVER, MAX_BOOT_MODULES,
+    BOOT_MOD_FLAG_DRIVER, BOOT_MOD_FLAG_FONT, MAX_BOOT_MODULES,
 };
 
 use crate::uefi::{
@@ -37,6 +38,28 @@ const DRV_DIR_UTF16: [u16; 16] = [
     0,
 ];
 
+/// UTF-16LE-Pfad `\EFI\FERRUM\FONTS\0`.
+const FONTS_DIR_UTF16: [u16; 18] = [
+    b'\\' as u16,
+    b'E' as u16,
+    b'F' as u16,
+    b'I' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'E' as u16,
+    b'R' as u16,
+    b'R' as u16,
+    b'U' as u16,
+    b'M' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'O' as u16,
+    b'N' as u16,
+    b'T' as u16,
+    b'S' as u16,
+    0,
+];
+
 /// Attribut-Bit `EFI_FILE_DIRECTORY`.
 const EFI_FILE_DIRECTORY: u64 = 0x10;
 
@@ -54,8 +77,13 @@ pub struct PreloadedBootModules {
     pub count: usize,
 }
 
-/// Prüft, ob ein UTF-16LE-Dateiname (nullterminiert) ASCII-kompatibel ist und auf `.elf` endet.
-fn extract_ascii_elf_name(utf16_name: &[u16], out: &mut [u8; 24]) -> Option<usize> {
+/// Prüft, ob ein UTF-16LE-Dateiname (nullterminiert) ASCII-kompatibel ist und auf die
+/// gewünschte 4-Byte-Endung (z. B. `b".elf"` oder `b".fgf"`) endet.
+fn extract_ascii_ext_name(
+    utf16_name: &[u16],
+    ext_lower: &[u8; 4],
+    out: &mut [u8; 24],
+) -> Option<usize> {
     let mut len = 0usize;
     for &ch in utf16_name {
         if ch == 0 {
@@ -71,10 +99,10 @@ fn extract_ascii_elf_name(utf16_name: &[u16], out: &mut [u8; 24]) -> Option<usiz
         return None;
     }
     let ext = &out[len - 4..len];
-    if ext[0] == b'.'
-        && (ext[1] == b'e' || ext[1] == b'E')
-        && (ext[2] == b'l' || ext[2] == b'L')
-        && (ext[3] == b'f' || ext[3] == b'F')
+    if ext[0] == ext_lower[0]
+        && ext[1].to_ascii_lowercase() == ext_lower[1]
+        && ext[2].to_ascii_lowercase() == ext_lower[2]
+        && ext[3].to_ascii_lowercase() == ext_lower[3]
     {
         out[len] = 0;
         Some(len)
@@ -89,6 +117,7 @@ struct PendingModEntry {
     name_ascii: [u8; 24],
     name_utf16: [u16; 24],
     size: u32,
+    flags: u32,
 }
 
 impl PendingModEntry {
@@ -97,14 +126,71 @@ impl PendingModEntry {
             name_ascii: [0; 24],
             name_utf16: [0; 24],
             size: 0,
+            flags: 0,
         }
     }
 }
 
-/// Lädt alle `*.elf`-Dateien aus `\EFI\FERRUM\DRV\` vor `ExitBootServices()` in einen
-/// zusammenhängenden `EfiLoaderData`-Block `< 4 GiB`.
+/// Sammelt alle Dateien mit Endung `ext_lower` aus einem offenen UEFI-Verzeichnis ein.
+unsafe fn scan_dir_entries<F: FnMut()>(
+    dir_ref: &mut FileProtocol,
+    ext_lower: &[u8; 4],
+    flags: u32,
+    entries: &mut [PendingModEntry; MAX_BOOT_MODULES],
+    count: &mut usize,
+    on_pump: &mut F,
+) {
+    let mut info_buf = [0u8; 512];
+    while *count < MAX_BOOT_MODULES {
+        on_pump();
+        let mut req = info_buf.len();
+        let st = (dir_ref.read)(dir_ref, &mut req, info_buf.as_mut_ptr() as *mut c_void);
+        if st != EFI_SUCCESS || req == 0 {
+            break;
+        }
+        if req < core::mem::size_of::<FileInfoHeader>() + 2 {
+            continue;
+        }
+        let info = unsafe { &*(info_buf.as_ptr() as *const FileInfoHeader) };
+        if (info.attribute & EFI_FILE_DIRECTORY) != 0 {
+            continue;
+        }
+        let fsize = info.file_size as usize;
+        if !(64..=MAX_SINGLE_DRV_ELF_BYTES).contains(&fsize) {
+            continue;
+        }
+        let name_bytes = &info_buf[core::mem::size_of::<FileInfoHeader>()..req];
+        let mut name_u16 = [0u16; 24];
+        let mut u16_len = 0usize;
+        for &chunk in name_bytes.as_chunks::<2>().0 {
+            let ch = u16::from_le_bytes([chunk[0], chunk[1]]);
+            if u16_len < name_u16.len() {
+                name_u16[u16_len] = ch;
+                u16_len += 1;
+            }
+            if ch == 0 {
+                break;
+            }
+        }
+        let mut ascii = [0u8; 24];
+        if extract_ascii_ext_name(&name_u16[..u16_len], ext_lower, &mut ascii).is_none() {
+            continue;
+        }
+        entries[*count] = PendingModEntry {
+            name_ascii: ascii,
+            name_utf16: name_u16,
+            size: fsize as u32,
+            flags,
+        };
+        *count += 1;
+    }
+}
+
+/// Lädt alle `*.elf`-Dateien aus `\EFI\FERRUM\DRV\` sowie alle `*.fgf`-Dateien aus
+/// `\EFI\FERRUM\FONTS\` vor `ExitBootServices()` in einen zusammenhängenden
+/// `EfiLoaderData`-Block `< 4 GiB`.
 ///
-/// Fehlt das Verzeichnis oder ist es leer, wird sauber `PreloadedBootModules::default()`
+/// Fehlen beide Verzeichnisse oder sind sie leer, wird sauber `PreloadedBootModules::default()`
 /// (`addr = 0, total_bytes = 0, count = 0`) zurückgegeben.
 ///
 /// # Safety
@@ -147,80 +233,85 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
     }
     let root_ref = unsafe { &mut *root };
 
-    let mut dir: *mut FileProtocol = core::ptr::null_mut();
+    let mut drv_dir: *mut FileProtocol = core::ptr::null_mut();
     if (root_ref.open)(
         root_ref,
-        &mut dir,
+        &mut drv_dir,
         DRV_DIR_UTF16.as_ptr(),
         EFI_FILE_MODE_READ,
         0,
     ) != EFI_SUCCESS
-        || dir.is_null()
     {
-        let _ = (root_ref.close)(root_ref);
-        return PreloadedBootModules::default();
+        drv_dir = core::ptr::null_mut();
     }
-    let dir_ref = unsafe { &mut *dir };
 
-    // Pass 1: Alle `*.elf`-Einträge im Verzeichnis einsammeln und Gesamtgröße berechnen.
+    let mut fonts_dir: *mut FileProtocol = core::ptr::null_mut();
+    if (root_ref.open)(
+        root_ref,
+        &mut fonts_dir,
+        FONTS_DIR_UTF16.as_ptr(),
+        EFI_FILE_MODE_READ,
+        0,
+    ) != EFI_SUCCESS
+    {
+        fonts_dir = core::ptr::null_mut();
+    }
+
     let mut entries = [PendingModEntry::empty(); MAX_BOOT_MODULES];
     let mut count = 0usize;
-    let mut info_buf = [0u8; 512];
 
-    while count < MAX_BOOT_MODULES {
-        on_pump();
-        let mut req = info_buf.len();
-        let st = (dir_ref.read)(dir_ref, &mut req, info_buf.as_mut_ptr() as *mut c_void);
-        if st != EFI_SUCCESS || req == 0 {
-            break;
+    // Pass 1: Treiber-ELFs (`\EFI\FERRUM\DRV\*.elf`) und FGF-Fonts (`\EFI\FERRUM\FONTS\*.fgf`) einsammeln.
+    if !drv_dir.is_null() {
+        let dir_ref = unsafe { &mut *drv_dir };
+        unsafe {
+            scan_dir_entries(
+                dir_ref,
+                b".elf",
+                BOOT_MOD_FLAG_DRIVER,
+                &mut entries,
+                &mut count,
+                &mut on_pump,
+            );
         }
-        if req < core::mem::size_of::<FileInfoHeader>() + 2 {
-            continue;
+    }
+    if !fonts_dir.is_null() {
+        let dir_ref = unsafe { &mut *fonts_dir };
+        unsafe {
+            scan_dir_entries(
+                dir_ref,
+                b".fgf",
+                BOOT_MOD_FLAG_FONT,
+                &mut entries,
+                &mut count,
+                &mut on_pump,
+            );
         }
-        let info = unsafe { &*(info_buf.as_ptr() as *const FileInfoHeader) };
-        if (info.attribute & EFI_FILE_DIRECTORY) != 0 {
-            continue;
-        }
-        let fsize = info.file_size as usize;
-        if !(64..=MAX_SINGLE_DRV_ELF_BYTES).contains(&fsize) {
-            continue;
-        }
-        let name_bytes = &info_buf[core::mem::size_of::<FileInfoHeader>()..req];
-        let mut name_u16 = [0u16; 24];
-        let mut u16_len = 0usize;
-        for &chunk in name_bytes.as_chunks::<2>().0 {
-            let ch = u16::from_le_bytes([chunk[0], chunk[1]]);
-            if u16_len < name_u16.len() {
-                name_u16[u16_len] = ch;
-                u16_len += 1;
-            }
-            if ch == 0 {
-                break;
-            }
-        }
-        let mut ascii = [0u8; 24];
-        if extract_ascii_elf_name(&name_u16[..u16_len], &mut ascii).is_none() {
-            continue;
-        }
-        entries[count] = PendingModEntry {
-            name_ascii: ascii,
-            name_utf16: name_u16,
-            size: fsize as u32,
-        };
-        count += 1;
     }
 
+    let close_dirs = |drv: *mut FileProtocol, fnt: *mut FileProtocol, rt: &mut FileProtocol| {
+        if !drv.is_null() {
+            let _ = (unsafe { &mut *drv }.close)(drv);
+        }
+        if !fnt.is_null() {
+            let _ = (unsafe { &mut *fnt }.close)(fnt);
+        }
+        let _ = (rt.close)(rt);
+    };
+
     if count == 0 {
-        let _ = (dir_ref.close)(dir_ref);
-        let _ = (root_ref.close)(root_ref);
+        close_dirs(drv_dir, fonts_dir, root_ref);
         return PreloadedBootModules::default();
     }
 
-    // Stabil alphabetisch nach ASCII-Namen sortieren (kleines Array <= 16: Insertion-Sort).
+    // Stabil sortieren nach (flags, ASCII-Name).
     for i in 1..count {
         let key = entries[i];
         let mut j = i;
-        while j > 0 && entries[j - 1].name_ascii > key.name_ascii {
+        while j > 0
+            && (entries[j - 1].flags > key.flags
+                || (entries[j - 1].flags == key.flags
+                    && entries[j - 1].name_ascii > key.name_ascii))
+        {
             entries[j] = entries[j - 1];
             j -= 1;
         }
@@ -232,8 +323,7 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
     for e in &entries[..count] {
         let aligned = (e.size as usize).next_multiple_of(4096);
         let Some(next) = total_bytes.checked_add(aligned) else {
-            let _ = (dir_ref.close)(dir_ref);
-            let _ = (root_ref.close)(root_ref);
+            close_dirs(drv_dir, fonts_dir, root_ref);
             return PreloadedBootModules::default();
         };
         total_bytes = next;
@@ -241,15 +331,14 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
 
     let total_pages = total_bytes.div_ceil(4096);
     let Some(base_phys) = (unsafe { allocate_pages_below_4g(boot_services, total_pages) }) else {
-        let _ = (dir_ref.close)(dir_ref);
-        let _ = (root_ref.close)(root_ref);
+        close_dirs(drv_dir, fonts_dir, root_ref);
         return PreloadedBootModules::default();
     };
     unsafe {
         core::ptr::write_bytes(base_phys as usize as *mut u8, 0, total_pages * 4096);
     }
 
-    // Pass 2: Jede Datei aus `\EFI\FERRUM\DRV\` einlesen und Deskriptor schreiben.
+    // Pass 2: Jede Datei aus dem passenden Verzeichnis einlesen und Deskriptor schreiben.
     let hdr_ptr = base_phys as usize as *mut BootModuleTableHeader;
     let desc_base =
         (base_phys as usize + core::mem::size_of::<BootModuleTableHeader>()) as *mut BootModuleDesc;
@@ -258,6 +347,15 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
 
     for e in &entries[..count] {
         on_pump();
+        let src_dir = if (e.flags & BOOT_MOD_FLAG_FONT) != 0 {
+            fonts_dir
+        } else {
+            drv_dir
+        };
+        if src_dir.is_null() {
+            continue;
+        }
+        let dir_ref = unsafe { &mut *src_dir };
         let mut file: *mut FileProtocol = core::ptr::null_mut();
         if (dir_ref.open)(
             dir_ref,
@@ -292,7 +390,7 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
                 name: e.name_ascii,
                 data_phys: dst_phys,
                 data_len: e.size,
-                flags: BOOT_MOD_FLAG_DRIVER,
+                flags: e.flags,
             };
             unsafe {
                 desc_base.add(loaded_count).write(desc);
@@ -302,8 +400,7 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
         }
     }
 
-    let _ = (dir_ref.close)(dir_ref);
-    let _ = (root_ref.close)(root_ref);
+    close_dirs(drv_dir, fonts_dir, root_ref);
 
     if loaded_count == 0 {
         unsafe { free_pages_any(boot_services, base_phys, total_pages) };

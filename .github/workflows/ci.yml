@@ -33,5 +33,11 @@ jobs:
       - name: Clippy (host, kernel & UEFI targets)
         run: make clippy
 
-      - name: Build UEFI bootloader and kernels (release, unsigned FRLZ4K v1 + stack-check)
+      - name: Build UEFI bootloader, kernels, Ring-3 binaries and FGF fonts (release, stack-check + 0-symbol-gate)
         run: make esp-release
+
+      - name: Verify Core-2-Duo & Ivy-Bridge ISA gates and FGF font determinism
+        run: |
+          python3 scripts/build-fgf-fonts.py --check
+          python3 scripts/check-isa-gates.py --self-test
+          python3 scripts/check-isa-gates.py

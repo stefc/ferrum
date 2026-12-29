@@ -310,7 +310,7 @@ def main() -> int:
         ]
 
         interactive_ring3_cmds: list[tuple[str, list[str]]] = [
-            ("version", ["FerrumOS v0.12.", "kernel.a1278", "BootInfo ABI v8"]),
+            ("version", ["FerrumOS v0.13.", "kernel.a1278", "BootInfo ABI v8"]),
             (
                 "utils",
                 [
@@ -408,7 +408,7 @@ def main() -> int:
                     "Ring-3 mem (RPC+Lease)",
                 ],
             ),
-            ("version", ["FerrumOS v0.12.", "kernel.a1278"]),
+            ("version", ["FerrumOS v0.13.", "kernel.a1278"]),
         ]
 
         cases: list[

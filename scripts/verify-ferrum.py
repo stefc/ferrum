@@ -38,6 +38,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PUBKEY_PATH = os.path.normpath(
@@ -286,7 +287,34 @@ def verify_single_file(
             f"W^X=OK, key_id={info['key_id']}, Ed25519 OK, applets=[{app_names}])"
         ]
 
-    raise ValueError(f"{path}: Unbekanntes Binaerformat (weder PE/MZ, FRLZ4K, ELF64 noch GPT-Image).")
+    # 5. FGF v1.0 Font-Datei (`\x89FGF`, IEEE-802.3-CRC-32 + Tier-Prüfung)
+    if data[:4] == b"\x89FGF":
+        if len(data) < 68:
+            raise ValueError(f"{path}: FGF-Datei zu kurz ({len(data)} B < 68 B).")
+        ver_maj, ver_min, _cprec, tier_flags = struct.unpack_from("<BBBB", data, 4)
+        if ver_maj != 1:
+            raise ValueError(f"{path}: Erwartet FGF v1.x, gefunden v{ver_maj}.{ver_min}.")
+        expected_crc = struct.unpack_from("<I", data, len(data) - 4)[0]
+        actual_crc = zlib.crc32(data[:-4]) & 0xFFFFFFFF
+        if actual_crc != expected_crc:
+            raise ValueError(
+                f"{path}: FGF CRC-32-Fehler (erwartet 0x{expected_crc:08X}, berechnet 0x{actual_crc:08X})!"
+            )
+        min_tier = tier_flags & 7
+        max_tier = (tier_flags >> 3) & 7
+        glyph_count, payload_size, subr_count, ext_words = struct.unpack_from("<HIHH", data, 0x22)
+        base = os.path.basename(path).lower()
+        if base == "boot.fgf" and max_tier > 1:
+            raise ValueError(f"{path}: boot.fgf darf maximal Tier 1 nutzen (gefunden Tier {max_tier})!")
+        if base == "jetbrains-mono.fgf" and max_tier < 2:
+            raise ValueError(f"{path}: jetbrains-mono.fgf erwartet Tier >= 2 (gefunden Tier {max_tier})!")
+        return [
+            f"FONT-FGF OK: {path} (v{ver_maj}.{ver_min}, tier={min_tier}..{max_tier}, "
+            f"glyphs={glyph_count}, subrs={subr_count}, ext_words={ext_words}, "
+            f"payload={payload_size} B, crc32=0x{actual_crc:08X})"
+        ]
+
+    raise ValueError(f"{path}: Unbekanntes Binaerformat (weder PE/MZ, FRLZ4K, ELF64, FGF noch GPT-Image).")
 
 
 def verify_esp_directory(
@@ -310,6 +338,7 @@ def verify_esp_directory(
     candidates.extend(sorted(glob.glob(os.path.join(esp_dir, "EFI", "BOOT", "kernel.a*"))))
     candidates.extend(sorted(glob.glob(os.path.join(esp_dir, "EFI", "FERRUM", "*.elf"))))
     candidates.extend(sorted(glob.glob(os.path.join(esp_dir, "EFI", "FERRUM", "DRV", "*.elf"))))
+    candidates.extend(sorted(glob.glob(os.path.join(esp_dir, "EFI", "FERRUM", "FONTS", "*.fgf"))))
     if not candidates:
         raise ValueError(f"Keine FerrumOS-Boot-/Kernel-/Utility-Artefakte in '{esp_dir}' gefunden.")
 
@@ -388,6 +417,13 @@ def verify_gpt_usb_image(
         os.makedirs(f"{tmp}/EFI/FERRUM/DRV", exist_ok=True)
         subprocess.run(
             ["mcopy", "-n", "-i", part_spec, "::/EFI/FERRUM/DRV/*.elf", f"{tmp}/EFI/FERRUM/DRV/"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        os.makedirs(f"{tmp}/EFI/FERRUM/FONTS", exist_ok=True)
+        subprocess.run(
+            ["mcopy", "-n", "-i", part_spec, "::/EFI/FERRUM/FONTS/*.fgf", f"{tmp}/EFI/FERRUM/FONTS/"],
+            check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
