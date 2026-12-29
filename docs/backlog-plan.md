@@ -573,7 +573,7 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-10]`, `[UX-12]`..`[UX-13]`)
+## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-10]`, `[UX-12]`..`[UX-14]`)
 
 - [x] **`[UX-01]` Tab-Completion & Live-Syntax-Färbung im Shell-Prompt (Aufwand `S–M`):**
   *In Milestone M9 (`v0.9.0`) umgesetzt:*
@@ -740,6 +740,20 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   [`docs/bootchart-block-glyphs-plan.md`](bootchart-block-glyphs-plan.md), Visualisierung:
   [`assets/bootchart-block-glyphs-blueprint.png`](../assets/bootchart-block-glyphs-blueprint.png),
   GitHub-Ticket: [#59](https://github.com/stefc/ferrum/issues/59)).
+- [ ] **`[UX-14]` USB-exklusives `install`-Applet (ESP-Backup + `/EFI/FerrumOS/`, `1-GiB`-exFAT-Root `/` &
+  Apple-EFI-NVRAM, Aufwand `L`):** ([#62](https://github.com/stefc/ferrum/issues/62))
+  Ein eigenständiges, nur auf dem USB-Stick ausgeliefertes Ring-3-Binary (`/EFI/FERRUM/install.elf`)
+  installiert ϜerrumΩΣ per Pflichtparameter `install <blockdev>` auf ein anderes Ziellaufwerk, sichert bei
+  vorhandener ESP ein bestehendes `BOOTX64.EFI` als `.bak`, legt Kernel/Fonts/Utilities/Treiber unter
+  `/EFI/FerrumOS/` ab und formatiert daneben eine `1 GiB` große `exFAT`-Partition (`FerrumOS`) als neuen
+  Root-Mount `/` (ohne `install.elf` mitzukopieren). Da `ferrum-hal-fs::fat32` derzeit rein lesend ist,
+  `storage-drv/src/wprot.rs` ESP- und Apple-Partitionen strikt schützt und `hal-nvram` bisher nur
+  `FERRUM_CONFIG_GUID` schreibt, ergänzt der Entwurf einen isolierten ESP-/exFAT-Installer-Pfad (unter
+  Beibehalt des `Apple-APFS`/`HFS+`-Schutzes), `\EFI\FerrumOS\`-Auflösung in `ferrum-boot` sowie das Setzen
+  der Apple-EFI-NVRAM-Variable `efi-boot-device-data` (`7C436110-...`, Ziel-ESP-GPT-GUID) mit anschließendem
+  Reboot (vgl. `[TD-26]` [#49](https://github.com/stefc/ferrum/issues/49)). Vollständiger Detailplan:
+  [`docs/install-applet-plan.md`](install-applet-plan.md) (Visualisierung:
+  [`assets/install-applet-sequence.png`](../assets/install-applet-sequence.png)).
 
 ---
 
