@@ -11,8 +11,11 @@ pub const STACK_SENTINEL: u64 = 0xAA55_AA55_AA55_AA55;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const RSP_SAFETY_MARGIN: usize = 128;
 
-static AP1_STACK_BOTTOM: AtomicU64 = AtomicU64::new(0);
-static AP1_STACK_TOP: AtomicU64 = AtomicU64::new(0);
+/// Maximale Anzahl verfolgter CPUs für AP-Stack-Sentinels (`BSP=0`, `AP1..AP7`).
+const MAX_PROBE_CPUS: usize = 8;
+
+static AP_STACK_BOTTOM: [AtomicU64; MAX_PROBE_CPUS] = [const { AtomicU64::new(0) }; MAX_PROBE_CPUS];
+static AP_STACK_TOP: [AtomicU64; MAX_PROBE_CPUS] = [const { AtomicU64::new(0) }; MAX_PROBE_CPUS];
 
 /// Messergebnis einer Stack-High-Watermark-Prüfung (in Bytes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,11 +53,19 @@ pub fn scan_watermark_in_slice(words: &[u64]) -> StackWatermark {
     }
 }
 
-/// Registriert die Stack-Grenzen des zweiten CPU-Kerns (`AP1`, ab Phase 4).
+/// Registriert die Stack-Grenzen eines beliebigen Online-APs (`cpu_idx` in `1..MAX_PROBE_CPUS`).
+#[allow(dead_code)]
+pub fn register_ap_stack_bounds(cpu_idx: usize, bottom: u64, top: u64) {
+    if cpu_idx > 0 && cpu_idx < MAX_PROBE_CPUS {
+        AP_STACK_BOTTOM[cpu_idx].store(bottom, Ordering::Release);
+        AP_STACK_TOP[cpu_idx].store(top, Ordering::Release);
+    }
+}
+
+/// Registriert die Stack-Grenzen des zweiten CPU-Kerns (`AP1`, abwärtskompatibler Wrapper).
 #[allow(dead_code)]
 pub fn register_ap1_stack_bounds(bottom: u64, top: u64) {
-    AP1_STACK_BOTTOM.store(bottom, Ordering::Release);
-    AP1_STACK_TOP.store(top, Ordering::Release);
+    register_ap_stack_bounds(1, bottom, top);
 }
 
 /// Füllt den Stack-Bereich `[bottom, end)` (auf 8-Byte-Grenzen) mit [`STACK_SENTINEL`].
@@ -178,12 +189,15 @@ pub fn scan_ist1_stack_watermark() -> StackWatermark {
     }
 }
 
-/// Misst den High-Watermark-Peak des optionalen `AP1`-Kernel-Stacks (ab Phase 4).
+/// Misst den High-Watermark-Peak eines beliebigen Online-APs (`cpu_idx` in `1..MAX_PROBE_CPUS`).
 #[inline(never)]
 #[allow(dead_code)]
-pub fn scan_ap1_stack_watermark() -> StackWatermark {
-    let bottom = AP1_STACK_BOTTOM.load(Ordering::Acquire) as usize;
-    let top = AP1_STACK_TOP.load(Ordering::Acquire) as usize;
+pub fn scan_ap_stack_watermark(cpu_idx: usize) -> StackWatermark {
+    if cpu_idx == 0 || cpu_idx >= MAX_PROBE_CPUS {
+        return StackWatermark::default();
+    }
+    let bottom = AP_STACK_BOTTOM[cpu_idx].load(Ordering::Acquire) as usize;
+    let top = AP_STACK_TOP[cpu_idx].load(Ordering::Acquire) as usize;
     if bottom == 0 || top <= bottom {
         return StackWatermark::default();
     }
@@ -195,6 +209,13 @@ pub fn scan_ap1_stack_watermark() -> StackWatermark {
     {
         StackWatermark::default()
     }
+}
+
+/// Misst den High-Watermark-Peak des optionalen `AP1`-Kernel-Stacks (abwärtskompatibler Wrapper).
+#[inline(never)]
+#[allow(dead_code)]
+pub fn scan_ap1_stack_watermark() -> StackWatermark {
+    scan_ap_stack_watermark(1)
 }
 
 #[cfg(test)]

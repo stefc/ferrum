@@ -1268,6 +1268,33 @@ pub unsafe fn read_boot_file_prefix(
     }
 }
 
+/// Alloziert `pages` 4-KiB-Seiten unterhalb von 4 GiB (`EfiLoaderData`, kompatibel mit
+/// `BOOTIA32.EFI` und `ZoneDma32`).
+///
+/// # Safety
+/// `boot_services` muss ein gültiger Zeiger auf die aktive
+/// `EFI_BOOT_SERVICES`-Tabelle (vor `ExitBootServices`) sein.
+pub unsafe fn allocate_pages_below_4g(
+    boot_services: *mut BootServices,
+    pages: usize,
+) -> Option<u64> {
+    let bs = unsafe { boot_services.as_ref() }?;
+    let min_bs = offset_of!(BootServices, free_pages) + core::mem::size_of::<usize>();
+    if pages == 0 || (bs.hdr.header_size as usize) < min_bs {
+        return None;
+    }
+    const EFI_ALLOCATE_MAX_ADDRESS: u32 = 1;
+    let mut addr: u64 = 0xFFFF_FFFF;
+    if (bs.allocate_pages)(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA, pages, &mut addr)
+        != EFI_SUCCESS
+        || addr == 0
+        || addr >= 0x1_0000_0000
+    {
+        return None;
+    }
+    Some(addr)
+}
+
 /// Alloziert `pages` 4-KiB-Seiten an beliebiger freier Adresse (z. B. für RAM-Backbuffer).
 ///
 /// # Safety

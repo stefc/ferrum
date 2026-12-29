@@ -432,8 +432,65 @@ fn log_smp_status(ap1_online: bool, online_cpus: u32) {
     }
 }
 
+/// Protokolliert den Stufe-A-BootCode-Reclaim in einem eigenen Stack-Frame (`[TD-33]`).
+#[inline(never)]
+fn log_stage_a_boot_code_reclaim(reclaimed_code_pages: u64, tty_srv: &mut tty::TtySessionServer) {
+    let mut rmsg = StackBuf::<128>::new();
+    let _ = writeln!(
+        rmsg,
+        "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode; BootServicesCode reserved)",
+        reclaimed_code_pages,
+        reclaimed_code_pages.saturating_mul(4)
+    );
+    serial_write_str(rmsg.as_str());
+    tty_srv.push_log_str(rmsg.as_str());
+}
+
+/// Protokolliert den Intel-`VT-d`-Initialisierungsstatus in einem eigenen Stack-Frame (`Phase 3`).
+#[inline(never)]
+fn log_vtd_init_status(vtd: &mm::vtd::VtdSummary, tty_srv: &mut tty::TtySessionServer) {
+    let mut vmsg = StackBuf::<160>::new();
+    match vtd.mode {
+        mm::vtd::VtdMode::ActiveDomains => {
+            let _ = writeln!(
+                vmsg,
+                "[VTD] active drhd=0x{:X} ver=0x{:X} gsts=0x{:08X} sl={}L coherent={} cm={} rmrr={}",
+                vtd.drhd_phys,
+                vtd.version,
+                vtd.gsts,
+                vtd.levels,
+                u8::from(vtd.coherent),
+                u8::from(vtd.caching_mode),
+                vtd.rmrr_count,
+            );
+        }
+        mm::vtd::VtdMode::BypassDirectDma32 => {
+            let _ = writeln!(
+                vmsg,
+                "[VTD] mode=bypass (no DMAR table, ZoneDma32 direct DMA)"
+            );
+        }
+    }
+    serial_write_str(vmsg.as_str());
+    tty_srv.push_log_str(vmsg.as_str());
+}
+
+/// Legt `AcpiInfo` direkt auf dem Heap ab, um das Stack-Frame von `init_acpi_and_runtime`
+/// deutlich unter `1.400 B` zu halten (`[TD-33]`).
+#[inline(never)]
+fn init_acpi_boxed(rsdp_addr: u64) -> alloc::boxed::Box<arch::acpi::AcpiInfo> {
+    let raw = unsafe {
+        alloc::alloc::alloc_zeroed(core::alloc::Layout::new::<arch::acpi::AcpiInfo>())
+            as *mut arch::acpi::AcpiInfo
+    };
+    assert!(!raw.is_null(), "OOM allocating AcpiInfo");
+    let mut boxed = unsafe { alloc::boxed::Box::from_raw(raw) };
+    arch::acpi::init_into(rsdp_addr, &mut boxed);
+    boxed
+}
+
 /// Führt nach `mm::init()` die ACPI-/APIC-/Timer-Initialisierung und die Heap-Allokation
-/// von `KernelRuntimeState` in einem eigenen, schlanken Stack-Frame aus.
+/// von `KernelRuntimeState` in einem eigenen, schlanken Stack-Frame aus (`<= 1.400 B`).
 #[inline(never)]
 fn init_acpi_and_runtime(
     boot_info: &BootInfo,
@@ -443,21 +500,11 @@ fn init_acpi_and_runtime(
     tty_srv: &mut tty::TtySessionServer,
 ) -> alloc::boxed::Box<KernelRuntimeState> {
     // ---- M5: ACPI-Parser, ACPI-Reclaim, Stufe-A BootCode-Reclaim, PIC/APIC/I/O-APIC & 1000-Hz-Timer ----
-    let acpi_info_tmp = arch::acpi::init(boot_info.rsdp_addr);
+    let acpi_info_box = init_acpi_boxed(boot_info.rsdp_addr);
     let reclaimed_acpi_pages = mm::reclaim_acpi_memory(boot_info);
     let reclaimed_code_pages = mm::reclaim_boot_code_memory(boot_info);
-    {
-        let mut rmsg = StackBuf::<128>::new();
-        let _ = writeln!(
-            rmsg,
-            "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode; BootServicesCode reserved)",
-            reclaimed_code_pages,
-            reclaimed_code_pages.saturating_mul(4)
-        );
-        serial_write_str(rmsg.as_str());
-        tty_srv.push_log_str(rmsg.as_str());
-    }
-    let irq_init = unsafe { arch::init_interrupts_and_timer(&acpi_info_tmp, tsc_hz) };
+    log_stage_a_boot_code_reclaim(reclaimed_code_pages, tty_srv);
+    let irq_init = unsafe { arch::init_interrupts_and_timer(&acpi_info_box, tsc_hz) };
     let irq_start_tsc = read_tsc();
     let boot_irq_offset_ms = boot_info
         .anim
@@ -479,12 +526,16 @@ fn init_acpi_and_runtime(
     let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
     proc::init();
     log_acpi_and_irq_init(
-        &acpi_info_tmp,
+        &acpi_info_box,
         reclaimed_acpi_pages,
         &irq_init,
         irq_if_flag,
         tty_srv,
     );
+    let vtd_summary = mm::vtd::init(&acpi_info_box);
+    log_vtd_init_status(&vtd_summary, tty_srv);
+    let _boot_mods = proc::supervisor::ingest_boot_modules(boot_info);
+    drop(acpi_info_box);
 
     let serial_client = tty::SerialTtyClient::probe();
     let mut rt = alloc_kernel_runtime_state(

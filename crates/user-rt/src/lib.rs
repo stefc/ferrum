@@ -14,5 +14,8 @@ pub use ferrum_common::uabi_wire;
 pub mod args;
 pub mod clock;
 pub mod discovery;
+pub mod hal_plat;
 pub mod io;
+pub mod irq_wait;
+pub mod pci_proxy;
 pub mod syscall;

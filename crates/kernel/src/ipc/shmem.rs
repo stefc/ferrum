@@ -7,15 +7,21 @@
 
 use alloc::vec::Vec;
 
-use crate::mm::paging::{PTE_NX, PTE_PRESENT, PTE_USER, PTE_WRITABLE};
+use crate::mm::paging::{
+    PTE_NX, PTE_PAT_4K, PTE_PCD, PTE_PRESENT, PTE_PWT, PTE_USER, PTE_WRITABLE,
+};
 use crate::mm::sync::IrqSpinLock;
 use crate::proc::elf_cache::FrameBackend;
 use crate::proc::handle::{
     Errno, HandleEntry, KernelPageKind, MemObjectId, ProcessId, RIGHT_READ, RIGHT_WRITE,
 };
 use crate::proc::table::{
-    map_user_4k, unmap_user_4k, DynamicMapping, ProcessTable, USER_DYN_MAP_END, USER_DYN_MAP_START,
+    map_user_4k, unmap_user_4k, DynamicMapping, DynamicMappingKind, ProcessTable, USER_DYN_MAP_END,
+    USER_DYN_MAP_START,
 };
+
+/// Maximale BAR-Größe pro `DeviceMmio`-Mapping (`4096` Seiten = `16 MiB`).
+pub const MAX_DEVICE_MMIO_PAGES: u32 = 4096;
 
 /// Maximale Anzahl gleichzeitiger RAM-`SharedMem`-Objekte.
 pub const MAX_SHMEM_OBJECTS: usize = 16;
@@ -197,6 +203,7 @@ pub fn handle_sys_mem_map<B: FrameBackend>(
                 vaddr,
                 page_count: 1,
                 writable: false,
+                kind: DynamicMappingKind::RamSharedOrKernelPage,
             });
             crate::arch::cpu_caps::tlb_flush_vaddr(p.pcid, vaddr);
             Ok(vaddr)
@@ -242,9 +249,401 @@ pub fn handle_sys_mem_map<B: FrameBackend>(
                 vaddr,
                 page_count,
                 writable: want_write,
+                kind: DynamicMappingKind::RamSharedOrKernelPage,
+            });
+            Ok(vaddr)
+        }
+        HandleEntry::DeviceMmio {
+            cache_wc,
+            base_phys,
+            page_count,
+            rights,
+            ..
+        } => {
+            if (rights & RIGHT_READ) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            if want_write && (rights & RIGHT_WRITE) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            if base_phys == 0
+                || (base_phys & 0xFFF) != 0
+                || page_count == 0
+                || page_count > MAX_DEVICE_MMIO_PAGES
+            {
+                return Err(Errno::InvalidArgs);
+            }
+            let pages = page_count as usize;
+            let p = table.get_mut(caller_pid).ok_or(Errno::InvalidHandle)?;
+            let vaddr = choose_dyn_vaddr(&p.dyn_mappings, hint_vaddr, pages)?;
+            // `UC` (`PTE_PCD | PTE_PWT`) für Register-BARs, `PAT-WC` (`PTE_PAT_4K`) für Framebuffer-BARs.
+            let cache_bits = if cache_wc {
+                PTE_PAT_4K
+            } else {
+                PTE_PCD | PTE_PWT
+            };
+            let mut pte_flags = PTE_PRESENT | PTE_USER | PTE_NX | cache_bits;
+            if want_write {
+                pte_flags |= PTE_WRITABLE;
+            }
+            for i in 0..pages {
+                let va = vaddr + (i as u64) * 4096;
+                let pa = base_phys + (i as u64) * 4096;
+                if !map_user_4k(p.pml4_phys, va, pa, pte_flags, max_phys_bits, backend) {
+                    for j in 0..i {
+                        let _ = unmap_user_4k(
+                            p.pml4_phys,
+                            vaddr + (j as u64) * 4096,
+                            max_phys_bits,
+                            backend,
+                        );
+                    }
+                    return Err(Errno::OutOfMemory);
+                }
+                crate::arch::cpu_caps::tlb_flush_vaddr(p.pcid, va);
+            }
+            p.dyn_mappings.push(DynamicMapping {
+                vaddr,
+                page_count: pages,
+                writable: want_write,
+                kind: DynamicMappingKind::DeviceMmioBar,
+            });
+            Ok(vaddr)
+        }
+        HandleEntry::DmaMem { dma_id, rights } => {
+            if (rights & RIGHT_READ) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            if want_write && (rights & RIGHT_WRITE) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            let obj = {
+                let d = crate::ipc::dma_mem::DMA_MEM_TABLE.lock();
+                *d.get(dma_id).ok_or(Errno::InvalidHandle)?
+            };
+            let pages = obj.page_count;
+            let p = table.get_mut(caller_pid).ok_or(Errno::InvalidHandle)?;
+            let vaddr = choose_dyn_vaddr(&p.dyn_mappings, hint_vaddr, pages)?;
+            let mut pte_flags = PTE_PRESENT | PTE_USER | PTE_NX;
+            if want_write {
+                pte_flags |= PTE_WRITABLE;
+            }
+            for i in 0..pages {
+                let va = vaddr + (i as u64) * 4096;
+                let pa = obj.phys_base + (i as u64) * 4096;
+                if !map_user_4k(p.pml4_phys, va, pa, pte_flags, max_phys_bits, backend) {
+                    for j in 0..i {
+                        let _ = unmap_user_4k(
+                            p.pml4_phys,
+                            vaddr + (j as u64) * 4096,
+                            max_phys_bits,
+                            backend,
+                        );
+                    }
+                    return Err(Errno::OutOfMemory);
+                }
+                crate::arch::cpu_caps::tlb_flush_vaddr(p.pcid, va);
+            }
+            p.dyn_mappings.push(DynamicMapping {
+                vaddr,
+                page_count: pages,
+                writable: want_write,
+                kind: DynamicMappingKind::DmaBuffer,
             });
             Ok(vaddr)
         }
         _ => Err(Errno::InvalidHandle),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proc::elf_cache::VerifiedElfCache;
+    use crate::proc::table::{walk_user_pte, SpawnRequest};
+    use alloc::boxed::Box;
+    use ferrum_common::ed25519::sign_for_test_bytes;
+    use ferrum_common::uelf::{
+        AppletEntry, ELF_SIG_DOMAIN, FERRUM_NOTE_NAME, NOTE_TYPE_APPLETS1, NOTE_TYPE_SIG1, PF_R,
+        PF_W, PF_X,
+    };
+
+    #[repr(C, align(4096))]
+    #[derive(Clone, Copy)]
+    struct P4K([u8; 4096]);
+
+    struct TrackingBackend {
+        base: u64,
+        arena: Box<[P4K]>,
+        used: Vec<bool>,
+        freed_addrs: Vec<u64>,
+    }
+
+    impl TrackingBackend {
+        fn new(n: usize) -> Self {
+            Self {
+                base: 0x0010_0000,
+                arena: alloc::vec![P4K([0; 4096]); n].into_boxed_slice(),
+                used: alloc::vec![false; n],
+                freed_addrs: Vec::new(),
+            }
+        }
+    }
+
+    impl FrameBackend for TrackingBackend {
+        fn alloc_zeroed_frame(&mut self) -> Option<u64> {
+            let i = self.used.iter().position(|&u| !u)?;
+            self.used[i] = true;
+            self.arena[i].0.fill(0);
+            Some(self.base + (i * 4096) as u64)
+        }
+        fn free_frame(&mut self, phys: u64) {
+            self.freed_addrs.push(phys);
+            if phys >= self.base {
+                let i = ((phys - self.base) as usize) / 4096;
+                if i < self.used.len() {
+                    self.used[i] = false;
+                }
+            }
+        }
+        fn phys_to_virt(&self, phys: u64) -> usize {
+            (self.arena.as_ptr() as usize) + (phys - self.base) as usize
+        }
+    }
+
+    fn build_tiny_signed_elf() -> ([u8; 32], Vec<u8>) {
+        let seed = [0x44u8; 32];
+        let text = [0xC3u8];
+        let mut nm = [0u8; 16];
+        nm[..3].copy_from_slice(b"drv");
+        let app = AppletEntry {
+            name: nm,
+            entry_vaddr: 0x0040_1000,
+            required_caps: 0,
+            stack_pages: 1,
+            _pad: 0,
+        };
+        let mut msg = Vec::new();
+        msg.extend_from_slice(ELF_SIG_DOMAIN);
+        msg.extend_from_slice(&0x0040_1000u64.to_le_bytes());
+        msg.extend_from_slice(&1u16.to_le_bytes());
+        msg.extend_from_slice(&0u16.to_le_bytes());
+        msg.extend_from_slice(&1u32.to_le_bytes());
+        msg.extend_from_slice(&1u32.to_le_bytes());
+        msg.extend_from_slice(unsafe {
+            core::slice::from_raw_parts(&app as *const AppletEntry as *const u8, 32)
+        });
+        // PT_LOAD 0: .text
+        msg.extend_from_slice(&0x0040_1000u64.to_le_bytes());
+        msg.extend_from_slice(&4096u64.to_le_bytes());
+        msg.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        msg.extend_from_slice(&(PF_R | PF_X).to_le_bytes());
+        msg.extend_from_slice(&4096u64.to_le_bytes());
+        msg.extend_from_slice(&text);
+        // PT_LOAD 1: .data
+        msg.extend_from_slice(&0x0040_2000u64.to_le_bytes());
+        msg.extend_from_slice(&4096u64.to_le_bytes());
+        msg.extend_from_slice(&0u64.to_le_bytes());
+        msg.extend_from_slice(&(PF_R | PF_W).to_le_bytes());
+        msg.extend_from_slice(&4096u64.to_le_bytes());
+
+        let (pubk, sig) = sign_for_test_bytes(&seed, &msg);
+
+        let mut elf = alloc::vec![0u8; 4096 * 2];
+        elf[0..4].copy_from_slice(b"\x7FELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&62u16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[24..32].copy_from_slice(&0x0040_1000u64.to_le_bytes());
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[52..54].copy_from_slice(&64u16.to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&4u16.to_le_bytes());
+
+        let write_ph = |buf: &mut [u8],
+                        idx: usize,
+                        pt: u32,
+                        pf: u32,
+                        off: u64,
+                        va: u64,
+                        fsz: u64,
+                        msz: u64,
+                        al: u64| {
+            let p = 64 + idx * 56;
+            buf[p..p + 4].copy_from_slice(&pt.to_le_bytes());
+            buf[p + 4..p + 8].copy_from_slice(&pf.to_le_bytes());
+            buf[p + 8..p + 16].copy_from_slice(&off.to_le_bytes());
+            buf[p + 16..p + 24].copy_from_slice(&va.to_le_bytes());
+            buf[p + 24..p + 32].copy_from_slice(&va.to_le_bytes());
+            buf[p + 32..p + 40].copy_from_slice(&fsz.to_le_bytes());
+            buf[p + 40..p + 48].copy_from_slice(&msz.to_le_bytes());
+            buf[p + 48..p + 56].copy_from_slice(&al.to_le_bytes());
+        };
+
+        let note_sig_off = 512usize;
+        elf[note_sig_off..note_sig_off + 4].copy_from_slice(&8u32.to_le_bytes());
+        elf[note_sig_off + 4..note_sig_off + 8].copy_from_slice(&72u32.to_le_bytes());
+        elf[note_sig_off + 8..note_sig_off + 12].copy_from_slice(&NOTE_TYPE_SIG1.to_le_bytes());
+        elf[note_sig_off + 12..note_sig_off + 20].copy_from_slice(&FERRUM_NOTE_NAME);
+        elf[note_sig_off + 20..note_sig_off + 22].copy_from_slice(&1u16.to_le_bytes());
+        elf[note_sig_off + 22..note_sig_off + 24].copy_from_slice(&0u16.to_le_bytes());
+        elf[note_sig_off + 24..note_sig_off + 28].copy_from_slice(&1u32.to_le_bytes());
+        elf[note_sig_off + 28..note_sig_off + 92].copy_from_slice(&sig);
+
+        let note_app_off = 640usize;
+        elf[note_app_off..note_app_off + 4].copy_from_slice(&8u32.to_le_bytes());
+        elf[note_app_off + 4..note_app_off + 8].copy_from_slice(&32u32.to_le_bytes());
+        elf[note_app_off + 8..note_app_off + 12].copy_from_slice(&NOTE_TYPE_APPLETS1.to_le_bytes());
+        elf[note_app_off + 12..note_app_off + 20].copy_from_slice(&FERRUM_NOTE_NAME);
+        elf[note_app_off + 20..note_app_off + 52].copy_from_slice(unsafe {
+            core::slice::from_raw_parts(&app as *const AppletEntry as *const u8, 32)
+        });
+
+        elf[4096..4096 + text.len()].copy_from_slice(&text);
+        write_ph(
+            &mut elf,
+            0,
+            1,
+            PF_R | PF_X,
+            4096,
+            0x0040_1000,
+            text.len() as u64,
+            4096,
+            4096,
+        );
+        write_ph(
+            &mut elf,
+            1,
+            1,
+            PF_R | PF_W,
+            4096,
+            0x0040_2000,
+            0,
+            4096,
+            4096,
+        );
+        write_ph(&mut elf, 2, 4, PF_R, note_sig_off as u64, 0, 92, 92, 4);
+        write_ph(&mut elf, 3, 4, PF_R, note_app_off as u64, 0, 52, 52, 4);
+        (pubk, elf)
+    }
+
+    #[test]
+    fn device_mmio_maps_uc_nx_enforces_bar_bounds_and_never_frees_bar_to_buddy() {
+        let mut backend = TrackingBackend::new(64);
+        let mut cache = VerifiedElfCache::new();
+        let (pubk, elf) = build_tiny_signed_elf();
+        let elf_id = cache
+            .verify_and_insert(&elf, &pubk, 1, &mut backend)
+            .expect("elf ok");
+        let elf_arc = cache.get(elf_id).unwrap();
+
+        let mut pt = ProcessTable::new();
+        let shmem = SharedMemTable::new();
+        let pid = pt
+            .spawn(
+                SpawnRequest {
+                    elf: elf_arc,
+                    applet_idx: 0,
+                    base_priority: 20,
+                    stack_pages_override: Some(1),
+                    supervisor: None,
+                    has_supervisor_ctrl: false,
+                },
+                &mut backend,
+            )
+            .expect("spawn ok");
+
+        let bar_phys = 0xFEA0_0000u64;
+        // 1. Read-Only DeviceMmio-Handle darf kein `MEM_MAP_FLAG_WRITE` anfordern.
+        let ro_h = pt
+            .get_mut(pid)
+            .unwrap()
+            .handles
+            .insert(HandleEntry::DeviceMmio {
+                bdf: 0x00A0,
+                bar_idx: 0,
+                cache_wc: false,
+                base_phys: bar_phys,
+                page_count: 2,
+                rights: RIGHT_READ,
+            })
+            .unwrap();
+        assert_eq!(
+            handle_sys_mem_map(
+                &mut pt,
+                &shmem,
+                pid,
+                ro_h,
+                0,
+                MEM_MAP_FLAG_WRITE,
+                0,
+                39,
+                &mut backend
+            ),
+            Err(Errno::InvalidHandle)
+        );
+
+        // 2. RW DeviceMmio-Handle mappt 2 Seiten mit UC + NX + USER + WRITABLE.
+        let rw_h = pt
+            .get_mut(pid)
+            .unwrap()
+            .handles
+            .insert(HandleEntry::DeviceMmio {
+                bdf: 0x00A0,
+                bar_idx: 0,
+                cache_wc: false,
+                base_phys: bar_phys,
+                page_count: 2,
+                rights: RIGHT_READ | RIGHT_WRITE,
+            })
+            .unwrap();
+        let va = handle_sys_mem_map(
+            &mut pt,
+            &shmem,
+            pid,
+            rw_h,
+            0,
+            MEM_MAP_FLAG_WRITE,
+            0,
+            39,
+            &mut backend,
+        )
+        .expect("mmio map ok");
+        let pml4 = pt.get(pid).unwrap().pml4_phys;
+        let w0 = walk_user_pte(pml4, va, 39, &backend).expect("pte0 present");
+        let w1 = walk_user_pte(pml4, va + 4096, 39, &backend).expect("pte1 present");
+        assert_eq!(w0.phys_page, bar_phys);
+        assert_eq!(w1.phys_page, bar_phys + 4096);
+        assert!(w0.user && w0.writable && !w0.executable);
+        // Seite hinter BAR-Ende darf NICHT gemappt sein!
+        assert!(walk_user_pte(pml4, va + 8192, 39, &backend).is_none());
+
+        // 3. Unmap + Prozess-Teardown dürfen `bar_phys` NIEMALS an `free_frame` übergeben!
+        assert_eq!(
+            handle_sys_mem_map(
+                &mut pt,
+                &shmem,
+                pid,
+                rw_h,
+                va,
+                MEM_MAP_FLAG_UNMAP,
+                0,
+                39,
+                &mut backend
+            ),
+            Ok(0)
+        );
+        assert!(walk_user_pte(pml4, va, 39, &backend).is_none());
+        pt.teardown_slot(pid.slot as usize, &mut backend);
+        assert!(
+            !backend
+                .freed_addrs
+                .iter()
+                .any(|&p| p == bar_phys || p == bar_phys + 4096),
+            "BAR-Adressen duerfen niemals an Buddy freigegeben werden!"
+        );
     }
 }

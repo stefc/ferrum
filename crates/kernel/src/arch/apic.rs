@@ -205,7 +205,7 @@ impl ApicOps {
 /// Serialisiert indirekte I/O-APIC-Zugriffe (`IOREGSEL` + `IOWIN`) bei gesperrten Interrupts,
 /// damit kein `irq_stub_pci_*` zwischen Selektor-Write und Window-Read/Write funken kann.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-static IOAPIC_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
+pub(crate) static IOAPIC_LOCK: IrqSpinLock<()> = IrqSpinLock::new(());
 
 /// Initialisierungsergebnis für Diagnose-Log & Shell.
 #[derive(Clone, Copy, Debug, Default)]

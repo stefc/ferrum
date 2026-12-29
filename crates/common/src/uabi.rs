@@ -149,6 +149,7 @@ pub const OP_PROC_CAPLS: u16 = 0x0002;
 pub const OP_PROC_IPCTRACE: u16 = 0x0003;
 pub const OP_PROC_IPCTRACE_CTRL: u16 = 0x0010;
 pub const OP_PROC_IPCBENCH: u16 = 0x0011;
+pub const OP_PROC_DRVKILL: u16 = 0x0012;
 
 /// `HwGateway` (Slot `13`): PCI/USB/Storage/GPT/SMC (`RIGHT_READ`) sowie Rescan/Blk-Test (`RIGHT_WRITE`).
 pub const OP_HW_PCI: u16 = 0x0001;
@@ -271,6 +272,31 @@ pub struct ExecArgsHeader {
     pub total_len: u32,
     pub _reserved: u32,
 }
+
+// --- Microkernel Phase B: Hardware-Capability Op-Codes (`PciDevice`, `IrqControl`, `DmaPool`) ---
+
+/// `PciDevice`-RPC: 32-Bit-Config-Space-Read (Offset `0..4096`, 4-Byte-aligned).
+pub const OP_PCI_READ_CFG32: u16 = 0x0101;
+/// `PciDevice`-RPC: Sicherer `COMMAND`-Write (`BME`/`MSE`/`INTX_DISABLE`; Display `class 0x03` geschützt!).
+pub const OP_PCI_WRITE_CMD_SAFE: u16 = 0x0102;
+/// `PciDevice`-RPC: MSI / MSI-X / Legacy-INTx-Aktivierung über Ring-0-Router.
+pub const OP_PCI_ENABLE_MSI_OR_INTX: u16 = 0x0103;
+/// `PciDevice`-RPC: Read-Only-BAR-Abfrage (`bar_idx` in `allowed_bars_mask`).
+pub const OP_PCI_QUERY_BAR: u16 = 0x0104;
+
+/// `IrqControl`-RPC: Bindet `(endpoint_handle, pulse_bit)` an den IRQ-Vektor.
+pub const OP_IRQ_BIND_PULSE: u16 = 0x0201;
+/// `IrqControl`-RPC: Quittiert Level-`INTx` und demaskiert den I/O-APIC-Pin unter `IOAPIC_LOCK`.
+pub const OP_IRQ_ACK: u16 = 0x0202;
+/// `IrqControl`-RPC: Maskiert den IRQ-Vektor explizit.
+pub const OP_IRQ_MASK: u16 = 0x0203;
+
+/// `DmaPool`-RPC: Alloziert physisch zusammenhängende `ZoneDma32`-Seiten (`Order 0..=10`) + VT-d-Mapping.
+pub const OP_DMA_ALLOC: u16 = 0x0301;
+/// `DmaPool`-RPC: Gibt eine `DmaMem`-Allokation (`VT-d`-Unmap + `IOTLB`-Flush → Buddy-Free) frei.
+pub const OP_DMA_FREE: u16 = 0x0302;
+/// `DmaPool`-RPC: Liefert `(dma_phys, pages, domain_id)` zu einem `DmaMem`-Handle.
+pub const OP_DMA_QUERY: u16 = 0x0303;
 
 const _: () = {
     assert!(core::mem::size_of::<CommandDescriptor>() == 128);

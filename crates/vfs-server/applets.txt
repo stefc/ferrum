@@ -1,0 +1,4 @@
+# Signiertes Manifest für den hardwarefreien Ring-3-VFS-Server `vfs-server.elf` (`APP1` -> `PT_NOTE`).
+# Format: <applet_name>=<symbol>:<required_caps_hex>:<stack_pages>
+
+vfs-server=drv_main:0x00000005:8

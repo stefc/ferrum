@@ -15,7 +15,6 @@
 extern crate alloc;
 
 pub mod arch;
-pub mod audio;
 pub mod drivers;
 pub mod fs;
 pub mod graphics;

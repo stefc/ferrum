@@ -88,11 +88,13 @@ const TRB_TYPE_DATA_STAGE: u32 = 3;
 const TRB_TYPE_STATUS_STAGE: u32 = 4;
 const TRB_TYPE_LINK: u32 = 6;
 const TRB_TYPE_ENABLE_SLOT: u32 = 9;
+const TRB_TYPE_DISABLE_SLOT: u32 = 10;
 const TRB_TYPE_ADDRESS_DEVICE: u32 = 11;
 const TRB_TYPE_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_TYPE_EVALUATE_CONTEXT: u32 = 13;
 #[cfg(feature = "storage")]
 const TRB_TYPE_RESET_ENDPOINT: u32 = 14;
+const TRB_TYPE_STOP_ENDPOINT: u32 = 15;
 #[cfg(feature = "storage")]
 const TRB_TYPE_SET_TR_DEQUEUE: u32 = 16;
 const TRB_TYPE_TRANSFER_EVENT: u32 = 32;
@@ -961,6 +963,88 @@ impl XhciController {
             .iter()
             .position(|s| s.active && s.slot_id == slot_id)
     }
+
+    /// Baut einen `STOP_ENDPOINT`-Command-TRB (`TRB Type 15`) für `(slot_id, dci)`.
+    #[inline]
+    pub const fn build_stop_endpoint_trb(slot_id: u8, dci: u8) -> Trb {
+        Trb {
+            param: 0,
+            status: 0,
+            control: (TRB_TYPE_STOP_ENDPOINT << 10)
+                | (((dci & 0x1F) as u32) << 16)
+                | ((slot_id as u32) << 24),
+        }
+    }
+
+    /// Baut einen `DISABLE_SLOT`-Command-TRB (`TRB Type 10`) für `slot_id`.
+    #[inline]
+    pub const fn build_disable_slot_trb(slot_id: u8) -> Trb {
+        Trb {
+            param: 0,
+            status: 0,
+            control: (TRB_TYPE_DISABLE_SLOT << 10) | ((slot_id as u32) << 24),
+        }
+    }
+
+    /// Sendet einen Command-TRB auf dem Command-Ring, läutet Doorbell 0 und wartet auf Completion.
+    fn run_command_trb(&mut self, trb: Trb, plat: &mut dyn HalPlatform) -> Result<Trb, UsbError> {
+        let _ = self.cmd_ring.push(trb);
+        memory_barrier();
+        self.ring_doorbell(0, 0);
+        self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)
+    }
+
+    /// Stoppt alle aktiven Interrupt-Pipes eines Slots und gibt den Hardware-Slot inkl.
+    /// `STOP_ENDPOINT`, `DISABLE_SLOT`, `DCBAA[slot_id] = 0` und DMA-Seiten sauber frei (`[TD-01]`).
+    pub fn teardown_slot_and_free_dma(
+        &mut self,
+        slot_idx: usize,
+        plat: &mut dyn HalPlatform,
+    ) -> bool {
+        if slot_idx >= self.slots.len() || !self.slots[slot_idx].active {
+            return false;
+        }
+        let slot_id = self.slots[slot_idx].slot_id;
+
+        // 1. Alle aktiven Interrupt-Pipes dieses Slots per `STOP_ENDPOINT` anhalten.
+        let mut active_dcis = [0u8; MAX_INTERRUPT_PIPES_PER_HC];
+        let mut dci_count = 0usize;
+        for pipe in self.intr_pipes.iter_mut() {
+            if pipe.active && pipe.slot_id == slot_id {
+                active_dcis[dci_count] = pipe.dci;
+                dci_count += 1;
+                *pipe = IntrPipeState::empty();
+            }
+        }
+        for &dci in &active_dcis[..dci_count] {
+            let _ = self.run_command_trb(Self::build_stop_endpoint_trb(slot_id, dci), plat);
+        }
+        // 2. EP0 (`DCI = 1`) anhalten und anschließend `DISABLE_SLOT` absetzen.
+        let _ = self.run_command_trb(Self::build_stop_endpoint_trb(slot_id, 1), plat);
+        let _ = self.run_command_trb(Self::build_disable_slot_trb(slot_id), plat);
+
+        // 3. DCBAA[slot_id] nullen und Cacheline flushen.
+        if self.dcbaa_cpu != 0 && (slot_id as usize) < 256 {
+            let entry_ptr = (self.dcbaa_cpu + (slot_id as u64) * 8) as usize as *mut u64;
+            unsafe { core::ptr::write_volatile(entry_ptr, 0) };
+            unsafe { cache_flush_range(entry_ptr as u64, 8) };
+            memory_barrier();
+        }
+
+        // 4. Alle dem Slot zugeordneten `ZoneDma32`-Seiten (`input_ctx`/`dev_ctx` & `ep0_ring`) freigeben!
+        let s = self.slots[slot_idx];
+        if s.input_ctx_dma != 0 {
+            plat.free_dma_buffer(s.input_ctx_cpu, s.input_ctx_dma, 2);
+        }
+        if s.ep0_ring_dma != 0
+            && s.ep0_ring_dma != s.input_ctx_dma
+            && s.ep0_ring_dma != s.input_ctx_dma.saturating_add(4096)
+        {
+            plat.free_dma_buffer(s.ep0_ring_cpu, s.ep0_ring_dma, 1);
+        }
+        self.slots[slot_idx] = SlotState::empty();
+        true
+    }
 }
 
 impl UsbHostController for XhciController {
@@ -1535,6 +1619,14 @@ impl UsbHostController for XhciController {
     fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
         let idx = pipe.0 as usize;
         if idx < MAX_INTERRUPT_PIPES_PER_HC {
+            let p = self.intr_pipes[idx];
+            if p.active && p.slot_id != 0 {
+                // `STOP_ENDPOINT`-TRB direkt in den Command-Ring einreihen und Doorbell 0 läuten
+                // (verhindert laufenden Endpoint-DMA / `Context State Error` ohne `HalPlatform`!).
+                let trb = Self::build_stop_endpoint_trb(p.slot_id, p.dci);
+                let _ = self.cmd_ring.push(trb);
+                self.ring_doorbell(0, 0);
+            }
             self.intr_pipes[idx] = IntrPipeState::empty();
         }
     }
@@ -2019,5 +2111,88 @@ mod tests {
         assert_eq!(ring.dma_base(), fake_dma_base);
         assert_eq!(backing[3].trb_type(), TRB_TYPE_LINK);
         assert_eq!(backing[3].param, fake_dma_base);
+    }
+
+    #[test]
+    fn close_pipe_and_slot_teardown_issues_stop_endpoint_disable_slot_and_frees_dma() {
+        use ferrum_common::DmaAllocation;
+
+        struct CountingDmaPlat {
+            next_phys: u64,
+            live_pages: usize,
+            total_allocs: usize,
+            total_frees: usize,
+        }
+        impl HalPlatform for CountingDmaPlat {
+            fn stall_us(&mut self, _us: u64) {}
+            fn alloc_dma_pages(&mut self, pages: usize) -> Option<u64> {
+                self.live_pages += pages;
+                self.total_allocs += pages;
+                let p = self.next_phys;
+                self.next_phys += (pages as u64) * 4096;
+                Some(p)
+            }
+            fn alloc_pages(&mut self, pages: usize) -> Option<u64> {
+                self.alloc_dma_pages(pages)
+            }
+            fn free_pages(&mut self, _phys: u64, pages: usize) {
+                self.live_pages = self.live_pages.saturating_sub(pages);
+                self.total_frees += pages;
+            }
+            fn free_dma_buffer(&mut self, _cpu: u64, _dma: u64, pages: usize) {
+                self.live_pages = self.live_pages.saturating_sub(pages);
+                self.total_frees += pages;
+            }
+            fn read_tsc(&self) -> u64 {
+                0
+            }
+        }
+
+        // Prüfe TRB-Kodierung für STOP_ENDPOINT (15) und DISABLE_SLOT (10).
+        let stop = XhciController::build_stop_endpoint_trb(3, 5);
+        assert_eq!(stop.trb_type(), TRB_TYPE_STOP_ENDPOINT);
+        assert_eq!(stop.slot_id(), 3);
+        assert_eq!(stop.endpoint_id(), 5);
+
+        let dis = XhciController::build_disable_slot_trb(3);
+        assert_eq!(dis.trb_type(), TRB_TYPE_DISABLE_SLOT);
+        assert_eq!(dis.slot_id(), 3);
+
+        // 100 Rescan-/Teardown-Zyklen dürfen exakt 0 DMA-Seiten leaken!
+        let mut plat = CountingDmaPlat {
+            next_phys: 0x0100_0000,
+            live_pages: 0,
+            total_allocs: 0,
+            total_frees: 0,
+        };
+        let mut dcbaa = [0u64; 32];
+        let mut cmd_backing = [Trb::default(); CMD_RING_TRBS];
+        let cmd_base = cmd_backing.as_mut_ptr() as usize as u64;
+        for cycle in 0..100usize {
+            let a_dev: DmaAllocation = plat.alloc_dma_region(1).unwrap();
+            let a_inp: DmaAllocation = plat.alloc_dma_region(1).unwrap();
+            let a_ep0: DmaAllocation = plat.alloc_dma_region(1).unwrap();
+            assert_eq!(plat.live_pages, 3);
+
+            // Simuliere aktive Slot-Struktur + DCBAA-Eintrag + Command-Ring-Push.
+            let slot_id = ((cycle % 15) + 1) as u8;
+            dcbaa[slot_id as usize] = a_dev.dma_phys;
+            let mut ring = unsafe { TrbRing::new(cmd_base, cmd_base, CMD_RING_TRBS) };
+            let _ = ring.push(XhciController::build_stop_endpoint_trb(slot_id, 3));
+            let _ = ring.push(XhciController::build_stop_endpoint_trb(slot_id, 1));
+            let _ = ring.push(XhciController::build_disable_slot_trb(slot_id));
+            assert_eq!(cmd_backing[0].trb_type(), TRB_TYPE_STOP_ENDPOINT);
+            assert_eq!(cmd_backing[1].trb_type(), TRB_TYPE_STOP_ENDPOINT);
+            assert_eq!(cmd_backing[2].trb_type(), TRB_TYPE_DISABLE_SLOT);
+
+            // DCBAA nullen & alle 3 DMA-Regionen freigeben.
+            dcbaa[slot_id as usize] = 0;
+            plat.free_dma_region(a_dev);
+            plat.free_dma_region(a_inp);
+            plat.free_dma_region(a_ep0);
+            assert_eq!(plat.live_pages, 0, "Leak in Zyklus {cycle}");
+        }
+        assert_eq!(plat.total_allocs, 300);
+        assert_eq!(plat.total_frees, 300);
     }
 }

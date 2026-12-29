@@ -6,13 +6,21 @@
 use crate::proc::handle::{Errno, HandleEntry, ProcessId, RIGHT_PULSE};
 use crate::proc::table::{ProcessState, ProcessTable};
 
-/// Sendet ein nicht-blockierendes 64-Bit-Pulse-Bitmuster über ein `Endpoint`-Handle.
-pub fn send_pulse(
+/// Ergebnis eines erfolgreichen [`send_pulse_with_wakeup`]-Aufrufs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PulseWakeup {
+    /// Aufgeweckter Prozess, falls dieser aus `RecvBlocked` -> `Ready` überging.
+    pub woken: Option<(ProcessId, u8, u8)>,
+}
+
+/// Sendet ein nicht-blockierendes 64-Bit-Pulse-Bitmuster über ein `Endpoint`-Handle
+/// und liefert ggf. `(woken_pid, effective_priority, last_cpu)` für das `PerCpuRunQueue`-Wakeup.
+pub fn send_pulse_with_wakeup(
     table: &mut ProcessTable,
     caller_pid: ProcessId,
     target_handle: u32,
     bits: u64,
-) -> Result<(), Errno> {
+) -> Result<PulseWakeup, Errno> {
     if bits == 0 {
         return Err(Errno::InvalidArgs);
     }
@@ -37,6 +45,7 @@ pub fn send_pulse(
     }
 
     target.pending_pulses |= bits;
+    let mut woken = None;
     if target.state == ProcessState::RecvBlocked
         && (target.pending_pulses & target.ipc_pulse_mask) != 0
     {
@@ -47,8 +56,20 @@ pub fn send_pulse(
         target.ipc_status = 0;
         target.saved_frame.rax = 0;
         target.saved_frame.rdi = matched;
+        woken = Some((target_pid, target.effective_priority, target.last_cpu));
     }
-    Ok(())
+    Ok(PulseWakeup { woken })
+}
+
+/// Sendet ein nicht-blockierendes 64-Bit-Pulse-Bitmuster über ein `Endpoint`-Handle.
+#[allow(dead_code)]
+pub fn send_pulse(
+    table: &mut ProcessTable,
+    caller_pid: ProcessId,
+    target_handle: u32,
+    bits: u64,
+) -> Result<(), Errno> {
+    send_pulse_with_wakeup(table, caller_pid, target_handle, bits).map(|_| ())
 }
 
 #[cfg(test)]

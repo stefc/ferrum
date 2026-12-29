@@ -78,12 +78,25 @@ impl ProcessState {
     }
 }
 
+/// Art eines dynamischen `sys_mem_map`-Bereichs.
+///
+/// **Hardware-Invariante (`[TD-31]`):** Physische PCI-BAR-Seiten (`DeviceMmioBar`) dürfen beim
+/// Unmap/Teardown **niemals** an `buddy::free_frame` zurückgegeben werden!
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicMappingKind {
+    RamSharedOrKernelPage = 0,
+    DeviceMmioBar = 1,
+    DmaBuffer = 2,
+}
+
 /// Verfolgt dynamische `sys_mem_map`-Bereiche eines Prozesses zum vollständigen Unmap beim Parken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DynamicMapping {
     pub vaddr: u64,
     pub page_count: usize,
     pub writable: bool,
+    pub kind: DynamicMappingKind,
 }
 
 /// Ergebnis eines 4-Level-User-PTE-Walks (verwendet von `sys_lease_io` für `SMAP`-sicheres Kopieren).
@@ -108,10 +121,14 @@ pub struct CpuContext {
     pub rip: u64,
 }
 
+/// Flag-Bit für dauerhafte, präemptiv auf `PerCpuRunQueue` geschedulte Ring-3-Treiber-Daemons (`[TD-30]`).
+pub const PROCESS_FLAG_DAEMON: u8 = 1 << 0;
+
 /// Process Control Block (PCB) eines Ring-3-Prozesses.
 pub struct Process {
     pub id: ProcessId,
     pub state: ProcessState,
+    pub flags: u8,
     pub base_priority: u8,
     pub effective_priority: u8,
     pub quantum_subticks_left: u8,
@@ -166,6 +183,7 @@ impl Process {
         unsafe {
             core::ptr::addr_of_mut!((*raw).id).write(ProcessId::new(slot, generation));
             core::ptr::addr_of_mut!((*raw).state).write(ProcessState::Created);
+            core::ptr::addr_of_mut!((*raw).flags).write(0);
             core::ptr::addr_of_mut!((*raw).base_priority).write(0);
             core::ptr::addr_of_mut!((*raw).effective_priority).write(0);
             core::ptr::addr_of_mut!((*raw).quantum_subticks_left).write(0);
@@ -220,6 +238,12 @@ impl Process {
             Self::init_in_place(raw, slot, generation);
             Some(Box::from_raw(raw))
         }
+    }
+
+    /// Meldet `true`, wenn dieser Prozess ein dauerhafter, präemptiv geschedulter Ring-3-Daemon ist.
+    #[inline]
+    pub const fn is_daemon(&self) -> bool {
+        (self.flags & PROCESS_FLAG_DAEMON) != 0
     }
 
     pub fn applet_name(&self) -> &str {

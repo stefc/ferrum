@@ -309,6 +309,7 @@ def verify_esp_directory(
             candidates.append(p)
     candidates.extend(sorted(glob.glob(os.path.join(esp_dir, "EFI", "BOOT", "kernel.a*"))))
     candidates.extend(sorted(glob.glob(os.path.join(esp_dir, "EFI", "FERRUM", "*.elf"))))
+    candidates.extend(sorted(glob.glob(os.path.join(esp_dir, "EFI", "FERRUM", "DRV", "*.elf"))))
     if not candidates:
         raise ValueError(f"Keine FerrumOS-Boot-/Kernel-/Utility-Artefakte in '{esp_dir}' gefunden.")
 
@@ -377,10 +378,16 @@ def verify_gpt_usb_image(
         if r_cs.returncode != 0 and os.path.exists(f"{cs_dir}/boot.efi"):
             os.remove(f"{cs_dir}/boot.efi")
 
-        # Alle *.elf aus ::/EFI/FERRUM kopieren
+        # Alle *.elf aus ::/EFI/FERRUM und ::/EFI/FERRUM/DRV kopieren
         subprocess.run(
             ["mcopy", "-n", "-i", part_spec, "::/EFI/FERRUM/*.elf", f"{tmp}/EFI/FERRUM/"],
             check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        os.makedirs(f"{tmp}/EFI/FERRUM/DRV", exist_ok=True)
+        subprocess.run(
+            ["mcopy", "-n", "-i", part_spec, "::/EFI/FERRUM/DRV/*.elf", f"{tmp}/EFI/FERRUM/DRV/"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

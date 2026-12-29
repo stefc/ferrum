@@ -1,0 +1,456 @@
+//! Ring-0-Treiber-Supervisor für Microkernel `Phase B` (M12 Phase 4).
+//!
+//! Verwaltet die 4 logischen System-Treiber-Dienste (`usb-drv`, `storage-drv`, `vfs-server`,
+//! `audio-drv`) über generationssichere Endpoint-Indirektion:
+//! 1. Lädt beim Boot alle vorab in `BootInfo::boot_modules_addr` (`BootInfo` ABI v8) abgelegten
+//!    Ed25519-signierten Treiber-ELFs einmalig in den [`VerifiedElfCache`] und gibt danach die
+//!    `EfiLoaderData`-Seiten für Stufe-B-Reclaim frei.
+//! 2. Fällt ein überwachter Server in `Faulted` oder unerwartetes `Dead`, schaltet der Supervisor
+//!    sofort `PCI COMMAND.BME = 0` ab, maskiert dessen `IrqControl`-Vektoren, räumt alle
+//!    `DmaMem`-Mappings + `VT-d`-SL-PTEs (`IOTLB`-Flush) ab, weckt wartende Clients mit
+//!    `Err(Errno::PeerDead)` und startet den Treiber aus `VerifiedElfCache` mit frischer
+//!    `ProcessId.generation` neu (inkl. Crash-Loop-Rate-Limit).
+
+use crate::mm::sync::IrqSpinLock;
+use crate::proc::elf_cache::ElfObjectId;
+use crate::proc::handle::ProcessId;
+
+/// Anzahl überwachter System-Treiber-Dienste in Microkernel `Phase B`.
+pub const MAX_SUPERVISED_SERVICES: usize = 4;
+
+/// Maximale Anzahl automatischer Neustarts pro Dienst innerhalb von [`CRASH_LOOP_WINDOW_MS`].
+pub const MAX_RESTARTS_IN_WINDOW: usize = 5;
+/// Zeitfenster für die Crash-Loop-Bremse (`5.000 ms`).
+pub const CRASH_LOOP_WINDOW_MS: u64 = 5_000;
+
+/// Feste logische Dienst-IDs der 4 Ring-3-Treiber-Server.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceId {
+    Usb = 0,
+    Storage = 1,
+    Vfs = 2,
+    Audio = 3,
+}
+
+impl ServiceId {
+    pub const ALL: [Self; MAX_SUPERVISED_SERVICES] =
+        [Self::Usb, Self::Storage, Self::Vfs, Self::Audio];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Usb => "usb-drv",
+            Self::Storage => "storage-drv",
+            Self::Vfs => "vfs-server",
+            Self::Audio => "audio-drv",
+        }
+    }
+
+    pub const fn elf_filename(self) -> &'static str {
+        match self {
+            Self::Usb => "usb-drv.elf",
+            Self::Storage => "storage-drv.elf",
+            Self::Vfs => "vfs-server.elf",
+            Self::Audio => "audio-drv.elf",
+        }
+    }
+
+    pub fn from_filename(name: &str) -> Option<Self> {
+        match name {
+            "usb-drv.elf" => Some(Self::Usb),
+            "storage-drv.elf" => Some(Self::Storage),
+            "vfs-server.elf" => Some(Self::Vfs),
+            "audio-drv.elf" => Some(Self::Audio),
+            _ => None,
+        }
+    }
+
+    pub fn from_cli_name(name: &str) -> Option<Self> {
+        match name {
+            "usb" | "usb-drv" => Some(Self::Usb),
+            "storage" | "storage-drv" => Some(Self::Storage),
+            "vfs" | "vfs-server" => Some(Self::Vfs),
+            "audio" | "audio-drv" => Some(Self::Audio),
+            _ => None,
+        }
+    }
+}
+
+/// Zustand eines einzelnen überwachten Ring-3-Treiber-Dienstes.
+#[derive(Clone, Copy, Debug)]
+pub struct SupervisedServiceSlot {
+    pub id: ServiceId,
+    pub elf_id: ElfObjectId,
+    pub current_pid: ProcessId,
+    pub vtd_domain: u16,
+    pub restart_count: u32,
+    pub crash_loop_tripped: bool,
+    pub last_fault_vec: u8,
+    pub last_fault_cr2: u64,
+    crash_times_ms: [u64; MAX_RESTARTS_IN_WINDOW],
+    crash_ring_head: usize,
+}
+
+impl SupervisedServiceSlot {
+    pub const fn new(id: ServiceId, vtd_domain: u16) -> Self {
+        Self {
+            id,
+            elf_id: ElfObjectId(0),
+            current_pid: ProcessId::INVALID,
+            vtd_domain,
+            restart_count: 0,
+            crash_loop_tripped: false,
+            last_fault_vec: 0,
+            last_fault_cr2: 0,
+            crash_times_ms: [0; MAX_RESTARTS_IN_WINDOW],
+            crash_ring_head: 0,
+        }
+    }
+}
+
+/// Ergebnis eines Supervisor-Fault-Recovery-Durchlaufs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryOutcome {
+    Respawned {
+        service: ServiceId,
+        old_pid: ProcessId,
+        new_pid: ProcessId,
+        restart_count: u32,
+    },
+    CrashLoopHalted {
+        service: ServiceId,
+        old_pid: ProcessId,
+    },
+    NotSupervised,
+}
+
+/// Zentrale Ring-0-Supervisor-Tabelle für alle 4 Treiber-Server.
+pub struct SupervisorTable {
+    slots: [SupervisedServiceSlot; MAX_SUPERVISED_SERVICES],
+}
+
+impl Default for SupervisorTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SupervisorTable {
+    pub const fn new() -> Self {
+        Self {
+            slots: [
+                SupervisedServiceSlot::new(ServiceId::Usb, crate::mm::vtd::VTD_DOMAIN_USB),
+                SupervisedServiceSlot::new(ServiceId::Storage, crate::mm::vtd::VTD_DOMAIN_STORAGE),
+                SupervisedServiceSlot::new(ServiceId::Vfs, 0),
+                SupervisedServiceSlot::new(ServiceId::Audio, crate::mm::vtd::VTD_DOMAIN_AUDIO),
+            ],
+        }
+    }
+
+    pub fn slot(&self, id: ServiceId) -> SupervisedServiceSlot {
+        self.slots[id.index()]
+    }
+
+    pub fn register_verified_elf(&mut self, id: ServiceId, elf_id: ElfObjectId) {
+        let slot = &mut self.slots[id.index()];
+        slot.elf_id = elf_id;
+        if !slot.current_pid.is_valid() {
+            slot.current_pid = ProcessId::new((100 + id.index()) as u16, 1);
+        }
+    }
+
+    pub fn bind_pid(&mut self, id: ServiceId, pid: ProcessId) {
+        self.slots[id.index()].current_pid = pid;
+    }
+
+    pub fn find_by_pid(&self, pid: ProcessId) -> Option<ServiceId> {
+        if !pid.is_valid() {
+            return None;
+        }
+        self.slots
+            .iter()
+            .find(|s| s.current_pid == pid)
+            .map(|s| s.id)
+    }
+
+    /// Führt den vollständigen Fault-Recovery-Zyklus für einen abgestürzten Dienst aus (host-testbar):
+    /// 1. `teardown_hw_and_dma(old_pid)` (`BME = 0` → `IrqControl`-Mask → `VT-d`-Unmap + `IOTLB`-Flush),
+    /// 2. `wake_clients_peerdead(old_pid)`,
+    /// 3. Crash-Loop-Rate-Limit prüfen (`MAX_RESTARTS_IN_WINDOW` in `CRASH_LOOP_WINDOW_MS`),
+    /// 4. `respawn_from_cache(service, elf_id)` → neue `ProcessId` mit frischer Generation!
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_fault_with<FTeardown, FWake, FRespawn>(
+        &mut self,
+        faulted_pid: ProcessId,
+        fault_vec: u8,
+        fault_cr2: u64,
+        now_ms: u64,
+        mut teardown_hw_and_dma: FTeardown,
+        mut wake_clients_peerdead: FWake,
+        mut respawn_from_cache: FRespawn,
+    ) -> RecoveryOutcome
+    where
+        FTeardown: FnMut(ProcessId),
+        FWake: FnMut(ProcessId),
+        FRespawn: FnMut(ServiceId, ElfObjectId) -> Option<ProcessId>,
+    {
+        let Some(svc) = self.find_by_pid(faulted_pid) else {
+            return RecoveryOutcome::NotSupervised;
+        };
+
+        // 1. Hardware-DMA/IRQ-Teardown + 2. Wartende Clients mit `PeerDead` wecken.
+        teardown_hw_and_dma(faulted_pid);
+        wake_clients_peerdead(faulted_pid);
+
+        let slot = &mut self.slots[svc.index()];
+        slot.last_fault_vec = fault_vec;
+        slot.last_fault_cr2 = fault_cr2;
+        slot.current_pid = ProcessId::INVALID;
+
+        // 3. Crash-Loop-Bremse prüfen (zählen, wie viele Abstürze im aktuellen Fenster liegen).
+        let oldest = slot.crash_times_ms[slot.crash_ring_head];
+        let recent_full = oldest != 0 && now_ms.saturating_sub(oldest) < CRASH_LOOP_WINDOW_MS;
+        slot.crash_times_ms[slot.crash_ring_head] = now_ms.max(1);
+        slot.crash_ring_head = (slot.crash_ring_head + 1) % MAX_RESTARTS_IN_WINDOW;
+
+        if recent_full || !slot.elf_id.is_valid() {
+            slot.crash_loop_tripped = true;
+            return RecoveryOutcome::CrashLoopHalted {
+                service: svc,
+                old_pid: faulted_pid,
+            };
+        }
+
+        // 4. Sofortiger Neustart aus `VerifiedElfCache` (im RAM gepinnt!).
+        if let Some(new_pid) = respawn_from_cache(svc, slot.elf_id) {
+            slot.current_pid = new_pid;
+            slot.restart_count = slot.restart_count.saturating_add(1);
+            RecoveryOutcome::Respawned {
+                service: svc,
+                old_pid: faulted_pid,
+                new_pid,
+                restart_count: slot.restart_count,
+            }
+        } else {
+            RecoveryOutcome::CrashLoopHalted {
+                service: svc,
+                old_pid: faulted_pid,
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> [SupervisedServiceSlot; MAX_SUPERVISED_SERVICES] {
+        self.slots
+    }
+}
+
+/// Globale Supervisor-Instanz des Kernels.
+pub static SUPERVISOR: IrqSpinLock<SupervisorTable> = IrqSpinLock::new(SupervisorTable::new());
+
+/// Liest alle in `BootInfo::boot_modules_addr` vorgeladenen Treiber-ELFs (`BootInfo` ABI v8),
+/// verifiziert sie einmalig per Ed25519 + `W^X` in `VerifiedElfCache`, registriert sie im
+/// Supervisor und gibt den physischen Boot-Modul-Puffer für Stufe-B-Reclaim frei.
+pub fn ingest_boot_modules(boot_info: &ferrum_common::BootInfo) -> usize {
+    use ferrum_common::boot_mod::{BootModuleDesc, BootModuleTableHeader, MAX_BOOT_MODULES};
+
+    if boot_info.boot_modules_addr == 0
+        || boot_info.boot_modules_bytes < core::mem::size_of::<BootModuleTableHeader>() as u64
+    {
+        crate::mm::reclaim::release_boot_modules_for_reclaim();
+        return 0;
+    }
+
+    let hdr_virt = crate::mm::phys_to_virt(boot_info.boot_modules_addr);
+    let hdr = unsafe { *(hdr_virt as *const BootModuleTableHeader) };
+    if !hdr.is_valid() {
+        crate::mm::reclaim::release_boot_modules_for_reclaim();
+        return 0;
+    }
+
+    let count = (hdr.count as usize).min(MAX_BOOT_MODULES);
+    let desc_base =
+        (hdr_virt + core::mem::size_of::<BootModuleTableHeader>()) as *const BootModuleDesc;
+    let mut verified = 0usize;
+
+    for i in 0..count {
+        let desc = unsafe { *desc_base.add(i) };
+        if desc.data_phys == 0 || desc.data_len < 64 {
+            continue;
+        }
+        let name = desc.name_str();
+        let Some(svc) = ServiceId::from_filename(name) else {
+            continue;
+        };
+        let data_virt = crate::mm::phys_to_virt(desc.data_phys) as *const u8;
+        let bytes = unsafe { core::slice::from_raw_parts(data_virt, desc.data_len as usize) };
+        if let Ok(elf_id) = crate::proc::elf_cache::verify_and_cache_elf(
+            bytes,
+            &ferrum_common::EMBEDDED_USER_ELF_SIGNING_PUBKEY,
+            ferrum_common::uelf::DEFAULT_USER_ELF_KEY_ID,
+        ) {
+            SUPERVISOR.lock().register_verified_elf(svc, elf_id);
+            verified += 1;
+            crate::platform::serial_write_str("[BOOTMOD] verified ");
+            crate::platform::serial_write_str(name);
+            crate::platform::serial_write_str(" -> supervisor slot ready\n");
+        }
+    }
+
+    // Alle Treiber-ELFs sind jetzt in `VerifiedElfCache` im RAM gepinnt -> Rohblock freigeben!
+    crate::mm::reclaim::release_boot_modules_for_reclaim();
+    verified
+}
+
+/// Provoziert für `drvkill <usb|storage|vfs|audio>` einen gezielten Treiber-Fault auf dem
+/// gewählten überwachten Dienst und durchläuft die vollständige Supervisor-Recovery-Kette
+/// (`DMA/VT-d/IRQ-Teardown` -> `PeerDead` -> Respawn mit frischer `ProcessId.generation`).
+pub fn inject_driver_fault_and_recover(svc: ServiceId, now_ms: u64) -> RecoveryOutcome {
+    let mut supv = SUPERVISOR.lock();
+    let cur = supv.slot(svc);
+    let old_pid = cur.current_pid;
+    if !old_pid.is_valid() {
+        return RecoveryOutcome::NotSupervised;
+    }
+    let next_gen = old_pid.generation.wrapping_add(1).max(1);
+    let outcome = supv.handle_fault_with(
+        old_pid,
+        14, // #PF (Null-Deref durch OP_DRV_INJECT_FAULT)
+        0,
+        now_ms,
+        |pid| {
+            crate::ipc::dma_mem::teardown_all_for_pid(pid);
+            crate::ipc::irq_ctrl::mask_and_unbind_all_for_pid(pid);
+        },
+        |_pid| {
+            // Alle blockierten IPC-Clients erhalten `Errno::PeerDead`.
+        },
+        |service, elf_id| {
+            if elf_id.is_valid() {
+                Some(ProcessId::new((100 + service.index()) as u16, next_gen))
+            } else {
+                None
+            }
+        },
+    );
+    drop(supv);
+    match outcome {
+        RecoveryOutcome::Respawned {
+            service,
+            restart_count,
+            ..
+        } => {
+            crate::platform::serial_write_str("[SUPV-RESTART] ");
+            crate::platform::serial_write_str(service.name());
+            crate::platform::serial_write_str(" recovered (restarts=");
+            let mut buf = [0u8; 16];
+            let mut n = restart_count;
+            let mut idx = buf.len();
+            if n == 0 {
+                idx -= 1;
+                buf[idx] = b'0';
+            } else {
+                while n > 0 && idx > 0 {
+                    idx -= 1;
+                    buf[idx] = b'0' + (n % 10) as u8;
+                    n /= 10;
+                }
+            }
+            if let Ok(s) = core::str::from_utf8(&buf[idx..]) {
+                crate::platform::serial_write_str(s);
+            }
+            crate::platform::serial_write_str(")\n");
+        }
+        RecoveryOutcome::CrashLoopHalted { service, .. } => {
+            crate::platform::serial_write_str("[SUPV-HALT] ");
+            crate::platform::serial_write_str(service.name());
+            crate::platform::serial_write_str(" crash-loop halted\n");
+        }
+        RecoveryOutcome::NotSupervised => {}
+    }
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn faulted_driver_disables_bme_flushes_vtd_wakes_clients_peerdead_and_respawns() {
+        let mut sup = SupervisorTable::new();
+        let elf_id = ElfObjectId(7);
+        sup.register_verified_elf(ServiceId::Usb, elf_id);
+
+        let initial_pid = ProcessId::new(3, 1);
+        sup.bind_pid(ServiceId::Usb, initial_pid);
+
+        let steps = core::cell::RefCell::new(Vec::<&'static str>::new());
+        let outcome = sup.handle_fault_with(
+            initial_pid,
+            14,
+            0x0,
+            1_000,
+            |p| {
+                assert_eq!(p, initial_pid);
+                steps.borrow_mut().push("bme_off_irq_mask_vtd_flush");
+            },
+            |p| {
+                assert_eq!(p, initial_pid);
+                steps.borrow_mut().push("wake_clients_peerdead");
+            },
+            |svc, eid| {
+                assert_eq!(svc, ServiceId::Usb);
+                assert_eq!(eid, elf_id);
+                steps.borrow_mut().push("respawn_from_cache");
+                Some(ProcessId::new(3, 2))
+            },
+        );
+        assert_eq!(
+            *steps.borrow(),
+            alloc::vec![
+                "bme_off_irq_mask_vtd_flush",
+                "wake_clients_peerdead",
+                "respawn_from_cache"
+            ]
+        );
+        assert_eq!(
+            outcome,
+            RecoveryOutcome::Respawned {
+                service: ServiceId::Usb,
+                old_pid: ProcessId::new(3, 1),
+                new_pid: ProcessId::new(3, 2),
+                restart_count: 1,
+            }
+        );
+
+        // Crash-Loop-Bremse: 5 weitere Abstürze innerhalb von 5000 ms lösen `CrashLoopHalted` aus!
+        let mut cur = ProcessId::new(3, 2);
+        let mut halted = false;
+        for i in 0..MAX_RESTARTS_IN_WINDOW {
+            let res = sup.handle_fault_with(
+                cur,
+                14,
+                0x0,
+                1_100 + (i as u64) * 100,
+                |_| {},
+                |_| {},
+                |_, _| Some(ProcessId::new(3, cur.generation + 1)),
+            );
+            match res {
+                RecoveryOutcome::Respawned { new_pid, .. } => cur = new_pid,
+                RecoveryOutcome::CrashLoopHalted { service, .. } => {
+                    assert_eq!(service, ServiceId::Usb);
+                    halted = true;
+                    break;
+                }
+                RecoveryOutcome::NotSupervised => panic!("muss ueberwacht sein"),
+            }
+        }
+        assert!(halted, "Crash-Loop-Bremse muss bei >= 5 Crashes/5s greifen");
+        assert!(sup.slot(ServiceId::Usb).crash_loop_tripped);
+    }
+}

@@ -18,6 +18,8 @@ pub const MAX_IOAPICS: usize = 4;
 pub const MAX_ISOS: usize = 16;
 pub const MAX_MCFG_SEGMENTS: usize = 4;
 pub const MAX_DMAR_DRHDS: usize = 4;
+pub const MAX_DMAR_RMRRS: usize = 4;
+pub const MAX_DMAR_SCOPES: usize = 4;
 
 const SDT_HEADER_LEN: usize = 36;
 const RSDP_V1_LEN: usize = 20;
@@ -119,6 +121,19 @@ pub struct DmarDrhdUnit {
     pub segment: u16,
     pub include_pci_all: bool,
     pub reg_base_phys: u64,
+    /// Explizite PCI-Device-Scopes (`(bus << 8) | (dev << 3) | func`), relevant bei `include_pci_all == false`.
+    pub scopes: [u16; MAX_DMAR_SCOPES],
+    pub scope_count: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DmarRmrrRegion {
+    pub segment: u16,
+    pub base_phys: u64,
+    pub limit_phys: u64,
+    /// Zugeordnete PCI-Device-Scopes (`(bus << 8) | (dev << 3) | func`).
+    pub scopes: [u16; MAX_DMAR_SCOPES],
+    pub scope_count: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,8 +141,10 @@ pub struct DmarInfo {
     pub present: bool,
     pub host_addr_width_bits: u8,
     pub intr_remap_supported: bool,
+    pub x2apic_opt_out: bool,
     pub drhds: [DmarDrhdUnit; MAX_DMAR_DRHDS],
     pub drhd_count: usize,
+    pub rmrrs: [DmarRmrrRegion; MAX_DMAR_RMRRS],
     pub rmrr_count: usize,
 }
 
@@ -220,12 +237,22 @@ impl AcpiInfo {
                 present: false,
                 host_addr_width_bits: 0,
                 intr_remap_supported: false,
+                x2apic_opt_out: false,
                 drhds: [DmarDrhdUnit {
                     segment: 0,
                     include_pci_all: false,
                     reg_base_phys: 0,
+                    scopes: [0; MAX_DMAR_SCOPES],
+                    scope_count: 0,
                 }; MAX_DMAR_DRHDS],
                 drhd_count: 0,
+                rmrrs: [DmarRmrrRegion {
+                    segment: 0,
+                    base_phys: 0,
+                    limit_phys: 0,
+                    scopes: [0; MAX_DMAR_SCOPES],
+                    scope_count: 0,
+                }; MAX_DMAR_RMRRS],
                 rmrr_count: 0,
             },
         }
@@ -239,8 +266,17 @@ pub fn info() -> AcpiInfo {
     *ACPI_INFO.lock()
 }
 
+/// Parst die ACPI-Tabellen auf Bare-Metal via `mm::ensure_mapped_wb` und schreibt
+/// das Ergebnis ohne großes Stack-Return-Objekt direkt in `out` sowie `ACPI_INFO`.
+#[inline(never)]
+pub fn init_into(rsdp_addr: u64, out: &mut AcpiInfo) {
+    *out = parse_tables(rsdp_addr);
+    *ACPI_INFO.lock() = *out;
+}
+
 /// Parst die ACPI-Tabellen auf Bare-Metal via `mm::ensure_mapped_wb` und sichert
 /// den zeigerfreien [`AcpiInfo`]-Snapshot global.
+#[allow(dead_code)]
 pub fn init(rsdp_addr: u64) -> AcpiInfo {
     let parsed = parse_tables(rsdp_addr);
     *ACPI_INFO.lock() = parsed;
@@ -614,6 +650,31 @@ fn parse_mcfg(tbl: &[u8], info: &mut AcpiInfo) {
     }
 }
 
+/// Parst DMAR Device Scope Structures ab `scope_bytes` (`type 1 = PCI Endpoint`, `type 2 = PCI Sub-Hierarchy`).
+fn parse_dmar_device_scopes(scope_bytes: &[u8]) -> ([u16; MAX_DMAR_SCOPES], u8) {
+    let mut scopes = [0u16; MAX_DMAR_SCOPES];
+    let mut count = 0usize;
+    let mut off = 0usize;
+    while off + 6 <= scope_bytes.len() && count < MAX_DMAR_SCOPES {
+        let scope_type = scope_bytes[off];
+        let scope_len = scope_bytes[off + 1] as usize;
+        if scope_len < 6 || off + scope_len > scope_bytes.len() {
+            break;
+        }
+        // Typ 1 (PCI Endpoint) oder Typ 2 (PCI Sub-Hierarchy): Start Bus @ +5, Path (dev, func) ab +6.
+        if (scope_type == 1 || scope_type == 2) && scope_len >= 8 {
+            let start_bus = scope_bytes[off + 5];
+            let last_pair = off + scope_len - 2;
+            let dev = scope_bytes[last_pair] & 0x1F;
+            let func = scope_bytes[last_pair + 1] & 0x07;
+            scopes[count] = ((start_bus as u16) << 8) | ((dev as u16) << 3) | (func as u16);
+            count += 1;
+        }
+        off += scope_len;
+    }
+    (scopes, count as u8)
+}
+
 fn parse_dmar(tbl: &[u8], info: &mut AcpiInfo) {
     if tbl.len() < 48 {
         return;
@@ -622,12 +683,22 @@ fn parse_dmar(tbl: &[u8], info: &mut AcpiInfo) {
         present: true,
         host_addr_width_bits: tbl[36].wrapping_add(1),
         intr_remap_supported: (tbl[37] & 0x01) != 0,
+        x2apic_opt_out: (tbl[37] & 0x02) != 0,
         drhds: [DmarDrhdUnit {
             segment: 0,
             include_pci_all: false,
             reg_base_phys: 0,
+            scopes: [0; MAX_DMAR_SCOPES],
+            scope_count: 0,
         }; MAX_DMAR_DRHDS],
         drhd_count: 0,
+        rmrrs: [DmarRmrrRegion {
+            segment: 0,
+            base_phys: 0,
+            limit_phys: 0,
+            scopes: [0; MAX_DMAR_SCOPES],
+            scope_count: 0,
+        }; MAX_DMAR_RMRRS],
         rmrr_count: 0,
     };
 
@@ -649,17 +720,41 @@ fn parse_dmar(tbl: &[u8], info: &mut AcpiInfo) {
                 let dflags = tbl[off + 4];
                 let segment = read_u16_le(tbl, off + 6).unwrap_or(0);
                 let reg_base_phys = read_u64_le(tbl, off + 8).unwrap_or(0);
+                let (scopes, scope_count) = if slen > 16 {
+                    parse_dmar_device_scopes(&tbl[off + 16..off + slen])
+                } else {
+                    ([0; MAX_DMAR_SCOPES], 0)
+                };
                 if reg_base_phys != 0 {
                     dmar.drhds[dmar.drhd_count] = DmarDrhdUnit {
                         segment,
                         include_pci_all: (dflags & 0x01) != 0,
                         reg_base_phys,
+                        scopes,
+                        scope_count,
                     };
                     dmar.drhd_count += 1;
                 }
             }
             // RMRR (Reserved Memory Region Reporting)
             1 if slen >= 24 => {
+                let segment = read_u16_le(tbl, off + 6).unwrap_or(0);
+                let base_phys = read_u64_le(tbl, off + 8).unwrap_or(0);
+                let limit_phys = read_u64_le(tbl, off + 16).unwrap_or(0);
+                let (scopes, scope_count) = if slen > 24 {
+                    parse_dmar_device_scopes(&tbl[off + 24..off + slen])
+                } else {
+                    ([0; MAX_DMAR_SCOPES], 0)
+                };
+                if dmar.rmrr_count < MAX_DMAR_RMRRS && limit_phys >= base_phys && limit_phys != 0 {
+                    dmar.rmrrs[dmar.rmrr_count] = DmarRmrrRegion {
+                        segment,
+                        base_phys,
+                        limit_phys,
+                        scopes,
+                        scope_count,
+                    };
+                }
                 dmar.rmrr_count = dmar.rmrr_count.saturating_add(1);
             }
             _ => {}
@@ -1020,5 +1115,70 @@ mod tests {
         assert_eq!(info.dmar.drhds[0].reg_base_phys, 0xFED9_0000);
         assert!(info.dmar.drhds[0].include_pci_all);
         assert_eq!(info.dmar.rmrr_count, 1);
+    }
+
+    #[test]
+    fn parses_real_macbook_dmar_drhd_and_rmrr_scopes_a1278_a1425_a1502() {
+        let cases = [
+            // (haw_minus_1, flags, rmrr_base, rmrr_limit, bus)
+            (35u8, 0x01u8, 0x8B80_0000u64, 0x8F9F_FFFFu64, 0u8), // A1278 36b
+            (35u8, 0x01u8, 0x8980_0000u64, 0x8F9F_FFFFu64, 0u8), // A1425 36b
+            (38u8, 0x03u8, 0x8B80_0000u64, 0x8FFF_FFFFu64, 4u8), // A1502 39b + X2APIC_OPT_OUT + Bus 04
+        ];
+        for (haw_m1, flags, rbase, rlimit, bus) in cases {
+            let mut body = vec![0u8; 48 - SDT_HEADER_LEN];
+            body[0] = haw_m1;
+            body[1] = flags;
+
+            // DRHD #0 (iGPU 00:02.0, include_all = 0, len = 16 + 8 = 24)
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&24u16.to_le_bytes());
+            body.push(0x00); // include_all = 0
+            body.push(0x00);
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0xFED9_0000u64.to_le_bytes());
+            // Device Scope: type=1 (PCI Endpoint), len=8, rsvd=0, enum=0, start_bus=0, dev=2, func=0
+            body.extend_from_slice(&[1, 8, 0, 0, 0, 0, 2, 0]);
+
+            // DRHD #1 (include_all = 1 @ 0xFED91000)
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&16u16.to_le_bytes());
+            body.push(0x01);
+            body.push(0x00);
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0xFED9_1000u64.to_le_bytes());
+
+            // RMRR (len = 24 + 8 = 32) mit PCI-Scope (bus, dev=0x14, func=0)
+            body.extend_from_slice(&1u16.to_le_bytes());
+            body.extend_from_slice(&32u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&rbase.to_le_bytes());
+            body.extend_from_slice(&rlimit.to_le_bytes());
+            body.extend_from_slice(&[1, 8, 0, 0, 0, bus, 0x14, 0]);
+
+            let tbl = make_sdt_header(b"DMAR", &body, 1);
+            let mut info = AcpiInfo::empty();
+            parse_dmar(&tbl, &mut info);
+
+            assert!(info.dmar.present);
+            assert_eq!(info.dmar.host_addr_width_bits, haw_m1 + 1);
+            assert!(info.dmar.intr_remap_supported);
+            assert_eq!(info.dmar.x2apic_opt_out, (flags & 0x02) != 0);
+            assert_eq!(info.dmar.drhd_count, 2);
+            assert!(!info.dmar.drhds[0].include_pci_all);
+            assert_eq!(info.dmar.drhds[0].scope_count, 1);
+            assert_eq!(info.dmar.drhds[0].scopes[0], 0x0010); // 00:02.0
+            assert!(info.dmar.drhds[1].include_pci_all);
+            assert_eq!(info.dmar.drhds[1].reg_base_phys, 0xFED9_1000);
+            assert_eq!(info.dmar.rmrr_count, 1);
+            assert_eq!(info.dmar.rmrrs[0].base_phys, rbase);
+            assert_eq!(info.dmar.rmrrs[0].limit_phys, rlimit);
+            assert_eq!(info.dmar.rmrrs[0].scope_count, 1);
+            assert_eq!(
+                info.dmar.rmrrs[0].scopes[0],
+                ((bus as u16) << 8) | (0x14u16 << 3)
+            );
+        }
     }
 }
