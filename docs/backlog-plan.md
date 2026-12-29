@@ -51,19 +51,19 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Ring-0-`VT-d`-Second-Level-Domänen (`GSTS.IRES`-Erhalt, `ECAP.C`-`clflush`, `A1181`-Bypass) sowie
   `DmaPool`/`DmaMem` mit sicherer `BME=0 -> IOTLB-Flush -> Buddy-Free`-Teardown-Kette.
 - [ ] **`[TD-32]` Release- & CI-Pipeline-Drift: `release/vX.Y`-SemVer-Tagging, Worktree-`build.rs` & fehlendes
-  CI-ISA-Gate (`Priority: High` → [`M14`](roadmap.md#sprint-14--basis-befehle-und-release-v10-woche-4042)):**
+  CI-ISA-Gate (`Priority: High` →
+  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
   ([#55](https://github.com/stefc/ferrum/issues/55))
-  [`.github/workflows/release.yml`](../.github/workflows/release.yml) leitet `TAG` und `BOOT_LABEL` direkt aus
-  `${GITHUB_REF_NAME#release/}` ab und würde auf zweistelligen `release/vX.Y`-Branches fälschlich `v0.12`
-  statt `v0.12.0`/`v0.12.1` aus [`Cargo.toml`](../Cargo.toml) taggen. Gleichzeitig prüft
-  `register_git_rerun_hints()` in [`crates/common/build.rs`](../crates/common/build.rs) starr
-  `../../.git/HEAD`, was in `.worktrees/*` (`.git`-Datei statt Ordner) fehlschlägt und bei warmem `target/`
-  veraltete Git-Hashes in `FERRUM_VERSION` hinterlässt. Zudem fehlt in
-  [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) ein automatisiertes ISA-Disassembly-Gate für
-  `BOOTIA32.EFI`, `BOOTX64.EFI` und `kernel.a1181`/`a1278`/`a1425` (`0` verbotene
-  AVX-/SSE4.1-/`lzcnt`-Opcodes). *Ziel:* SemVer-Tag in `release.yml` aus `Cargo.toml` ableiten,
-  Worktree-fähige `git rev-parse --git-path`-Trigger in `build.rs` nutzen und ein schnelles ISA-Gate für
-  [`M14`](roadmap.md#sprint-14--basis-befehle-und-release-v10-woche-4042) in `ci.yml` verankern.
+  *Teilweise erledigt (`eb96de2`):* [`.github/workflows/release.yml`](../.github/workflows/release.yml) leitet
+  den dreistelligen SemVer-Tag seit `v0.12.0` direkt aus [`Cargo.toml`](../Cargo.toml) ab. Offen bleibt in
+  [`crates/common/build.rs`](../crates/common/build.rs) der starre `../../.git/HEAD`-Pfad (schlägt in
+  `.worktrees/*` fehl und hinterlässt bei warmem `target/` veraltete Git-Hashes in `FERRUM_VERSION`) sowie ein
+  automatisiertes ISA-Disassembly-Gate in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) (`0`
+  verbotene AVX-/SSE4.1-/`lzcnt`-Opcodes). *Ziel:* Worktree-fähige `git rev-parse --git-path`-Trigger in
+  `build.rs` nutzen und `scripts/check-isa-gates.py` für
+  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739) Phase 1 in
+  `ci.yml`
+  verankern.
 - [x] **`[TD-33]` Kritischer `8-B`-Stack-Headroom (`init_acpi_and_runtime` `2.040 / 2.048 B`), AP-`IST1`-Guard
   & sequenzielles Multi-AP-Boot (`Priority: High` →
   [`M12`](roadmap.md#sprint-12--microkernel-phase-b-hardware--bus---dma-treiber-in-ring-3-woche-3436)):**
@@ -147,7 +147,8 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   [`crates/hal-storage/src/nvme/mod.rs`](../crates/hal-storage/src/nvme/mod.rs) nutzen aktuell synchrone
   Einzel-Queue-Completions per Polling. *Ziel:* Interrupt-gestützte Completion (MSI/MSI-X) und effizienteres
   Multi-Sektor-Streaming ohne Vergrößerung des `16-KiB`-Stacks.
-- [ ] **`[TD-28]` Gekappte `64-KiB`-Stdin-Pipe-Pufferung ohne echtes Streaming/Backpressure:**
+- [ ] **`[TD-28]` Gekappte `64-KiB`-Stdin-Pipe-Pufferung ohne echtes Streaming/Backpressure (`→`
+  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
   ([#51](https://github.com/stefc/ferrum/issues/51))
   Filter in `shellutils.elf` (`grep`, `head`, `tail`, `wc`, `xxd`) lesen Pipe-Eingaben über
   `OP_EXEC_READ_STDIN` aus einem gekappten `64-KiB`-Kernel-Puffer. *Ziel:* Streaming-fähige
@@ -202,7 +203,9 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Die vier Dateien liegen um bzw. über `1.000 LOC` und bündeln zu viele Verantwortlichkeiten. *Ziel:*
   Strukturierter Split in kleine Teilmodule ohne Stack-Budget-Regression (`<= 2.048 B`).
 - [ ] **`[TD-14]` Breite `#[allow(dead_code)]`- & `clippy::too_many_arguments`-Attribute in `tty/`, `fs/` &
-  `hud/`:** ([#41](https://github.com/stefc/ferrum/issues/41))
+  `hud/` (`tty/`-/`hud/`-Teil `→`
+  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
+  ([#41](https://github.com/stefc/ferrum/issues/41))
   In [`crates/kernel/src/tty/`](../crates/kernel/src/tty),
   [`crates/kernel/src/fs/mod.rs`](../crates/kernel/src/fs/mod.rs) und `hud/` unterdrücken pauschale
   `allow`-Attribute echte Warnungen. *Ziel:* Tote Helfer entfernen, Test-only-Code präzise per
@@ -214,7 +217,8 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
 ## 2. `[PERF]` Build- & Laufzeit-Beschleunigung
 
 ### `P1` – Schnelle Release- & Iterations-Zyklen
-- [ ] **`[PERF-07]` Build-Pipeline beschleunigen: `make image-release` um `3–4×` verkürzen (Aufwand `S–M`):**
+- [ ] **`[PERF-07]` Build-Pipeline beschleunigen: `make image-release` um `3–4×` verkürzen (Aufwand `S–M` `→`
+  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
   ([#19](https://github.com/stefc/ferrum/issues/19))
   Aktuell dauert `make image-release` im [`Makefile`](../Makefile) `~3 min`, weil `kernel.a1278` und
   `kernel.a1425` per Feature-Toggle auf demselben `ivy`-Target-Pfad doppelt kompilieren (`~80 s` Verlust),
@@ -226,7 +230,9 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Strikte Release-Optimierungen (`lto`/`codegen-units = 1`, `REQUIRE_SIGNED=1`) bleiben in
   [`.github/workflows/release.yml`](../.github/workflows/release.yml) unverändert.
 - [ ] **`[PERF-08]` A1502 `Block-Storage`-Init (`+1.097 ms`, `23×` langsamer als `A1278`) analysieren &
-  beschleunigen (`Priority: High`):** ([#60](https://github.com/stefc/ferrum/issues/60))
+  beschleunigen (`Priority: High` `→`
+  [`M14`](roadmap.md#sprint-14--basis-befehle-und-release-v10-woche-4042)):**
+  ([#60](https://github.com/stefc/ferrum/issues/60))
   Auf dem realen MacBook Pro **A1502** (`v0.12.175+5deda6d`, `a1502.bootchart.txt`) benötigt `Block-Storage`
   **`+1.097 ms`** (`A1278`: `+47 ms`, `A1181`: `+166 ms`, `A1425`: `+340 ms`), obwohl `A1502` beim
   `USB-Enum` (`+634 ms`, nur `xHCI`) das schnellste Gerät ist. Im Code durchlaufen
@@ -316,7 +322,9 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
 
 ### `P1` – Referenzdokumentation
 - [ ] **`[UX-11]` Benutzerhandbuch unter `docs/manual/` (Shell-Befehle, Keyboard-Shortcuts &
-  `:vim`-Befehlszeile, Aufwand `S–M`):** ([#17](https://github.com/stefc/ferrum/issues/17))
+  `:vim`-Befehlszeile, Aufwand `S–M` `→`
+  [`M14`](roadmap.md#sprint-14--basis-befehle-und-release-v10-woche-4042)):**
+  ([#17](https://github.com/stefc/ferrum/issues/17))
   Bislang existiert kein Verzeichnis `docs/manual/`, sodass die `65` Applets aus den 8 Ring-3-Utilities
   (`crates/*/applets.txt`), die geschützten Ring-0-Builtins (`run`, `watch`, `trap`, `>`/`>>`), alle
   Tastenkombinationen ([`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs),
@@ -436,7 +444,9 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   auf `Power` nicht versehentlich abschaltet und gehaltenes `Fn + PowerOn` Audio stoppt, NVRAM flusht und
   [`arch::power::poweroff`](../crates/kernel/src/arch/power.rs) ausführt.
 - [ ] **Vollständiger US-Tastatur-Support (`UsAnsi` / `MacUsAnsi`) & Live-Toggle `US <-> DE` per
-  `Cmd + Space`:** ([#29](https://github.com/stefc/ferrum/issues/29))
+  `Cmd + Space` (`→`
+  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
+  ([#29](https://github.com/stefc/ferrum/issues/29))
   `MacUsAnsi` / `LayoutPolicy::AutoUs` (inkl. `Cmd + Left/Right` → `Home`/`End`) sowie globalen
   `Cmd + Space`-Umschalter (`DE <-> US`, `KeymapState::reset()`, HUD-Update und gedebounctes NVRAM-Save) in
   [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs) ergänzen.

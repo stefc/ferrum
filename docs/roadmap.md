@@ -428,43 +428,64 @@ Buchthemen: [`docs/topics/v0.12.0.md`](topics/v0.12.0.md), Top-5-Tech-Debts `[TD
 
 ## Sprint 13 – Font-Rendering, Nerd-Font-Terminal & Shell-Gerüst (Woche 37–39)
 
-**Ziel:** Vollwertiger Nerd-Font-Terminalemulator im Zellraster mit ANSI-/Escape-Sequenzen, Farben und
-farbigem Shell-Prompt.
+**Ziel:** Vollwertiger Nerd-Font-Terminalemulator (`FeTerm`) im Zellraster mit zweistufiger
+`FGF`-Font-Pipeline, ANSI-/Escape-Sequenzen, Farben, Streaming-Pipes und farbigem Shell-Prompt (Detailplan:
+[`docs/planning/M13.md`](planning/M13.md)).
 
+- [ ] Build- & CI-Fundament für M13: `make image-release` um `3–4×` beschleunigen (**`[PERF-07]`**
+  [#19](https://github.com/stefc/ferrum/issues/19)), Worktree-sichere Git-Rerun-Trigger in
+  `crates/common/build.rs` & automatisiertes Core-2-Duo-/Ivy-Bridge-ISA-Gate in `ci.yml` (**`[TD-32]`**
+  [#55](https://github.com/stefc/ferrum/issues/55))
 - [ ] Font-Rendering & `FGF`-Nerd-Font laden ([`docs/FGF_SPEC.md`](FGF_SPEC.md): Glyphen inkl.
-  Private-Use-Icons rastern und cachen, doppelt breite Zeichen, Font-Fallback; `.fgf`-Dateien lassen sich
-  sowohl im Bootloader als auch im Kernel laden, wobei der Kernel höhere `FGF`-Conformance-Tiers unterstützt
-  als der schlanke Bootloader-Renderer mit $O(1)$-Tier-Skipping; das fertige Image enthält abschließend die
-  beiden Font-Dateien **`boot.fgf`** und **`jetbrains-mono.fgf`**)
-- [ ] Monospace-Zellraster, Cursor, Scrolling & Dirty-Cell-Rendering (nur geänderte Zellen neu zeichnen; inkl.
-  Rückbau verwaister M3-`terminal/`-/`audio/`-Stubs, `--lib`-Host-Testbarkeit & `static mut`-Atlas-Entkopplung
-  aus **`[TD-34]`** [#57](https://github.com/stefc/ferrum/issues/57), vgl.
-  [#26](https://github.com/stefc/ferrum/issues/26))
-- [ ] Escape-Sequenzen (z. B. `vte`: Cursor-Bewegung, Löschen), 16/256-Farben, Truecolor und Textattribute
-  (fett, invertiert)
-- [ ] Scrollback-Puffer & Tastatureingabe ins Terminal
-- [ ] Shell-Schleife: farbiger Nerd-Font-Prompt mit Icons, Zeileneingabe, Historie, Befehlsparser
+  Private-Use-Icons rastern und per LRU cachen, doppelt breite Zeichen, Font-Fallback; `.fgf`-Dateien lassen
+  sich sowohl im Bootloader als auch im Kernel laden, wobei der Kernel höhere `FGF`-Conformance-Tiers
+  `Tier 2/3` unterstützt als der schlanke, heapfreie `Tier-1`-Bootloader-Renderer mit $O(1)$-Tier-Skipping;
+  das fertige Image enthält unter `\EFI\FERRUM\FONTS\` die beiden per `BootModuleTable` vorgeladenen
+  Font-Dateien **`boot.fgf`** und **`jetbrains-mono.fgf`**)
+- [ ] Zellraster (`FeTerm`), Cursor, Scrolling & Dirty-Cell-Rendering
+  ([`docs/FeTerm_SPEC.md`](FeTerm_SPEC.md), [#26](https://github.com/stefc/ferrum/issues/26):
+  `32-B`-`FeTermStyle`, nur geänderte Zellen neu zeichnen, Rechteck-Default + `:hex`-Honeycomb; inkl. Rückbau
+  verwaister M3-`terminal/`-/`audio/`-Stubs, `--lib`-Host-Testbarkeit & Atlas-Entkopplung aus **`[TD-34]`**
+  [#57](https://github.com/stefc/ferrum/issues/57), `tty/`-/`hud/`-Lint-Bereinigung aus **`[TD-14]`**
+  [#41](https://github.com/stefc/ferrum/issues/41) sowie prozeduraler Unicode-Block-Glyphen `U+2580..=U+259F`
+  & `320`-Stufen-`bootchart` aus **`[UX-13]`** [#59](https://github.com/stefc/ferrum/issues/59))
+- [ ] Escape-Sequenzen (7-Bit-`ECMA-48`: Cursor-Bewegung, Löschen, `DECSTBM`, `?1049h` Alt-Screen, `?2026h`
+  Sync-Output), `16`/`256`-Farben, Truecolor, OKLab-Zellgradienten und Textattribute (`Bold`, `Italic`,
+  Curly-`Underline`, `Inverse`)
+- [ ] Scrollback-Puffer, Tastatureingabe ins Terminal (`DECCKM`, `?2004h`, `CSI-u`), vollständiger
+  US-Tastatur-Support (`MacUsAnsi`/`AutoUs`) mit `Cmd + Space`-Live-Toggle `DE <-> US`
+  ([#29](https://github.com/stefc/ferrum/issues/29)) sowie Streaming-fähige `SharedMem`-/`Lease`-Pipes ohne
+  `64-KiB`-Stdin-Limit (**`[TD-28]`** [#51](https://github.com/stefc/ferrum/issues/51))
+- [ ] Shell-Schleife: farbiger Nerd-Font-Prompt mit Icons, Zeileneingabe, Historie,
+  Quoting-/Variablen-Befehlsparser, Cleanroom-`uname` mit `ϜerrumΩΣ`-Ausgabe (**`[UX-09]`**
+  [#11](https://github.com/stefc/ferrum/issues/11)) & `fonts`-Diagnose-Applet
 
-**Milestone M13:** Nerd-Font-Terminal mit Fließtext, Cursor, Farben, Icons und Shell-Prompt läuft flüssig.
+**Milestone M13:** Nerd-Font-Terminal (`FeTerm`) mit `boot.fgf` + `jetbrains-mono.fgf`, Fließtext, Cursor,
+Farben, Icons, Streaming-Pipes und Shell-Prompt läuft flüssig.
 
 ## Sprint 14 – Basis-Befehle und Release v1.0 (Woche 40–42)
 
-**Ziel:** Nutzbare Shell, stabile Version.
+**Ziel:** Nutzbare Shell, SSD-Installer, Dokumentation und stabile Version **v1.0**.
 
 - [ ] Eingebaute Befehle nach `uutils`-Vorbild (Optionen und Ausgabeformat): `ls`, `cat`, `cd`, `pwd`, `echo`,
-  `cp`, `mv`, `rm`, `mkdir`, `touch`,
-  `clear`
+  `cp`, `mv`, `rm`, `mkdir`, `touch`, `clear`
 - [ ] Zusatz: `help`, `reboot`, `poweroff` (über ACPI)
-- [ ] Fehlerbehandlung und Stresstests (viele Dateien, lange Ausgaben)
-- [ ] Dokumentation: Bauen, Booten, Hardware-Hinweise (inkl. Benutzerhandbuch `docs/manual/` aus **`[UX-11]`**
+- [ ] USB-exklusives `install`-Applet (`install <blockdev>`): Installation auf ein anderes Ziellaufwerk mit
+  ESP-Backup + `/EFI/FerrumOS/` (Bootloader, Kernel, `boot.fgf` & `jetbrains-mono.fgf`, Utilities & Treiber
+  ohne `install.elf`), `1-GiB`-`exFAT`-Root-Mount `/` (`FerrumOS`) und Setzen der Apple-EFI-NVRAM-Boot-GUID
+  (**`[UX-14]`** [#62](https://github.com/stefc/ferrum/issues/62))
+- [ ] Performance-Optimierung `A1502` `Block-Storage`-Init (`+1.097 ms` → `< 200 ms`): Sub-Phasen-Profiling
+  und Beschleunigung von Apple-NVMe-`CSTS.RDY`/Admin-Identify & `USB-BOT`-Handshake (**`[PERF-08]`**
+  [#60](https://github.com/stefc/ferrum/issues/60))
+- [ ] Fehlerbehandlung, Security-Negativtests (`[TD-27]` [#50](https://github.com/stefc/ferrum/issues/50)) und
+  Stresstests (viele Dateien, lange Ausgaben)
+- [ ] Dokumentation: Bauen, Booten, Hardware-Hinweise sowie vollständiges deutsches Benutzerhandbuch unter
+  `docs/manual/` mit gruppierten Shell-Befehlen, Keyboard-Shortcuts und `:vim`-Befehlsreferenz (**`[UX-11]`**
   [#17](https://github.com/stefc/ferrum/issues/17))
-- [ ] Release- & CI-Pipeline-Härtung für **v1.0**: dreistelliges SemVer-Tagging auf `release/vX.Y`-Branches,
-  Worktree-sichere Git-Rerun-Trigger in `crates/common/build.rs` & automatisiertes
-  Core-2-Duo-/Ivy-Bridge-ISA-Gate (**`[TD-32]`** [#55](https://github.com/stefc/ferrum/issues/55))
-- [ ] Pufferzeit für liegen gebliebene Aufgaben
+- [ ] Pufferzeit für liegen gebliebene Aufgaben & Hardware-Endabnahme (`A1181`–`A1502`)
 
 **Milestone M14:** Release **v1.0** – Boot mit Bild und Sound, Ring-3-Treiber-Microkernel, Nerd-Font-Terminal,
-Shell, FAT32/exFAT.
+Shell, SSD-Installer, Handbuch, FAT32/exFAT.
 
 ---
 
