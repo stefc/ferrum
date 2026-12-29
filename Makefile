@@ -231,6 +231,7 @@ test:
 	cargo test -p ferrum-font --no-default-features --features tier1
 	cargo test -p ferrum-font --no-default-features --features tier2
 	cargo test -p ferrum-font --no-default-features --features tier3
+	cargo test -p ferrum-uabi
 	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
 	cargo test -p ferrum-user-rt --features alloc
 	cargo test -p ferrum-boot --lib
@@ -272,6 +273,7 @@ check:
 	cargo check -p ferrum-font --no-default-features --features tier1
 	cargo check -p ferrum-font --no-default-features --features tier2
 	cargo check -p ferrum-font --no-default-features --features tier3
+	cargo check -p ferrum-uabi
 	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
 	cargo check -p ferrum-common --features splash
 	cargo check -p ferrum-hal-nvram --no-default-features
@@ -325,6 +327,7 @@ clippy:
 	cargo clippy -p ferrum-font --no-default-features --features tier1 -- -D warnings
 	cargo clippy -p ferrum-font --no-default-features --features tier2 -- -D warnings
 	cargo clippy -p ferrum-font --no-default-features --features tier3 -- -D warnings
+	cargo clippy -p ferrum-uabi -- -D warnings
 	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -- -D warnings
 	cargo clippy -p ferrum-user-rt --features alloc -- -D warnings
 	cargo clippy -p ferrum-common --features splash -- -D warnings

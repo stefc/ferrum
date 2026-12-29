@@ -7,7 +7,10 @@
 //! - Sämtliche `Phase-A`-`KernelService`-Gateway-Op-Codes („Pseudo-Inboxes“)
 //! - `ExecArgsHeader` für die `Parked`-kompatible Übergabe von `verb`, `args` und `cwd`
 
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+
+pub mod wire;
 
 /// Protokollversion für [`CommandDescriptor`].
 pub const DISCOVERY_ABI_VERSION: u8 = 1;

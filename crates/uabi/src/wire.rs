@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::uabi::{copy_fixed_str, fixed_str_slice};
+use crate::{copy_fixed_str, fixed_str_slice};
 
 #[inline]
 fn put_u16(dst: &mut [u8], off: usize, v: u16) {

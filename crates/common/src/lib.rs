@@ -30,8 +30,8 @@ pub mod pixel;
 #[cfg(feature = "splash")]
 pub mod splash;
 pub mod synth;
-pub mod uabi;
-pub mod uabi_wire;
+pub use ferrum_uabi as uabi;
+pub use ferrum_uabi::wire as uabi_wire;
 pub mod uelf;
 
 include!(concat!(env!("OUT_DIR"), "/kernel_signing_pubkey.rs"));

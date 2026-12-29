@@ -22,6 +22,7 @@ heap-zero-on-free = []
 [dependencies]
 ferrum-common = { path = "../common", features = ["splash", "tier3"] }
 ferrum-font = { path = "../font", default-features = false, features = ["tier3"] }
+ferrum-uabi = { path = "../uabi" }
 ferrum-hal = { path = "../hal", features = ["nvram-write", "nvram-geo", "clock"] }
 
 [dev-dependencies]

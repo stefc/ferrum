@@ -11,6 +11,7 @@ alloc = []
 
 [dependencies]
 ferrum-common = { path = "../common" }
+ferrum-uabi = { path = "../uabi" }
 
 [lints]
 workspace = true
