@@ -440,6 +440,27 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Ordner beschreibt; Host-Unit-Tests, `WPROT`-Negativtests und `fsck.exfat` im QEMU-Dual-Partition-Lauf
   sichern
   die Konformität ab (Detailplan: [`docs/research/mkfs-exfat-plan.md`](research/mkfs-exfat-plan.md)).
+- [ ] **`[UX-16]` `gpt`-Tool um Anlegen & Löschen von GPT-Partitionen erweitern (`sgdisk`-analog,
+  SSD-Installationsvorbereitung, Aufwand `M`):** ([#65](https://github.com/stefc/ferrum/issues/65))
+  Aktuell ist das Ring-3-Applet `gpt` in `hwutils.elf`
+  ([`crates/hwutils/src/main.rs`](../crates/hwutils/src/main.rs), Capability `0x00040001`) rein lesend und
+  [`crates/hal-storage/src/gpt.rs`](../crates/hal-storage/src/gpt.rs) bietet zwar einen IEEE-CRC32-geprüften
+  GPT-Parser für `512 B` und `4Kn`, aber noch keinen GPT-Writer zum Erzeugen oder Entfernen von Partitionen.
+  *Ziel:* Das `gpt`-Tool wird im Cleanroom-Entwurf analog zum Linux-Werkzeug `sgdisk` um Schreib- und
+  Prüfoperationen erweitert (`-p` Druck samt Lückenanzeige, `-v` Integritätsprüfung, `-n <nr>:<start>:<ende>`
+  zum Anlegen mit `1-MiB`-Alignment sowie `+512M`/`+1G`-Größen, `-d <nr>` zum Löschen, `-c <nr>:<name>` zum
+  Umbenennen, `-t <nr>:<typ>` für Typ-GUIDs wie `0700`/`8300`/`ef00`/`ferrum` sowie `--dry-run`), sodass eine
+  Ziel-SSD direkt unter ϜerrumΩΣ für die Installation vorbereitet werden kann. Schreibende Operationen laufen
+  ausschließlich über neue, durch `CAP_BIT_HW_CTRL` geschützte `storage-drv.elf`-Opcodes und ein neues
+  `#![no_std]`-Modul `crates/hal-storage/src/gpt_write.rs`, das Backup- vor Primary-GPT-Header/Entry-Array mit
+  frischem IEEE-CRC32 und `flush_disk()` atomar fortschreibt, eine Live-Re-Probe anstößt und per harter
+  `WPROT`-Schranke ([`crates/storage-drv/src/wprot.rs`](../crates/storage-drv/src/wprot.rs)) das Löschen,
+  Überschreiben oder Verändern von `Apple-APFS`-, `Apple-HFS+`-, `Apple-CoreStorage`-, `Apple-Boot`-,
+  `EFI-System`-, gemounteten oder Boot-USB-Partitionen kategorisch blockiert. Damit schließt das Ticket die
+  Vorbereitungskette vor `mkfs.exfat` (`[UX-15]` / [#64](https://github.com/stefc/ferrum/issues/64)) und dem
+  SSD-Installer (`[UX-14]` / [#62](https://github.com/stefc/ferrum/issues/62)), abgesichert durch
+  Host-Unit-Tests für `512 B`/`4Kn`, `WPROT`-Negativtests sowie QEMU-Roundtrip-Prüfungen mit `sgdisk -v`
+  (Detailplan: [`docs/research/gpt-partition-edit-plan.md`](research/gpt-partition-edit-plan.md)).
 - [ ] **Vollständiges Terminal (`M13`):** ([#26](https://github.com/stefc/ferrum/issues/26))
   VT100-/ANSI-Escape-Sequenzen (`vte`), Truecolor, Attribute und Nerd-Font-Private-Use-Glyphen jenseits von
   ASCII `0x20..=0x7E` samt Dirty-Cell-Rendering integrieren.
