@@ -472,7 +472,7 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-06]`)
+## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-06]`, `[PERF-09]`)
 
 - [ ] **`[PERF-01]` Überlappte USB- & Storage-Bring-up-State-Machine (`-300..800 ms` Bootzeit, Aufwand `M`):**
   Aktuell warten `xHCI`, `EHCI`, `OHCI` und interne Apple-Hub-Kaskaden in
@@ -570,6 +570,33 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   [`docs/preemptive-scheduler-plan.md`](preemptive-scheduler-plan.md), Visualisierung:
   [`assets/preemptive-scheduler-sequence.png`](../assets/preemptive-scheduler-sequence.png), GitHub-Ticket:
   [#16](https://github.com/stefc/ferrum/issues/16)).
+- [ ] **`[PERF-09]` Paralleler Kernel-Boot auf `BSP + AP1..AP3` (`AHCI/NVMe ‖ USB`, Parallel-Ed25519 &
+  Utility-Pipeline, Aufwand `M`):**
+  Obwohl All-AP-`INIT-IPI` + `10-ms`-HPET-Kalibrierung
+  ([`crates/kernel/src/arch/smp.rs`](../crates/kernel/src/arch/smp.rs)), das `GLYPH_ATLAS`-Prebake auf `AP1`
+  ([`crates/kernel/src/media_worker.rs`](../crates/kernel/src/media_worker.rs)) und der überlappte
+  Splash-Fade-Out/HUD-Slide-In bereits parallel laufen, erfolgen die größten Kernel-Boot-Zeitfresser im
+  M12-Stand noch strikt sequenziell auf `BSP`: die 4× Ed25519-Prüfung vorgelagerter Treiber-ELFs
+  (`ingest_boot_modules` in
+  [`crates/kernel/src/proc/supervisor.rs`](../crates/kernel/src/proc/supervisor.rs)), `usb::init_all()` vor
+  `storage::init_all()` ([`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs)), unabhängige
+  `xHCI`/`EHCI`-Controller sowie Lesen + Ed25519 + `__discover` aller `8` Ring-3-Utilities
+  (`boot_discover_and_selftest_utilities` in
+  [`crates/kernel/src/shell/proc_cmds.rs`](../crates/kernel/src/shell/proc_cmds.rs)). *Ziel:* Auf Basis der
+  M12-Architektur (`BSP + AP1..AP3`, `PerCpuRunQueue`, getrennte `VT-d`-Domänen `2` & `3`) sollen diese vier
+  unabhängigen Pfade parallelisiert werden, um die Gesamtbootzeit auf `A1181`–`A1502` deutlich zu verkürzen
+  (ergänzt `[PERF-01]`, `[PERF-03]`, `[PERF-05]` und `[PERF-08]` /
+  [#60](https://github.com/stefc/ferrum/issues/60)). Konkret werden die 4 vorgeladenen Treiber-ELFs lockfrei
+  über `BSP + AP1..AP3` parallel Ed25519-verifiziert, `usb-drv.elf` (`VT-d` Dom 2, inkl. verschränkter
+  `xHCI`/`EHCI`-Resets bei gewahrter `EHCI`-vor-`OHCI`-Companion-Reihenfolge auf `A1181`) und der
+  `AHCI`/`NVMe`-Teil von `storage-drv.elf` (`VT-d` Dom 3) direkt nach dem PCI-Scan zeitgleich gestartet (mit
+  spätem USB-BOT-Rebind über `OP_BLK_REBIND_USB = 0x0011`) sowie die 8 Utilities per I/O-‖-CPU-Pipeline bzw.
+  synchronem `coreutils.elf` + asynchroner Hintergrund-Discovery der restlichen 7 Utilities nach HUD-Start
+  entkoppelt. Harte Abhängigkeiten (`mm::init` → `ACPI/SMP` → `VT-d` → `PCI-Scan`, `EHCI -> OHCI` auf `A1181`,
+  `/boot/efi` vor Utility-Lesen) sowie die Lock-Hierarchie (`KernelLockRank`), das `16-KiB`-Stack-Budget und
+  die QEMU-Smoke-Matrix (`-smp 1`, `-smp 2`, `-smp 4,cores=2,threads=2`, `intel-iommu`) bleiben strikt gewahrt
+  (Detailplan: [`docs/parallel-boot-steps-plan.md`](parallel-boot-steps-plan.md), GitHub-Ticket:
+  [#63](https://github.com/stefc/ferrum/issues/63)).
 
 ---
 
