@@ -191,11 +191,49 @@ pub fn set_user_fault_handler(handler: UserFaultHandlerFn) {
 #[allow(dead_code)]
 pub fn set_user_fault_handler(_handler: UserFaultHandlerFn) {}
 
+/// Gibt eine kompakte Diagnose für eine nicht rückführbare Ring-3-Exception auf `COM1` aus
+/// und hält die CPU an, **ohne** `IN_EXCEPTION` oder den Ring-0-Crash-Screen auszulösen.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+fn report_unhandled_user_fault_and_halt(frame: &ExceptionFrame, cr2: u64) -> ! {
+    use core::fmt::Write;
+    struct LineBuf {
+        buf: [u8; 192],
+        len: usize,
+    }
+    impl Write for LineBuf {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let b = s.as_bytes();
+            let n = b.len().min(self.buf.len().saturating_sub(self.len));
+            self.buf[self.len..self.len + n].copy_from_slice(&b[..n]);
+            self.len += n;
+            Ok(())
+        }
+    }
+    let mut line = LineBuf {
+        buf: [0; 192],
+        len: 0,
+    };
+    let _ = writeln!(
+        line,
+        "[USER-FAULT-UNHANDLED] Ring-3-Exception isoliert (kein Ring-0-Crash): vec={} err=0x{:X} cr2=0x{:X} rip=0x{:X} cs=0x{:X}",
+        frame.vector, frame.error_code, cr2, frame.rip, frame.cs
+    );
+    if let Ok(s) = core::str::from_utf8(&line.buf[..line.len]) {
+        crate::platform::serial_write_str(s);
+    }
+    loop {
+        unsafe {
+            core::arch::asm!("cli; hlt", options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
 /// Zentraler Rust-Dispatcher, aufgerufen vom gemeinsamen ASM-Stub.
 ///
 /// Gibt `1` zurück, wenn ein Ring-3-Fault (`CS & 3 == 3`) durch den registrierten
 /// [`UserFaultHandlerFn`] behandelt wurde und per `iretq` zurückgekehrt werden darf;
-/// andernfalls wird im Ring-0-Fault-Pfad angehalten bzw. an den Crash-Screen delegiert.
+/// andernfalls wird im Ring-3-Pfad **niemals** nach `IN_EXCEPTION`/Ring-0-Crash-Screen eskaliert.
 ///
 /// # Safety
 /// Wird ausschließlich aus den `global_asm!`-Exception-Stubs mit gültigem `frame` aufgerufen.
@@ -214,6 +252,7 @@ pub extern "sysv64" fn rust_exception_dispatch(frame: &mut ExceptionFrame) -> u6
                 return 1;
             }
         }
+        report_unhandled_user_fault_and_halt(frame, cr2);
     }
 
     if IN_EXCEPTION.swap(true, Ordering::SeqCst) {

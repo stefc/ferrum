@@ -495,6 +495,10 @@ pub fn run_elf_applet_with_stdin(
     }
 
     let t0 = crate::platform::read_tsc();
+    // Äußeren Exec-/TTY-Kontext sichern, damit geschachtelte Aufrufe (z. B. `ipcbench` aus `procutils`)
+    // `verb`/`args`/`cwd`/`stdin`/`capture_only` und gepufferte Ausgaben nicht überschreiben.
+    let saved_exec = core::mem::take(&mut *ACTIVE_EXEC_STATE.lock());
+    let saved_cap = core::mem::take(&mut *USER_TTY_CAPTURE.lock());
     ACTIVE_EXEC_STATE
         .lock()
         .set_with_stdin(verb, args, cwd, stdin_bytes);
@@ -508,22 +512,25 @@ pub fn run_elf_applet_with_stdin(
     let pid = {
         let mut tbl = PROCESS_TABLE.lock();
         let mut backend = KernelFrameBackend;
-        let pid = tbl
-            .spawn(
-                SpawnRequest {
-                    elf: elf_obj,
-                    applet_idx,
-                    base_priority: 5,
-                    stack_pages_override: None,
-                    supervisor: None,
-                    has_supervisor_ctrl: false,
-                },
-                &mut backend,
-            )
-            .map_err(|e| {
-                ACTIVE_EXEC_STATE.lock().clear();
-                e.as_str()
-            })?;
+        let pid = match tbl.spawn(
+            SpawnRequest {
+                elf: elf_obj,
+                applet_idx,
+                base_priority: 5,
+                stack_pages_override: None,
+                supervisor: None,
+                has_supervisor_ctrl: false,
+            },
+            &mut backend,
+        ) {
+            Ok(pid) => pid,
+            Err(e) => {
+                drop(tbl);
+                *ACTIVE_EXEC_STATE.lock() = saved_exec;
+                *USER_TTY_CAPTURE.lock() = saved_cap;
+                return Err(e.as_str());
+            }
+        };
 
         if let Some(p) = tbl.get_mut(pid) {
             install_caps_from_mask(&mut p.handles, caps_mask);
@@ -544,14 +551,14 @@ pub fn run_elf_applet_with_stdin(
     let dt = crate::platform::read_tsc().wrapping_sub(t0);
     let captured = {
         let mut cap = USER_TTY_CAPTURE.lock();
-        cap.set_echo_serial(true);
-        cap.set_capture_only(false);
-        cap.take_string()
+        let text = cap.take_string();
+        *cap = saved_cap;
+        text
     };
     let pending_action = {
         let mut st = ACTIVE_EXEC_STATE.lock();
         let act = st.take_action();
-        st.clear();
+        *st = saved_exec;
         act
     };
 

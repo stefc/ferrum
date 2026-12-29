@@ -364,8 +364,38 @@ def main() -> int:
                 ["[FS] /boot/efi/FERRUM.TXT kind=File", "[PROC] 'stat' exited with code=0"],
             ),
             (
+                "ipcbench",
+                [
+                    "[IPCBENCH]",
+                    "ClockPage Seqlock read",
+                    "Cold spawn->date->park",
+                    "Warm rebirth->date->park",
+                    "Ring-3 mem (RPC+Lease)",
+                ],
+            ),
+            (
+                "ipcbench",
+                [
+                    "[IPCBENCH]",
+                    "ClockPage Seqlock read",
+                    "Cold spawn->date->park",
+                    "Warm rebirth->date->park",
+                    "Ring-3 mem (RPC+Lease)",
+                ],
+            ),
+            (
                 "faulttest",
                 ["[PROC] 'faulttest' isolated Ring-3 fault: vec=14", "0 kernel impact"],
+            ),
+            (
+                "ipcbench",
+                [
+                    "[IPCBENCH]",
+                    "ClockPage Seqlock read",
+                    "Cold spawn->date->park",
+                    "Warm rebirth->date->park",
+                    "Ring-3 mem (RPC+Lease)",
+                ],
             ),
             ("version", ["FerrumOS v0.11.", "kernel.a1278"]),
         ]

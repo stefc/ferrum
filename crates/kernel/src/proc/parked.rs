@@ -468,4 +468,104 @@ mod tests {
         // Nur noch das eine RO-Frame im VerifiedElfCache belegt!
         assert_eq!(backend.used_pages(), elf_obj.ro_frame_count());
     }
+
+    #[test]
+    fn shrink_parked_oom_while_caller_running_preserves_caller_and_rebuilds_cleanly() {
+        let (pk, elf) = build_signed_elf();
+        let mut backend = TestFrameBackend::new(256);
+        let mut cache = VerifiedElfCache::new();
+        let elf_id = cache.verify_and_insert(&elf, &pk, 1, &mut backend).unwrap();
+        let elf_obj = cache.get(elf_id).unwrap();
+        let ro_frames = elf_obj.ro_frame_count();
+
+        let mut table = ProcessTable::new();
+        table.set_pcid_support_for_test(true);
+
+        // Äußeren laufenden Prozess (`procutils`-Äquivalent) starten und auf `Running` setzen.
+        let caller = table
+            .spawn(
+                SpawnRequest {
+                    elf: elf_obj.clone(),
+                    applet_idx: 0,
+                    base_priority: 5,
+                    stack_pages_override: None,
+                    supervisor: None,
+                    has_supervisor_ctrl: false,
+                },
+                &mut backend,
+            )
+            .unwrap();
+        let (caller_pml4, caller_pcid) = {
+            let p = table.get_mut(caller).unwrap();
+            p.state = ProcessState::Running;
+            (p.pml4_phys, p.pcid)
+        };
+
+        // Geparkte Alt-Hülle erzeugen, dann wie in `ipcbench` den Pool komplett leeren.
+        let old_child = table
+            .spawn(
+                SpawnRequest {
+                    elf: elf_obj.clone(),
+                    applet_idx: 0,
+                    base_priority: 5,
+                    stack_pages_override: None,
+                    supervisor: None,
+                    has_supervisor_ctrl: false,
+                },
+                &mut backend,
+            )
+            .unwrap();
+        table.exit_process(old_child, 0, 1_000, &mut backend);
+        assert_eq!(table.parked_count(), 1);
+        while table.shrink_parked_oom(&mut backend) {}
+        assert_eq!(table.parked_count(), 0);
+
+        // Äußerer `Running`-Prozess muss vollständig intakt geblieben sein.
+        let c = table.get(caller).expect("caller muss weiter leben");
+        assert_eq!(c.state, ProcessState::Running);
+        assert_eq!(c.pml4_phys, caller_pml4);
+        assert_eq!(c.pcid, caller_pcid);
+        assert_eq!(elf_obj.refcount(), 2); // Cache + `caller`
+
+        // Kalt-Spawn + 5× Warm-Rebirth (exakt wie `run_ipcbench`).
+        let p_cold = table
+            .spawn(
+                SpawnRequest {
+                    elf: elf_obj.clone(),
+                    applet_idx: 0,
+                    base_priority: 5,
+                    stack_pages_override: None,
+                    supervisor: None,
+                    has_supervisor_ctrl: false,
+                },
+                &mut backend,
+            )
+            .unwrap();
+        table.exit_process(p_cold, 0, 2_000, &mut backend);
+        for i in 0..5u64 {
+            let p_warm = table
+                .spawn(
+                    SpawnRequest {
+                        elf: elf_obj.clone(),
+                        applet_idx: 0,
+                        base_priority: 5,
+                        stack_pages_override: None,
+                        supervisor: None,
+                        has_supervisor_ctrl: false,
+                    },
+                    &mut backend,
+                )
+                .unwrap();
+            table.exit_process(p_warm, 0, 3_000 + i, &mut backend);
+        }
+        assert_eq!(table.parked_pool().total_rebirths, 5);
+        assert_eq!(table.get(caller).unwrap().pml4_phys, caller_pml4);
+        assert_eq!(elf_obj.refcount(), 3); // Cache + `caller` + geparkte `date`-Hülle
+
+        // Alles sauber abräumen -> 0 Leaks, RO-Frame noch im Cache.
+        while table.shrink_parked_oom(&mut backend) {}
+        table.teardown_slot(caller.slot as usize, &mut backend);
+        assert_eq!(elf_obj.refcount(), 1);
+        assert_eq!(backend.used_pages(), ro_frames);
+    }
 }
