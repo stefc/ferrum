@@ -310,7 +310,7 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-05]`)
+## 11. Boot- & Laufzeit-Beschleunigung (Performance-Tickets `[PERF-01]`..`[PERF-06]`)
 
 - [ ] **`[PERF-01]` Überlappte USB- & Storage-Bring-up-State-Machine (`-300..800 ms` Bootzeit, Aufwand `M`):**
   Aktuell warten `xHCI`, `EHCI`, `OHCI` und interne Apple-Hub-Kaskaden in [`crates/hal-usb`](../crates/hal-usb) und
@@ -351,6 +351,23 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   Splash-Fade-Out
   mit dem Nord-Panel-Slide-In überlappen (`kernel_ready_ms` + `ui_settled_ms`, ergänzt `[PERF-02]`/`[PERF-03]`, Detailplan:
   [`docs/planning/M10.md`](planning/M10.md)).
+- [ ] **`[PERF-06]` Präemptiver Pro-Kern-$O(1)$-Bitmap-Scheduler mit Hyper-Threading-Awareness über fünf Intel-Generationsgrenzen (`A1181` .. `A1708`, Aufwand `M–L`):**
+  Aktuell besitzt der Kernel nur den kooperativen Ring-0-`CoopScheduler` ([`crates/kernel/src/sched/mod.rs`](../crates/kernel/src/sched/mod.rs),
+  `[TD-04]`) sowie den synchronen Einzel-Prozess-Runner `run_process_sync`
+  ([`crates/kernel/src/proc/sched_proc.rs`](../crates/kernel/src/proc/sched_proc.rs)), während
+  [`crates/kernel/src/arch/smp.rs`](../crates/kernel/src/arch/smp.rs) nur einen einzelnen Zweitkern (`AP1`) weckt (`[PERF-03]`) und
+  [`crates/kernel/src/arch/apic.rs`](../crates/kernel/src/arch/apic.rs) bei voraktiviertem `x2APIC` abbricht. Als Fundament für `Phase-B`-Ring-3-Treiber
+  führt `crates/kernel/src/proc/sched/` (unter Aufteilung von `proc/table.rs`) einen allokationsfreien, präemptiven Pro-Kern-$O(1)$-Bitmap-Scheduler für
+  alle logischen CPUs (`2C/2T` ohne HT auf `A1181` bis `2C/4T` mit Hyper-Threading auf `A1278`–`A1708`) mit `32` Prioritätsstufen (Treiber/Server
+  `16..=31` + `8`-stufige, SMT-kapazitätsskalierte MLFQ `8..=15`) ein, der `ready_mask` strikt per `BSR` statt `LZCNT`/`TZCNT` scannt. Der Dispatcher
+  kombiniert pro logischem Thread Lazy-`CR3` und Lazy-FPU im Idle-Pfad (spart Komplett-TLB-Flushes ohne `PCID` auf `A1181` bei threadgenauer
+  Shootdown-Maske) mit `ARAT`-geprüftem `STI; HLT` (`C1`-Sperre auf `A1181`, gibt auf HT-Kernen `100 %` der Pipeline an den aktiven Sibling frei;
+  optionaler `IA32_TSC_DEADLINE`-Fastpath ab `A1278`) sowie `FXSAVE64` (`512 B`) vs. `XSAVEOPT64` (`CPUID.0DH`). Eine per `CPUID.0BH` (bzw.
+  `01H`/`04H`-Fallback auf `A1181`) ermittelte 2-stufige Hyper-Threading-Idle-Maske (`idle_phys` vor `idle_logical` via `BSF` für Core-Spreading &
+  Sibling-Relief, ergänzt `[PERF-04]`) sowie ein zweifunktionaler `ApicOps`-Layer (`eoi` / `send_ipi` für `xAPIC`-MMIO und `x2APIC`-MSR) steuern das
+  Multi-Core-/SMT-Wakeup deterministisch (Detailplan: [`docs/preemptive-scheduler-plan.md`](preemptive-scheduler-plan.md), Visualisierung:
+  [`assets/preemptive-scheduler-sequence.png`](../assets/preemptive-scheduler-sequence.png), GitHub-Ticket:
+  [#16](https://github.com/stefc/ferrum/issues/16)).
 
 ---
 
