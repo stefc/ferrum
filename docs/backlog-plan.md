@@ -573,7 +573,7 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
 
 ---
 
-## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-10]`, `[UX-12]`)
+## 12. „Forge Glass“-UX, Shell-Komfort & Hardware-Diagnose (UX-Tickets `[UX-01]`..`[UX-10]`, `[UX-12]`..`[UX-13]`)
 
 - [x] **`[UX-01]` Tab-Completion & Live-Syntax-Färbung im Shell-Prompt (Aufwand `S–M`):**
   *In Milestone M9 (`v0.9.0`) umgesetzt:*
@@ -717,6 +717,29 @@ Hybrid-Pacer (`hlt`/RDTSC) sowie System-Shell (`acpi`, `timer`/`irq`/`uptime`, `
   [`docs/kernel-bootlog-plan.md`](kernel-bootlog-plan.md), Visualisierung:
   [`assets/kernel-bootlog-sequence.png`](../assets/kernel-bootlog-sequence.png), GitHub-Ticket:
   [#58](https://github.com/stefc/ferrum/issues/58)).
+- [ ] **`[UX-13]` `bootchart` mit Unicode-Block-Glyphen (`U+2580..=U+2595`) & prozeduralem Zell-Renderer
+  (Aufwand `S`):**
+  Aktuell zeichnet `applet_bootchart` in [`crates/coreutils/src/main.rs`](../crates/coreutils/src/main.rs)
+  (sowie [`crates/kernel/src/shell/bootchart.rs`](../crates/kernel/src/shell/bootchart.rs), vgl. `[UX-03]`)
+  die 40-Spalten-Phasenbalken grob mit ASCII-`#`- und `.`-Zeichen, während
+  [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) neben `106` Spline-Glyphen
+  bisher nur 15 prozedurale Box-Drawing-Zeichen (`draw_box_drawing_char_clipped`) kennt und
+  Unicode-Block-Elemente auf Leerzeichen abbildet. *Ziel:* Ein neues, host-testbares Teilmodul
+  `crates/kernel/src/graphics/block_glyphs.rs` (`~120 LOC`, entlastet `atlas.rs` gemäß `[TD-12]`) rendert
+  Unicode-Block-Elemente (`U+2580..=U+2595`: horizontale/vertikale Achtel-Blöcke `▏..█`/`▁..▇`, `▀`, `▐` sowie
+  Track-Schattierungen `░`/`▒`/`▓`) pixelgenau Kante-zu-Kante über die volle `cell_w × cell_h`-Zelle mit
+  vollem Subpixel-Scroll-Clipping, `0 B` zusätzlichem Atlas-RAM und `0 ms` Boot-Prebake-Overhead.
+  `applet_bootchart` (und `format_bootchart`) nutzt diese Block-Glyphen für `8×` feinere Sub-Cell-Balken
+  (`40 × 8 = 320` Stufen, eingerahmt von `│...│`, `<= 94` sichtbare Spalten) mit einem `░`-Track und
+  dauerabhängiger ANSI-256-Farbskala (`< 100 ms` Cyan, `100–249 ms` Amber, `>= 250 ms` Ember) sowie einem
+  `--ascii`-Fallback für Pipes und reine ASCII-Logs (ergänzt `[UX-12]` /
+  [#58](https://github.com/stefc/ferrum/issues/58) und `M13` `FeTerm` /
+  [#26](https://github.com/stefc/ferrum/issues/26)). Host-Unit-Tests (Pixel-Coverage über alle 4
+  Atlas-Geometrien, Clipping, Color-Key-Schutz, UTF-8-Spaltenbreite `<= 94`) sowie die QEMU-Smoke-Matrix
+  sichern das Rendering samt `bootchart --ascii` ohne Regression auf `A1181`–`A1502` ab (Detailplan:
+  [`docs/bootchart-block-glyphs-plan.md`](bootchart-block-glyphs-plan.md), Visualisierung:
+  [`assets/bootchart-block-glyphs-blueprint.png`](../assets/bootchart-block-glyphs-blueprint.png),
+  GitHub-Ticket: [#59](https://github.com/stefc/ferrum/issues/59)).
 
 ---
 
