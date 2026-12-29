@@ -248,7 +248,7 @@ echte MacBook-Hardware noch offen – Abschlussbericht: [`docs/milestone-4-absch
 
 **Ziel:** Vollwertiger Nerd-Font-Terminalemulator im Zellraster mit ANSI-/Escape-Sequenzen, Farben und farbigem Shell-Prompt.
 
-- [ ] Font-Rendering & Nerd Font laden (Glyphen inkl. Private-Use-Icons rastern und cachen, doppelt breite Zeichen, Font-Fallback)
+- [ ] Font-Rendering & `FGF`-Nerd-Font laden ([`docs/FGF_SPEC.md`](FGF_SPEC.md): Glyphen inkl. Private-Use-Icons rastern und cachen, doppelt breite Zeichen, Font-Fallback; `.fgf`-Dateien lassen sich sowohl im Bootloader als auch im Kernel laden, wobei der Kernel höhere `FGF`-Conformance-Tiers unterstützt als der schlanke Bootloader-Renderer mit $O(1)$-Tier-Skipping; das fertige Image enthält abschließend die beiden Font-Dateien **`boot.fgf`** und **`jetbrains-mono.fgf`**)
 - [ ] Monospace-Zellraster, Cursor, Scrolling & Dirty-Cell-Rendering (nur geänderte Zellen neu zeichnen; inkl. Rückbau verwaister M3-`terminal/`-/`audio/`-Stubs, `--lib`-Host-Testbarkeit & `static mut`-Atlas-Entkopplung aus **`[TD-34]`** [#57](https://github.com/stefc/ferrum/issues/57), vgl. [#26](https://github.com/stefc/ferrum/issues/26))
 - [ ] Escape-Sequenzen (z. B. `vte`: Cursor-Bewegung, Löschen), 16/256-Farben, Truecolor und Textattribute (fett, invertiert)
 - [ ] Scrollback-Puffer & Tastatureingabe ins Terminal
