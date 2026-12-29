@@ -15,6 +15,7 @@
 #![no_main]
 
 mod elf64;
+mod fs_boot;
 mod hal_platform;
 mod hw_dump;
 mod sysinfo;
@@ -994,6 +995,24 @@ unsafe fn try_load_and_jump_kernel(
         )
     };
 
+    // Vor `ExitBootServices()` alle vorhandenen signierten Ring-3-Treiber-ELFs aus
+    // `\EFI\FERRUM\DRV\*.elf` rein über `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` in `EfiLoaderData < 4 GiB`
+    // laden (`BootInfo` ABI v8 — 0 B USB-/Storage-/FS-Treibercode im Bootloader).
+    let preloaded_mods = unsafe {
+        fs_boot::preload_driver_modules(image_handle, st.boot_services, || {
+            if let Some(ref mut player) = bg_audio {
+                player.pump();
+            }
+        })
+    };
+    if preloaded_mods.count > 0 {
+        let _ = writeln!(
+            boot_log,
+            "boot_modules: count={} addr=0x{:X} bytes={}",
+            preloaded_mods.count, preloaded_mods.addr, preloaded_mods.total_bytes
+        );
+    }
+
     // BootInfo und Memory-Map-Puffer VOR dem finalen GetMemoryMap allozieren.
     let bi_pages = core::mem::size_of::<BootInfo>().div_ceil(4096);
     let Some(bi_addr) = (unsafe { allocate_pages_any(st.boot_services, bi_pages) }) else {
@@ -1121,7 +1140,9 @@ unsafe fn try_load_and_jump_kernel(
             nvram: *nvram_handoff,
             target,
             boot_mode,
-            reserved: [0; 4],
+            boot_modules_addr: preloaded_mods.addr,
+            boot_modules_bytes: preloaded_mods.total_bytes,
+            reserved: [0; 2],
         });
     }
 

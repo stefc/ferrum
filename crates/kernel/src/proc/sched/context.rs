@@ -89,8 +89,66 @@ pub fn note_enter_process(cpu_idx: usize, pid: ProcessId, pml4_phys: u64) -> (bo
     (true, true)
 }
 
+/// Reiht einen `Ready`-Prozess per Core-Spreading (`idle_phys` vor `idle_logical`) in die
+/// passende `PerCpuRunQueue` ein und sendet bei schlafendem Fremdkern `VEC_IPI_RESCHED` (`0x31`).
+pub fn enqueue_ready_process(pid: ProcessId, prio: u8, preferred_cpu: Option<usize>) -> usize {
+    let online = SMT_STATE.online_mask();
+    let idle_log = SMT_STATE.idle_logical_mask();
+    let idle_phys = SMT_STATE.idle_phys_mask();
+    let last_cpu = preferred_cpu.unwrap_or(0).min(MAX_CPUS - 1);
+    let mut loads = [0u16; MAX_CPUS];
+    for (c, rq_lock) in RUNQUEUES.iter().enumerate() {
+        if (online & (1u32 << c)) != 0 {
+            if let Some(rq) = rq_lock.lock().as_ref() {
+                loads[c] = rq.total_runnable;
+            }
+        }
+    }
+    let target_cpu = crate::proc::sched::smt_mask::select_target_cpu_pure(
+        last_cpu, online, idle_log, idle_phys, &loads,
+    );
+    let enqueued = {
+        let mut g = RUNQUEUES[target_cpu].lock();
+        if let Some(rq) = g.as_mut() {
+            rq.enqueue(pid, prio)
+        } else {
+            false
+        }
+    };
+    if enqueued {
+        let self_cpu = crate::arch::syscall::current_cpu_id();
+        if target_cpu != self_cpu && (online & (1u32 << target_cpu)) != 0 {
+            send_resched_ipi(target_cpu);
+        }
+    }
+    target_cpu
+}
+
+/// Entnimmt den höchstprioren `Ready`-Prozess aus `RUNQUEUES[cpu_idx]` (inkl. Work-Stealing
+/// von anderen Online-Kernen, falls die lokale Queue leer ist).
+pub fn dequeue_next_ready_for_cpu(cpu_idx: usize) -> Option<ProcessId> {
+    let local = cpu_idx.min(MAX_CPUS - 1);
+    if let Some((pid, _)) = RUNQUEUES[local]
+        .lock()
+        .as_mut()
+        .and_then(|rq| rq.dequeue_highest())
+    {
+        return Some(pid);
+    }
+    // Work-Stealing von anderen Online-Kernen (nur wenn dort > 0 Ready-Prozesse warten).
+    let online = SMT_STATE.online_mask();
+    for (other, rq_lock) in RUNQUEUES.iter().enumerate() {
+        if other == local || (online & (1u32 << other)) == 0 {
+            continue;
+        }
+        if let Some((pid, _)) = rq_lock.lock().as_mut().and_then(|rq| rq.dequeue_highest()) {
+            return Some(pid);
+        }
+    }
+    None
+}
+
 /// Weckt ggf. einen entfernten Kern per `ApicOps::send_ipi(VEC_IPI_RESCHED)` auf.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn send_resched_ipi(target_cpu: usize) {
     if let Some(apic_id) = crate::arch::topology::topology().apic_id_of(target_cpu) {
         crate::arch::apic::ApicOps::send_ipi(apic_id, crate::arch::irq::VEC_IPI_RESCHED);
@@ -214,22 +272,51 @@ pub fn handle_ring3_timer_preempt(frame: &mut ExceptionFrame) -> u64 {
         }
     }
 
-    // Standardbetrieb: bei laufendem Ring-3-Prozess MLFQ-Quantum neu bewaffnen.
+    // Standardbetrieb: bei laufendem Ring-3-Prozess MLFQ-Quantum neu bewaffnen bzw.
+    // Daemons (`PROCESS_FLAG_DAEMON`) nach Quantum-Ablauf in `PerCpuRunQueue` re-enqueuen!
     let pid = ProcessId::unpack(crate::arch::syscall::current_pid_raw());
     if pid.is_valid() {
         let sibling_idle = SMT_STATE.is_sibling_idle(cpu);
         let cost = if sibling_idle { 2u32 } else { 1u32 };
-        let next_sub = {
+        let (next_sub, is_daemon, next_prio) = {
             let mut tbl = crate::proc::sched_proc::PROCESS_TABLE.lock();
             if let Some(p) = tbl.get_mut(pid) {
                 p.effective_priority = mlfq::demote_on_quantum_expired(p.effective_priority);
                 let q = mlfq::quantum_subticks_for_prio(p.effective_priority);
                 p.quantum_subticks_left = q;
-                q as u32
+                let daemon = p.is_daemon();
+                if daemon {
+                    // Zustand sichern & für nahtlose Fortsetzung in Runqueue zurücklegen.
+                    p.saved_frame.rcx = frame.rip;
+                    p.saved_frame.user_rsp = frame.rsp;
+                    p.saved_frame.r11 = frame.rflags;
+                    p.saved_frame.rax = frame.rax;
+                    p.saved_frame.rbx = frame.rbx;
+                    p.saved_frame.rdx = frame.rdx;
+                    p.saved_frame.rsi = frame.rsi;
+                    p.saved_frame.rdi = frame.rdi;
+                    p.saved_frame.rbp = frame.rbp;
+                    p.saved_frame.r8 = frame.r8;
+                    p.saved_frame.r9 = frame.r9;
+                    p.saved_frame.r10 = frame.r10;
+                    p.saved_frame.r12 = frame.r12;
+                    p.saved_frame.r13 = frame.r13;
+                    p.saved_frame.r14 = frame.r14;
+                    p.saved_frame.r15 = frame.r15;
+                    p.state = crate::proc::table::ProcessState::Ready;
+                }
+                (q as u32, daemon, p.effective_priority)
             } else {
-                0
+                (0, false, 0)
             }
         };
+        if is_daemon {
+            let _ = enqueue_ready_process(pid, next_prio, Some(cpu));
+            crate::arch::syscall::arm_preempt_state(cpu, 0, 2, 0);
+            if crate::proc::sched_proc::populate_ring0_return_exception_frame(frame, 0) {
+                return 1;
+            }
+        }
         crate::arch::syscall::arm_preempt_state(
             cpu,
             next_sub,
@@ -245,6 +332,7 @@ pub fn handle_ring3_timer_preempt(frame: &mut ExceptionFrame) -> u64 {
 /// `ARAT`-geprüfter Idle-Loop für Sekundärkerne (`AP1` nach Handover sowie `AP2..AP7` direkt).
 ///
 /// - Belässt `active_mm_cr3` und `fpu_owner_pid` unangetastet (**Lazy-`CR3` & Lazy-FPU**!).
+/// - Führt `Ready`-Prozesse aus `PerCpuRunQueue` präemptiv direkt auf diesem Kern aus (`[TD-30]`).
 /// - Auf CPUs ohne `ARAT` (`A1181` Merom) strikt nur `STI; HLT` (`C1`, niemals `C3+`).
 /// - Auf Hyper-Threading-Kernen gibt `HLT` sofort `100 %` der Core-Pipeline an den Sibling frei!
 /// - Ein Crash-Freeze auf `BSP` stoppt den Kern augenblicklich (`cli; hlt`).
@@ -264,7 +352,15 @@ pub fn ap_scheduler_idle_loop(cpu_idx: usize) -> ! {
             }
         }
 
-        // Ausstehendes RESCHED-IPI quittieren (z. B. durch `schedtest` oder künftigen Phase-B-Wakeup).
+        // Prüfen, ob ein `Ready`-Prozess auf diesem Kern (oder per Work-Stealing) wartet.
+        if let Some(pid) = dequeue_next_ready_for_cpu(cpu_idx) {
+            SMT_STATE.set_cpu_idle(cpu_idx, false);
+            let _ = crate::proc::sched_proc::run_daemon_slice_on_cpu(cpu_idx, pid);
+            SMT_STATE.set_cpu_idle(cpu_idx, true);
+            continue;
+        }
+
+        // Ausstehendes RESCHED-IPI quittieren (z. B. durch `schedtest` oder Phase-B-Wakeup).
         let _ = crate::arch::syscall::take_preempt_flag(cpu_idx);
 
         // `sti; hlt` ist atomar (Intel SDM Vol. 3A): weckt sofort auf VEC_IPI_RESCHED (0x31)

@@ -51,9 +51,19 @@ fn ipc_syscall_dispatch(caller: ProcessId, frame: &mut SyscallFrame) -> Option<S
         SYS_PULSE => {
             let handle = frame.rdi as u32;
             let bits = frame.rsi;
-            let res = pulse::send_pulse(&mut PROCESS_TABLE.lock(), caller, handle, bits);
+            let res =
+                pulse::send_pulse_with_wakeup(&mut PROCESS_TABLE.lock(), caller, handle, bits);
             let status = match res {
-                Ok(()) => 0i64,
+                Ok(wakeup) => {
+                    if let Some((woken_pid, prio, last_cpu)) = wakeup.woken {
+                        let _ = crate::proc::sched::context::enqueue_ready_process(
+                            woken_pid,
+                            prio,
+                            Some(last_cpu as usize),
+                        );
+                    }
+                    0i64
+                }
                 Err(e) => e as i64,
             };
             frame.rax = status as u64;
@@ -280,7 +290,9 @@ fn dispatch_sys_call(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> Sy
                         .unwrap_or(SyscallReturnMode::SysretUser)
                 }
                 Ok(sync_rpc::CallOutcome::BlockedSend) => {
-                    let next = PROCESS_TABLE.lock().pick_next_ready();
+                    let cpu = crate::arch::syscall::current_cpu_id();
+                    let next = crate::proc::sched::context::dequeue_next_ready_for_cpu(cpu)
+                        .or_else(|| PROCESS_TABLE.lock().pick_next_ready());
                     if let Some(next_pid) = next {
                         switch_active_user_process(caller, next_pid, frame)
                             .unwrap_or(SyscallReturnMode::SysretUser)
@@ -358,10 +370,20 @@ fn dispatch_sys_recv(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> Sy
             SyscallReturnMode::SysretUser
         }
         Ok(sync_rpc::RecvOutcome::Blocked) => {
-            let next = PROCESS_TABLE.lock().pick_next_ready();
+            let cpu = crate::arch::syscall::current_cpu_id();
+            let is_daemon = PROCESS_TABLE
+                .lock()
+                .get(caller)
+                .map(|p| p.is_daemon())
+                .unwrap_or(false);
+            let next = crate::proc::sched::context::dequeue_next_ready_for_cpu(cpu)
+                .or_else(|| PROCESS_TABLE.lock().pick_next_ready());
             if let Some(next_pid) = next {
                 switch_active_user_process(caller, next_pid, frame)
                     .unwrap_or(SyscallReturnMode::SysretUser)
+            } else if is_daemon {
+                // Dauerhafter Daemon bleibt `RecvBlocked` und gibt diese CPU frei!
+                crate::proc::sched_proc::populate_ring0_return_frame(frame, 0)
             } else {
                 frame.rax = Errno::Timeout.as_u64();
                 SyscallReturnMode::SysretUser

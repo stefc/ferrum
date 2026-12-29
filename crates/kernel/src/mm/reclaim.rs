@@ -78,9 +78,25 @@ impl ReclaimStats {
 
 /// Idempotenz-Guard für Stufe B (`EfiLoaderData` + `EfiBootServicesData`).
 pub(crate) static BOOT_DATA_RECLAIMED: AtomicBool = AtomicBool::new(false);
+/// Schutz-Flag für vorgeladene `BootInfo::boot_modules_addr`-Seiten bis zum Import in `VerifiedElfCache`.
+static BOOT_MODULES_RELEASED: AtomicBool = AtomicBool::new(false);
 static ACPI_RECLAIMED_PAGES: AtomicU64 = AtomicU64::new(0);
 static BOOT_CODE_RECLAIMED_PAGES: AtomicU64 = AtomicU64::new(0);
 static BOOT_DATA_RECLAIMED_PAGES: AtomicU64 = AtomicU64::new(0);
+
+/// Gibt den `BootModuleTable`-Speicherbereich nach dem vollständigen Import in `VerifiedElfCache`
+/// für das spätere Stufe-B-Reclaim frei.
+#[inline]
+#[allow(dead_code)]
+pub fn release_boot_modules_for_reclaim() {
+    BOOT_MODULES_RELEASED.store(true, Ordering::Release);
+}
+
+/// Meldet `true`, solange `BootInfo::boot_modules_addr` noch vor Reclaim geschützt ist.
+#[inline]
+pub fn boot_modules_protected() -> bool {
+    !BOOT_MODULES_RELEASED.load(Ordering::Acquire)
+}
 
 #[inline]
 #[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
@@ -222,6 +238,18 @@ pub(crate) fn collect_exclusions(
         );
     }
 
+    // --- Vorgeladene Ring-3-Treiber-Module (`BootInfo` ABI v8, geschützt bis VerifiedElfCache-Import) ---
+    if boot_modules_protected()
+        && boot_info.boot_modules_addr != 0
+        && boot_info.boot_modules_bytes != 0
+    {
+        push_aligned(
+            boot_info.boot_modules_addr,
+            boot_info.boot_modules_bytes,
+            false,
+        );
+    }
+
     // --- Optional: ACPI RSDP (nur bis der AcpiInfo-Snapshot kopiert ist) ---
     if include_rsdp {
         push_aligned(boot_info.rsdp_addr, PAGE_SIZE as u64, false);
@@ -347,7 +375,9 @@ mod tests {
             nvram: NvramBootHandoff::defaults(),
             target: HardwareTarget::A1502,
             boot_mode: BootMode::Graphics,
-            reserved: [0; 4],
+            boot_modules_addr: 0,
+            boot_modules_bytes: 0,
+            reserved: [0; 2],
         }
     }
 
@@ -585,5 +615,40 @@ mod tests {
         assert!(try_claim_boot_data_reclaim());
         assert!(!try_claim_boot_data_reclaim());
         assert_eq!(crate::mm::reclaim_boot_data_memory_once(&bi), 0);
+    }
+
+    #[test]
+    fn protects_boot_module_ranges_until_elf_cache_ingest() {
+        // Testet Schutz sowohl unterhalb als auch oberhalb von 4 GiB.
+        for mod_base in [0x0020_0000u64, 0x0000_0001_4000_0000u64] {
+            BOOT_MODULES_RELEASED.store(false, Ordering::Release);
+            assert!(boot_modules_protected());
+
+            let mut bi = make_empty_boot_info();
+            bi.boot_modules_addr = mod_base + 0x100; // bewusst unaligned
+            bi.boot_modules_bytes = 3 * PAGE_SIZE as u64;
+
+            // Solange nicht freigegeben, muss der page-aufgerundete Bereich in exclusions liegen.
+            let (ex_before, len_before) = collect_exclusions(&bi, false, false);
+            let expected = PhysRegion::from_start_len(bi.boot_modules_addr, bi.boot_modules_bytes)
+                .align_outward_page();
+            assert!(
+                ex_before[..len_before].iter().any(|&r| r == expected),
+                "BootModule-Bereich 0x{:X} muss vor Ingest geschuetzt sein",
+                mod_base
+            );
+
+            // Nach `release_boot_modules_for_reclaim()` darf der Bereich gereclaimt werden.
+            release_boot_modules_for_reclaim();
+            assert!(!boot_modules_protected());
+            let (ex_after, len_after) = collect_exclusions(&bi, false, false);
+            assert!(
+                !ex_after[..len_after].iter().any(|&r| r == expected),
+                "BootModule-Bereich 0x{:X} muss nach Freigabe reclaimbar sein",
+                mod_base
+            );
+        }
+        // Globalen Testzustand wieder auf Standard setzen.
+        BOOT_MODULES_RELEASED.store(false, Ordering::Release);
     }
 }

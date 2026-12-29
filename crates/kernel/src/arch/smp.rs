@@ -21,8 +21,95 @@ use crate::arch::acpi::AcpiInfo;
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const AP_TRAMPOLINE_FALLBACK_PHYS: u64 = 0x8000;
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const AP_STACK_SIZE: usize = 16 * 1024;
+/// Anzahl allozierter 4-KiB-Seiten für den AP-Kernel-Stack (`1` Guard-Page + `4` Stack-Seiten, Buddy Order 3 = `8`).
+pub const AP_KSTACK_ALLOC_PAGES: usize = 8;
+/// Anzahl allozierter 4-KiB-Seiten für den AP-`IST1`-Stack (`1` Guard-Page + `8` Stack-Seiten = `9`, Buddy Order 4 = `16`).
+pub const AP_IST1_ALLOC_PAGES: usize = 16;
+/// Nutzbare `IST1`-Stack-Größe (`32 KiB`).
+pub const AP_IST1_STACK_SIZE: usize = 32 * 1024;
+
+/// Ergebnis einer erfolgreichen, guard-geschützten AP-Stack-Allokation (Kernel- + `IST1`-Stack).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApStackAllocation {
+    pub kstack_block_phys: u64,
+    pub kstack_guard_phys: u64,
+    pub kstack_bottom: u64,
+    pub kstack_top: u64,
+    pub ist1_block_phys: u64,
+    pub ist1_guard_phys: u64,
+    pub ist1_bottom: u64,
+    pub ist1_top: u64,
+}
+
+/// Alloziert Kernel-Stack (`16 KiB` + `4-KiB`-Guard) und `IST1`-Stack (`32 KiB` + `4-KiB`-Guard)
+/// mit vollständigem Rollback bei Teilfehlern (`[TD-33]`, host-testbar).
+pub fn alloc_ap_stacks_with<FAlloc, FFree, FUnmap, FPhysToVirt>(
+    mut alloc_pages_fn: FAlloc,
+    mut free_pages_fn: FFree,
+    mut unmap_guard_fn: FUnmap,
+    phys_to_virt_fn: FPhysToVirt,
+) -> Option<ApStackAllocation>
+where
+    FAlloc: FnMut(usize) -> Option<u64>,
+    FFree: FnMut(u64, usize),
+    FUnmap: FnMut(u64) -> bool,
+    FPhysToVirt: Fn(u64) -> u64,
+{
+    let kstack_block_phys = alloc_pages_fn(AP_KSTACK_ALLOC_PAGES)?;
+    let kstack_guard_phys = kstack_block_phys;
+    if !unmap_guard_fn(kstack_guard_phys) {
+        free_pages_fn(kstack_block_phys, AP_KSTACK_ALLOC_PAGES);
+        return None;
+    }
+
+    let Some(ist1_block_phys) = alloc_pages_fn(AP_IST1_ALLOC_PAGES) else {
+        // Vollständiges Rollback: alle verbleibenden gemappten Seiten des Kernel-Stacks freigeben.
+        free_pages_fn(kstack_block_phys + 4096, AP_KSTACK_ALLOC_PAGES - 1);
+        return None;
+    };
+    let ist1_guard_phys = ist1_block_phys;
+    if !unmap_guard_fn(ist1_guard_phys) {
+        free_pages_fn(ist1_block_phys, AP_IST1_ALLOC_PAGES);
+        free_pages_fn(kstack_block_phys + 4096, AP_KSTACK_ALLOC_PAGES - 1);
+        return None;
+    }
+
+    let kstack_bottom = phys_to_virt_fn(kstack_block_phys + 4096);
+    let kstack_top = kstack_bottom + AP_STACK_SIZE as u64;
+    let ist1_bottom = phys_to_virt_fn(ist1_block_phys + 4096);
+    let ist1_top = ist1_bottom + AP_IST1_STACK_SIZE as u64;
+
+    Some(ApStackAllocation {
+        kstack_block_phys,
+        kstack_guard_phys,
+        kstack_bottom,
+        kstack_top,
+        ist1_block_phys,
+        ist1_guard_phys,
+        ist1_bottom,
+        ist1_top,
+    })
+}
+
+/// Berechnet die APIC-IDs aller APs (`1..count`), denen in `begin_ap1_init` parallel ein `INIT`-IPI
+/// gesendet wird, damit alle APs das `10-ms`-HPET-Fenster gemeinsam überlappen (`[TD-33]`).
+pub fn collect_parallel_init_targets(
+    topo: &crate::arch::topology::TopologyInfo,
+) -> ([u32; crate::arch::topology::MAX_LOGICAL_CPUS], usize) {
+    let mut out = [0u32; crate::arch::topology::MAX_LOGICAL_CPUS];
+    let mut n = 0usize;
+    let count = topo
+        .logical_count
+        .min(crate::arch::topology::MAX_LOGICAL_CPUS);
+    for cpu_idx in 1..count {
+        if let Some(apic_id) = topo.apic_id_of(cpu_idx) {
+            out[n] = apic_id;
+            n += 1;
+        }
+    }
+    (out, n)
+}
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 const IA32_PAT_MSR: u32 = 0x277;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -251,8 +338,11 @@ extern "sysv64" fn ap_rust_entry() -> ! {
         crate::arch::syscall::init_ap(cpu_idx);
         crate::arch::apic::enable_ap_lapic();
 
-        if cpu_idx == 1 && sb != 0 && st > sb {
-            crate::mm::stack_probe::register_ap1_stack_bounds(sb, st);
+        // Pro-CPU Idle-Kernel-Stack für `restore_kernel_address_space()` registrieren (`[TD-30]`)
+        // und Stack-Sentinels für **alle** Online-APs (`AP1..AP_{MAX_CPUS-1}`) initialisieren (`[TD-33]`).
+        if sb != 0 && st > sb {
+            crate::proc::sched_proc::set_cpu_idle_kernel_rsp(cpu_idx, st & !0xFu64);
+            crate::mm::stack_probe::register_ap_stack_bounds(cpu_idx, sb, st);
             let rsp: usize;
             core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack, preserves_flags));
             if rsp > (sb as usize).saturating_add(128) && rsp <= st as usize {
@@ -275,20 +365,17 @@ extern "sysv64" fn ap_rust_entry() -> ! {
     }
 }
 
-/// Alloziert Guard-geschützten `16-KiB`-Kernel-Stack sowie `32-KiB`-`IST1`-Stack für einen AP.
+/// Alloziert Guard-geschützten `16-KiB`-Kernel-Stack sowie Guard-geschützten `32-KiB`-`IST1`-Stack
+/// für einen AP inkl. vollständigem Rollback bei Teilfehlern (`[TD-33]`).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 fn alloc_ap_stacks() -> Option<(u64, u64, u64)> {
-    let stack_block = crate::mm::alloc_pages(8)?;
-    let guard_phys = stack_block;
-    let stack_bottom = crate::mm::phys_to_virt(stack_block + 4096) as u64;
-    let stack_top = stack_bottom + AP_STACK_SIZE as u64;
-    if !crate::mm::unmap_4k_guard(guard_phys) {
-        crate::mm::free_pages(stack_block, 8);
-        return None;
-    }
-    let ist1_block = crate::mm::alloc_pages(8)?;
-    let ist1_top = (crate::mm::phys_to_virt(ist1_block) as u64) + 32 * 1024;
-    Some((stack_bottom, stack_top, ist1_top))
+    let alloc = alloc_ap_stacks_with(
+        crate::mm::alloc_pages,
+        crate::mm::free_pages,
+        crate::mm::unmap_4k_guard,
+        |p| crate::mm::phys_to_virt(p) as u64,
+    )?;
+    Some((alloc.kstack_bottom, alloc.kstack_top, alloc.ist1_top))
 }
 
 /// Schreibt die Trampolin-Seite `< 1 MiB` (Code + gepatchte Sprungziele + GDT32/64).
@@ -418,12 +505,21 @@ pub unsafe fn begin_ap1_init(acpi: &AcpiInfo, bsp_apic_id: u32) -> Option<u32> {
         return None;
     }
     core::sync::atomic::fence(Ordering::SeqCst);
-    unsafe { crate::arch::apic::send_init_ipi_u32(ap1_apic_id) };
+
+    // Paralleles `INIT`-IPI an **alle** MADT-APs (`AP1..AP_{N-1}`), damit sämtliche Kerne
+    // das `10-ms`-HPET-Kalibrierfenster gemeinsam überlappen (`[TD-33]`).
+    let (init_targets, target_count) = collect_parallel_init_targets(&topo);
+    for &apic_id in &init_targets[..target_count] {
+        unsafe { crate::arch::apic::send_init_ipi_u32(apic_id) };
+    }
     Some(ap1_apic_id)
 }
 
 /// Schließt `AP1` ab und bootet anschließend alle weiteren MADT-aktivierten logischen CPUs
 /// (`AP2..AP_{MAX_CPUS-1}`, inkl. Hyper-Threading-Siblings auf `2C/4T`-MacBooks!).
+///
+/// Da alle APs bereits in [`begin_ap1_init`] parallel ihr `INIT`-IPI vor dem `10-ms`-HPET-Fenster
+/// erhalten haben, sind hier für `AP2..AP_{N-1}` keine weiteren `10-ms`-Blockierpausen nötig!
 ///
 /// # Safety
 /// Erfordert einen vorangehenden erfolgreichen Aufruf von [`begin_ap1_init`].
@@ -435,7 +531,6 @@ pub unsafe fn finish_all_aps_sipi(ap1_apic_id: u32, tsc_hz: u64) -> (bool, u32) 
         .logical_count
         .min(crate::arch::topology::MAX_LOGICAL_CPUS);
     let cr3 = crate::mm::kernel_efi_pml4_phys();
-    let wait_10ms_ticks = (tsc_hz / 100).max(500_000);
 
     for cpu_idx in 2..count {
         let Some(apic_id) = topo.apic_id_of(cpu_idx) else {
@@ -463,11 +558,7 @@ pub unsafe fn finish_all_aps_sipi(ap1_apic_id: u32, tsc_hz: u64) -> (bool, u32) 
         CURRENT_BOOT_AP_DONE.store(false, Ordering::Release);
         core::sync::atomic::fence(Ordering::SeqCst);
 
-        unsafe { crate::arch::apic::send_init_ipi_u32(apic_id) };
-        let t0 = unsafe { core::arch::x86_64::_rdtsc() };
-        while unsafe { core::arch::x86_64::_rdtsc() }.wrapping_sub(t0) < wait_10ms_ticks {
-            core::hint::spin_loop();
-        }
+        // `INIT` + `10-ms`-Wait wurden bereits parallel für alle APs in `begin_ap1_init` erledigt.
         let _ = unsafe { send_sipi_and_wait(apic_id, tsc_hz) };
     }
 
@@ -508,5 +599,101 @@ mod tests {
         assert!(!is_trampoline_cr3_valid(0x0000_0001_4004_E000));
         assert!(is_trampoline_cr3_valid(0x0000_0000_0010_0000));
         assert!(is_trampoline_cr3_valid(0x0000_0000_FFFF_F000));
+    }
+
+    #[test]
+    fn ap_stack_guard_and_parallel_init_plan_handles_oom_rollback() {
+        // 1. Gut-Fall: Kernel-Stack + IST1-Stack erhalten jeweils eigene 4-KiB-Guard-Pages.
+        let mut next_phys = 0x0020_0000u64;
+        let mut freed: alloc::vec::Vec<(u64, usize)> = alloc::vec::Vec::new();
+        let mut unmapped: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+        let ok = alloc_ap_stacks_with(
+            |pages| {
+                let p = next_phys;
+                next_phys += (pages as u64) * 4096;
+                Some(p)
+            },
+            |p, pages| freed.push((p, pages)),
+            |g| {
+                unmapped.push(g);
+                true
+            },
+            |p| 0xFFFF_8000_0000_0000 + p,
+        )
+        .expect("gut-fall muss gelingen");
+        assert!(freed.is_empty());
+        assert_eq!(
+            unmapped,
+            alloc::vec![ok.kstack_guard_phys, ok.ist1_guard_phys]
+        );
+        assert_eq!(ok.kstack_top - ok.kstack_bottom, AP_STACK_SIZE as u64);
+        assert_eq!(ok.ist1_top - ok.ist1_bottom, AP_IST1_STACK_SIZE as u64);
+        assert_eq!(
+            ok.ist1_bottom,
+            0xFFFF_8000_0000_0000 + ok.ist1_guard_phys + 4096
+        );
+
+        // 2. OOM beim zweiten Schritt (`ist1_block`) muss `kstack_block` sauber zurückgeben!
+        let mut step = 0usize;
+        let mut freed_oom: alloc::vec::Vec<(u64, usize)> = alloc::vec::Vec::new();
+        let res_oom = alloc_ap_stacks_with(
+            |pages| {
+                step += 1;
+                if step == 1 {
+                    assert_eq!(pages, AP_KSTACK_ALLOC_PAGES);
+                    Some(0x0040_0000)
+                } else {
+                    None
+                }
+            },
+            |p, pages| freed_oom.push((p, pages)),
+            |_| true,
+            |p| p,
+        );
+        assert!(res_oom.is_none());
+        assert_eq!(
+            freed_oom,
+            alloc::vec![(0x0040_0000 + 4096, AP_KSTACK_ALLOC_PAGES - 1)]
+        );
+
+        // 3. Fehler beim Unmap der `IST1`-Guard-Page muss beide Blöcke zurückrollen!
+        let mut unmap_calls = 0usize;
+        let mut freed_unmap: alloc::vec::Vec<(u64, usize)> = alloc::vec::Vec::new();
+        let res_unmap = alloc_ap_stacks_with(
+            |pages| {
+                if pages == AP_KSTACK_ALLOC_PAGES {
+                    Some(0x0050_0000)
+                } else {
+                    Some(0x0060_0000)
+                }
+            },
+            |p, pages| freed_unmap.push((p, pages)),
+            |_| {
+                unmap_calls += 1;
+                unmap_calls == 1
+            },
+            |p| p,
+        );
+        assert!(res_unmap.is_none());
+        assert_eq!(
+            freed_unmap,
+            alloc::vec![
+                (0x0060_0000, AP_IST1_ALLOC_PAGES),
+                (0x0050_0000 + 4096, AP_KSTACK_ALLOC_PAGES - 1),
+            ]
+        );
+
+        // 4. Paralleler INIT-Plan für 4 logische CPUs (2C/4T): genau 3 AP-Ziele (`AP1..AP3`).
+        let mut topo = crate::arch::topology::TopologyInfo::single_core(0);
+        topo.logical_count = 4;
+        topo.phys_core_count = 2;
+        topo.smt_enabled = true;
+        for (i, apic_id) in [0u32, 2, 1, 3].into_iter().enumerate() {
+            topo.entries[i].apic_id = apic_id;
+            topo.entries[i].enabled = true;
+        }
+        let (targets, n) = collect_parallel_init_targets(&topo);
+        assert_eq!(n, 3);
+        assert_eq!(&targets[..3], &[2, 1, 3]);
     }
 }

@@ -17,6 +17,7 @@ pub const FERRUM_VERSION_LABEL: &str = concat!("v", env!("FERRUM_VERSION"));
 
 #[rustfmt::skip]
 pub mod audio_dt;
+pub mod boot_mod;
 pub mod ed25519;
 pub mod elf_verify;
 #[cfg(feature = "font")]
@@ -209,7 +210,7 @@ pub const FERRUM_BOOT_MAGIC: u64 = 0x534F_4D55_5252_4546;
 /// **Regel:** Bei jeder Layout-Änderung an einem `#[repr(C)]`-Handoff-Struct
 /// in `ferrum-common` diese Konstante erhöhen und die `offset_of!`/`size_of`-Tests
 /// unten aktualisieren.
-pub const FERRUM_BOOT_ABI_VERSION: u32 = 7;
+pub const FERRUM_BOOT_ABI_VERSION: u32 = 8;
 
 /// Vom Bootloader übergebener Start- bzw. Fault-Test-Modus.
 #[repr(C)]
@@ -558,8 +559,12 @@ pub struct BootInfo {
     pub target: HardwareTarget,
     /// Vom Bootloader ermittelter Start- bzw. Fault-Test-Modus.
     pub boot_mode: BootMode,
+    /// Physische Basisadresse der [`boot_mod::BootModuleTableHeader`]-Region (`0` = keine Module).
+    pub boot_modules_addr: u64,
+    /// Gesamtgröße der zusammenhängenden Boot-Modul-Region (Tabelle + ELF-Bytes) in Bytes (`0` = keine).
+    pub boot_modules_bytes: u64,
     /// Reservierte Felder für künftige additive Erweiterungen ohne sofortigen Layout-Bruch.
-    pub reserved: [u64; 4],
+    pub reserved: [u64; 2],
 }
 
 // Harte Compile-Time-Garantie für bit-identisches Layout zwischen `i686` und `x86_64`.
@@ -592,7 +597,9 @@ const _: () = {
     assert!(core::mem::offset_of!(BootInfo, nvram) == 344);
     assert!(core::mem::offset_of!(BootInfo, target) == 360);
     assert!(core::mem::offset_of!(BootInfo, boot_mode) == 364);
-    assert!(core::mem::offset_of!(BootInfo, reserved) == 368);
+    assert!(core::mem::offset_of!(BootInfo, boot_modules_addr) == 368);
+    assert!(core::mem::offset_of!(BootInfo, boot_modules_bytes) == 376);
+    assert!(core::mem::offset_of!(BootInfo, reserved) == 384);
     assert!(core::mem::offset_of!(AudioHandoffState, volume_q15) == 76);
 };
 
@@ -689,7 +696,9 @@ mod tests {
             nvram: NvramBootHandoff::defaults(),
             target: HardwareTarget::A1278,
             boot_mode: BootMode::Graphics,
-            reserved: [0; 4],
+            boot_modules_addr: 0,
+            boot_modules_bytes: 0,
+            reserved: [0; 2],
         };
         assert!(info.is_valid());
         assert_eq!(core::mem::size_of::<NvramBootHandoff>(), 16);
@@ -714,5 +723,45 @@ mod tests {
         info.abi_version = FERRUM_BOOT_ABI_VERSION;
         info.struct_size += 4;
         assert!(!info.is_valid());
+    }
+
+    #[test]
+    fn boot_info_v8_preserves_400b_cross_bitness_layout() {
+        assert_eq!(FERRUM_BOOT_ABI_VERSION, 8);
+        assert_eq!(core::mem::size_of::<BootInfo>(), 400);
+        assert_eq!(core::mem::offset_of!(BootInfo, boot_modules_addr), 368);
+        assert_eq!(core::mem::offset_of!(BootInfo, boot_modules_bytes), 376);
+        assert_eq!(core::mem::offset_of!(BootInfo, reserved), 384);
+
+        assert_eq!(core::mem::size_of::<boot_mod::BootModuleTableHeader>(), 16);
+        assert_eq!(core::mem::size_of::<boot_mod::BootModuleDesc>(), 40);
+        assert_eq!(
+            core::mem::offset_of!(boot_mod::BootModuleDesc, data_phys),
+            24
+        );
+        assert_eq!(
+            core::mem::offset_of!(boot_mod::BootModuleDesc, data_len),
+            32
+        );
+        assert_eq!(core::mem::offset_of!(boot_mod::BootModuleDesc, flags), 36);
+
+        let desc = boot_mod::BootModuleDesc::from_name(
+            "usb-drv.elf",
+            0x0012_3000,
+            40_960,
+            boot_mod::BOOT_MOD_FLAG_DRIVER,
+        );
+        assert_eq!(desc.name_str(), "usb-drv.elf");
+        assert_eq!(desc.data_phys, 0x0012_3000);
+        assert_eq!(desc.data_len, 40_960);
+        assert_eq!(desc.flags, boot_mod::BOOT_MOD_FLAG_DRIVER);
+
+        let hdr = boot_mod::BootModuleTableHeader {
+            magic: boot_mod::BOOT_MODULE_MAGIC,
+            version: boot_mod::BOOT_MODULE_VERSION,
+            count: 1,
+            total_bytes: 4096 + 40_960,
+        };
+        assert!(hdr.is_valid());
     }
 }
