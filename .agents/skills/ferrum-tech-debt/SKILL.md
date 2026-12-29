@@ -96,6 +96,9 @@ angelegt oder aktualisiert wird (siehe auch Skill `research`), gilt verbindlich 
    - Im direkt sichtbaren Teil des GitHub-Tickets steht **nur eine Zusammenfassung des
      Planungsdokuments nach der 4-Sätze-Regel** (**maximal 4 Sätze**, mit Code-IST-Abgleich und
      Ticket-Querverweisen — niemals der aufgeklappte Langplan!).
+   - **Optionale PNG-Skizze (nicht immer notwendig):** Eine Skizze wird nur erstellt, wenn
+     komplexe Abläufe, Datenlayouts oder visuelle UI-Entwürfe tatsächlich davon profitieren (oder auf
+     Nutzerwunsch); bei kleinen, selbsterklärenden Tickets entfällt sie bewusst.
    - **Wenn in der Planung eine Skizze als PNG enthalten ist** (z. B. `assets/<slug>.png`), muss diese
      direkt **neben der Zusammenfassung** im sichtbaren Kopfbereich stehen (zweispaltige GFM-Tabelle:
      links die `<= 4`-Sätze-Zusammenfassung, rechts das anklickbare PNG über

@@ -56,9 +56,18 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
      ```markdown
      **Tracking:** Backlog-Ticket `[<ID>]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue [#<N>](https://github.com/stefc/ferrum/issues/<N>)
      ```
-   - Gehört eine Skizze als PNG zur Planung, lege sie unter `<wt>/assets/<slug>.png` ab und binde
-     sie im Detailplan relativ (`../assets/<slug>.png`) ein.
-   - **Monochrome Blueprint-/Sequenzdiagramm-Skizzen (`assets/<slug>.png`):**
+   - **Optionale Skizze (`assets/<slug>.png` — nicht immer notwendig!):**
+     - Eine PNG-Skizze ist **keine Pflicht** und wird nur dann erstellt, wenn das Ticket tatsächlich
+       visuell oder strukturell davon profitiert (z. B. komplexe Mehrkomponenten-Sequenzen,
+       Speicher-/Dateiformat-Layouts, UI-/Rendering-Entwürfe) oder der Nutzer ausdrücklich eine
+       Skizze wünscht.
+     - Bei kleinen, linearen oder selbsterklärenden Tickets (z. B. einzelne CLI-Optionen, kleine
+       Bugfixes, Config-/Doku-Anpassungen, überschaubare Folge-Tickets) **entfällt** das PNG bewusst:
+       Es genügt kompakter Text (ggf. ein kurzes Code-Snippet oder Mermaid-Diagramm im Detailplan),
+       und im GitHub-Ticket steht oben schlicht der `<= 4`-Sätze-Absatz ohne Bild-Tabelle.
+     - Wird eine Skizze erstellt, lege sie unter `<wt>/assets/<slug>.png` ab und binde sie im
+       Detailplan relativ (`../assets/<slug>.png`) ein.
+   - **Monochrome Blueprint-/Sequenzdiagramm-Skizzen (sofern erstellt, `assets/<slug>.png`):**
      - Stil: Monochromes technisches Diagramm auf hellem Punktraster-Papier (`#f7f7f5` + Punktraster,
        schraffierte Schattenboxen, Phasen-Klammern links, zwei schraffierte Zusammenfassungs-Karten unten;
        Referenz: `assets/bootloader-pe-signing-sequence.png`).
