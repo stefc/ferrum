@@ -118,12 +118,116 @@ struct KernelFpuArea([u8; fpu::FPU_AREA_BYTES]);
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 static mut KERNEL_FPU_SAVE: KernelFpuArea = KernelFpuArea([0; fpu::FPU_AREA_BYTES]);
 
+/// Maximale Schachtelungstiefe für synchrone Ring-3-Aufrufe aus Ring-0-Gateways (z. B. `ipcbench`).
+#[allow(dead_code)]
+pub const MAX_RING3_NEST_DEPTH: u32 = 4;
+
+/// Momentaufnahme aller globalen/Per-CPU-Ring-3-Zustände für geschachtelte `run_process_sync`-Aufrufe.
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LastUserFaultSnapshot {
+    valid: bool,
+    vector: u32,
+    error_code: u64,
+    cr2: u64,
+    rip: u64,
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+#[derive(Clone, Copy, Debug, Default)]
+struct NestedRing3Snapshot {
+    pid_raw: u32,
+    ctx: Ring0ReturnCtx,
+    pml4_phys: u64,
+    pcid: u16,
+    kernel_stack_top: u64,
+    last_fault: LastUserFaultSnapshot,
+}
+
+/// Aktuelle Schachtelungstiefe synchroner `run_process_sync`-Aufrufe.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+static RING3_NEST_DEPTH: AtomicU32 = AtomicU32::new(0);
+
 /// Letzte beobachtete Ring-3-Fault-Information (für `run faulttest` & Diagnose).
 static LAST_USER_FAULT_VALID: AtomicBool = AtomicBool::new(false);
 static LAST_USER_FAULT_VEC: AtomicU32 = AtomicU32::new(0);
 static LAST_USER_FAULT_CR2: AtomicU64 = AtomicU64::new(0);
 static LAST_USER_FAULT_RIP: AtomicU64 = AtomicU64::new(0);
 static LAST_USER_FAULT_ERR: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+fn capture_last_user_fault() -> LastUserFaultSnapshot {
+    LastUserFaultSnapshot {
+        valid: LAST_USER_FAULT_VALID.load(Ordering::Acquire),
+        vector: LAST_USER_FAULT_VEC.load(Ordering::Relaxed),
+        error_code: LAST_USER_FAULT_ERR.load(Ordering::Relaxed),
+        cr2: LAST_USER_FAULT_CR2.load(Ordering::Relaxed),
+        rip: LAST_USER_FAULT_RIP.load(Ordering::Relaxed),
+    }
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+fn restore_last_user_fault(snap: LastUserFaultSnapshot) {
+    LAST_USER_FAULT_VEC.store(snap.vector, Ordering::Relaxed);
+    LAST_USER_FAULT_ERR.store(snap.error_code, Ordering::Relaxed);
+    LAST_USER_FAULT_CR2.store(snap.cr2, Ordering::Relaxed);
+    LAST_USER_FAULT_RIP.store(snap.rip, Ordering::Relaxed);
+    LAST_USER_FAULT_VALID.store(snap.valid, Ordering::Release);
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+fn capture_nested_ring3_snapshot(prev_kstack: Option<(u64, u16, u64)>) -> NestedRing3Snapshot {
+    let (pml4_phys, pcid, kernel_stack_top) = prev_kstack.unwrap_or((0, 0, 0));
+    NestedRing3Snapshot {
+        pid_raw: crate::arch::syscall::current_pid_raw(),
+        ctx: unsafe { *core::ptr::addr_of!(RING0_RETURN_CTX) },
+        pml4_phys,
+        pcid,
+        kernel_stack_top,
+        last_fault: capture_last_user_fault(),
+    }
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+fn restore_nested_ring3_snapshot(snap: &NestedRing3Snapshot) {
+    unsafe {
+        *core::ptr::addr_of_mut!(RING0_RETURN_CTX) = snap.ctx;
+    }
+    if ProcessId::unpack(snap.pid_raw).is_valid() {
+        restore_last_user_fault(snap.last_fault);
+        crate::arch::syscall::set_kernel_rsp(snap.kernel_stack_top);
+        crate::arch::syscall::set_current_pid_raw(snap.pid_raw);
+        unsafe {
+            crate::arch::cpu_caps::switch_cr3(snap.pml4_phys, snap.pcid, true);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+fn save_outer_kernel_fpu() -> Option<*mut u8> {
+    let layout = core::alloc::Layout::from_size_align(fpu::FPU_AREA_BYTES, 64).ok()?;
+    let dst = unsafe { alloc::alloc::alloc(layout) };
+    if dst.is_null() {
+        return None;
+    }
+    unsafe {
+        let src = core::ptr::addr_of!(KERNEL_FPU_SAVE.0) as *const u8;
+        core::ptr::copy_nonoverlapping(src, dst, fpu::FPU_AREA_BYTES);
+    }
+    Some(dst)
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+unsafe fn restore_outer_kernel_fpu(saved: *mut u8) {
+    unsafe {
+        let dst = core::ptr::addr_of_mut!(KERNEL_FPU_SAVE.0) as *mut u8;
+        core::ptr::copy_nonoverlapping(saved, dst, fpu::FPU_AREA_BYTES);
+        let layout = core::alloc::Layout::from_size_align_unchecked(fpu::FPU_AREA_BYTES, 64);
+        alloc::alloc::dealloc(saved, layout);
+    }
+}
 
 /// Ergebnis eines synchronen Ring-3-Prozesslaufs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -617,11 +721,34 @@ extern "sysv64" {
 /// Führt einen vorbereiteten (`Ready`) Ring-3-Prozess synchron bis `sys_exit` oder Ring-3-Fault aus.
 ///
 /// Sichert und restauriert den Ring-0-FPU/SIMD-Zustand sowie `CR3`/`PCID`/`TSS.rsp0`.
+/// Unterstützt begrenzte Re-Entranz (z. B. `ProcGateway::OP_PROC_IPCBENCH` -> `run_coreutils_applet`),
+/// indem `RING0_RETURN_CTX`, `current_pid_raw`, `CR3`/`PCID`, `TSS.rsp0`, `KERNEL_FPU_SAVE` und
+/// `LAST_USER_FAULT_*` eines bereits aktiven äußeren Ring-3-Aufrufers vollständig gesichert und
+/// nach Rückkehr restauriert werden.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 #[inline(never)]
 pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
-    let (pml4, pcid, kstack_top, fpu_phys, user_rip, user_rsp, user_rflags) = {
+    let prev_depth = RING3_NEST_DEPTH.load(Ordering::Relaxed);
+    if prev_depth >= MAX_RING3_NEST_DEPTH {
+        return Ring3RunOutcome::NotRunnable;
+    }
+
+    let prev_pid_raw = crate::arch::syscall::current_pid_raw();
+    let prev_pid = ProcessId::unpack(prev_pid_raw);
+    if prev_pid.is_valid() && prev_pid == pid {
+        return Ring3RunOutcome::NotRunnable;
+    }
+
+    let (prev_kstack, pml4, pcid, kstack_top, fpu_phys, user_rip, user_rsp, user_rflags) = {
         let mut tbl = PROCESS_TABLE.lock();
+        let prev_kstack = if prev_pid.is_valid() {
+            let Some(prev_p) = tbl.get(prev_pid) else {
+                return Ring3RunOutcome::NotRunnable;
+            };
+            Some((prev_p.pml4_phys, prev_p.pcid, prev_p.kernel_stack_top))
+        } else {
+            None
+        };
         let Some(p) = tbl.get_mut(pid) else {
             return Ring3RunOutcome::NotRunnable;
         };
@@ -630,6 +757,7 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
         }
         p.state = ProcessState::Running;
         (
+            prev_kstack,
             p.pml4_phys,
             p.pcid,
             p.kernel_stack_top,
@@ -640,10 +768,27 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
         )
     };
 
+    // Bei geschachteltem Aufruf den äußeren Ring-0-FPU-Puffer auf den Heap sichern,
+    // bevor `KERNEL_FPU_SAVE` mit dem Ring-0-FPU-Zustand des Aufrufers überschrieben wird.
+    let saved_outer_fpu = if prev_pid.is_valid() {
+        let Some(ptr) = save_outer_kernel_fpu() else {
+            if let Some(p) = PROCESS_TABLE.lock().get_mut(pid) {
+                p.state = ProcessState::Ready;
+            }
+            return Ring3RunOutcome::NotRunnable;
+        };
+        Some(ptr)
+    } else {
+        None
+    };
+
+    let nested_snap = capture_nested_ring3_snapshot(prev_kstack);
+    RING3_NEST_DEPTH.store(prev_depth + 1, Ordering::Release);
     LAST_USER_FAULT_VALID.store(false, Ordering::Release);
 
     // Kernel-FPU sichern, sauberen User-FPU-Zustand laden.
     let cpu = crate::arch::syscall::current_cpu_id();
+    let prev_fpu_virt = CURRENT_FPU_VIRT[cpu].load(Ordering::Acquire);
     let kfpu_virt = unsafe { core::ptr::addr_of_mut!(KERNEL_FPU_SAVE.0) as usize };
     let user_fpu_virt = if fpu_phys != 0 {
         crate::mm::phys_to_virt(fpu_phys) as u64
@@ -675,19 +820,33 @@ pub fn run_process_sync(pid: ProcessId) -> Ring3RunOutcome {
         )
     };
 
-    crate::arch::syscall::arm_preempt_state(cpu, 0, 2, 0);
-    CURRENT_FPU_VIRT[cpu].store(0, Ordering::Release);
+    crate::arch::syscall::arm_preempt_state(cpu, 0, 2, prev_fpu_virt);
+    CURRENT_FPU_VIRT[cpu].store(prev_fpu_virt, Ordering::Release);
 
     // Kernel-FPU-Zustand wiederherstellen (CR3 & TSS.rsp0 wurden im Exit/Fault-Pfad restauriert).
     unsafe {
         fpu::restore_fpu_state(kfpu_virt);
     }
-
-    if ret == FAULT_RETURN_SENTINEL {
+    let outcome = if ret == FAULT_RETURN_SENTINEL {
         Ring3RunOutcome::Faulted(last_user_fault().unwrap_or_default())
     } else {
         Ring3RunOutcome::Exited(ret)
+    };
+    if let Some(saved_ptr) = saved_outer_fpu {
+        unsafe {
+            restore_outer_kernel_fpu(saved_ptr);
+        }
     }
+    restore_nested_ring3_snapshot(&nested_snap);
+    if ProcessId::unpack(nested_snap.pid_raw).is_valid() {
+        let _ = crate::proc::sched::context::note_enter_process(
+            cpu,
+            ProcessId::unpack(nested_snap.pid_raw),
+            nested_snap.pml4_phys,
+        );
+    }
+    RING3_NEST_DEPTH.store(prev_depth, Ordering::Release);
+    outcome
 }
 
 /// Führt einen minimalen `W^X`-Ring-3-Diagnostik-Stub (`run schedtest`) mit optionalem
@@ -760,4 +919,76 @@ pub fn run_raw_ring3_stub(
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 pub fn run_process_sync(_pid: ProcessId) -> Ring3RunOutcome {
     Ring3RunOutcome::NotRunnable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_ring3_snapshot_preserves_outer_context_on_exit_and_fault() {
+        // Äußeren Ring-3-Prozess (`procutils`) simulieren.
+        let outer_pid = ProcessId::new(4, 9);
+        let outer_ctx = Ring0ReturnCtx {
+            active: 1,
+            rip: 0xFFFF_FFFF_8400_1234,
+            rsp: 0xFFFF_8000_0600_3F00,
+            rflags: 0x0002,
+            rbx: 0x11,
+            rbp: 0x22,
+            r12: 0x33,
+            r13: 0x44,
+            r14: 0x55,
+            r15: 0x66,
+        };
+        unsafe {
+            *core::ptr::addr_of_mut!(RING0_RETURN_CTX) = outer_ctx;
+        }
+        crate::arch::syscall::set_current_pid_raw(outer_pid.pack());
+        crate::arch::syscall::set_kernel_rsp(0xFFFF_8000_0600_4000);
+        restore_last_user_fault(LastUserFaultSnapshot {
+            valid: true,
+            vector: 14,
+            error_code: 0x4,
+            cr2: 0xDEAD,
+            rip: 0x0040_1111,
+        });
+
+        let snap = capture_nested_ring3_snapshot(Some((0x1234_5000, 7, 0xFFFF_8000_0600_4000)));
+
+        // Inneren `SYS_EXIT`/`handle_user_fault`-Ablauf (`restore_kernel_address_space`) simulieren.
+        LAST_USER_FAULT_VALID.store(false, Ordering::Release);
+        crate::arch::syscall::set_current_pid_raw(0);
+        crate::arch::syscall::set_kernel_rsp(0xFFFF_FFFF_8401_0000);
+        unsafe {
+            (*core::ptr::addr_of_mut!(RING0_RETURN_CTX)).active = 0;
+            (*core::ptr::addr_of_mut!(RING0_RETURN_CTX)).rip = 0;
+        }
+        assert_eq!(crate::arch::syscall::current_pid_raw(), 0);
+        assert_eq!(
+            unsafe { (*core::ptr::addr_of!(RING0_RETURN_CTX)).active },
+            0
+        );
+
+        // Rückkehr aus dem geschachtelten `run_process_sync` muss alles exakt wiederherstellen!
+        restore_nested_ring3_snapshot(&snap);
+        assert_eq!(crate::arch::syscall::current_pid_raw(), outer_pid.pack());
+        assert_eq!(crate::arch::gdt::kernel_rsp0(), 0xFFFF_8000_0600_4000);
+        let restored_ctx = unsafe { *core::ptr::addr_of!(RING0_RETURN_CTX) };
+        assert_eq!(restored_ctx.active, 1);
+        assert_eq!(restored_ctx.rip, outer_ctx.rip);
+        assert_eq!(restored_ctx.rsp, outer_ctx.rsp);
+        assert_eq!(restored_ctx.r15, outer_ctx.r15);
+        let restored_fault = last_user_fault().expect("äußerer Fault-Snapshot erhalten");
+        assert_eq!(restored_fault.vector, 14);
+        assert_eq!(restored_fault.cr2, 0xDEAD);
+
+        // Globalen Testzustand sauber zurücksetzen.
+        unsafe {
+            *core::ptr::addr_of_mut!(RING0_RETURN_CTX) = Ring0ReturnCtx::default();
+        }
+        crate::arch::syscall::set_current_pid_raw(0);
+        crate::arch::syscall::set_kernel_rsp(0);
+        LAST_USER_FAULT_VALID.store(false, Ordering::Release);
+    }
 }
