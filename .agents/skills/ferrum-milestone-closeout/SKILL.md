@@ -112,10 +112,13 @@ Schwerpunkte** des Sprints an:
 
 ## 5. Arbeitsbaum-Hygiene, Abschluss-Commit & grünes CI-Gate auf `dev`
 
-1. `git status` und `git diff --stat` prüfen:
+1. `git status`, `git diff --stat` und Markdown-Lesbarkeit prüfen:
    - Keine Build-Artefakte (`target/`, `dist/`, `*.efi`, `*.img`, `*.icns`) im Commit.
    - Keine lokalen Benutzerpfade (`/home/...`) in Repo-Dateien.
    - Keine vergessenen Debug-Logs oder temporären Test-Änderungen.
+   - Alle neu geschriebenen bzw. bearbeiteten Markdown-Dokumente (`docs/milestone-<N>-abschlussbericht.md`,
+     `docs/topics/vX.Y.Z.md`, `docs/backlog-plan.md`, `docs/roadmap.md`) per
+     `python3 scripts/wrap-markdown.py -w 110 <pfade>` sauber umbrechen und mit `--check` prüfen.
 2. Gezielt stagen (`git add <pfade>`, kein blindes `git add -A`), mit klarer deutscher/englischer
    Commit-Nachricht auf `dev` committen (z. B. `docs(m<N>): Milestone-<N>-Abschlussbericht und Roadmap-Update`)
    und nach `origin/dev` pushen.

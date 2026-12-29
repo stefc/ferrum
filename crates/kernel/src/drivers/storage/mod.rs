@@ -1,605 +1,456 @@
-//! Modulares Kernel-Massenspeicher-Subsystem (`[TD-09]`, `[TD-06]`, `[TD-07]`).
+//! Schlanker, `0`-HAL-Ring-0-Client-Proxy für den Ring-3-Block-Treiber-Server `storage-drv.elf`.
 //!
-//! - `registry.rs`: generationssichere `DiskId`, `PartitionRef`, `WriteProtectPolicy`-Schranke
-//! - `ahci_bind.rs`: `SATA-AHCI` (`target-a1181`/`a1278`/`a1425`, `0 B` in `a1502`)
-//! - `nvme_bind.rs`: `PCIe-NVMe` (`target-a1502`, `0 B` in `a1181`..`a1425`)
-//! - `usb_bot_bind.rs`: `USB-BOT`/`SCSI` über `xHCI`, `EHCI` & `OHCI` (`A1181`)
-
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425"
-))]
-mod ahci_bind;
-#[cfg(feature = "target-a1502")]
-mod nvme_bind;
-pub mod registry;
-pub mod usb_bot_bind;
+//! Sämtliche Massenspeicher-Treiber (`AHCI`, `NVMe`, `USB-BOT` via `usb-drv.elf`), GPT-/MBR-Parser
+//! und die doppelte `WriteProtectPolicy` (`WPROT`) laufen vollständig isoliert in `storage-drv.elf`
+//! (`VT-d` `Domain 3`). Diese Datei besitzt **`0` Imports aus `ferrum_hal::storage`**!
 
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
-use core::fmt::Write;
 
-use ferrum_common::kimg::crc32_ieee;
+use ferrum_common::drv_ipc::{
+    StorageCtrlSpecWire, MAX_STORAGE_DRV_CONTROLLERS, OP_BLK_BOOT_SUMMARY, OP_BLK_FORMAT_GPT,
+    OP_BLK_FORMAT_LSBLK, OP_BLK_INIT_CONTROLLERS, OP_BLK_LIST_NAMES, OP_BLK_READ_HEX,
+    OP_BLK_REBIND_USB, OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE, OP_BLK_UNLOCK_TEST,
+    STORAGE_CTRL_KIND_AHCI, STORAGE_CTRL_KIND_NOTE_PCIE_AHCI, STORAGE_CTRL_KIND_NVME,
+};
 use ferrum_common::HalPlatform;
-use ferrum_hal::bus::pci::HybridPciBus;
+use ferrum_hal::bus::pci::{ensure_pci_power_d0, pci_read_u16, pci_write_u16, HybridPciBus};
 use ferrum_hal::bus::pci_scan::{PciBdf, PciDeviceInfo};
-use ferrum_hal::storage::gpt::format_guid;
-use ferrum_hal::storage::{GptPartitionKind, WriteGuardMode, WriteProtectPolicy};
 
 use crate::drivers::usb::UsbSubsystem;
+use crate::ipc::driver_rpc::{call_service_rpc, call_service_words};
+use crate::ipc::pci_cap::encode_bdf;
 use crate::mm::sync::IrqSpinLock;
+use crate::proc::handle::{HandleEntry, RIGHT_READ, RIGHT_WRITE};
+use crate::proc::supervisor::{spawn_and_start_service, ServiceId, SUPERVISOR};
 
-pub use registry::{
-    collect_device_names, flush_disk, read_partition_blocks, with_disk_io, write_partition_blocks,
-    DiskBackend, DiskId, PartitionRef, RegisteredBlockDisk,
-};
+/// Gespeicherte Storage-Controller-Spezifikationen für automatisches Re-Init nach `drvkill storage`.
+static SAVED_STORAGE_SPECS: IrqSpinLock<Vec<StorageCtrlSpecWire>> = IrqSpinLock::new(Vec::new());
 
-/// Eingefrorener Storage-Bring-up-Fehler für den 120-Zeichen-`[BLK-ERR]`-Flight-Recorder.
-#[derive(Clone, Debug)]
-pub struct StorageDiagLine {
-    pub text: String,
-}
-
-/// Gesamtzustand aller erkannten Block-Laufwerke (liegt im Heap).
+/// Schlanker Ring-0-Proxy-Zustand des Block-Storage-Subsystems (`0` HAL-Typen!).
 pub struct BlockSubsystem {
-    pub disks: Vec<RegisteredBlockDisk>,
-    pub diag_errors: Vec<StorageDiagLine>,
-    pub notes: Vec<String>,
-    pub next_slot: u16,
-    pub next_generation: u16,
-    #[cfg_attr(feature = "target-a1502", allow(dead_code))]
-    pub atapi_skipped: u8,
+    pub disk_count: usize,
+    pub part_count: usize,
+    pub bound_bdfs: Vec<PciBdf>,
+    pub boot_summary: String,
 }
 
 impl BlockSubsystem {
     pub const fn empty() -> Self {
         Self {
-            disks: Vec::new(),
-            diag_errors: Vec::new(),
-            notes: Vec::new(),
-            next_slot: 0,
-            next_generation: 1,
-            atapi_skipped: 0,
+            disk_count: 0,
+            part_count: 0,
+            bound_bdfs: Vec::new(),
+            boot_summary: String::new(),
         }
     }
 
-    pub(super) fn alloc_disk_id(&mut self) -> DiskId {
-        let slot = self.next_slot;
-        let generation = self.next_generation.max(1);
-        self.next_slot = self.next_slot.wrapping_add(1);
-        self.next_generation = self.next_generation.wrapping_add(1).max(1);
-        DiskId { slot, generation }
-    }
-
-    /// Prüft, ob ein USB-Gerät `(hc_idx, dev_addr)` als Massenspeicher (`[MSC]`) gebunden ist.
-    pub fn is_bound_usb_msc(&self, hc_idx: usize, dev_addr: u8) -> bool {
-        self.disks.iter().any(|d| {
-            matches!(
-                d.backend,
-                DiskBackend::UsbBot(ref u)
-                    if u.controller_idx == hc_idx && u.dev_addr == dev_addr
-            )
-        })
-    }
-
-    /// Prüft, ob ein PCI-Controller `(bdf)` aktiv als Storage-Treiber gebunden ist.
     pub fn is_bound_pci_storage(&self, bdf: PciBdf) -> bool {
-        self.disks.iter().any(|d| {
-            d.bdf
-                .is_some_and(|b| b.matches_bdf(bdf.bus, bdf.dev, bdf.func))
-        })
+        self.bound_bdfs.contains(&bdf)
     }
 }
 
-/// Bindet alle erkannten Storage-Controller gemäß der aktiven Target-Feature-Flags
-/// und liest strikt **Read-Only** die GPT-/MBR-Partitionstabellen ein.
-#[inline(never)]
-pub fn init_all<F: FnMut()>(
-    pci_devs: &[PciDeviceInfo],
-    pci_bus: &IrqSpinLock<HybridPciBus>,
-    usb: &mut UsbSubsystem,
-    plat: &mut dyn HalPlatform,
-    mut pump_audio: F,
-) -> BlockSubsystem {
-    let mut sub = BlockSubsystem::empty();
-    let mut scratch = vec![0u8; 4096];
-
-    #[cfg(any(
-        feature = "target-a1181",
-        feature = "target-a1278",
-        feature = "target-a1425"
-    ))]
-    ahci_bind::init_ahci_disks(
-        &mut sub,
-        pci_devs,
-        pci_bus,
-        plat,
-        &mut scratch,
-        &mut pump_audio,
-    );
-
-    #[cfg(feature = "target-a1502")]
-    nvme_bind::init_nvme_disks(
-        &mut sub,
-        pci_devs,
-        pci_bus,
-        plat,
-        &mut scratch,
-        &mut pump_audio,
-    );
-
-    usb_bot_bind::init_usb_bot_disks(&mut sub, usb, plat, &mut scratch, &mut pump_audio);
-
-    sub
+fn enable_pci_mmio_and_bme(pci: &mut HybridPciBus, bdf: PciBdf) {
+    let cmd = pci_read_u16(pci, bdf.bus, bdf.dev, bdf.func, 0x04);
+    let want = cmd | 0x0006;
+    if want != cmd {
+        pci_write_u16(pci, bdf.bus, bdf.dev, bdf.func, 0x04, want);
+    }
 }
 
-/// Löst alle registrierten USB-BOT-Laufwerke sauber ab (`close_bulk_pair` + DMA-Freigabe)
-/// und liefert deren `DiskId`s zurück, damit das `Vfs` offene Mounts invalidiert (`[TD-06]`).
-#[inline(never)]
-pub fn detach_usb_bot_disks(
-    sub: &mut BlockSubsystem,
-    usb: &mut UsbSubsystem,
-    plat: &mut dyn HalPlatform,
-) -> Vec<DiskId> {
+const fn is_nvme_pci(vendor_id: u16, device_id: u16, class: u8, subclass: u8, prog_if: u8) -> bool {
+    (class == 0x01 && subclass == 0x08 && prog_if == 0x02)
+        || (vendor_id == 0x106B && matches!(device_id, 0x2001..=0x2003))
+}
+
+fn send_init_storage_rpc(specs: &[StorageCtrlSpecWire]) -> Option<(usize, usize)> {
+    let count = specs.len().min(MAX_STORAGE_DRV_CONTROLLERS);
+    let mut payload = Vec::with_capacity(count * StorageCtrlSpecWire::SIZE);
+    for sp in specs.iter().take(count) {
+        payload.extend_from_slice(&sp.to_le_bytes());
+    }
+    let rep = call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_INIT_CONTROLLERS,
+        [count as u64, 0, 0, 0, 0],
+        &payload,
+        None,
+    )
+    .ok()?;
+    if rep.status != 0 {
+        return None;
+    }
+    Some((rep.words[0] as usize, rep.words[1] as usize))
+}
+
+/// Re-initialisiert AHCI/NVMe/USB-BOT nach einem Live-Supervisor-Respawn (`drvkill storage`).
+pub fn reinit_after_respawn() {
+    let specs = SAVED_STORAGE_SPECS.lock().clone();
+    let _ = send_init_storage_rpc(&specs);
+}
+
+/// Bindet USB-BOT-Laufwerke nach `drvkill usb` neu und liefert abgezogene gepackte `DiskId`s.
+pub fn rebind_usb_after_respawn() -> Vec<u32> {
+    let mut raw = [0u8; 32 * 4];
     let mut detached = Vec::new();
-    let mut kept = Vec::with_capacity(sub.disks.len());
-    for d in sub.disks.drain(..) {
-        match d.backend {
-            DiskBackend::UsbBot(handle) => {
-                detached.push(d.id);
-                usb_bot_bind::release_usb_bot_handle(*handle, usb, plat);
+    if let Ok(rep) = call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_REBIND_USB,
+        [0; 5],
+        &[],
+        Some(&mut raw),
+    ) {
+        if rep.status == 0 {
+            let cnt = (rep.words[0] as usize).min(32);
+            for i in 0..cnt {
+                let off = i * 4;
+                detached.push(u32::from_le_bytes([
+                    raw[off],
+                    raw[off + 1],
+                    raw[off + 2],
+                    raw[off + 3],
+                ]));
             }
-            other => kept.push(RegisteredBlockDisk {
-                backend: other,
-                ..d
-            }),
         }
     }
-    sub.disks = kept;
     detached
 }
 
-/// Bindet nach einem `usb --rescan` alle USB-Massenspeicher-Geräte frisch ein.
+/// Delegiert alle erkannten AHCI- (`a1181`..`a1425`) bzw. NVMe- (`a1502`) Controller an
+/// `storage-drv.elf`, startet den Ring-3-Server und lässt die gesamte Block- & GPT-Discovery
+/// in Ring 3 laufen.
+#[inline(never)]
+pub fn init_all<P: HalPlatform, F: FnMut()>(
+    pci_devs: &[PciDeviceInfo],
+    pci_bus: &IrqSpinLock<HybridPciBus>,
+    _usb: &mut UsbSubsystem,
+    plat: &mut P,
+    mut pump_audio: F,
+) -> BlockSubsystem {
+    crate::drivers::register_driver_respawn_hooks();
+
+    let mut sub = BlockSubsystem::empty();
+    let mut specs = Vec::new();
+
+    {
+        let mut supv = SUPERVISOR.lock();
+        supv.clear_hw_caps(ServiceId::Storage);
+
+        for dev in pci_devs {
+            if specs.len() >= MAX_STORAGE_DRV_CONTROLLERS {
+                break;
+            }
+            let is_ahci = dev.class == 0x01 && dev.subclass == 0x06 && dev.prog_if == 0x01;
+            let is_nvme = is_nvme_pci(
+                dev.vendor_id,
+                dev.device_id,
+                dev.class,
+                dev.subclass,
+                dev.prog_if,
+            );
+
+            if cfg!(feature = "target-a1502") && is_ahci {
+                specs.push(StorageCtrlSpecWire {
+                    bdf: encode_bdf(dev.bdf.bus, dev.bdf.dev, dev.bdf.func),
+                    vendor_id: dev.vendor_id,
+                    device_id: dev.device_id,
+                    kind: STORAGE_CTRL_KIND_NOTE_PCIE_AHCI,
+                    bar_idx: 5,
+                    pci_cap_slot: u8::MAX,
+                    mmio_cap_slot: u8::MAX,
+                    _pad: [0; 6],
+                    bar_phys: 0,
+                    bar_len: 0,
+                });
+                continue;
+            }
+
+            let (kind, bar_idx, min_len, max_len) = if !cfg!(feature = "target-a1502") && is_ahci {
+                (STORAGE_CTRL_KIND_AHCI, 5usize, 0x2000u64, 0x10_000u64)
+            } else if cfg!(feature = "target-a1502") && is_nvme {
+                (STORAGE_CTRL_KIND_NVME, 0usize, 0x4000u64, 0x10_0000u64)
+            } else {
+                continue;
+            };
+
+            let bar_phys = dev.bars[bar_idx].base_u64();
+            if bar_phys == 0 {
+                continue;
+            }
+            let bar_len = dev.bars[bar_idx].size_u64().clamp(min_len, max_len);
+            let bar_pages = (bar_len as usize).div_ceil(4096) as u32;
+            let bdf = encode_bdf(dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
+            let class_code =
+                ((dev.class as u32) << 16) | ((dev.subclass as u32) << 8) | (dev.prog_if as u32);
+
+            pump_audio();
+            {
+                let mut pci = pci_bus.lock();
+                let _ =
+                    ensure_pci_power_d0(plat, &mut *pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
+                enable_pci_mmio_and_bme(&mut pci, dev.bdf);
+            }
+
+            let Some(pci_slot) = supv.push_hw_cap(
+                ServiceId::Storage,
+                HandleEntry::PciDevice {
+                    bdf,
+                    class_code,
+                    allowed_bars_mask: 1u8 << bar_idx,
+                    rights: RIGHT_READ | RIGHT_WRITE,
+                },
+            ) else {
+                break;
+            };
+            let Some(mmio_slot) = supv.push_hw_cap(
+                ServiceId::Storage,
+                HandleEntry::DeviceMmio {
+                    bdf,
+                    bar_idx: bar_idx as u8,
+                    cache_wc: false,
+                    base_phys: bar_phys & !0xFFF,
+                    page_count: bar_pages,
+                    rights: RIGHT_READ | RIGHT_WRITE,
+                },
+            ) else {
+                break;
+            };
+
+            sub.bound_bdfs.push(dev.bdf);
+            specs.push(StorageCtrlSpecWire {
+                bdf,
+                vendor_id: dev.vendor_id,
+                device_id: dev.device_id,
+                kind,
+                bar_idx: bar_idx as u8,
+                pci_cap_slot: pci_slot as u8,
+                mmio_cap_slot: mmio_slot as u8,
+                _pad: [0; 6],
+                bar_phys,
+                bar_len,
+            });
+        }
+    }
+
+    *SAVED_STORAGE_SPECS.lock() = specs.clone();
+    pump_audio();
+
+    if spawn_and_start_service(ServiceId::Storage).is_none() {
+        return sub;
+    }
+    pump_audio();
+
+    if let Some((disks, parts)) = send_init_storage_rpc(&specs) {
+        sub.disk_count = disks;
+        sub.part_count = parts;
+    }
+    pump_audio();
+
+    let mut summary_buf = alloc::vec![0u8; 8192];
+    if let Ok(rep) = call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_BOOT_SUMMARY,
+        [0; 5],
+        &[],
+        Some(&mut summary_buf),
+    ) {
+        if rep.status == 0 {
+            let len = (rep.words[0] as usize).min(summary_buf.len());
+            if let Ok(s) = core::str::from_utf8(&summary_buf[..len]) {
+                sub.boot_summary = String::from(s);
+            }
+        }
+    }
+    sub
+}
+
+/// Schreibt die vom Ring-3-`storage-drv.elf` erzeugte Boot-Zusammenfassung.
+#[inline(never)]
+pub fn emit_boot_summary<F: FnMut(&str)>(sub: &BlockSubsystem, mut emit: F) {
+    if !sub.boot_summary.is_empty() {
+        emit(&sub.boot_summary);
+    } else {
+        emit("[BLK] 0 block device(s) detected\n");
+    }
+}
+
+/// Entfernt/bindet USB-BOT-Geräte im `storage-drv.elf` nach einem USB-Hotplug/Rescan neu
+/// und liefert die gepackten `DiskId`s aller abgezogenen USB-Laufwerke zurück.
 #[inline(never)]
 pub fn rebind_usb_bot_disks(
     sub: &mut BlockSubsystem,
-    usb: &mut UsbSubsystem,
-    plat: &mut dyn HalPlatform,
-) {
-    let mut scratch = vec![0u8; 4096];
-    let mut noop = || {};
-    usb_bot_bind::init_usb_bot_disks(sub, usb, plat, &mut scratch, &mut noop);
-}
-
-/// Flusht sämtliche aktiven Blockgeräte (z. B. vor `reboot` / `poweroff`).
-#[cfg_attr(not(test), allow(dead_code))]
-#[inline(never)]
-pub fn flush_all(sub: &mut BlockSubsystem, usb: &mut UsbSubsystem, plat: &mut dyn HalPlatform) {
-    for d in &mut sub.disks {
-        let _ = with_disk_io(d, usb, |dev| dev.flush(plat));
+    _usb: &mut UsbSubsystem,
+    _plat: &mut dyn HalPlatform,
+) -> Vec<u32> {
+    let mut raw = [0u8; 32 * 4];
+    let mut detached = Vec::new();
+    if let Ok(rep) = call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_REBIND_USB,
+        [0; 5],
+        &[],
+        Some(&mut raw),
+    ) {
+        if rep.status == 0 {
+            let cnt = (rep.words[0] as usize).min(32);
+            sub.disk_count = rep.words[2] as usize;
+            for i in 0..cnt {
+                let off = i * 4;
+                detached.push(u32::from_le_bytes([
+                    raw[off],
+                    raw[off + 1],
+                    raw[off + 2],
+                    raw[off + 3],
+                ]));
+            }
+        }
     }
+    detached
 }
 
-/// Flusht alle Geräte und sendet auf `NVMe`-Controllern (`A1502`) zusätzlich `CC.SHN = Normal`
-/// vor `ACPI S5` / `reboot` (`[TD-07]`).
+/// Flusht alle Geräte und sendet auf `NVMe`-Controllern (`A1502`) `CC.SHN = Normal` (`[TD-07]`).
 #[inline(never)]
 pub fn shutdown_notify_all(
-    sub: &mut BlockSubsystem,
-    usb: &mut UsbSubsystem,
-    plat: &mut dyn HalPlatform,
+    _sub: &mut BlockSubsystem,
+    _usb: &mut UsbSubsystem,
+    _plat: &mut dyn HalPlatform,
 ) {
-    for d in &mut sub.disks {
-        match d.backend {
-            #[cfg(feature = "target-a1502")]
-            DiskBackend::Nvme(ref mut n) => n.shutdown_notify(plat),
-            _ => {
-                let _ = with_disk_io(d, usb, |dev| dev.flush(plat));
-            }
-        }
-    }
+    let _ = call_service_words(ServiceId::Storage, OP_BLK_SHUTDOWN_ALL, [0; 5]);
 }
 
-fn fmt_size_human(bytes: u64, buf: &mut [u8; 16]) -> &str {
-    struct W<'a> {
-        b: &'a mut [u8],
-        n: usize,
-    }
-    impl Write for W<'_> {
-        fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            let src = s.as_bytes();
-            let k = src.len().min(self.b.len().saturating_sub(self.n));
-            self.b[self.n..self.n + k].copy_from_slice(&src[..k]);
-            self.n += k;
-            Ok(())
-        }
-    }
-    let mut w = W { b: buf, n: 0 };
-    if bytes >= 1024 * 1024 * 1024 {
-        let tenths = (bytes as u128 * 10) / (1024 * 1024 * 1024);
-        let _ = write!(w, "{}.{}G", tenths / 10, tenths % 10);
-    } else if bytes >= 1024 * 1024 {
-        let tenths = (bytes as u128 * 10) / (1024 * 1024);
-        let _ = write!(w, "{}.{}M", tenths / 10, tenths % 10);
-    } else {
-        let _ = write!(w, "{}K", bytes / 1024);
-    }
-    let n = w.n;
-    core::str::from_utf8(&buf[..n]).unwrap_or("?")
-}
-
-/// Schreibt eine kompakte Zusammenfassung aller erkannten Laufwerke & GPT-Partitionen.
+/// Fragt `lsblk`-Baumansicht live bei `storage-drv.elf` ab.
 #[inline(never)]
-pub fn emit_boot_summary<F: FnMut(&str)>(sub: &BlockSubsystem, mut emit: F) {
-    for note in &sub.notes {
-        let mut s = String::from(note.as_str());
-        s.push('\n');
-        emit(&s);
-    }
-    if sub.disks.is_empty() && sub.diag_errors.is_empty() {
-        emit("[BLK] 0 block device(s) detected\n");
-        return;
-    }
-    for d in &sub.disks {
-        let mut sbuf = [0u8; 16];
-        let sz = fmt_size_human(d.info.capacity_bytes(), &mut sbuf);
-        let mut line = String::new();
-        let _ = write!(
-            line,
-            "[BLK] {} {} {} ({}B, {}, {}):",
-            d.name_str(),
-            d.info.transport.as_str(),
-            sz,
-            d.info.logical_block_size,
-            d.write_mode.as_str(),
-            d.layout.scheme.as_str()
-        );
-        if d.layout.count == 0 {
-            let _ = write!(line, " (no partitions)");
-        } else {
-            for (i, p) in d.layout.as_slice().iter().enumerate() {
-                let mut pbuf = [0u8; 16];
-                let psz = fmt_size_human(
-                    p.block_count()
-                        .saturating_mul(d.info.logical_block_size as u64),
-                    &mut pbuf,
-                );
-                if i > 0 {
-                    let _ = write!(line, " |");
-                }
-                if !p.name_str().is_empty() {
-                    let _ = write!(
-                        line,
-                        " p{} {} '{}' {}",
-                        i + 1,
-                        p.kind.as_str(),
-                        p.name_str(),
-                        psz
-                    );
-                } else {
-                    let _ = write!(line, " p{} {} {}", i + 1, p.kind.as_str(), psz);
-                }
-            }
+pub fn format_lsblk(_sub: &BlockSubsystem, out: &mut String) {
+    let mut buf = alloc::vec![0u8; 8192];
+    match call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_FORMAT_LSBLK,
+        [0; 5],
+        &[],
+        Some(&mut buf),
+    ) {
+        Ok(rep) if rep.status == 0 => {
+            let len = (rep.words[0] as usize).min(buf.len());
+            out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or("[BLK] invalid utf8\n"));
         }
-        line.push('\n');
-        emit(&line);
-    }
-    for err in &sub.diag_errors {
-        let mut s = err.text.clone();
-        s.push('\n');
-        emit(&s);
+        _ => out.push_str("[BLK] storage-drv.elf nicht erreichbar\n"),
     }
 }
 
-/// Parst `<disk>` oder `<disk>p<num>` (z. B. `nvme0n1p2`, `sata0p3`, `usb0p1`).
-pub fn resolve_target(sub: &BlockSubsystem, spec: &str) -> Option<(usize, Option<usize>)> {
-    if let Some(idx) = sub.disks.iter().position(|d| d.name_str() == spec) {
-        return Some((idx, None));
-    }
-    if let Some(p_pos) = spec.rfind('p') {
-        let base = &spec[..p_pos];
-        let num_str = &spec[p_pos + 1..];
-        if let Ok(pnum) = num_str.parse::<usize>() {
-            if pnum >= 1 {
-                if let Some(didx) = sub.disks.iter().position(|d| d.name_str() == base) {
-                    if pnum <= sub.disks[didx].layout.count {
-                        return Some((didx, Some(pnum - 1)));
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Führt `lsblk` (Baumansicht aller Laufwerke & Partitionen) aus.
+/// Fragt `gpt <dev>` live bei `storage-drv.elf` ab.
 #[inline(never)]
-pub fn format_lsblk(sub: &BlockSubsystem, out: &mut String) {
-    if sub.disks.is_empty() {
-        let _ = writeln!(out, "[BLK] no block devices detected");
-        return;
-    }
-    let _ = writeln!(
-        out,
-        "NAME     TRAN       SECT    SIZE MODE     MODEL / PARTITIONS"
-    );
-    for d in &sub.disks {
-        let mut sbuf = [0u8; 16];
-        let sz = fmt_size_human(d.info.capacity_bytes(), &mut sbuf);
-        let _ = writeln!(
-            out,
-            "{:<8} {:<10} {:>4} {:>7} {:<8} {}",
-            d.name_str(),
-            d.info.transport.as_str(),
-            d.info.logical_block_size,
-            sz,
-            d.write_mode.as_str(),
-            d.info.model_str()
-        );
-        let part_count = d.layout.as_slice().len();
-        for (i, p) in d.layout.as_slice().iter().enumerate() {
-            let mut pbuf = [0u8; 16];
-            let psz = fmt_size_human(
-                p.block_count()
-                    .saturating_mul(d.info.logical_block_size as u64),
-                &mut pbuf,
-            );
-            let pmode = if WriteProtectPolicy::is_protected_partition_kind(p.kind) {
-                "RO-PROT"
-            } else if matches!(
-                d.write_mode,
-                WriteGuardMode::TestRangeUnlocked { start_lba, end_lba_inclusive }
-                if p.first_lba >= start_lba && p.last_lba <= end_lba_inclusive
-            ) {
-                "RW-TEST"
-            } else {
-                "RO"
-            };
-            let branch = if i + 1 == part_count {
-                " └─"
-            } else {
-                " ├─"
-            };
-            let _ = writeln!(
-                out,
-                "{}p{:<4} {:<10} {:>4} {:>7} {:<8} LBA {}..{} '{}'",
-                branch,
-                i + 1,
-                p.kind.as_str(),
-                d.info.logical_block_size,
-                psz,
-                pmode,
-                p.first_lba,
-                p.last_lba,
-                p.name_str()
-            );
+pub fn format_gpt(_sub: &BlockSubsystem, dev_name: &str, out: &mut String) {
+    let mut buf = alloc::vec![0u8; 8192];
+    let sb = dev_name.as_bytes();
+    match call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_FORMAT_GPT,
+        [sb.len() as u64, 0, 0, 0, 0],
+        sb,
+        Some(&mut buf),
+    ) {
+        Ok(rep) if rep.status == 0 => {
+            let len = (rep.words[0] as usize).min(buf.len());
+            out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or("[BLK] invalid utf8\n"));
         }
+        _ => out.push_str("[BLK] storage-drv.elf nicht erreichbar\n"),
     }
 }
 
-/// Führt `gpt <dev>` aus.
-#[inline(never)]
-pub fn format_gpt(sub: &BlockSubsystem, dev_name: &str, out: &mut String) {
-    let Some((idx, _)) = resolve_target(sub, dev_name) else {
-        let _ = writeln!(out, "[BLK] unknown device '{}'", dev_name);
-        return;
-    };
-    let d = &sub.disks[idx];
-    let l = &d.layout;
-    let mut gbuf = [0u8; 36];
-    let _ = writeln!(
-        out,
-        "[GPT] {} scheme={} pmbr={} backup={} hdr_crc={} ent_crc={} usable={}..{}",
-        d.name_str(),
-        l.scheme.as_str(),
-        l.has_protective_mbr,
-        l.used_backup_header,
-        l.header_crc_ok,
-        l.entries_crc_ok,
-        l.first_usable_lba,
-        l.last_usable_lba
-    );
-    let _ = writeln!(
-        out,
-        "      disk_guid={}",
-        format_guid(&l.disk_guid, &mut gbuf)
-    );
-    for (i, p) in l.as_slice().iter().enumerate() {
-        let mut tbuf = [0u8; 36];
-        let _ = writeln!(
-            out,
-            "  p{}: {} {}..{} ({} blk) '{}' {}",
-            i + 1,
-            p.kind.as_str(),
-            p.first_lba,
-            p.last_lba,
-            p.block_count(),
-            p.name_str(),
-            format_guid(&p.type_guid, &mut tbuf)
-        );
-    }
-}
-
-/// Liest `1..=4` Sektoren per DMA und formatiert die ersten `64 B` als Hex+ASCII + CRC32.
+/// Fragt `blk read <dev> <lba> [cnt]` live bei `storage-drv.elf` ab.
 #[inline(never)]
 pub fn cmd_read_hex(
-    sub: &mut BlockSubsystem,
-    usb: &mut UsbSubsystem,
+    _sub: &mut BlockSubsystem,
+    _usb: &mut UsbSubsystem,
     spec: &str,
     rel_lba: u64,
     count: u64,
-    plat: &mut dyn HalPlatform,
+    _plat: &mut dyn HalPlatform,
     out: &mut String,
 ) {
-    let Some((didx, pidx)) = resolve_target(sub, spec) else {
-        let _ = writeln!(out, "[BLK] unknown target '{}'", spec);
-        return;
-    };
-    let disk = &mut sub.disks[didx];
-    let bs = disk.info.logical_block_size as usize;
-    let abs_lba = if let Some(pi) = pidx {
-        disk.layout.partitions[pi].first_lba.saturating_add(rel_lba)
-    } else {
-        rel_lba
-    };
-    let cnt = count.clamp(1, 4) as usize;
-    let mut buf = vec![0u8; cnt * bs];
-    let res = with_disk_io(disk, usb, |dev| dev.read_blocks(abs_lba, &mut buf, plat));
-    if let Err(e) = res {
-        let _ = writeln!(
-            out,
-            "[BLK-ERR] read {} lba={} err={}",
-            spec,
-            abs_lba,
-            e.as_str()
-        );
-        return;
-    }
-    let crc = crc32_ieee(&buf);
-    let _ = writeln!(
-        out,
-        "[BLK] READ {} lba={} ({} blk, {} B) crc32=0x{:08X}",
-        spec,
-        abs_lba,
-        cnt,
-        buf.len(),
-        crc
-    );
-    let preview = buf.len().min(64);
-    for row in (0..preview).step_by(16) {
-        let _ = write!(out, "  {:04X}:", row);
-        for &b in &buf[row..row + 16] {
-            let _ = write!(out, " {:02X}", b);
+    let mut buf = alloc::vec![0u8; 4096];
+    let sb = spec.as_bytes();
+    match call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_READ_HEX,
+        [sb.len() as u64, rel_lba, count, 0, 0],
+        sb,
+        Some(&mut buf),
+    ) {
+        Ok(rep) if rep.status == 0 => {
+            let len = (rep.words[0] as usize).min(buf.len());
+            out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or("[BLK] invalid utf8\n"));
         }
-        let _ = write!(out, "  ");
-        for &b in &buf[row..row + 16] {
-            let ch = if matches!(b, 0x20..=0x7E) {
-                b as char
-            } else {
-                '.'
-            };
-            out.push(ch);
-        }
-        out.push('\n');
+        _ => out.push_str("[BLK] storage-drv.elf nicht erreichbar\n"),
     }
 }
 
-/// Schaltet ausschließlich eine `FerrumTest`-Partition für `blk test-write` frei.
+/// Fragt `blk unlock-test <part>` live bei `storage-drv.elf` ab.
 #[inline(never)]
-pub fn cmd_unlock_test(sub: &mut BlockSubsystem, spec: &str, out: &mut String) {
-    let Some((didx, Some(pidx))) = resolve_target(sub, spec) else {
-        let _ = writeln!(
-            out,
-            "[BLK] REFUSED: specify a dedicated FERRUM-TEST partition (e.g. usb0p2)"
-        );
-        return;
-    };
-    let disk = &mut sub.disks[didx];
-    let part = disk.layout.partitions[pidx];
-    if part.kind != GptPartitionKind::FerrumTest && part.name_str() != "FERRUM-TEST" {
-        let _ = writeln!(
-            out,
-            "[BLK] REFUSED: '{}' is {} (only FerrumTest / 'FERRUM-TEST' allowed)",
-            spec,
-            part.kind.as_str()
-        );
-        return;
+pub fn cmd_unlock_test(_sub: &mut BlockSubsystem, spec: &str, out: &mut String) {
+    let mut buf = alloc::vec![0u8; 1024];
+    let sb = spec.as_bytes();
+    match call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_UNLOCK_TEST,
+        [sb.len() as u64, 0, 0, 0, 0],
+        sb,
+        Some(&mut buf),
+    ) {
+        Ok(rep) if rep.status == 0 => {
+            let len = (rep.words[0] as usize).min(buf.len());
+            out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or("[BLK] invalid utf8\n"));
+        }
+        _ => out.push_str("[BLK] storage-drv.elf nicht erreichbar\n"),
     }
-    disk.write_mode = WriteGuardMode::TestRangeUnlocked {
-        start_lba: part.first_lba,
-        end_lba_inclusive: part.last_lba,
-    };
-    let _ = writeln!(
-        out,
-        "[BLK] UNLOCKED {} (LBA {}..{}) for safe test-write",
-        spec, part.first_lba, part.last_lba
-    );
 }
 
-/// Führt den zerstörungsfreien Write->Flush->Readback-CRC32->Restore-Zyklus durch.
+/// Fragt `blk test-write <part> <lba>` live bei `storage-drv.elf` ab.
 #[inline(never)]
 pub fn cmd_test_write(
-    sub: &mut BlockSubsystem,
-    usb: &mut UsbSubsystem,
+    _sub: &mut BlockSubsystem,
+    _usb: &mut UsbSubsystem,
     spec: &str,
     rel_lba: u64,
-    plat: &mut dyn HalPlatform,
+    _plat: &mut dyn HalPlatform,
     out: &mut String,
 ) {
-    let Some((didx, pidx)) = resolve_target(sub, spec) else {
-        let _ = writeln!(out, "[BLK] unknown target '{}'", spec);
-        return;
-    };
-    let disk = &mut sub.disks[didx];
-    let abs_lba = if let Some(pi) = pidx {
-        disk.layout.partitions[pi].first_lba.saturating_add(rel_lba)
-    } else {
-        rel_lba
-    };
-
-    if let Err(e) = WriteProtectPolicy::check_write_allowed(
-        &disk.info,
-        &disk.layout,
-        disk.write_mode,
-        abs_lba,
-        1,
+    let mut buf = alloc::vec![0u8; 1024];
+    let sb = spec.as_bytes();
+    match call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_TEST_WRITE,
+        [sb.len() as u64, rel_lba, 0, 0, 0],
+        sb,
+        Some(&mut buf),
     ) {
-        let _ = writeln!(
-            out,
-            "[BLK] REFUSED: target '{}' lba={} is write-protected ({})",
-            spec,
-            abs_lba,
-            e.as_str()
-        );
-        return;
-    }
-
-    let bs = disk.info.logical_block_size as usize;
-    let mut orig = vec![0u8; bs];
-    let mut pat = vec![0u8; bs];
-    let mut back = vec![0u8; bs];
-    for (i, b) in pat.iter_mut().enumerate() {
-        *b = ((i.wrapping_mul(37)) ^ 0xA5) as u8;
-    }
-    let pat_crc = crc32_ieee(&pat);
-
-    let r1 = with_disk_io(disk, usb, |dev| dev.read_blocks(abs_lba, &mut orig, plat));
-    if let Err(e) = r1 {
-        let _ = writeln!(out, "[BLK-ERR] test-write read-save failed: {}", e.as_str());
-        return;
-    }
-    let orig_crc = crc32_ieee(&orig);
-
-    let w1 = with_disk_io(disk, usb, |dev| {
-        dev.write_blocks(abs_lba, &pat, plat)?;
-        dev.flush(plat)?;
-        dev.read_blocks(abs_lba, &mut back, plat)
-    });
-    with_disk_io(disk, usb, |dev| {
-        let _ = dev.write_blocks(abs_lba, &orig, plat);
-        let _ = dev.flush(plat);
-    });
-
-    match w1 {
-        Ok(()) => {
-            let back_crc = crc32_ieee(&back);
-            if back_crc == pat_crc {
-                let _ = writeln!(
-                    out,
-                    "[BLK] TEST-WRITE PASS {} lba={} (pat_crc=0x{:08X} orig_restored=0x{:08X})",
-                    spec, abs_lba, back_crc, orig_crc
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    "[BLK-ERR] TEST-WRITE CRC MISMATCH {} want=0x{:08X} got=0x{:08X}",
-                    spec, pat_crc, back_crc
-                );
-            }
+        Ok(rep) if rep.status == 0 => {
+            let len = (rep.words[0] as usize).min(buf.len());
+            out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or("[BLK] invalid utf8\n"));
         }
-        Err(e) => {
-            let _ = writeln!(out, "[BLK-ERR] test-write failed: {}", e.as_str());
+        _ => out.push_str("[BLK] storage-drv.elf nicht erreichbar\n"),
+    }
+}
+
+/// Liefert alle registrierten Disk- und Partitionsnamen für `Tab`-Completion live aus `storage-drv.elf`.
+pub fn collect_device_names(_sub: &BlockSubsystem, out: &mut Vec<String>) {
+    let mut buf = alloc::vec![0u8; 4096];
+    if let Ok(rep) = call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_LIST_NAMES,
+        [0; 5],
+        &[],
+        Some(&mut buf),
+    ) {
+        if rep.status == 0 {
+            let len = (rep.words[0] as usize).min(buf.len());
+            if let Ok(s) = core::str::from_utf8(&buf[..len]) {
+                for line in s.lines() {
+                    if !line.is_empty() {
+                        out.push(String::from(line));
+                    }
+                }
+            }
         }
     }
 }

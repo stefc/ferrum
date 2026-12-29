@@ -8,7 +8,8 @@ use core::fmt::Write;
 use core::sync::atomic::Ordering;
 
 use ferrum_common::uabi::{
-    OP_PROC_CAPLS, OP_PROC_IPCBENCH, OP_PROC_IPCTRACE, OP_PROC_IPCTRACE_CTRL, OP_PROC_PS,
+    OP_PROC_CAPLS, OP_PROC_DRVKILL, OP_PROC_IPCBENCH, OP_PROC_IPCTRACE, OP_PROC_IPCTRACE_CTRL,
+    OP_PROC_PS,
 };
 
 use crate::ipc::gateways::write_text_chunk_to_lease;
@@ -149,6 +150,62 @@ pub fn dispatch(
             let text = LAST_IPCBENCH_REPORT.lock().clone();
             write_text_chunk_to_lease(&text, byte_offset, client_pml4, leases)
         }
+        OP_PROC_DRVKILL => {
+            if (rights & RIGHT_WRITE) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            let svc = match words[0] {
+                0 => crate::proc::supervisor::ServiceId::Usb,
+                1 => crate::proc::supervisor::ServiceId::Storage,
+                2 => crate::proc::supervisor::ServiceId::Vfs,
+                3 => crate::proc::supervisor::ServiceId::Audio,
+                _ => return Err(Errno::InvalidArgs),
+            };
+            let byte_offset = words[1] as usize;
+            let mut out = String::new();
+            if byte_offset == 0 {
+                let now_ms = crate::arch::irq::timer_ticks_ms().max(1);
+                match crate::proc::supervisor::inject_driver_fault_and_recover(svc, now_ms) {
+                    crate::proc::supervisor::RecoveryOutcome::Respawned {
+                        service,
+                        old_pid,
+                        new_pid,
+                        restart_count,
+                    } => {
+                        let _ = writeln!(
+                            out,
+                            "[SUPV-RESTART] {} faulted (#PF) -> DMA/IRQ teardown -> PeerDead -> respawned (pid {}:{} -> {}:{}, restarts={})",
+                            service.name(),
+                            old_pid.slot,
+                            old_pid.generation,
+                            new_pid.slot,
+                            new_pid.generation,
+                            restart_count,
+                        );
+                    }
+                    crate::proc::supervisor::RecoveryOutcome::CrashLoopHalted {
+                        service,
+                        old_pid,
+                    } => {
+                        let _ = writeln!(
+                            out,
+                            "[SUPV-HALT] {} (pid {}:{}) crash-loop brake tripped",
+                            service.name(),
+                            old_pid.slot,
+                            old_pid.generation,
+                        );
+                    }
+                    crate::proc::supervisor::RecoveryOutcome::NotSupervised => {
+                        let _ = writeln!(
+                            out,
+                            "[DRVKILL] service '{}' not loaded in supervisor",
+                            svc.name()
+                        );
+                    }
+                }
+            }
+            write_text_chunk_to_lease(&out, byte_offset, client_pml4, leases)
+        }
         _ => Err(Errno::InvalidArgs),
     }
 }
@@ -160,7 +217,7 @@ mod tests {
 
     #[test]
     fn proc_gateway_isolates_ro_and_ctrl_rights() {
-        for ctrl_op in [OP_PROC_IPCTRACE_CTRL, OP_PROC_IPCBENCH] {
+        for ctrl_op in [OP_PROC_IPCTRACE_CTRL, OP_PROC_IPCBENCH, OP_PROC_DRVKILL] {
             assert_eq!(
                 dispatch(
                     KernelServiceKind::ProcGateway,

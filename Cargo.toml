@@ -22,10 +22,14 @@ members = [
     "crates/cpuutils",
     "crates/kbdutils",
     "crates/hudutils",
+    "crates/usb-drv",
+    "crates/storage-drv",
+    "crates/vfs-server",
+    "crates/audio-drv",
 ]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

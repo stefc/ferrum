@@ -2,7 +2,7 @@
 """Automatisierte Headless-QEMU/OVMF-Smoke-Matrix für FerrumOS (`[TD-10]`, `[TD-15]`).
 
 Prüft über `COM1` (mit GPT/FAT32-Image, ohne `vvfat`):
-- `a1278`: AHCI + xHCI/EHCI + Dual-Partition FAT32/exFAT (`-smp 2` & `-smp 1` sowie High-RAM `-m 5G -smp 2` `ZoneNormal + AP1`)
+- `a1278`: AHCI + xHCI/EHCI + Dual-Partition FAT32/exFAT (`-smp 2`, `-smp 1`, `-smp 4,cores=2,threads=2` HT sowie High-RAM `-m 5G -smp 2` `ZoneNormal + AP1`)
 - `a1502`: NVMe 512 B & 4Kn auf Root-Port Bus 04 (`-smp 2` & `-smp 1`)
 - `a1181`: `-cpu core2duo` (TCG ohne KVM) + OHCI-Bulk (`-smp 2` & `-smp 1`)
 """
@@ -262,7 +262,7 @@ def main() -> int:
         def base_cmd(
             vars_copy: Path,
             boot_copy: Path | None,
-            smp: int,
+            smp: int | str,
             accel_args: list[str],
             mem: str = "512M",
         ) -> list[str]:
@@ -310,7 +310,7 @@ def main() -> int:
         ]
 
         interactive_ring3_cmds: list[tuple[str, list[str]]] = [
-            ("version", ["FerrumOS v0.11.", "kernel.a1278", "BootInfo ABI v7"]),
+            ("version", ["FerrumOS v0.12.", "kernel.a1278", "BootInfo ABI v8"]),
             (
                 "utils",
                 [
@@ -364,10 +364,51 @@ def main() -> int:
                 ["[FS] /boot/efi/FERRUM.TXT kind=File", "[PROC] 'stat' exited with code=0"],
             ),
             (
+                "ipcbench",
+                [
+                    "[IPCBENCH]",
+                    "ClockPage Seqlock read",
+                    "Cold spawn->date->park",
+                    "Warm rebirth->date->park",
+                    "Ring-3 mem (RPC+Lease)",
+                ],
+            ),
+            (
+                "ipcbench",
+                [
+                    "[IPCBENCH]",
+                    "ClockPage Seqlock read",
+                    "Cold spawn->date->park",
+                    "Warm rebirth->date->park",
+                    "Ring-3 mem (RPC+Lease)",
+                ],
+            ),
+            (
                 "faulttest",
                 ["[PROC] 'faulttest' isolated Ring-3 fault: vec=14", "0 kernel impact"],
             ),
-            ("version", ["FerrumOS v0.11.", "kernel.a1278"]),
+            (
+                "run schedtest",
+                [
+                    "[SCHED-TEST] topo",
+                    "[SCHED-TEST] preempt_loop OK",
+                    "[SCHED-TEST] lazy_cr3_ipc OK",
+                    "[SCHED-TEST] fault_shootdown OK",
+                    "[SCHED-TEST] smp_ipi OK",
+                    "[SCHED-TEST] PASS",
+                ],
+            ),
+            (
+                "ipcbench",
+                [
+                    "[IPCBENCH]",
+                    "ClockPage Seqlock read",
+                    "Cold spawn->date->park",
+                    "Warm rebirth->date->park",
+                    "Ring-3 mem (RPC+Lease)",
+                ],
+            ),
+            ("version", ["FerrumOS v0.12.", "kernel.a1278"]),
         ]
 
         cases: list[
@@ -409,6 +450,69 @@ def main() -> int:
                 f"[SKIP] a1278 (High-RAM 5G ZoneNormal + AP1 + Ring3) -smp 2 "
                 f"(has_kvm={has_kvm}, MemAvailable={avail_mib} MiB < 6144 MiB)"
             )
+        ht_sched_cmds: list[tuple[str, list[str]]] = [
+            (
+                "run schedtest",
+                [
+                    "[SCHED-TEST] topo",
+                    "online_cpus=4",
+                    "bsr_ok=1",
+                    "[SCHED-TEST] preempt_loop OK",
+                    "[SCHED-TEST] lazy_cr3_ipc OK",
+                    "[SCHED-TEST] fault_shootdown OK",
+                    "[SCHED-TEST] smp_ipi OK",
+                    "tlb_ack_mask=0xe",
+                    "[SCHED-TEST] PASS",
+                ],
+            ),
+        ]
+        sched_single_cmds: list[tuple[str, list[str]]] = [
+            (
+                "run schedtest",
+                [
+                    "[SCHED-TEST] topo",
+                    "online_cpus=1",
+                    "bsr_ok=1",
+                    "[SCHED-TEST] preempt_loop OK",
+                    "[SCHED-TEST] lazy_cr3_ipc OK",
+                    "[SCHED-TEST] fault_shootdown OK",
+                    "[SCHED-TEST] smp_ipi SKIP",
+                    "[SCHED-TEST] PASS",
+                ],
+            ),
+        ]
+
+        # Explizite Hyper-Threading-Topologie (2C/4T) auf A1278 inkl. All-AP-Bring-up & schedtest!
+        v_ht = tmp / "vars-a1278-ht4.fd"
+        b_ht = tmp / "boot-a1278-ht4.img"
+        shutil.copy2(ovmf_vars_src, v_ht)
+        shutil.copy2(img, b_ht)
+        c_ht = base_cmd(v_ht, b_ht, "4,cores=2,threads=2", kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+        ]
+        cases.append(
+            (
+                "a1278 (HT 2C/4T + schedtest) -smp 4,cores=2,threads=2",
+                c_ht,
+                [
+                    "[KERNEL]",
+                    "[SMP] AP1 online",
+                    "online_cpus=4/4",
+                    "[USB]",
+                    "/boot/efi",
+                    *ring3_markers,
+                ],
+                args.timeout,
+                ["[PROC-ERR]"],
+                ht_sched_cmds,
+            )
+        )
+
         for smp in (2, 1):
             # 1) A1278: AHCI + xHCI/EHCI + optional exFAT USB + Ring3 coreutils.elf
             v = tmp / f"vars-a1278-s{smp}.fd"
@@ -445,7 +549,7 @@ def main() -> int:
                     markers,
                     args.timeout,
                     ["[PROC-ERR]"],
-                    interactive_ring3_cmds if smp == 2 else None,
+                    interactive_ring3_cmds if smp == 2 else sched_single_cmds,
                 )
             )
 
@@ -519,6 +623,114 @@ def main() -> int:
                     None,
                 )
             )
+
+        # 4) A1502 + Intel VT-d (`intel-iommu`, M12 Phase 3): prüft DMAR-Parsing & aktive Ring-0-VT-d-Engine!
+        v_vtd = tmp / "vars-a1502-vtd.fd"
+        b_vtd = tmp / "boot-a1502-vtd.img"
+        shutil.copy2(ovmf_vars_src, v_vtd)
+        shutil.copy2(img, b_vtd)
+        c_vtd = [
+            "qemu-system-x86_64",
+            *a1502_cpu_args,
+            "-machine",
+            "q35,kernel-irqchip=split",
+            "-device",
+            "intel-iommu,intremap=off,caching-mode=on",
+            "-m",
+            "512M",
+            "-smp",
+            "2",
+            "-vga",
+            "std",
+            "-display",
+            "none",
+            "-serial",
+            "stdio",
+            "-no-reboot",
+            "-no-shutdown",
+            "-drive",
+            f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
+            "-drive",
+            f"if=pflash,format=raw,file={v_vtd}",
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro12,,1",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+            "-drive",
+            f"if=none,id=bootusb,format=raw,file={b_vtd}",
+            "-device",
+            "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+            "-drive",
+            f"if=none,id=nvme0,format=raw,file={disk_nvme_512}",
+            "-device",
+            "nvme,serial=FERRUMVTD01,drive=nvme0,logical_block_size=512,physical_block_size=512",
+        ]
+        vtd_markers = ["[KERNEL]", "[VTD] active", "[PCI]", "[USB]", "/boot/efi", *ring3_markers]
+        cases.append(
+            (
+                "a1502_vtd (Intel VT-d intel-iommu + NVMe + xHCI) -smp 2",
+                c_vtd,
+                vtd_markers,
+                max(args.timeout, 25.0),
+                ["[PROC-ERR]", "[VTD-ERR]"],
+                None,
+            )
+        )
+
+        # 5) A1278 Live-Supervisor-Fault-Recovery-Matrix (M12 Phase 6):
+        #    Prüft Preload aller 4 Treiber-ELFs (`usb-drv`, `storage-drv`, `vfs-server`, `audio-drv`)
+        #    und unterbrechungsfreien Supervisor-Neustart per `drvkill` ohne System-Reboot!
+        v_drv = tmp / "vars-a1278-drvkill.fd"
+        b_drv = tmp / "boot-a1278-drvkill.img"
+        shutil.copy2(ovmf_vars_src, v_drv)
+        shutil.copy2(img, b_drv)
+        c_drv = base_cmd(v_drv, None, 2, kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-drive",
+            f"id=sata0,file={disk_sata},format=raw,if=none",
+            "-device",
+            "ide-hd,drive=sata0,bus=ide.0",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+            "-drive",
+            f"if=none,id=bootusb,format=raw,file={b_drv}",
+            "-device",
+            "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+        ]
+        drv_markers = [
+            "[KERNEL]",
+            "[BOOTMOD] verified usb-drv.elf",
+            "[BOOTMOD] verified storage-drv.elf",
+            "[BOOTMOD] verified vfs-server.elf",
+            "[BOOTMOD] verified audio-drv.elf",
+            "/boot/efi",
+            *ring3_markers,
+        ]
+        drvkill_cmds: list[tuple[str, list[str]]] = [
+            ("drvkill usb", ["[SUPV-RESTART] usb-drv", "restarts=1"]),
+            ("drvkill storage", ["[SUPV-RESTART] storage-drv", "restarts=1"]),
+            ("drvkill vfs", ["[SUPV-RESTART] vfs-server", "restarts=1"]),
+            ("drvkill audio", ["[SUPV-RESTART] audio-drv", "restarts=1"]),
+            ("ls /boot/efi", ["EFI", "FERRUM"]),
+            ("lsblk", ["SATA-AHCI", "USB-BOT", "EFI-SYS"]),
+            ("usb", ["xHCI"]),
+            ("ps", ["[PS]"]),
+        ]
+        cases.append(
+            (
+                "a1278_drvkill (Supervisor Fault-Recovery + 4 Ring-3 Drivers) -smp 2",
+                c_drv,
+                drv_markers,
+                max(args.timeout, 25.0),
+                ["[PROC-ERR]", "[SUPV-HALT]"],
+                drvkill_cmds,
+            )
+        )
 
         failed = 0
         for name, cmd, markers, to_s, forbidden, interactive in cases:

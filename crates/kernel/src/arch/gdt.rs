@@ -118,13 +118,16 @@ struct DescriptorTablePointer {
 static mut TSS: TaskStateSegment = TaskStateSegment::empty();
 static mut GDT: GlobalDescriptorTable = GlobalDescriptorTable::empty();
 
+/// Maximale Anzahl gleichzeitig unterstützter AP-Kerne (`AP1..=AP7`, gesamt `8` CPUs mit `BSP`).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-static mut DOUBLE_FAULT_STACK_AP1: AlignedStack<DOUBLE_FAULT_STACK_SIZE> =
-    AlignedStack([0; DOUBLE_FAULT_STACK_SIZE]);
+pub const MAX_AP_CPUS: usize = 7;
+
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-static mut TSS_AP1: TaskStateSegment = TaskStateSegment::empty();
+static mut TSS_AP: [TaskStateSegment; MAX_AP_CPUS] =
+    [const { TaskStateSegment::empty() }; MAX_AP_CPUS];
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-static mut GDT_AP1: GlobalDescriptorTable = GlobalDescriptorTable::empty();
+static mut GDT_AP: [GlobalDescriptorTable; MAX_AP_CPUS] =
+    [const { GlobalDescriptorTable::empty() }; MAX_AP_CPUS];
 
 /// Liefert die `(bottom, top)`-Byte-Grenzen des dedizierten `32-KiB`-`IST1`-`#DF`-Stacks
 /// für die Sentinel-Initialisierung und Live-Watermark-Diagnose.
@@ -205,23 +208,48 @@ pub unsafe fn init() {
 #[cfg(not(target_arch = "x86_64"))]
 pub unsafe fn init() {}
 
-/// Richtet eine dedizierte 7-Einträge-GDT und TSS (inkl. eigenem `32-KiB`-`IST1`-Stack) für `AP1` ein.
+/// Aktualisiert `TSS.privilege_stack_table[0]` (`RSP0`) auf dem angegebenen logischen Kern.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn set_kernel_rsp0_for_cpu(cpu_idx: usize, rsp0: u64) {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    {
+        if cpu_idx == 0 {
+            set_kernel_rsp0(rsp0);
+        } else if cpu_idx <= MAX_AP_CPUS {
+            unsafe {
+                let pst_ptr =
+                    core::ptr::addr_of_mut!(TSS_AP[cpu_idx - 1].privilege_stack_table) as *mut u64;
+                core::ptr::write_unaligned(pst_ptr, rsp0);
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    {
+        let _ = cpu_idx;
+        set_kernel_rsp0(rsp0);
+    }
+}
+
+/// Richtet eine dedizierte 7-Einträge-GDT und TSS (inkl. eigenem `IST1`-Stack) für `AP_{cpu_idx}` ein.
 ///
 /// # Safety
-/// Darf ausschließlich auf Kern 1 (`AP1`) bei deaktivierten Interrupts (`cli`) aufgerufen werden.
+/// Darf ausschließlich auf `AP_{cpu_idx}` (`1..=7`) bei deaktivierten Interrupts (`cli`) aufgerufen werden.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-pub unsafe fn init_ap1() {
-    let bottom = unsafe { core::ptr::addr_of!(DOUBLE_FAULT_STACK_AP1.0) as usize };
-    let stack_top = (bottom + DOUBLE_FAULT_STACK_SIZE) & !0xFusize;
+pub unsafe fn init_ap(cpu_idx: usize, ist1_stack_top: u64) {
+    if cpu_idx == 0 || cpu_idx > MAX_AP_CPUS {
+        return;
+    }
+    let slot = cpu_idx - 1;
+    let stack_top = ist1_stack_top & !0xFu64;
     unsafe {
-        TSS_AP1 = TaskStateSegment::empty();
-        TSS_AP1.interrupt_stack_table[0] = stack_top as u64;
-        let tss_addr = core::ptr::addr_of!(TSS_AP1) as u64;
-        GDT_AP1 = GlobalDescriptorTable::with_tss(tss_addr);
+        TSS_AP[slot] = TaskStateSegment::empty();
+        TSS_AP[slot].interrupt_stack_table[0] = stack_top;
+        let tss_addr = core::ptr::addr_of!(TSS_AP[slot]) as u64;
+        GDT_AP[slot] = GlobalDescriptorTable::with_tss(tss_addr);
 
         let gdtr = DescriptorTablePointer {
             limit: (size_of::<GlobalDescriptorTable>() - 1) as u16,
-            base: core::ptr::addr_of!(GDT_AP1) as u64,
+            base: core::ptr::addr_of!(GDT_AP[slot]) as u64,
         };
 
         core::arch::asm!(
@@ -249,13 +277,13 @@ pub unsafe fn init_ap1() {
     }
 }
 
-/// Host-No-Op-Stub für [`init_ap1`].
+/// Host-No-Op-Stub für [`init_ap`].
 ///
 /// # Safety
 /// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 #[allow(dead_code)]
-pub unsafe fn init_ap1() {}
+pub unsafe fn init_ap(_cpu_idx: usize, _ist1_stack_top: u64) {}
 
 #[cfg(test)]
 mod tests {

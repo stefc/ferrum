@@ -149,6 +149,7 @@ pub const OP_PROC_CAPLS: u16 = 0x0002;
 pub const OP_PROC_IPCTRACE: u16 = 0x0003;
 pub const OP_PROC_IPCTRACE_CTRL: u16 = 0x0010;
 pub const OP_PROC_IPCBENCH: u16 = 0x0011;
+pub const OP_PROC_DRVKILL: u16 = 0x0012;
 
 /// `HwGateway` (Slot `13`): PCI/USB/Storage/GPT/SMC (`RIGHT_READ`) sowie Rescan/Blk-Test (`RIGHT_WRITE`).
 pub const OP_HW_PCI: u16 = 0x0001;
@@ -271,6 +272,59 @@ pub struct ExecArgsHeader {
     pub total_len: u32,
     pub _reserved: u32,
 }
+
+// --- Microkernel Phase B: Hardware-Capability Op-Codes (`PciDevice`, `IrqControl`, `DmaPool`) ---
+
+/// `PciDevice`-RPC: 32-Bit-Config-Space-Read (Offset `0..4096`, 4-Byte-aligned).
+pub const OP_PCI_READ_CFG32: u16 = 0x0101;
+/// `PciDevice`-RPC: Sicherer `COMMAND`-Write (`BME`/`MSE`/`INTX_DISABLE`; Display `class 0x03` geschützt!).
+pub const OP_PCI_WRITE_CMD_SAFE: u16 = 0x0102;
+/// `PciDevice`-RPC: MSI / MSI-X / Legacy-INTx-Aktivierung über Ring-0-Router.
+pub const OP_PCI_ENABLE_MSI_OR_INTX: u16 = 0x0103;
+/// `PciDevice`-RPC: Read-Only-BAR-Abfrage (`bar_idx` in `allowed_bars_mask`).
+pub const OP_PCI_QUERY_BAR: u16 = 0x0104;
+/// `PciDevice`-RPC: Kontrollierter 32-Bit-Config-Space-Write auf eigenen Nicht-Display-BDF
+/// (`offset >= 0x40` für PMCSR/USBLEGSUP/TCSEL/Intel-xHCI-Routing oder Audio-BAR0-Restore).
+pub const OP_PCI_WRITE_CFG32_DEV: u16 = 0x0105;
+
+/// `IrqControl`-RPC: Bindet `(endpoint_handle, pulse_bit)` an den IRQ-Vektor.
+pub const OP_IRQ_BIND_PULSE: u16 = 0x0201;
+/// `IrqControl`-RPC: Quittiert Level-`INTx` und demaskiert den I/O-APIC-Pin unter `IOAPIC_LOCK`.
+pub const OP_IRQ_ACK: u16 = 0x0202;
+/// `IrqControl`-RPC: Maskiert den IRQ-Vektor explizit.
+pub const OP_IRQ_MASK: u16 = 0x0203;
+
+/// `DmaPool`-RPC: Alloziert physisch zusammenhängende `ZoneDma32`-Seiten (`Order 0..=10`) + VT-d-Mapping.
+pub const OP_DMA_ALLOC: u16 = 0x0301;
+/// `DmaPool`-RPC: Gibt eine `DmaMem`-Allokation (`VT-d`-Unmap + `IOTLB`-Flush → Buddy-Free) frei.
+pub const OP_DMA_FREE: u16 = 0x0302;
+/// `DmaPool`-RPC: Liefert `(dma_phys, pages, domain_id)` zu einem `DmaMem`-Handle.
+pub const OP_DMA_QUERY: u16 = 0x0303;
+/// `DmaPool`-RPC: Alloziert `ZoneDma32`-Seiten, mappt in `VT-d` UND direkt in User-`PML4` (ohne Handle-Verbrauch).
+/// Antwort: `[dma_id, dma_phys, user_vaddr, pages, 0]`.
+pub const OP_DMA_ALLOC_MAPPED: u16 = 0x0304;
+/// `DmaPool`-RPC: Entmappt User-`PML4` + `VT-d` + gibt `ZoneDma32`-Frames anhand `dma_id` frei.
+pub const OP_DMA_FREE_BY_ID: u16 = 0x0305;
+
+/// `HeapPool`-RPC: Alloziert und mappt `words[0]` anonyme RW+NX-4-KiB-Seiten im User-Heap-Fenster.
+/// Antwort: `[user_vaddr, mapped_pages, total_used_pages, max_pages, 0]`.
+pub const OP_HEAP_ALLOC_PAGES: u16 = 0x0310;
+
+/// Feste Capability-Slots für Ring-3-Treiber-Server (`usb-drv`, `storage-drv`, `vfs-server`, `audio-drv`).
+pub const CAP_DRV_HEAP_POOL: u32 = 15;
+pub const CAP_DRV_DMA_POOL: u32 = 16;
+pub const CAP_DRV_XFER_SHMEM: u32 = 17;
+pub const CAP_DRV_PEER_SHMEM: u32 = 18;
+pub const CAP_DRV_PEER_EP: u32 = 19;
+/// Ab Slot `20` (`20..32`) liegen gerätespezifische Hardware-Capabilities (`PciDevice`, `DeviceMmio`, `IrqControl`).
+pub const CAP_DRV_HW_BASE: u32 = 20;
+
+/// Größe eines Treiber-`SharedMem`-Transferfensters (`16` Seiten = `64 KiB` für Block-/VFS-Bursts).
+pub const DRV_XFER_SHMEM_PAGES: usize = 16;
+pub const DRV_XFER_SHMEM_BYTES: usize = DRV_XFER_SHMEM_PAGES * 4096;
+
+/// Einheitlicher Test-Fault-Opcode für `drvkill <usb|storage|vfs|audio>` auf allen 4 Ring-3-Treibern.
+pub const OP_DRV_INJECT_FAULT_COMMON: u16 = 0x00FF;
 
 const _: () = {
     assert!(core::mem::size_of::<CommandDescriptor>() == 128);

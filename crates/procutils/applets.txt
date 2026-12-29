@@ -12,3 +12,4 @@ ipctrace=applet_ipctrace:0x00030001:4
 ipcbench=applet_ipcbench:0x00030001:4
 sched=applet_sched:0x00000009:4
 faulttest=applet_faulttest:0x00000001:4
+drvkill=applet_drvkill:0x00030001:4

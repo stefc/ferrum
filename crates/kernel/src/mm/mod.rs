@@ -16,6 +16,7 @@ pub mod reclaim;
 pub mod slub;
 pub mod stack_probe;
 pub mod sync;
+pub mod vtd;
 
 pub use paging::{kernel_virt_to_phys, DIRECT_PHYS_MAP_OFFSET, KERNEL_VIRT_OFFSET};
 pub use reclaim::ReclaimStats;

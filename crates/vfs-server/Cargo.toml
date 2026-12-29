@@ -1,0 +1,25 @@
+[package]
+name = "ferrum-vfs-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ed25519-signierter hardwarefreier Ring-3-Dateisystem-Server vfs-server.elf (FAT32 RO & exFAT RW)"
+
+[lib]
+name = "ferrum_vfs_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vfs-server"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrum-common = { path = "../common" }
+ferrum-hal-fs = { path = "../hal-fs", default-features = false, features = ["fat32", "exfat"] }
+ferrum-hal-storage = { path = "../hal-storage", default-features = false }
+ferrum-user-rt = { path = "../user-rt", features = ["alloc"] }
+
+[lints]
+workspace = true

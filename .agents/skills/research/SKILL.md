@@ -39,8 +39,11 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
 ## 2. Cleanroom-Recherche & Planungsdokument (`docs/<slug>-plan.md`)
 
 1. **Code-IST- & Invarianten-Audit:**
-   - Prüfe den aktuellen Codebestand (auf `dev` bzw. `<wt>`), `AGENTS.md`, `docs/roadmap.md` und
-     `docs/backlog-plan.md` (höchste vergebene `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Nummer).
+   - Prüfe den aktuellen Codebestand (auf `<orig>`/`dev` **und** `<wt>`), `AGENTS.md`, `docs/roadmap.md`
+     sowie die höchste vergebene `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Nummer über **beide** Worktrees
+     hinweg (`rg -o "\[(TD|PERF|UX)-[0-9]+\]" <orig>/docs/backlog-plan.md <wt>/docs/backlog-plan.md | sort -u` →
+     `max(dev, research) + 1`), damit langlebige `research`-Commits beim späteren Merge niemals mit
+     Milestone-Closeout-Tickets auf `dev` kollidieren.
    - Wahre das **Cleanroom-Prinzip** (`MIT OR Apache-2.0`: für öffentlich dokumentierte UNIX-/CLI-Optionen
      bei Bedarf nach öffentlichen Manpages / POSIX-Spezifikationen im Internet via `search_web` suchen —
      niemals lokale Host-Binaries per `--help`/`strings`/Disassembly oder GPL-Quellen inspizieren) sowie alle
@@ -53,9 +56,18 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
      ```markdown
      **Tracking:** Backlog-Ticket `[<ID>]` ([`docs/backlog-plan.md`](backlog-plan.md)) · GitHub-Issue [#<N>](https://github.com/stefc/ferrum/issues/<N>)
      ```
-   - Gehört eine Skizze als PNG zur Planung, lege sie unter `<wt>/assets/<slug>.png` ab und binde
-     sie im Detailplan relativ (`../assets/<slug>.png`) ein.
-   - **Monochrome Blueprint-/Sequenzdiagramm-Skizzen (`assets/<slug>.png`):**
+   - **Optionale Skizze (`assets/<slug>.png` — nicht immer notwendig!):**
+     - Eine PNG-Skizze ist **keine Pflicht** und wird nur dann erstellt, wenn das Ticket tatsächlich
+       visuell oder strukturell davon profitiert (z. B. komplexe Mehrkomponenten-Sequenzen,
+       Speicher-/Dateiformat-Layouts, UI-/Rendering-Entwürfe) oder der Nutzer ausdrücklich eine
+       Skizze wünscht.
+     - Bei kleinen, linearen oder selbsterklärenden Tickets (z. B. einzelne CLI-Optionen, kleine
+       Bugfixes, Config-/Doku-Anpassungen, überschaubare Folge-Tickets) **entfällt** das PNG bewusst:
+       Es genügt kompakter Text (ggf. ein kurzes Code-Snippet oder Mermaid-Diagramm im Detailplan),
+       und im GitHub-Ticket steht oben schlicht der `<= 4`-Sätze-Absatz ohne Bild-Tabelle.
+     - Wird eine Skizze erstellt, lege sie unter `<wt>/assets/<slug>.png` ab und binde sie im
+       Detailplan relativ (`../assets/<slug>.png`) ein.
+   - **Monochrome Blueprint-/Sequenzdiagramm-Skizzen (sofern erstellt, `assets/<slug>.png`):**
      - Stil: Monochromes technisches Diagramm auf hellem Punktraster-Papier (`#f7f7f5` + Punktraster,
        schraffierte Schattenboxen, Phasen-Klammern links, zwei schraffierte Zusammenfassungs-Karten unten;
        Referenz: `assets/bootloader-pe-signing-sequence.png`).
@@ -89,8 +101,10 @@ Reihenfolge zur Vermeidung eines Henne-Ei-Problems zwischen Ticketnummer `#<N>` 
      sowie die gewünschten Labels (z. B. `enhancement`). Notiere die vergebene Nummer `#<N>` und Node-ID.
 2. **Markdown-Dateien finalisieren, prüfen, committen & pushen:**
    - Trage `#<N>` in `<wt>/docs/<slug>-plan.md` und `<wt>/docs/backlog-plan.md` ein.
-   - Prüfe auf verbotene lokale Pfade:
+   - Prüfe auf verbotene lokale Pfade und sauberen Zeilenumbruch (`<= 110` Zeichen für Fließtext/Listen/Alerts):
      ```bash
+     python3 scripts/wrap-markdown.py -w 110 <wt>/docs/<slug>-plan.md <wt>/docs/backlog-plan.md
+     python3 scripts/wrap-markdown.py -w 110 --check <wt>/docs/<slug>-plan.md <wt>/docs/backlog-plan.md
      ! rg -n "file://|/home/" <wt>/docs/<slug>-plan.md <wt>/docs/backlog-plan.md
      ```
    - Stage **ausschließlich** die zu diesem Thema gehörenden Dateien (`docs/<slug>-plan.md`,

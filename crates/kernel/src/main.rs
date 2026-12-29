@@ -54,22 +54,8 @@ mod tty;
 use core::fmt::Write;
 use core::panic::PanicInfo;
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_common::audio_dt::Song;
 use ferrum_common::splash::BootScreenRenderer;
 use ferrum_common::{BootAnimState, BootInfo, BootMode};
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_hal::audio::AudioOutput;
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -207,7 +193,7 @@ fn build_renderer_boxed(
     Some(alloc::boxed::Box::new(r))
 }
 
-/// Übernimmt den laufenden Audio-Ring-DMA-Stream samt `Song`-Instanz vom Bootloader.
+/// Startet `audio-drv.elf` in Ring 3 und übergibt den laufenden HDA-Boot-Handoff (`0` HAL in Ring 0!).
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -215,33 +201,8 @@ fn build_renderer_boxed(
     feature = "target-a1502"
 ))]
 #[inline(never)]
-fn resume_audio_handoff(
-    boot_info: &BootInfo,
-    plat: &mut KernelHalPlatform,
-) -> Option<(AudioOutput, *mut Song)> {
-    let now_tsc = read_tsc();
-    let mut handoff = boot_info.audio;
-    if handoff.sd_base != 0 {
-        handoff.sd_base = mm::phys_to_virt(handoff.sd_base) as u64;
-    }
-    if handoff.pcm_phys != 0 {
-        handoff.pcm_phys = mm::phys_to_virt(handoff.pcm_phys) as u64;
-    }
-    let song_ptr = if boot_info.audio.song_addr != 0 {
-        mm::phys_to_virt(boot_info.audio.song_addr) as *mut Song
-    } else {
-        core::ptr::null_mut()
-    };
-    let out = AudioOutput::resume_from_handoff(&handoff, now_tsc)?;
-    if song_ptr.is_null() {
-        return None;
-    }
-    let mut pci = X86PortPciBus;
-    if out.ensure_pci_mmio_ready(&mut pci, plat) {
-        serial_write_str("[KERNEL] Audio PCI/MMIO/SD_CTL.RUN reaktiviert!\n");
-    }
-    serial_write_str("[KERNEL] Audio-Handoff aktiv (Ring-DMA + Song uebernommen)\n");
-    Some((out, song_ptr))
+fn resume_audio_handoff(boot_info: &BootInfo) -> drivers::audio_client::AudioDriverClient {
+    drivers::audio_client::AudioDriverClient::start_from_boot_info(boot_info)
 }
 
 /// Ergebnis der Vor-Heap-Bootsteps (`6..7`), kompakt für die Übergabe an M5.
@@ -411,8 +372,86 @@ fn run_pre_mm_steps(
     }
 }
 
+/// Protokolliert den SMP-/SMT-Bring-up-Status in einem eigenen Stack-Frame.
+#[inline(never)]
+fn log_smp_status(ap1_online: bool, online_cpus: u32) {
+    if ap1_online {
+        let topo = arch::topology::topology();
+        let mut smsg = StackBuf::<160>::new();
+        let _ = writeln!(
+            smsg,
+            "[SMP] AP1 online – online_cpus={}/{} (cores={} smt={} leaf0b={}) paralleles GLYPH_ATLAS-Prebake gestartet",
+            online_cpus,
+            topo.logical_count,
+            topo.phys_core_count,
+            u8::from(topo.smt_enabled),
+            u8::from(topo.used_leaf_0b),
+        );
+        serial_write_str(smsg.as_str());
+    } else {
+        serial_write_str("[SMP] Single-Core-Modus (AP1 nicht verfuegbar)\n");
+    }
+}
+
+/// Protokolliert den Stufe-A-BootCode-Reclaim in einem eigenen Stack-Frame (`[TD-33]`).
+#[inline(never)]
+fn log_stage_a_boot_code_reclaim(reclaimed_code_pages: u64, tty_srv: &mut tty::TtySessionServer) {
+    let mut rmsg = StackBuf::<128>::new();
+    let _ = writeln!(
+        rmsg,
+        "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode; BootServicesCode reserved)",
+        reclaimed_code_pages,
+        reclaimed_code_pages.saturating_mul(4)
+    );
+    serial_write_str(rmsg.as_str());
+    tty_srv.push_log_str(rmsg.as_str());
+}
+
+/// Protokolliert den Intel-`VT-d`-Initialisierungsstatus in einem eigenen Stack-Frame (`Phase 3`).
+#[inline(never)]
+fn log_vtd_init_status(vtd: &mm::vtd::VtdSummary, tty_srv: &mut tty::TtySessionServer) {
+    let mut vmsg = StackBuf::<160>::new();
+    match vtd.mode {
+        mm::vtd::VtdMode::ActiveDomains => {
+            let _ = writeln!(
+                vmsg,
+                "[VTD] active drhd=0x{:X} ver=0x{:X} gsts=0x{:08X} sl={}L coherent={} cm={} rmrr={}",
+                vtd.drhd_phys,
+                vtd.version,
+                vtd.gsts,
+                vtd.levels,
+                u8::from(vtd.coherent),
+                u8::from(vtd.caching_mode),
+                vtd.rmrr_count,
+            );
+        }
+        mm::vtd::VtdMode::BypassDirectDma32 => {
+            let _ = writeln!(
+                vmsg,
+                "[VTD] mode=bypass (no DMAR table, ZoneDma32 direct DMA)"
+            );
+        }
+    }
+    serial_write_str(vmsg.as_str());
+    tty_srv.push_log_str(vmsg.as_str());
+}
+
+/// Legt `AcpiInfo` direkt auf dem Heap ab, um das Stack-Frame von `init_acpi_and_runtime`
+/// deutlich unter `1.400 B` zu halten (`[TD-33]`).
+#[inline(never)]
+fn init_acpi_boxed(rsdp_addr: u64) -> alloc::boxed::Box<arch::acpi::AcpiInfo> {
+    let raw = unsafe {
+        alloc::alloc::alloc_zeroed(core::alloc::Layout::new::<arch::acpi::AcpiInfo>())
+            as *mut arch::acpi::AcpiInfo
+    };
+    assert!(!raw.is_null(), "OOM allocating AcpiInfo");
+    let mut boxed = unsafe { alloc::boxed::Box::from_raw(raw) };
+    arch::acpi::init_into(rsdp_addr, &mut boxed);
+    boxed
+}
+
 /// Führt nach `mm::init()` die ACPI-/APIC-/Timer-Initialisierung und die Heap-Allokation
-/// von `KernelRuntimeState` in einem eigenen, schlanken Stack-Frame aus.
+/// von `KernelRuntimeState` in einem eigenen, schlanken Stack-Frame aus (`<= 1.400 B`).
 #[inline(never)]
 fn init_acpi_and_runtime(
     boot_info: &BootInfo,
@@ -422,21 +461,11 @@ fn init_acpi_and_runtime(
     tty_srv: &mut tty::TtySessionServer,
 ) -> alloc::boxed::Box<KernelRuntimeState> {
     // ---- M5: ACPI-Parser, ACPI-Reclaim, Stufe-A BootCode-Reclaim, PIC/APIC/I/O-APIC & 1000-Hz-Timer ----
-    let acpi_info_tmp = arch::acpi::init(boot_info.rsdp_addr);
+    let acpi_info_box = init_acpi_boxed(boot_info.rsdp_addr);
     let reclaimed_acpi_pages = mm::reclaim_acpi_memory(boot_info);
     let reclaimed_code_pages = mm::reclaim_boot_code_memory(boot_info);
-    {
-        let mut rmsg = StackBuf::<128>::new();
-        let _ = writeln!(
-            rmsg,
-            "[MM] stage-a boot_code reclaim: +{} pg (+{} KiB from EfiLoaderCode; BootServicesCode reserved)",
-            reclaimed_code_pages,
-            reclaimed_code_pages.saturating_mul(4)
-        );
-        serial_write_str(rmsg.as_str());
-        tty_srv.push_log_str(rmsg.as_str());
-    }
-    let irq_init = unsafe { arch::init_interrupts_and_timer(&acpi_info_tmp, tsc_hz) };
+    log_stage_a_boot_code_reclaim(reclaimed_code_pages, tty_srv);
+    let irq_init = unsafe { arch::init_interrupts_and_timer(&acpi_info_box, tsc_hz) };
     let irq_start_tsc = read_tsc();
     let boot_irq_offset_ms = boot_info
         .anim
@@ -453,19 +482,21 @@ fn init_acpi_and_runtime(
             1.0f32
         };
         media_worker::MEDIA_CHANNEL.request_atlas_prebake(scale);
-        serial_write_str("[SMP] AP1 online – paralleles GLYPH_ATLAS-Prebake gestartet\n");
-    } else {
-        serial_write_str("[SMP] Single-Core-Modus (AP1 nicht verfuegbar)\n");
     }
+    log_smp_status(irq_init.ap1_online, irq_init.online_cpus);
     let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
     proc::init();
     log_acpi_and_irq_init(
-        &acpi_info_tmp,
+        &acpi_info_box,
         reclaimed_acpi_pages,
         &irq_init,
         irq_if_flag,
         tty_srv,
     );
+    let vtd_summary = mm::vtd::init(&acpi_info_box);
+    log_vtd_init_status(&vtd_summary, tty_srv);
+    let _boot_mods = proc::supervisor::ingest_boot_modules(boot_info);
+    drop(acpi_info_box);
 
     let serial_client = tty::SerialTtyClient::probe();
     let mut rt = alloc_kernel_runtime_state(
@@ -633,7 +664,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         feature = "target-a1425",
         feature = "target-a1502"
     ))]
-    let mut audio_ctx = resume_audio_handoff(boot_info, &mut plat);
+    let mut audio_ctx = resume_audio_handoff(boot_info);
 
     #[cfg(any(
         feature = "target-a1181",
@@ -686,9 +717,8 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             feature = "target-a1425",
             feature = "target-a1502"
         ))]
-        if let Some((ref mut ao, sp)) = audio_ctx {
-            let song = unsafe { &mut *sp };
-            ao.pump(song, &plat);
+        {
+            let _ = audio_ctx.pump(8);
         }
     });
 

@@ -1,0 +1,4 @@
+# Signiertes Manifest für den Ring-3-Massenspeicher-Treiber `storage-drv.elf` (`APP1` -> `PT_NOTE`).
+# Format: <applet_name>=<symbol>:<required_caps_hex>:<stack_pages>
+
+storage-drv=drv_main:0x00000005:8

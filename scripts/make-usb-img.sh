@@ -9,8 +9,8 @@ ICON_SRC="${SCRIPT_DIR}/../assets/ferrum.png"
 VOLUME_ICON="${SCRIPT_DIR}/../assets/VolumeIcon.icns"
 ICON_SCRIPT="${SCRIPT_DIR}/make-volume-icon.sh"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
-BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.11.0)}"
-BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.11.0)}"
+BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.12.0)}"
+BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.12.0)}"
 EXFAT_SIZE_MIB="${EXFAT_SIZE_MIB:-0}"
 EXFAT_PARTLABEL="${EXFAT_PARTLABEL:-FERRUM-TEST}"
 EXFAT_LABEL="${EXFAT_LABEL:-FERRUM-DATA}"
@@ -20,6 +20,7 @@ OUT_IMG="${2:-}"
 KERNELS_DIR="${3:-${SCRIPT_DIR}/../target/kernels}"
 EFI32_BIN="${4:-$(dirname "${EFI_BIN}")/ferrumOs.efi32}"
 USERUTILS_PATH="${5:-${SCRIPT_DIR}/../target/userutils}"
+DRIVERS_PATH="${6:-${SCRIPT_DIR}/../target/drivers}"
 
 if [[ -z "${EFI_BIN}" || -z "${OUT_IMG}" ]]; then
   echo "Verwendung: $0 <ferrumOs.efi64> <output.img> [kernels-dir] [ferrumOs.efi32]" >&2
@@ -117,6 +118,25 @@ elif [[ -f "${USERUTILS_PATH}" ]]; then
   mmd -i "${PART_IMG}" ::/EFI/FERRUM
   mcopy -i "${PART_IMG}" "${USERUTILS_PATH}" "::/EFI/FERRUM/$(basename "${USERUTILS_PATH}")"
   UTIL_COUNT=1
+fi
+
+# Signierte Ring-3-Treiber-Server (`usb-drv.elf`, `storage-drv.elf`, `vfs-server.elf`, `audio-drv.elf`)
+# unter ::/EFI/FERRUM/DRV/ ablegen (werden vom Bootloader in BootModuleTable vorgeladen).
+DRV_COUNT=0
+if [[ -d "${DRIVERS_PATH}" ]]; then
+  shopt -s nullglob
+  DRV_FILES=("${DRIVERS_PATH}"/*.elf)
+  shopt -u nullglob
+  if [[ "${#DRV_FILES[@]}" -gt 0 ]]; then
+    if [[ "${UTIL_COUNT}" -eq 0 ]]; then
+      mmd -i "${PART_IMG}" ::/EFI/FERRUM
+    fi
+    mmd -i "${PART_IMG}" ::/EFI/FERRUM/DRV
+    for delf in "${DRV_FILES[@]}"; do
+      mcopy -i "${PART_IMG}" "${delf}" "::/EFI/FERRUM/DRV/$(basename "${delf}")"
+      DRV_COUNT=$((DRV_COUNT + 1))
+    done
+  fi
 fi
 
 # Optional kleine Kennungsdatei mit Version ablegen

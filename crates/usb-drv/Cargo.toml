@@ -1,0 +1,20 @@
+[package]
+name = "ferrum-usb-drv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ed25519-signierter Ring-3-USB-Treiber-Server usb-drv.elf (xHCI -> EHCI -> OHCI, HID & USB-BOT)"
+
+[[bin]]
+name = "usb-drv"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrum-common = { path = "../common" }
+ferrum-hal-usb = { path = "../hal-usb", default-features = false, features = ["ehci", "xhci", "ohci", "storage"] }
+ferrum-user-rt = { path = "../user-rt", features = ["alloc"] }
+
+[lints]
+workspace = true

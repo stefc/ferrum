@@ -44,6 +44,25 @@ bereits in der Planungs- und QEMU-Phase abzufangen.
 4. **Linux-/BSD-Quirk-Abgleich pro Ziel-PCI-ID:**
    - Vorab gezielt nach Quirks für unsere exakten PCI-IDs in Linux (`drivers/*/*-pci.c`,
      `pci-quirks.c`) suchen (BIOS/SMI-Ownership-Handoff, Reset-Settle-Zeiten, Mux-Register).
+5. **Real-Hardware-Latenz auf Legacy-Bussen (`EHCI` & Renesas-SMC `A1181`):**
+   - **USB-2.0-EHCI-Bulk-Latenz:** Sektorweises Lesen (`512 B` pro SCSI-`READ(10)`) ist in QEMU
+     unsichtbar, verursacht aber auf realem `MCP79`-EHCI (`A1181`) beim Laden mehrerer ELFs
+     zweistellige Bootzeiten (`13,4 s`). Dateien auf FAT32/exFAT immer über zusammenhängende
+     Multi-Sektor-Extent-Bursts (bis `64 KiB` pro `read_blocks`) + FAT-Sektor-Cache lesen.
+   - **Renesas `H8S/2117` SMC (`MacBook5,2`):** Deutlich langsamer als neuere Intel-MacBook-SMCs —
+     vor **und** nach jedem Key `wait_smc_idle` mit `16-µs`-LPC-Settle-Pacing und `16-ms`-Timeout
+     nutzen, `B0*`-Battery-Keys per Auto-Endianness + `BRSC`-Fallback dekodieren und bereits
+     erfolgreiche Keys über `succeeded_keys_mask` gegen spätere Einzel-Timeouts schützen.
+6. **CPU-Generationsgrenzen & Hyper-Threading (`A1181` `2C/2T` .. `A1708` `2C/4T`) bei SMP/Scheduler/Timer:**
+   - **Kein `LZCNT`/`TZCNT` vor Haswell (`A1502`):** Auf `A1181`–`A1425` dekodiert `F3 0F BD` ohne `#UD` still als `REP BSR` → für Prioritäts-/Idle-Bitmaps explizit `BSR`/`BSF` (`mask != 0`) nutzen.
+   - **`ARAT` & Idle-States:** Vor Schlafzuständen jenseits `C1` zwingend `CPUID.06H:EAX[2]` (`ARAT`) prüfen (`A1181` ohne `ARAT` → nur `STI; HLT`, sonst stoppt der Local-APIC-Timer!).
+   - **Hyper-Threading (`2C/4T` auf `A1278`..`A1708`):** SMT-Siblings über `CPUID.0BH` (`01H`/`04H`-Fallback auf `A1181`) statt starrer APIC-ID-XOR-Masken ermitteln, Prozesse per Core-Spreading zuerst auf freie physische Kerne verteilen (`idle_phys` vor `idle_logical`), Spinlocks mit `PAUSE` versehen und TLB-Shootdowns pro logischem HT-Thread adressieren.
+   - **APIC & FPU:** Voraktiviertes `x2APIC` (`IA32_APIC_BASE.EXTD` auf `A1502`/`A1708`) neben `xAPIC`-MMIO abfangen; `FXSAVE64` (`512 B`, `A1181`) strikt von `XSAVE`/`XSAVEOPT` (`CPUID.0DH`, `align(64)`) trennen.
+   - **Paralleles Multi-AP-Bring-up:** `INIT-SIPI-SIPI`-Wartezeiten für `AP2..AP_{N-1}` auf `2C/4T`-Systemen nach Möglichkeit überlappen statt sequenziell abzuwarten (verhindert `+80..120 ms` `stage9_ms`-Aufschlag).
+7. **Ring-3-Total-Isolation, `TSS.rsp0`-Stack-Vertrag & Eviction-Tests (bei `proc/`/`ipc/`/`irq/`/`syscall/`):**
+   - **Kein Fallthrough-Crash bei `CS & 3 == 3`:** Ein Ring-3-Fault darf niemals über `return false` in `panic::handle_exception` eskalieren (`#18`). Rücksprung-/Fault-Kontexte (`RING0_RETURN_CTX`, `KERNEL_FPU_SAVE`) gehören **per-CPU bzw. auf einen Nesting-Stack**, niemals in einen einzelnen globalen `static mut`-Slot.
+   - **Exklusiver Interrupt-Stack (`TSS.rsp0` / `PerCpu.kernel_rsp`):** Jedes Ring-3-Eintritts-Trampolin (inkl. Diagnostik-/Test-Stubs wie `run_raw_ring3_stub`) muss `TSS.rsp0` auf einen eigenen, ungeteilten `16-KiB`-Guard-Stack richten — niemals auf `__stack_top` eines aktiven Caller-Frames, sonst überschreibt ein präemptiver `0x30`-Timer-IRQ Live-Variablen des Callers.
+   - **Destruktive Lifecycle-Pfade einplanen:** Bei Caches, Pools und Page-Tables (`ParkedPool`, `VerifiedElf`, `Lazy-TLB`) vorab nicht nur den Happy-Path, sondern explizit **Eviction + direkte Wiederbenutzung** (`shrink_parked_oom` → Cold-Spawn → Warm-Rebirth → Fault) als Pflicht-Testfall definieren.
 
 ## 2. QEMU-Topologie: Jeder Treiberpfad muss lokal DMA ausführen
 
@@ -53,8 +72,10 @@ Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf ec
   Full-Speed-`usb-hub` direkt an `ehci.0`).
 - **Storage (ab M8):** Sowohl `ICH9 AHCI` als auch `-device nvme` ausschließlich mit separaten
   temporären Test-Images (`/tmp/*.raw`) in QEMU einbinden (niemals echte Host-/Mac-Volumes!).
-- **Core-2-Duo-ISA-Gate (`A1181`):** `BOOTIA32.EFI` und `x86_64-unknown-none-core2/release/ferrum-kernel`
-  per `/usr/bin/llvm-objdump -d` auf `0` AVX/VEX/SSE4.1-Instruktionen prüfen.
+- **Core-2-Duo- & Ivy-Bridge-ISA-Gate (`A1181`–`A1425`):** `BOOTIA32.EFI` und `x86_64-unknown-none-core2/release/ferrum-kernel`
+  per `/usr/bin/llvm-objdump -d` auf `0` AVX/VEX/SSE4.1/`invpcid`-Instruktionen sowie `core2`- **und**
+  `ivy/ferrum-kernel` auf `0` `lzcnt`/`tzcnt`-Instruktionen prüfen; SMP-/Scheduler-Änderungen zusätzlich
+  mit expliziter QEMU-HT-Topologie (`-smp 4,cores=2,threads=2`) testen.
 - **QEMU-`-smbios`- & Image-Pfad-Stolpersteine:** In `-smbios`-Argumenten müssen Kommas in
   Apple-Modellstrings verdoppelt werden (`MacBookPro9,,2`, `MacBookPro12,,1`, `MacBook5,,2`).
   Beim Prüfen von `target/ferrumos.img` per `mcopy` liegen `.disk_label*` unter `::/EFI/BOOT/`.
@@ -93,6 +114,6 @@ werden kann, muss jeder neue Hardware-Treiber diese zwei Diagnose-Regeln erfüll
    - `EFI/BOOT/BOOTX64.EFI` + `EFI/BOOT/BOOTIA32.EFI`
    - **`System/Library/CoreServices/boot.efi`** (+ `.disk_label*`), falls das Verzeichnis existiert
      (Apple EFI bootet diesen Pfad vorrangig vor `EFI/BOOT/BOOTX64.EFI`!)
-   - Alle `EFI/BOOT/kernel.a*`, `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
+   - Alle `EFI/BOOT/kernel.a*`, **`EFI/FERRUM/*.elf`** (alle 8 signierten Ring-3-Utilities), `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
    - Eingebetteten Versionsstring (`0.X.Y+<hash>`) in `BOOTX64.EFI` und `boot.efi` gegenprüfen,
      `sync` ausführen und per `udisksctl unmount -b /dev/sdX1` sauber aushängen.

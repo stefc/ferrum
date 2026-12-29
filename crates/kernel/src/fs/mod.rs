@@ -1,8 +1,9 @@
-//! Virtuelles Dateisystem (`VfsState`), Mount-Tabelle & Auto-Mount der Boot-ESP (`/boot/efi`).
+//! Schlanker, `0`-HAL-Ring-0-Client-Proxy (`VfsState`) für den hardwarefreien Ring-3-Server
+//! `vfs-server.elf` (Microkernel `Phase B`).
 //!
-//! Architektur (`Option A`, Milestone 9):
-//! - `FAT32`: strikt Read-Only (`/boot/efi`).
-//! - `exFAT`: primäres Read/Write-Dateisystem (`/mnt/*`), hart gekoppelt an `WriteProtectPolicy`.
+//! Sämtliche `FAT32`- (RO `/boot/efi`) und `exFAT`- (RW `/mnt/*`) Dateisystem-Logik läuft
+//! isoliert in `vfs-server.elf` mit **`0` Hardware-Capabilities**. Diese Datei besitzt
+//! **`0` Imports aus `ferrum_hal::fs` und `ferrum_hal::storage`**!
 
 pub mod path;
 
@@ -24,23 +25,25 @@ mod active {
     use alloc::string::String;
     use alloc::vec::Vec;
 
+    use ferrum_common::drv_ipc::{
+        OP_VFS_SRV_AUTOMOUNT, OP_VFS_SRV_CHECK_VALID_PATH, OP_VFS_SRV_COPY_MOVE,
+        OP_VFS_SRV_LIST_MOUNTS, OP_VFS_SRV_MKDIR, OP_VFS_SRV_MOUNT, OP_VFS_SRV_READDIR,
+        OP_VFS_SRV_READ_RANGE, OP_VFS_SRV_RM, OP_VFS_SRV_RMDIR, OP_VFS_SRV_STAT,
+        OP_VFS_SRV_SYNC_ALL, OP_VFS_SRV_UMOUNT, OP_VFS_SRV_UNMOUNT_DISK_IDS, OP_VFS_SRV_WRITE_FILE,
+        VFS_ERR_ALREADY_EXISTS, VFS_ERR_DIR_NOT_EMPTY, VFS_ERR_DISK_FULL, VFS_ERR_INVALID_NAME,
+        VFS_ERR_IO, VFS_ERR_IS_A_DIR, VFS_ERR_NOT_A_DIR, VFS_ERR_NOT_FOUND, VFS_ERR_OK,
+        VFS_ERR_READ_ONLY_FS, VFS_ERR_READ_ONLY_MOUNT, VFS_ERR_WRITE_PROTECTED,
+    };
+    use ferrum_common::uabi::DRV_XFER_SHMEM_BYTES;
+    use ferrum_common::uabi_wire::{VfsEntryWire, VfsMountWire};
     use ferrum_common::HalPlatform;
-    use ferrum_hal::fs::{
-        probe_and_mount, FsDirEntry, FsError, FsKind, FsNodeKind, FsVolumeStats, MountedVolume,
-        PartitionIo,
-    };
-    use ferrum_hal::storage::{GptPartitionKind, WriteGuardMode, WriteProtectPolicy};
 
-    use crate::drivers::storage::{
-        flush_disk, read_partition_blocks, write_partition_blocks, BlockSubsystem, DiskId,
-        PartitionRef, RegisteredBlockDisk,
-    };
+    use crate::drivers::storage::BlockSubsystem;
     use crate::drivers::usb::UsbSubsystem;
+    use crate::ipc::driver_rpc::{call_service_rpc, call_service_words};
+    use crate::proc::supervisor::{spawn_and_start_service, ServiceId};
 
-    use super::path::{immediate_virtual_child, resolve_canonical_path, strip_mount_prefix};
-
-    /// Maximale gleichzeitige Mounts im Kernel.
-    pub const MAX_MOUNTS: usize = 8;
+    use super::path::{resolve_canonical_path, strip_mount_prefix};
 
     /// Zugriffsmodus eines gemounteten Dateisystems.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,97 +52,99 @@ mod active {
         ReadWrite,
     }
 
-    impl MountMode {
+    /// Ring-0-Fehlercodes ohne Abhängigkeit auf `ferrum-hal-fs`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum VfsErr {
+        NotFound,
+        NotADirectory,
+        IsADirectory,
+        ReadOnlyMount,
+        ReadOnlyFilesystem,
+        WriteProtected,
+        AlreadyExists,
+        DirectoryNotEmpty,
+        InvalidFileName,
+        DiskFull,
+        Io,
+        Other,
+    }
+
+    impl VfsErr {
+        pub const fn from_wire(code: u64) -> Self {
+            match code {
+                VFS_ERR_NOT_FOUND => Self::NotFound,
+                VFS_ERR_NOT_A_DIR => Self::NotADirectory,
+                VFS_ERR_IS_A_DIR => Self::IsADirectory,
+                VFS_ERR_READ_ONLY_MOUNT => Self::ReadOnlyMount,
+                VFS_ERR_READ_ONLY_FS => Self::ReadOnlyFilesystem,
+                VFS_ERR_WRITE_PROTECTED => Self::WriteProtected,
+                VFS_ERR_ALREADY_EXISTS => Self::AlreadyExists,
+                VFS_ERR_DIR_NOT_EMPTY => Self::DirectoryNotEmpty,
+                VFS_ERR_INVALID_NAME => Self::InvalidFileName,
+                VFS_ERR_DISK_FULL => Self::DiskFull,
+                VFS_ERR_IO => Self::Io,
+                _ => Self::Other,
+            }
+        }
+
+        pub const fn to_gateway_code(self) -> u64 {
+            match self {
+                Self::NotFound => 1,
+                Self::NotADirectory => 2,
+                Self::IsADirectory => 3,
+                Self::ReadOnlyMount | Self::ReadOnlyFilesystem | Self::WriteProtected => 4,
+                Self::AlreadyExists => 5,
+                Self::DirectoryNotEmpty => 6,
+                Self::InvalidFileName => 7,
+                Self::DiskFull => 8,
+                Self::Io => 9,
+                Self::Other => 10,
+            }
+        }
+
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::ReadOnly => "ro",
-                Self::ReadWrite => "rw",
+                Self::NotFound => "not found",
+                Self::NotADirectory => "not a directory",
+                Self::IsADirectory => "is a directory",
+                Self::ReadOnlyMount => "read-only mount",
+                Self::ReadOnlyFilesystem => "read-only filesystem",
+                Self::WriteProtected => "write-protected",
+                Self::AlreadyExists => "already exists",
+                Self::DirectoryNotEmpty => "directory not empty",
+                Self::InvalidFileName => "invalid name",
+                Self::DiskFull => "disk full",
+                Self::Io => "i/o error",
+                Self::Other => "fs error",
             }
         }
     }
 
-    /// Gebündelte Parameter für [`VfsState::mount_partition`] (vermeidet `too_many_arguments`).
-    pub struct MountRequest<'a> {
-        pub mountpoint: &'a str,
-        pub device_name: &'a str,
-        pub pref: PartitionRef,
-        pub requested_mode: Option<MountMode>,
+    /// Re-initialisiert die Auto-Mounts nach einem Live-Respawn von `vfs-server`/`storage-drv`/`usb-drv`.
+    pub fn reinit_after_respawn() {
+        let mut dummy = alloc::vec![0u8; 512];
+        let _ = call_service_rpc(
+            ServiceId::Vfs,
+            OP_VFS_SRV_AUTOMOUNT,
+            [0; 5],
+            &[],
+            Some(&mut dummy),
+        );
     }
 
-    /// Gebündelte Parameter für [`VfsState::adopt_mounted_volume`] (deduplizierter Auto-Mount).
-    pub struct AdoptMountRequest<'a> {
-        pub mountpoint: &'a str,
-        pub device_name: &'a str,
-        pub pref: PartitionRef,
-        pub requested_mode: Option<MountMode>,
-        pub volume: MountedVolume,
-        pub pre_stats: Option<FsVolumeStats>,
-    }
-
-    /// Adapter, der `ferrum_hal_fs::PartitionIo` über `BlockSubsystem` + `WriteProtectPolicy` abbildet.
-    pub struct KernelPartitionIo<'a> {
-        pub disks: &'a mut [RegisteredBlockDisk],
-        pub usb: &'a mut UsbSubsystem,
-        pub plat: &'a mut dyn HalPlatform,
-        pub pref: PartitionRef,
-        pub read_only: bool,
-    }
-
-    impl PartitionIo for KernelPartitionIo<'_> {
-        fn logical_block_size(&self) -> u32 {
-            self.pref.logical_block_size
-        }
-
-        fn total_blocks(&self) -> u64 {
-            self.pref.block_count()
-        }
-
-        fn read_only(&self) -> bool {
-            self.read_only
-        }
-
-        fn read_blocks(&mut self, rel_lba: u64, buf: &mut [u8]) -> Result<(), FsError> {
-            read_partition_blocks(self.disks, self.usb, self.pref, rel_lba, buf, self.plat)
-                .map_err(FsError::Io)
-        }
-
-        fn write_blocks(&mut self, rel_lba: u64, buf: &[u8]) -> Result<(), FsError> {
-            if self.read_only {
-                return Err(FsError::ReadOnlyMount);
-            }
-            write_partition_blocks(self.disks, self.usb, self.pref, rel_lba, buf, self.plat)
-                .map_err(FsError::Io)
-        }
-
-        fn flush(&mut self) -> Result<(), FsError> {
-            flush_disk(self.disks, self.usb, self.pref.disk_id, self.plat).map_err(FsError::Io)
-        }
-    }
-
-    /// Ein aktiver Mount-Eintrag im Kernel-`VfsState`.
-    pub struct MountEntry {
-        pub mountpoint: String,
-        pub device_name: String,
-        pub pref: PartitionRef,
-        pub mode: MountMode,
-        pub fs_kind: FsKind,
-        pub label: String,
-        pub volume: MountedVolume,
-    }
-
-    /// Heap-haltender VFS-Zustand inkl. aktuellem Arbeitsverzeichnis (`cwd`).
+    /// Session-`cwd`-Zustand + schlanker Ring-0-IPC-Proxy zu `vfs-server.elf` (`0` HAL-Typen!).
     pub struct VfsState {
-        pub mounts: Vec<MountEntry>,
         cwd: String,
         prev_cwd: String,
+        server_ready: bool,
     }
 
     impl VfsState {
         pub fn new() -> Self {
             Self {
-                mounts: Vec::new(),
                 cwd: String::from("/"),
                 prev_cwd: String::from("/"),
+                server_ready: false,
             }
         }
 
@@ -157,253 +162,432 @@ mod active {
             }
         }
 
-        /// Prüft, ob `candidate` weiterhin erreichbar ist; sonst Fallback `"/"`.
-        pub fn ensure_valid_cwd(&self, candidate: &str) -> String {
-            let norm = resolve_canonical_path("/", candidate);
-            if self.is_virtual_dir(&norm) || self.find_mount_idx(&norm).is_some() {
-                norm
-            } else {
-                String::from("/")
-            }
-        }
-
         pub fn resolve(&self, input: &str) -> String {
             resolve_canonical_path(&self.cwd, input)
         }
 
-        /// Longest-Prefix-Match auf einen aktiven Mountpoint.
-        pub fn find_mount_idx<'a>(&self, canonical: &'a str) -> Option<(usize, &'a str)> {
-            let mut best: Option<(usize, usize, &'a str)> = None;
-            for (i, m) in self.mounts.iter().enumerate() {
-                if let Some(sub) = strip_mount_prefix(canonical, &m.mountpoint) {
-                    let len = m.mountpoint.len();
-                    if best.is_none_or(|(_, bl, _)| len > bl) {
-                        best = Some((i, len, sub));
+        /// Startet `vfs-server.elf` (`0` Hardware-Capabilities!) und führt Auto-Mount aus.
+        #[inline(never)]
+        pub fn auto_mount_boot_esp<F: FnMut(&str)>(&mut self, mut emit: F) {
+            crate::drivers::register_driver_respawn_hooks();
+            if !self.server_ready {
+                if spawn_and_start_service(ServiceId::Vfs).is_some() {
+                    self.server_ready = true;
+                } else {
+                    emit("[FS-ERR] vfs-server.elf konnte nicht gestartet werden\n");
+                    return;
+                }
+            }
+            let mut log_buf = alloc::vec![0u8; 2048];
+            match call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_AUTOMOUNT,
+                [0; 5],
+                &[],
+                Some(&mut log_buf),
+            ) {
+                Ok(rep) if rep.status == 0 => {
+                    let len = (rep.words[1] as usize).min(log_buf.len());
+                    if let Ok(s) = core::str::from_utf8(&log_buf[..len]) {
+                        emit(s);
+                    }
+                }
+                _ => {
+                    emit("[FS-ERR] automount IPC fehlgeschlagen\n");
+                }
+            }
+        }
+
+        /// Prüft, ob `candidate` über `vfs-server.elf` (virtuelles Dir oder Mount) gültig ist.
+        pub fn ensure_valid_cwd(&self, candidate: &str) -> String {
+            let norm = resolve_canonical_path("/", candidate);
+            if norm == "/" || norm == "/boot" || norm == "/mnt" {
+                return norm;
+            }
+            if !self.server_ready {
+                return String::from("/");
+            }
+            let pb = norm.as_bytes();
+            if let Ok(rep) = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_CHECK_VALID_PATH,
+                [pb.len() as u64, 0, 0, 0, 0],
+                pb,
+                None,
+            ) {
+                if rep.status == 0 && rep.words[1] != 0 {
+                    return norm;
+                }
+            }
+            String::from("/")
+        }
+
+        /// Prüft, ob ein Mount für `canonical` aktiv ist (z. B. `cd` ohne Argumente -> `/boot/efi`).
+        pub fn has_mount_for(&self, canonical: &str) -> bool {
+            if !self.server_ready {
+                return false;
+            }
+            let pb = canonical.as_bytes();
+            call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_CHECK_VALID_PATH,
+                [pb.len() as u64, 0, 0, 0, 0],
+                pb,
+                None,
+            )
+            .is_ok_and(|rep| rep.status == 0 && rep.words[1] != 0)
+        }
+
+        pub fn stat_path(
+            &mut self,
+            canonical: &str,
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<VfsEntryWire, VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::NotFound);
+            }
+            let mut raw = [0u8; VfsEntryWire::SIZE];
+            let pb = canonical.as_bytes();
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_STAT,
+                [pb.len() as u64, 0, 0, 0, 0],
+                pb,
+                Some(&mut raw),
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] != VFS_ERR_OK {
+                return Err(VfsErr::from_wire(rep.words[0]));
+            }
+            VfsEntryWire::from_bytes(&raw).ok_or(VfsErr::Other)
+        }
+
+        pub fn read_dir(
+            &mut self,
+            canonical: &str,
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
+            out: &mut Vec<VfsEntryWire>,
+        ) -> Result<(), VfsErr> {
+            out.clear();
+            if !self.server_ready {
+                return Err(VfsErr::NotFound);
+            }
+            let pb = canonical.as_bytes();
+            let max_per_call = (DRV_XFER_SHMEM_BYTES / VfsEntryWire::SIZE).min(256);
+            let mut raw = alloc::vec![0u8; max_per_call * VfsEntryWire::SIZE];
+            let mut start_idx = 0usize;
+            loop {
+                let rep = call_service_rpc(
+                    ServiceId::Vfs,
+                    OP_VFS_SRV_READDIR,
+                    [pb.len() as u64, start_idx as u64, max_per_call as u64, 0, 0],
+                    pb,
+                    Some(&mut raw),
+                )
+                .map_err(|_| VfsErr::Io)?;
+                if rep.words[0] != VFS_ERR_OK {
+                    return Err(VfsErr::from_wire(rep.words[0]));
+                }
+                let count = (rep.words[1] as usize).min(max_per_call);
+                let total = rep.words[2] as usize;
+                for i in 0..count {
+                    let off = i * VfsEntryWire::SIZE;
+                    if let Some(e) = VfsEntryWire::from_bytes(&raw[off..off + VfsEntryWire::SIZE]) {
+                        out.push(e);
+                    }
+                }
+                start_idx += count;
+                if count == 0 || start_idx >= total {
+                    break;
+                }
+            }
+            Ok(())
+        }
+
+        pub fn read_file_range(
+            &mut self,
+            canonical: &str,
+            offset: u64,
+            buf: &mut [u8],
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<usize, VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::NotFound);
+            }
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let want = buf.len().min(DRV_XFER_SHMEM_BYTES);
+            let pb = canonical.as_bytes();
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_READ_RANGE,
+                [pb.len() as u64, offset, want as u64, 0, 0],
+                pb,
+                Some(&mut buf[..want]),
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] != VFS_ERR_OK {
+                return Err(VfsErr::from_wire(rep.words[0]));
+            }
+            Ok((rep.words[1] as usize).min(want))
+        }
+
+        pub fn write_file(
+            &mut self,
+            canonical: &str,
+            data: &[u8],
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<(), VfsErr> {
+            self.write_file_opts(canonical, data, false)
+        }
+
+        pub fn write_file_opts(
+            &mut self,
+            canonical: &str,
+            data: &[u8],
+            append: bool,
+        ) -> Result<(), VfsErr> {
+            if canonical == "/boot/efi" || canonical.starts_with("/boot/efi/") {
+                return Err(VfsErr::ReadOnlyFilesystem);
+            }
+            if !self.server_ready {
+                return Err(VfsErr::ReadOnlyMount);
+            }
+            let pb = canonical.as_bytes();
+            let max_chunk = DRV_XFER_SHMEM_BYTES.saturating_sub(pb.len()).max(1);
+            if data.is_empty() {
+                let rep = call_service_rpc(
+                    ServiceId::Vfs,
+                    OP_VFS_SRV_WRITE_FILE,
+                    [pb.len() as u64, 0, u64::from(append), 0, 0],
+                    pb,
+                    None,
+                )
+                .map_err(|_| VfsErr::Io)?;
+                return if rep.words[0] == VFS_ERR_OK {
+                    Ok(())
+                } else {
+                    Err(VfsErr::from_wire(rep.words[0]))
+                };
+            }
+            let mut off = 0usize;
+            while off < data.len() {
+                let chunk = (data.len() - off).min(max_chunk);
+                let mut payload = Vec::with_capacity(pb.len() + chunk);
+                payload.extend_from_slice(pb);
+                payload.extend_from_slice(&data[off..off + chunk]);
+                let is_app = append || off > 0;
+                let rep = call_service_rpc(
+                    ServiceId::Vfs,
+                    OP_VFS_SRV_WRITE_FILE,
+                    [pb.len() as u64, chunk as u64, u64::from(is_app), 0, 0],
+                    &payload,
+                    None,
+                )
+                .map_err(|_| VfsErr::Io)?;
+                if rep.words[0] != VFS_ERR_OK {
+                    return Err(VfsErr::from_wire(rep.words[0]));
+                }
+                off += chunk;
+            }
+            Ok(())
+        }
+
+        pub fn create_dir(
+            &mut self,
+            canonical: &str,
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<(), VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::ReadOnlyMount);
+            }
+            let pb = canonical.as_bytes();
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_MKDIR,
+                [pb.len() as u64, 0, 0, 0, 0],
+                pb,
+                None,
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] == VFS_ERR_OK {
+                Ok(())
+            } else {
+                Err(VfsErr::from_wire(rep.words[0]))
+            }
+        }
+
+        pub fn remove_file(
+            &mut self,
+            canonical: &str,
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<(), VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::ReadOnlyMount);
+            }
+            let pb = canonical.as_bytes();
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_RM,
+                [pb.len() as u64, 0, 0, 0, 0],
+                pb,
+                None,
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] == VFS_ERR_OK {
+                Ok(())
+            } else {
+                Err(VfsErr::from_wire(rep.words[0]))
+            }
+        }
+
+        pub fn remove_dir(
+            &mut self,
+            canonical: &str,
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<(), VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::ReadOnlyMount);
+            }
+            let pb = canonical.as_bytes();
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_RMDIR,
+                [pb.len() as u64, 0, 0, 0, 0],
+                pb,
+                None,
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] == VFS_ERR_OK {
+                Ok(())
+            } else {
+                Err(VfsErr::from_wire(rep.words[0]))
+            }
+        }
+
+        pub fn copy_move(&mut self, src: &str, dst: &str, is_move: bool) -> Result<u64, VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::ReadOnlyMount);
+            }
+            let sb = src.as_bytes();
+            let db = dst.as_bytes();
+            let mut payload = Vec::with_capacity(sb.len() + db.len());
+            payload.extend_from_slice(sb);
+            payload.extend_from_slice(db);
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_COPY_MOVE,
+                [sb.len() as u64, db.len() as u64, u64::from(is_move), 0, 0],
+                &payload,
+                None,
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] == VFS_ERR_OK {
+                Ok(rep.words[1])
+            } else {
+                Err(VfsErr::from_wire(rep.words[0]))
+            }
+        }
+
+        pub fn list_mounts(&mut self, with_stats: bool) -> Vec<VfsMountWire> {
+            let mut out = Vec::new();
+            if !self.server_ready {
+                return out;
+            }
+            let mut raw = [0u8; 8 * VfsMountWire::SIZE];
+            if let Ok(rep) = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_LIST_MOUNTS,
+                [u64::from(with_stats), 0, 0, 0, 0],
+                &[],
+                Some(&mut raw),
+            ) {
+                if rep.status == 0 && rep.words[0] == VFS_ERR_OK {
+                    let cnt = (rep.words[1] as usize).min(8);
+                    for i in 0..cnt {
+                        let off = i * VfsMountWire::SIZE;
+                        if let Some(m) =
+                            VfsMountWire::from_bytes(&raw[off..off + VfsMountWire::SIZE])
+                        {
+                            out.push(m);
+                        }
                     }
                 }
             }
-            best.map(|(i, _, sub)| (i, sub))
+            out
         }
 
-        /// Prüft, ob ein kanonischer Pfad ein synthetisches Verzeichnis (`/`, `/boot`, `/mnt`) ist.
-        pub fn is_virtual_dir(&self, canonical: &str) -> bool {
-            if canonical == "/" || canonical == "/boot" || canonical == "/mnt" {
-                return true;
-            }
-            self.mounts
-                .iter()
-                .any(|m| immediate_virtual_child(canonical, &m.mountpoint).is_some())
-        }
-
-        /// Hängt eine Partition anhand einer [`MountRequest`] ein.
-        ///
-        /// Bei `requested_mode == None` wird `exFAT` standardmäßig `rw` gemountet
-        /// (sofern `WriteProtectPolicy` es erlaubt), `FAT32` und geschützte Partitionen
-        /// bleiben strikt `ro`.
-        pub fn mount_partition(
+        pub fn mount_by_dev(
             &mut self,
-            req: MountRequest<'_>,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<(FsVolumeStats, MountMode), FsError> {
-            let mp = resolve_canonical_path("/", req.mountpoint);
-            if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
-                return Err(FsError::AlreadyExists);
+            dev_spec: &str,
+            mountpoint: &str,
+            mode: Option<MountMode>,
+        ) -> Result<VfsMountWire, VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::Io);
             }
-            if self.mounts.len() >= MAX_MOUNTS {
-                return Err(FsError::DiskFull);
-            }
-            let disk_idx = storage
-                .disks
-                .iter()
-                .position(|d| d.id == req.pref.disk_id)
-                .ok_or(FsError::NotFound)?;
-
-            let rw_allowed = {
-                let d = &storage.disks[disk_idx];
-                let p = &d.layout.partitions[req.pref.part_idx];
-                let is_ferrum_test =
-                    p.kind == GptPartitionKind::FerrumTest || p.name_str() == "FERRUM-TEST";
-                mp != "/boot/efi"
-                    && !WriteProtectPolicy::is_protected_partition_kind(p.kind)
-                    && (d.info.removable || is_ferrum_test)
+            let db = dev_spec.as_bytes();
+            let mb = mountpoint.as_bytes();
+            let mut payload = Vec::with_capacity(db.len() + mb.len());
+            payload.extend_from_slice(db);
+            payload.extend_from_slice(mb);
+            let mode_code = match mode {
+                None => 0u64,
+                Some(MountMode::ReadOnly) => 1u64,
+                Some(MountMode::ReadWrite) => 2u64,
             };
-
-            if req.requested_mode == Some(MountMode::ReadWrite) && !rw_allowed {
-                return Err(FsError::WriteProtected);
+            let mut raw = [0u8; VfsMountWire::SIZE];
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_MOUNT,
+                [db.len() as u64, mb.len() as u64, mode_code, 0, 0],
+                &payload,
+                Some(&mut raw),
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] != VFS_ERR_OK {
+                return Err(VfsErr::from_wire(rep.words[0]));
             }
-
-            let probe_ro = req.requested_mode != Some(MountMode::ReadWrite);
-            let mut volume = {
-                let mut io = KernelPartitionIo {
-                    disks: &mut storage.disks,
-                    usb,
-                    plat,
-                    pref: req.pref,
-                    read_only: probe_ro,
-                };
-                probe_and_mount(&mut io, probe_ro)?
-            };
-            let fs_kind = volume.as_fs();
-            if req.requested_mode == Some(MountMode::ReadWrite) && fs_kind == FsKind::Fat32 {
-                return Err(FsError::ReadOnlyFilesystem);
-            }
-
-            let actual_mode = match req.requested_mode {
-                Some(m) => m,
-                None if fs_kind == FsKind::ExFat && rw_allowed => MountMode::ReadWrite,
-                None => MountMode::ReadOnly,
-            };
-
-            if probe_ro && actual_mode == MountMode::ReadWrite {
-                let mut io = KernelPartitionIo {
-                    disks: &mut storage.disks,
-                    usb,
-                    plat,
-                    pref: req.pref,
-                    read_only: false,
-                };
-                volume = probe_and_mount(&mut io, false)?;
-            }
-
-            let mut io = KernelPartitionIo {
-                disks: &mut storage.disks,
-                usb,
-                plat,
-                pref: req.pref,
-                read_only: actual_mode == MountMode::ReadOnly,
-            };
-            let stats = volume.stats(&mut io)?;
-
-            if actual_mode == MountMode::ReadWrite {
-                let d = &mut storage.disks[disk_idx];
-                d.write_mode = WriteGuardMode::TestRangeUnlocked {
-                    start_lba: req.pref.first_lba,
-                    end_lba_inclusive: req.pref.last_lba,
-                };
-            }
-
-            self.mounts.push(MountEntry {
-                mountpoint: mp,
-                device_name: String::from(req.device_name),
-                pref: req.pref,
-                mode: actual_mode,
-                fs_kind,
-                label: stats.label.clone(),
-                volume,
-            });
-            Ok((stats, actual_mode))
+            VfsMountWire::from_bytes(&raw).ok_or(VfsErr::Other)
         }
 
-        /// Übernimmt ein bereits geprobtes [`MountedVolume`] ohne zweiten Boot-/FAT-/Up-Case-Read
-        /// (`[PERF-05]`, deduplizierter Auto-Mount).
-        pub fn adopt_mounted_volume(
-            &mut self,
-            req: AdoptMountRequest<'_>,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<(FsVolumeStats, MountMode), FsError> {
-            let mp = resolve_canonical_path("/", req.mountpoint);
-            if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
-                return Err(FsError::AlreadyExists);
-            }
-            if self.mounts.len() >= MAX_MOUNTS {
-                return Err(FsError::DiskFull);
-            }
-            let disk_idx = storage
-                .disks
-                .iter()
-                .position(|d| d.id == req.pref.disk_id)
-                .ok_or(FsError::NotFound)?;
-
-            let rw_allowed = {
-                let d = &storage.disks[disk_idx];
-                let p = &d.layout.partitions[req.pref.part_idx];
-                let is_ferrum_test =
-                    p.kind == GptPartitionKind::FerrumTest || p.name_str() == "FERRUM-TEST";
-                mp != "/boot/efi"
-                    && !WriteProtectPolicy::is_protected_partition_kind(p.kind)
-                    && (d.info.removable || is_ferrum_test)
-            };
-
-            let mut volume = req.volume;
-            let fs_kind = volume.as_fs();
-            if req.requested_mode == Some(MountMode::ReadWrite) {
-                if !rw_allowed {
-                    return Err(FsError::WriteProtected);
-                }
-                if fs_kind == FsKind::Fat32 {
-                    return Err(FsError::ReadOnlyFilesystem);
-                }
-            }
-
-            let actual_mode = match req.requested_mode {
-                Some(m) => m,
-                None if fs_kind == FsKind::ExFat && rw_allowed => MountMode::ReadWrite,
-                None => MountMode::ReadOnly,
-            };
-            volume.set_read_only(actual_mode == MountMode::ReadOnly);
-
-            let stats = match req.pre_stats {
-                Some(s) => s,
-                None => {
-                    let mut io = KernelPartitionIo {
-                        disks: &mut storage.disks,
-                        usb,
-                        plat,
-                        pref: req.pref,
-                        read_only: actual_mode == MountMode::ReadOnly,
-                    };
-                    volume.stats(&mut io)?
-                }
-            };
-
-            if actual_mode == MountMode::ReadWrite {
-                let d = &mut storage.disks[disk_idx];
-                d.write_mode = WriteGuardMode::TestRangeUnlocked {
-                    start_lba: req.pref.first_lba,
-                    end_lba_inclusive: req.pref.last_lba,
-                };
-            }
-
-            self.mounts.push(MountEntry {
-                mountpoint: mp,
-                device_name: String::from(req.device_name),
-                pref: req.pref,
-                mode: actual_mode,
-                fs_kind,
-                label: stats.label.clone(),
-                volume,
-            });
-            Ok((stats, actual_mode))
-        }
-
-        /// Flusht und entfernt einen Mountpunkt (gesperrt, wenn `cwd` darunter liegt? -> setzt `cwd` auf `/`).
         pub fn unmount(
             &mut self,
             mountpoint: &str,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<(), FsError> {
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<(), VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::NotFound);
+            }
             let mp = resolve_canonical_path("/", mountpoint);
-            let idx = self
-                .mounts
-                .iter()
-                .position(|m| m.mountpoint == mp)
-                .ok_or(FsError::NotFound)?;
-            let mut entry = self.mounts.remove(idx);
-            if entry.mode == MountMode::ReadWrite {
-                let mut io = KernelPartitionIo {
-                    disks: &mut storage.disks,
-                    usb,
-                    plat,
-                    pref: entry.pref,
-                    read_only: false,
-                };
-                let _ = entry.volume.sync(&mut io);
+            let pb = mp.as_bytes();
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_UMOUNT,
+                [pb.len() as u64, 0, 0, 0, 0],
+                pb,
+                None,
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] != VFS_ERR_OK {
+                return Err(VfsErr::from_wire(rep.words[0]));
             }
             if strip_mount_prefix(&self.cwd, &mp).is_some() {
                 self.cwd = String::from("/");
@@ -412,257 +596,40 @@ mod active {
         }
 
         /// Invalidiert alle Mounts für abgezogene USB-`DiskId`s (`[TD-06]`).
-        pub fn unmount_disk_ids(&mut self, detached: &[DiskId]) -> usize {
-            let before = self.mounts.len();
-            self.mounts.retain(|m| !detached.contains(&m.pref.disk_id));
-            if !self.cwd_exists_virtual_or_mounted() {
-                self.cwd = String::from("/");
+        pub fn unmount_disk_ids(&mut self, detached: &[u32]) -> usize {
+            if !self.server_ready || detached.is_empty() {
+                return 0;
             }
-            before - self.mounts.len()
+            let cnt = detached.len().min(32);
+            let mut payload = Vec::with_capacity(cnt * 4);
+            for &id in detached.iter().take(cnt) {
+                payload.extend_from_slice(&id.to_le_bytes());
+            }
+            let removed = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_UNMOUNT_DISK_IDS,
+                [cnt as u64, 0, 0, 0, 0],
+                &payload,
+                None,
+            )
+            .ok()
+            .filter(|r| r.status == 0)
+            .map_or(0, |r| r.words[1] as usize);
+            let valid_cwd = self.ensure_valid_cwd(&self.cwd);
+            self.cwd = valid_cwd;
+            removed
         }
 
-        fn cwd_exists_virtual_or_mounted(&self) -> bool {
-            self.is_virtual_dir(&self.cwd) || self.find_mount_idx(&self.cwd).is_some()
-        }
-
-        /// Flusht alle schmutzigen `SectorCache`-Blöcke aller `rw`-Mounts (`[TD-07]`).
+        /// Flusht alle `rw`-Mounts im `vfs-server.elf` (`[TD-07]`).
         pub fn sync_all(
             &mut self,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
+            _storage: &mut BlockSubsystem,
+            _usb: &mut UsbSubsystem,
+            _plat: &mut dyn HalPlatform,
         ) {
-            for m in &mut self.mounts {
-                if m.mode == MountMode::ReadWrite {
-                    let mut io = KernelPartitionIo {
-                        disks: &mut storage.disks,
-                        usb,
-                        plat,
-                        pref: m.pref,
-                        read_only: false,
-                    };
-                    let _ = m.volume.sync(&mut io);
-                }
+            if self.server_ready {
+                let _ = call_service_words(ServiceId::Vfs, OP_VFS_SRV_SYNC_ALL, [0; 5]);
             }
-        }
-
-        pub fn stat_path(
-            &mut self,
-            canonical: &str,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<FsDirEntry, FsError> {
-            if let Some((idx, sub)) = self.find_mount_idx(canonical) {
-                let m = &mut self.mounts[idx];
-                let mut io = KernelPartitionIo {
-                    disks: &mut storage.disks,
-                    usb,
-                    plat,
-                    pref: m.pref,
-                    read_only: m.mode == MountMode::ReadOnly,
-                };
-                return m.volume.stat_path(sub, &mut io);
-            }
-            if self.is_virtual_dir(canonical) {
-                let name = canonical.rsplit('/').next().unwrap_or("/");
-                return Ok(FsDirEntry {
-                    name: if name.is_empty() {
-                        String::from("/")
-                    } else {
-                        String::from(name)
-                    },
-                    kind: FsNodeKind::Directory,
-                    size: 0,
-                    modified: None,
-                    read_only_attr: true,
-                    hidden_attr: false,
-                });
-            }
-            Err(FsError::NotFound)
-        }
-
-        pub fn read_dir(
-            &mut self,
-            canonical: &str,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-            out: &mut Vec<FsDirEntry>,
-        ) -> Result<(), FsError> {
-            out.clear();
-            if let Some((idx, sub)) = self.find_mount_idx(canonical) {
-                let m = &mut self.mounts[idx];
-                let mut io = KernelPartitionIo {
-                    disks: &mut storage.disks,
-                    usb,
-                    plat,
-                    pref: m.pref,
-                    read_only: m.mode == MountMode::ReadOnly,
-                };
-                return m.volume.read_dir(sub, &mut io, out);
-            }
-            if self.is_virtual_dir(canonical) {
-                let mut children: Vec<&str> = Vec::new();
-                if canonical == "/" {
-                    children.push("boot");
-                    children.push("mnt");
-                }
-                for m in &self.mounts {
-                    if let Some(child) = immediate_virtual_child(canonical, &m.mountpoint) {
-                        if !children.contains(&child) {
-                            children.push(child);
-                        }
-                    }
-                }
-                children.sort_unstable();
-                for name in children {
-                    out.push(FsDirEntry {
-                        name: String::from(name),
-                        kind: FsNodeKind::Directory,
-                        size: 0,
-                        modified: None,
-                        read_only_attr: true,
-                        hidden_attr: false,
-                    });
-                }
-                return Ok(());
-            }
-            Err(FsError::NotFound)
-        }
-
-        pub fn read_file_range(
-            &mut self,
-            canonical: &str,
-            offset: u64,
-            buf: &mut [u8],
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<usize, FsError> {
-            let (idx, sub) = self.find_mount_idx(canonical).ok_or(FsError::NotFound)?;
-            let m = &mut self.mounts[idx];
-            let mut io = KernelPartitionIo {
-                disks: &mut storage.disks,
-                usb,
-                plat,
-                pref: m.pref,
-                read_only: m.mode == MountMode::ReadOnly,
-            };
-            m.volume.read_file_range(sub, offset, buf, &mut io)
-        }
-
-        pub fn write_file(
-            &mut self,
-            canonical: &str,
-            data: &[u8],
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<(), FsError> {
-            let (idx, sub) = self
-                .find_mount_idx(canonical)
-                .ok_or(FsError::ReadOnlyMount)?;
-            let m = &mut self.mounts[idx];
-            if m.fs_kind == FsKind::Fat32 {
-                return Err(FsError::ReadOnlyFilesystem);
-            }
-            if m.mode != MountMode::ReadWrite {
-                return Err(FsError::ReadOnlyMount);
-            }
-            let mut io = KernelPartitionIo {
-                disks: &mut storage.disks,
-                usb,
-                plat,
-                pref: m.pref,
-                read_only: false,
-            };
-            m.volume.write_file(sub, data, &mut io)?;
-            m.volume.sync(&mut io)
-        }
-
-        pub fn create_dir(
-            &mut self,
-            canonical: &str,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<(), FsError> {
-            let (idx, sub) = self
-                .find_mount_idx(canonical)
-                .ok_or(FsError::ReadOnlyMount)?;
-            let m = &mut self.mounts[idx];
-            if m.fs_kind == FsKind::Fat32 {
-                return Err(FsError::ReadOnlyFilesystem);
-            }
-            if m.mode != MountMode::ReadWrite {
-                return Err(FsError::ReadOnlyMount);
-            }
-            let mut io = KernelPartitionIo {
-                disks: &mut storage.disks,
-                usb,
-                plat,
-                pref: m.pref,
-                read_only: false,
-            };
-            m.volume.create_dir(sub, &mut io)?;
-            m.volume.sync(&mut io)
-        }
-
-        pub fn remove_file(
-            &mut self,
-            canonical: &str,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<(), FsError> {
-            let (idx, sub) = self
-                .find_mount_idx(canonical)
-                .ok_or(FsError::ReadOnlyMount)?;
-            let m = &mut self.mounts[idx];
-            if m.fs_kind == FsKind::Fat32 {
-                return Err(FsError::ReadOnlyFilesystem);
-            }
-            if m.mode != MountMode::ReadWrite {
-                return Err(FsError::ReadOnlyMount);
-            }
-            let mut io = KernelPartitionIo {
-                disks: &mut storage.disks,
-                usb,
-                plat,
-                pref: m.pref,
-                read_only: false,
-            };
-            m.volume.remove_file(sub, &mut io)?;
-            m.volume.sync(&mut io)
-        }
-
-        pub fn remove_dir(
-            &mut self,
-            canonical: &str,
-            storage: &mut BlockSubsystem,
-            usb: &mut UsbSubsystem,
-            plat: &mut dyn HalPlatform,
-        ) -> Result<(), FsError> {
-            let (idx, sub) = self
-                .find_mount_idx(canonical)
-                .ok_or(FsError::ReadOnlyMount)?;
-            let m = &mut self.mounts[idx];
-            if m.fs_kind == FsKind::Fat32 {
-                return Err(FsError::ReadOnlyFilesystem);
-            }
-            if m.mode != MountMode::ReadWrite {
-                return Err(FsError::ReadOnlyMount);
-            }
-            let mut io = KernelPartitionIo {
-                disks: &mut storage.disks,
-                usb,
-                plat,
-                pref: m.pref,
-                read_only: false,
-            };
-            m.volume.remove_dir(sub, &mut io)?;
-            m.volume.sync(&mut io)
         }
     }
 
@@ -679,14 +646,4 @@ mod active {
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
-pub use active::{AdoptMountRequest, KernelPartitionIo, MountMode, MountRequest, VfsState};
-#[cfg(all(
-    test,
-    any(
-        feature = "target-a1181",
-        feature = "target-a1278",
-        feature = "target-a1425",
-        feature = "target-a1502"
-    )
-))]
-pub use active::{MountEntry, MAX_MOUNTS};
+pub use active::{reinit_after_respawn, MountMode, VfsErr, VfsState};

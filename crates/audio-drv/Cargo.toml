@@ -1,0 +1,20 @@
+[package]
+name = "ferrum-audio-drv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ed25519-signed Ring-3 Intel-HDA/Cirrus/Realtek Audio Driver Server for FerrumOS (M12 Phase 6)"
+
+[[bin]]
+name = "audio-drv"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrum-common = { path = "../common" }
+ferrum-hal-audio = { path = "../hal-audio", default-features = false, features = ["intel-hda", "cirrus", "realtek"] }
+ferrum-user-rt = { path = "../user-rt", features = ["alloc"] }
+
+[lints]
+workspace = true

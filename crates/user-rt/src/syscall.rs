@@ -24,6 +24,23 @@ pub use ferrum_common::uabi::{
 pub const LEASE_READ: u32 = 1 << 0;
 pub const LEASE_WRITE: u32 = 1 << 1;
 
+/// `sys_mem_map`-Flags (`MEM_MAP_FLAG_UNMAP` / `MEM_MAP_FLAG_WRITE`).
+pub const MEM_MAP_FLAG_UNMAP: u64 = 1 << 0;
+pub const MEM_MAP_FLAG_WRITE: u64 = 1 << 1;
+
+/// Empfangene IPC-Nachricht oder Pulse-Maske von [`sys_recv`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecvMsg {
+    pub status: i64,
+    pub is_pulse: bool,
+    pub pulse_bits: u64,
+    pub reply_cap: u32,
+    pub op_code: u16,
+    pub lease_count: u8,
+    pub flags: u8,
+    pub words: [u64; 5],
+}
+
 /// Hubris Memory Lease Deskriptor (`16 B`, ABI-identisch zum Kernel).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -276,10 +293,147 @@ pub fn sys_call_leases(
     }
 }
 
-/// Mappt ein `SharedMem`- oder `ReadOnlyKernelPage`-Handle in die Lower Half.
+/// Synchroner `40-B`-Register-RPC ohne Leases (Alias für Ring-3-Treiber).
+#[inline]
+pub fn sys_call_words(target_handle: u32, op_code: u16, words: [u64; 5]) -> CallReply {
+    sys_call_reg(target_handle, op_code, words)
+}
+
+/// Wartet auf eine eingehende RPC-Nachricht oder einen Pulse aus `pulse_mask` (`SYS_RECV`).
+#[inline]
+pub fn sys_recv(pulse_mask: u64, flags: u64) -> RecvMsg {
+    let mut rdi_out = pulse_mask;
+    let rep = {
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        unsafe {
+            let status: i64;
+            let mut w0 = flags;
+            let mut w1: u64 = 0;
+            let mut w2: u64 = 0;
+            let mut w3: u64 = 0;
+            let mut w4: u64 = 0;
+            core::arch::asm!(
+                "syscall",
+                inlateout("rax") SYS_RECV => status,
+                inlateout("rdi") rdi_out,
+                inlateout("rsi") w0,
+                inlateout("rdx") w1,
+                inlateout("r10") w2,
+                inlateout("r8") w3,
+                inlateout("r9") w4,
+                out("rcx") _,
+                out("r11") _,
+                options(nostack)
+            );
+            CallReply {
+                status,
+                words: [w0, w1, w2, w3, w4],
+            }
+        }
+        #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+        {
+            let _ = (flags, &mut rdi_out);
+            CallReply {
+                status: -3,
+                words: [0; 5],
+            }
+        }
+    };
+    if rep.status != 0 {
+        return RecvMsg {
+            status: rep.status,
+            ..RecvMsg::default()
+        };
+    }
+    let op_code = ((rdi_out >> 32) & 0xFFFF) as u16;
+    if op_code == 0 && (rdi_out & pulse_mask) != 0 {
+        RecvMsg {
+            status: 0,
+            is_pulse: true,
+            pulse_bits: rdi_out,
+            ..RecvMsg::default()
+        }
+    } else {
+        RecvMsg {
+            status: 0,
+            is_pulse: false,
+            pulse_bits: 0,
+            reply_cap: (rdi_out & 0xFFFF_FFFF) as u32,
+            op_code,
+            lease_count: ((rdi_out >> 48) & 0xFF) as u8,
+            flags: ((rdi_out >> 56) & 0xFF) as u8,
+            words: rep.words,
+        }
+    }
+}
+
+/// Sendet eine Antwort über eine Einmal-`ReplyCap` (`SYS_REPLY`).
+#[inline]
+pub fn sys_reply(reply_cap: u32, status: i64, words: [u64; 5]) -> i64 {
+    unsafe {
+        syscall6_reply(
+            SYS_REPLY,
+            reply_cap as u64,
+            status as u64,
+            words[0],
+            words[1],
+            words[2],
+            words[3],
+        )
+        .status
+    }
+}
+
+/// Mappt ein `SharedMem`-, `DeviceMmio`-, `DmaMem`- oder `ReadOnlyKernelPage`-Handle in die Lower Half.
 #[inline]
 pub fn sys_mem_map(handle: u32, hint_vaddr: u64, flags: u64) -> i64 {
     unsafe { syscall3(SYS_MEM_MAP, handle as u64, hint_vaddr, flags) }
+}
+
+/// Sendet ein asynchrones `O(1)`-64-Bit-Pulse-Muster an ein `Endpoint`-Handle (`SYS_PULSE`).
+#[inline]
+pub fn sys_pulse(endpoint_handle: u32, bits: u64) -> i64 {
+    unsafe { syscall2(SYS_PULSE, endpoint_handle as u64, bits) }
+}
+
+/// Liest `dst.len()` Bytes aus dem Client-Lease `lease_idx` ab `offset` (`SYS_LEASE_IO`, `LEASE_READ`).
+#[inline]
+pub fn sys_lease_read(reply_cap: u32, lease_idx: usize, offset: u32, dst: &mut [u8]) -> i64 {
+    if dst.is_empty() {
+        return 0;
+    }
+    unsafe {
+        syscall6_reply(
+            SYS_LEASE_IO,
+            reply_cap as u64,
+            lease_idx as u64,
+            offset as u64,
+            dst.as_mut_ptr() as u64,
+            dst.len() as u64,
+            0, // LEASE_DIR_READ
+        )
+        .status
+    }
+}
+
+/// Schreibt `src` in das Client-Lease `lease_idx` ab `offset` (`SYS_LEASE_IO`, `LEASE_WRITE`).
+#[inline]
+pub fn sys_lease_write(reply_cap: u32, lease_idx: usize, offset: u32, src: &[u8]) -> i64 {
+    if src.is_empty() {
+        return 0;
+    }
+    unsafe {
+        syscall6_reply(
+            SYS_LEASE_IO,
+            reply_cap as u64,
+            lease_idx as u64,
+            offset as u64,
+            src.as_ptr() as u64,
+            src.len() as u64,
+            1, // LEASE_DIR_WRITE
+        )
+        .status
+    }
 }
 
 /// Schreibt einen Byte-Slice per `LEASE_READ` an das `TtyWriteOnly`-Gateway.

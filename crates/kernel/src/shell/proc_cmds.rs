@@ -234,6 +234,98 @@ pub fn format_capls_entries(pid: ProcessId, entries: &[(u32, HandleEntry)], out:
                     token
                 );
             }
+            HandleEntry::DeviceMmio {
+                bdf,
+                bar_idx,
+                cache_wc,
+                base_phys,
+                page_count,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> bdf=0x{:04x} bar{} 0x{:X} ({}pg {})",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    bdf,
+                    bar_idx,
+                    base_phys,
+                    page_count,
+                    if cache_wc { "WC" } else { "UC" }
+                );
+            }
+            HandleEntry::PciDevice {
+                bdf,
+                class_code,
+                allowed_bars_mask,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> bdf=0x{:04x} class=0x{:06x} bars=0x{:02x}",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    bdf,
+                    class_code,
+                    allowed_bars_mask
+                );
+            }
+            HandleEntry::IrqControl {
+                vector,
+                bdf,
+                level_triggered,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> vec=0x{:02x} bdf=0x{:04x} {}",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    vector,
+                    bdf,
+                    if level_triggered { "level" } else { "edge" }
+                );
+            }
+            HandleEntry::DmaPool {
+                domain_id,
+                bdf,
+                max_pages,
+                ..
+            } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> dom={} bdf=0x{:04x} max={}pg",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    domain_id,
+                    bdf,
+                    max_pages
+                );
+            }
+            HandleEntry::DmaMem { dma_id, .. } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> dma#{}",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    dma_id
+                );
+            }
+            HandleEntry::HeapPool { max_pages, .. } => {
+                let _ = writeln!(
+                    out,
+                    "        [{:>2}] {:<13} [{}] -> max={}pg",
+                    slot,
+                    entry.kind_label(),
+                    rstr,
+                    max_pages
+                );
+            }
             HandleEntry::Empty => {}
         }
     }
@@ -495,6 +587,10 @@ pub fn run_elf_applet_with_stdin(
     }
 
     let t0 = crate::platform::read_tsc();
+    // Äußeren Exec-/TTY-Kontext sichern, damit geschachtelte Aufrufe (z. B. `ipcbench` aus `procutils`)
+    // `verb`/`args`/`cwd`/`stdin`/`capture_only` und gepufferte Ausgaben nicht überschreiben.
+    let saved_exec = core::mem::take(&mut *ACTIVE_EXEC_STATE.lock());
+    let saved_cap = core::mem::take(&mut *USER_TTY_CAPTURE.lock());
     ACTIVE_EXEC_STATE
         .lock()
         .set_with_stdin(verb, args, cwd, stdin_bytes);
@@ -508,22 +604,25 @@ pub fn run_elf_applet_with_stdin(
     let pid = {
         let mut tbl = PROCESS_TABLE.lock();
         let mut backend = KernelFrameBackend;
-        let pid = tbl
-            .spawn(
-                SpawnRequest {
-                    elf: elf_obj,
-                    applet_idx,
-                    base_priority: 5,
-                    stack_pages_override: None,
-                    supervisor: None,
-                    has_supervisor_ctrl: false,
-                },
-                &mut backend,
-            )
-            .map_err(|e| {
-                ACTIVE_EXEC_STATE.lock().clear();
-                e.as_str()
-            })?;
+        let pid = match tbl.spawn(
+            SpawnRequest {
+                elf: elf_obj,
+                applet_idx,
+                base_priority: 5,
+                stack_pages_override: None,
+                supervisor: None,
+                has_supervisor_ctrl: false,
+            },
+            &mut backend,
+        ) {
+            Ok(pid) => pid,
+            Err(e) => {
+                drop(tbl);
+                *ACTIVE_EXEC_STATE.lock() = saved_exec;
+                *USER_TTY_CAPTURE.lock() = saved_cap;
+                return Err(e.as_str());
+            }
+        };
 
         if let Some(p) = tbl.get_mut(pid) {
             install_caps_from_mask(&mut p.handles, caps_mask);
@@ -544,14 +643,14 @@ pub fn run_elf_applet_with_stdin(
     let dt = crate::platform::read_tsc().wrapping_sub(t0);
     let captured = {
         let mut cap = USER_TTY_CAPTURE.lock();
-        cap.set_echo_serial(true);
-        cap.set_capture_only(false);
-        cap.take_string()
+        let text = cap.take_string();
+        *cap = saved_cap;
+        text
     };
     let pending_action = {
         let mut st = ACTIVE_EXEC_STATE.lock();
         let act = st.take_action();
-        st.clear();
+        *st = saved_exec;
         act
     };
 
@@ -734,11 +833,12 @@ pub fn boot_discover_and_selftest_utilities<F: FnMut(&str)>(
     let mut elf_files: Vec<String> = entries
         .into_iter()
         .filter(|e| {
-            e.kind == ferrum_hal::fs::FsNodeKind::File
-                && !e.name.starts_with('.')
-                && e.name.to_ascii_lowercase().ends_with(".elf")
+            let name = e.name_str();
+            e.kind == ferrum_common::uabi_wire::VFS_KIND_FILE
+                && !name.starts_with('.')
+                && name.to_ascii_lowercase().ends_with(".elf")
         })
-        .map(|e| e.name)
+        .map(|e| String::from(e.name_str()))
         .collect();
     // Deterministische Reihenfolge (`coreutils.elf`, `fsutils.elf`, `hudutils.elf`, `kbdutils.elf`),
     // ohne `sort_by_key` (`driftsort_main` = 4 KiB Stack!).
@@ -959,6 +1059,10 @@ pub fn execute_run_command(rest: &str, cwd: &str, tsc_hz: u64) -> (String, Pendi
     let mut out = String::new();
     if rest.is_empty() {
         let _ = writeln!(out, "[RUN] usage: run <cmd|util applet> [args...]");
+        return (out, PendingShellAction::None);
+    }
+    if rest.trim() == "schedtest" {
+        crate::proc::sched::context::run_schedtest(tsc_hz, &mut out);
         return (out, PendingShellAction::None);
     }
     let mut parts = rest.splitn(3, char::is_whitespace);

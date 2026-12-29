@@ -79,6 +79,9 @@ Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezi
     (`vgl. [UX-02]`, `ergänzt [PERF-03]`) statt Duplikate anzulegen.
 - Trage neue Tickets erst in `docs/backlog-plan.md` ein, wenn der Nutzer das Festhalten angefragt
   oder der Auswahl zugestimmt hat.
+- Formatiere geänderte Markdown-Dateien anschließend mit
+  `python3 scripts/wrap-markdown.py -w 110 docs/backlog-plan.md` und prüfe per `--check`, damit keine
+  überlangen Zeilen entstehen.
 
 ## 4. GitHub-Ticket-Format für Planungsdokumente (`<= 4` Sätze, PNG daneben & `<details>`-Vollanhang)
 
@@ -93,6 +96,9 @@ angelegt oder aktualisiert wird (siehe auch Skill `research`), gilt verbindlich 
    - Im direkt sichtbaren Teil des GitHub-Tickets steht **nur eine Zusammenfassung des
      Planungsdokuments nach der 4-Sätze-Regel** (**maximal 4 Sätze**, mit Code-IST-Abgleich und
      Ticket-Querverweisen — niemals der aufgeklappte Langplan!).
+   - **Optionale PNG-Skizze (nicht immer notwendig):** Eine Skizze wird nur erstellt, wenn
+     komplexe Abläufe, Datenlayouts oder visuelle UI-Entwürfe tatsächlich davon profitieren (oder auf
+     Nutzerwunsch); bei kleinen, selbsterklärenden Tickets entfällt sie bewusst.
    - **Wenn in der Planung eine Skizze als PNG enthalten ist** (z. B. `assets/<slug>.png`), muss diese
      direkt **neben der Zusammenfassung** im sichtbaren Kopfbereich stehen (zweispaltige GFM-Tabelle:
      links die `<= 4`-Sätze-Zusammenfassung, rechts das anklickbare PNG über

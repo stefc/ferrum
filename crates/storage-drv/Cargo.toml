@@ -1,0 +1,24 @@
+[package]
+name = "ferrum-storage-drv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ed25519-signierter Ring-3-Massenspeicher-Treiber storage-drv.elf (AHCI, NVMe, USB-BOT, GPT & WPROT)"
+
+[lib]
+name = "ferrum_storage_drv"
+path = "src/lib.rs"
+
+[[bin]]
+name = "storage-drv"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrum-common = { path = "../common" }
+ferrum-hal-storage = { path = "../hal-storage", default-features = false, features = ["usb-scsi", "ahci", "nvme"] }
+ferrum-user-rt = { path = "../user-rt", features = ["alloc"] }
+
+[lints]
+workspace = true

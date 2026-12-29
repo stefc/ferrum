@@ -15,21 +15,7 @@ use core::fmt::Write;
     feature = "target-a1425",
     feature = "target-a1502"
 ))]
-use ferrum_common::audio_dt::Song;
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
 use ferrum_common::{BootInfo, HardwareTarget};
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
-))]
-use ferrum_hal::audio::AudioOutput;
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -310,10 +296,11 @@ fn emit_sys_status_tty_line(
     let bc = boot_info.nvram.boot_config;
     let vol = boot_info.nvram.chime_volume;
     let mut sys_line = alloc::string::String::with_capacity(144);
-    if let Some(err) = rt.usb.last_bind_err {
+    let diag = rt.usb.diag_snapshot();
+    if diag.last_bind_err_code != 0 {
         let _ = writeln!(
             sys_line,
-            "\x1b[1;35m[SYS]\x1b[0m {} Vol {}{} -> {}ms (q={}) | {:02}:{:02} UTC | KBD:{} \x1b[33merr:{:?}\x1b[0m",
+            "\x1b[1;35m[SYS]\x1b[0m {} Vol {}{} -> {}ms (q={}) | {:02}:{:02} UTC | KBD:{} \x1b[33merr:{}\x1b[0m",
             get_chime(bc).label(),
             chime_volume(vol),
             if chime_muted(vol) { "M" } else { "/127" },
@@ -321,8 +308,8 @@ fn emit_sys_status_tty_line(
             boot_time_code(rt.nvram_store.handoff().boot_config),
             rt.rtc_now.hour,
             rt.rtc_now.minute,
-            rt.usb.keyboards.len(),
-            err,
+            rt.usb.keyboard_count(),
+            ferrum_common::drv_ipc::UsbDiagSnapshot::err_tag(diag.last_bind_err_code),
         );
     } else {
         let _ = writeln!(
@@ -335,7 +322,7 @@ fn emit_sys_status_tty_line(
             boot_time_code(rt.nvram_store.handoff().boot_config),
             rt.rtc_now.hour,
             rt.rtc_now.minute,
-            rt.usb.keyboards.len(),
+            rt.usb.keyboard_count(),
         );
     }
     tty_srv.push_log_str(sys_line.as_str());
@@ -706,65 +693,19 @@ pub(crate) fn draw_console_viewport(
 #[cold]
 #[inline(never)]
 fn push_usb_fail_diag_if_any(rt: &KernelRuntimeState, tty_srv: &mut tty::TtySessionServer) {
-    let any_fail = rt
-        .usb
-        .controllers
-        .iter()
-        .any(|hc| hc.inventory.failed_ports > 0);
-    if !any_fail && rt.usb.bind_fail_count == 0 {
+    let diag = rt.usb.diag_snapshot();
+    if diag.bind_fail_count == 0 && diag.last_bind_err_code == 0 {
         return;
     }
-    for (ci, hc) in rt.usb.controllers.iter().enumerate() {
-        if hc.inventory.failed_ports == 0 {
-            continue;
-        }
-        let mut line = StackBuf::<160>::new();
-        #[cfg(any(
-            feature = "target-a1181",
-            feature = "target-a1278",
-            feature = "target-a1425"
-        ))]
-        if let crate::drivers::usb::ActiveUsbController::Ehci(ref ehci) = hc.controller {
-            let d = ehci.debug_diag(1);
-            let _ = writeln!(
-                line,
-                "[USB-ERR] HC{} EHCI {:02X}:{:02X}.{} {}:{}({:?}) ac64={} leg={:08X} rs0={:04X} ests={:04X} tok={:08X} cmd={:05X} ps1={:04X} fr={:04X} pcmd={:04X}",
-                ci,
-                hc.bdf.bus,
-                hc.bdf.dev,
-                hc.bdf.func,
-                hc.inventory.last_fail_step,
-                if d.first_err_step.is_empty() { "-" } else { d.first_err_step },
-                hc.inventory.last_fail_err,
-                d.hccparams & 1,
-                d.legsup_after,
-                d.sts_after_rs & 0xFFFF,
-                d.first_err_sts & 0xFFFF,
-                d.first_err_tok,
-                d.usbcmd & 0xF_FFFF,
-                d.portsc & 0xFFFF,
-                d.frindex & 0xFFFF,
-                d.pci_cmd
-            );
-            serial_write_str(line.as_str());
-            tty_srv.push_log_str(line.as_str());
-            continue;
-        }
-        let _ = writeln!(
-            line,
-            "[USB-ERR] HC{} {} {:02X}:{:02X}.{} failed_ports={} first={}:{:?}",
-            ci,
-            hc.kind.as_str(),
-            hc.bdf.bus,
-            hc.bdf.dev,
-            hc.bdf.func,
-            hc.inventory.failed_ports,
-            hc.inventory.last_fail_step,
-            hc.inventory.last_fail_err
-        );
-        serial_write_str(line.as_str());
-        tty_srv.push_log_str(line.as_str());
-    }
+    let mut line = StackBuf::<160>::new();
+    let _ = writeln!(
+        line,
+        "[USB-ERR] usb-drv.elf bind_fail={} last_err={}",
+        diag.bind_fail_count,
+        ferrum_common::drv_ipc::UsbDiagSnapshot::err_tag(diag.last_bind_err_code),
+    );
+    serial_write_str(line.as_str());
+    tty_srv.push_log_str(line.as_str());
 }
 
 /// Gibt die 4 Unicode-Box-Diagnosekarten, `[SYS]`, `[MEMMAP]` und ggf. USB-Fehler
@@ -840,7 +781,7 @@ pub(crate) fn render_panel_for_dir(
     rt: &mut KernelRuntimeState,
     dir: tty::CompassDir,
     backbuffer: &[u32],
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     plat: &KernelHalPlatform,
 ) {
     let fb = &boot_info.framebuffer;
@@ -850,11 +791,9 @@ pub(crate) fn render_panel_for_dir(
     let fullscreen = rt.sessions.is_fullscreen();
     geometry::apply_panel_geometry(boot_info, rt);
 
+    let _ = plat;
     let mut pump_now = || {
-        if let Some((ref mut ao, sp)) = audio_ctx {
-            let song = unsafe { &mut **sp };
-            ao.pump(song, plat);
-        }
+        let _ = audio_ctx.pump(8);
     };
 
     pump_now();
@@ -926,7 +865,7 @@ pub(crate) fn render_panel_for_dir(
     }
 
     draw_console_viewport(boot_info, rt, dir, atlas, &light, scale);
-    glass::stamp_footer_into_sprite(rt, dir, atlas, &light, scale, audio_ctx.is_some());
+    glass::stamp_footer_into_sprite(rt, dir, atlas, &light, scale, audio_ctx.is_active());
 
     let mut h = 0xCBF2_9CE4_8422_2325u64;
     for &px in rt.hud.sprite_overlay_buf.iter().step_by(8) {
@@ -950,7 +889,7 @@ pub(crate) fn render_panel_once(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
     backbuffer: &[u32],
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     plat: &KernelHalPlatform,
     now_tsc: u64,
 ) {
@@ -1605,17 +1544,16 @@ fn apply_shell_action(
             rt.hud.panel_rendered_once = false;
         }
         crate::shell::ShellAction::RescanUsb => {
-            let detached =
-                drivers::storage::detach_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
-            let um = rt.vfs.unmount_disk_ids(&detached);
             let total = drivers::usb::rescan_ports(&mut rt.usb, plat);
-            drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+            let detached =
+                drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
+            let um = rt.vfs.unmount_disk_ids(&detached);
             let mut msg = StackBuf::<112>::new();
             let _ = writeln!(
                 msg,
                 "[USB] rescan: {} dev(s), {} kbd(s), detached_msc={} umount={}\n",
                 total,
-                rt.usb.keyboards.len(),
+                rt.usb.keyboard_count(),
                 detached.len(),
                 um
             );
@@ -1627,11 +1565,21 @@ fn apply_shell_action(
             rt.hud.panel_rendered_once = false;
         }
         crate::shell::ShellAction::Reboot => {
+            let _ = crate::ipc::driver_rpc::call_service_words(
+                crate::proc::supervisor::ServiceId::Audio,
+                ferrum_common::drv_ipc::OP_AUDIO_STOP_FOR_SHUTDOWN,
+                [0; 5],
+            );
             rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
             drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
             arch::power::reboot(&rt.acpi_info);
         }
         crate::shell::ShellAction::PowerOff => {
+            let _ = crate::ipc::driver_rpc::call_service_words(
+                crate::proc::supervisor::ServiceId::Audio,
+                ferrum_common::drv_ipc::OP_AUDIO_STOP_FOR_SHUTDOWN,
+                [0; 5],
+            );
             rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
             drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
             arch::power::poweroff(&rt.acpi_info);
@@ -1651,7 +1599,7 @@ fn apply_shell_action(
 pub(crate) fn dispatch_shell_line(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    _audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    _audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     plat: &mut KernelHalPlatform,
     args: ShellDispatchArgs<'_>,
 ) {
@@ -1719,7 +1667,7 @@ pub(crate) fn dispatch_shell_line(
 pub(crate) fn execute_vim_cmd(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     plat: &mut KernelHalPlatform,
     row_scratch: &mut [u32],
     now_tsc: u64,
@@ -1847,7 +1795,7 @@ pub(crate) fn execute_vim_cmd(
 pub(crate) fn poll_shell_and_commands(
     boot_info: &BootInfo,
     rt: &mut KernelRuntimeState,
-    audio_ctx: &mut Option<(AudioOutput, *mut Song)>,
+    audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     plat: &mut KernelHalPlatform,
     row_scratch: &mut [u32],
     now_tsc: u64,

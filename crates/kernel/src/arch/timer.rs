@@ -5,12 +5,26 @@
 //! 2. **ACPI PM-Timer** (`3.579.545 Hz` I/O-Port, 24-/32-Bit)
 //! 3. **`RDTSC`-Fallback** (vom Bootloader kalibrierte `tsc_hz`)
 
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, AtomicU64};
+
 use crate::arch::acpi::AcpiInfo;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 use crate::arch::apic;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+use crate::arch::cpu_caps;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
 use crate::arch::irq::VEC_APIC_TIMER;
 use crate::mm::sync::IrqSpinLock;
+
+/// `1`, sobald `IA32_TSC_DEADLINE` als aktiver Preemption-Timer läuft (gelesen vom Zero-SIMD-ISR `0x30`).
+#[no_mangle]
+pub static TSC_DEADLINE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Kalibrierte TSC-Ticks pro `1 ms` (gelesen vom Zero-SIMD-ISR `0x30` zum Re-Arm).
+#[no_mangle]
+pub static TSC_TICKS_PER_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Ziel-Interrupt-Frequenz des Local-APIC-Timers (`1000 Hz` = `1 ms` Tick).
 pub const TARGET_TIMER_HZ: u32 = 1000;
@@ -61,6 +75,8 @@ pub struct TimerInfo {
     pub lapic_bus_hz: u64,
     pub lapic_ticks_per_ms: u32,
     pub target_hz: u32,
+    pub tsc_deadline_active: bool,
+    pub tsc_ticks_per_ms: u64,
 }
 
 static TIMER_INFO: IrqSpinLock<TimerInfo> = IrqSpinLock::new(TimerInfo {
@@ -71,7 +87,19 @@ static TIMER_INFO: IrqSpinLock<TimerInfo> = IrqSpinLock::new(TimerInfo {
     lapic_bus_hz: 0,
     lapic_ticks_per_ms: 0,
     target_hz: TARGET_TIMER_HZ,
+    tsc_deadline_active: false,
+    tsc_ticks_per_ms: 0,
 });
+
+/// Prüft rein funktional, ob der optionale `IA32_TSC_DEADLINE`-Fastpath sicher aktiviert werden darf.
+#[inline]
+pub const fn can_use_tsc_deadline(
+    has_tsc_deadline: bool,
+    has_invariant_tsc: bool,
+    tsc_hz: u64,
+) -> bool {
+    has_tsc_deadline && has_invariant_tsc && tsc_hz >= 1_000_000
+}
 
 /// Gibt die zuletzt durch [`init_and_start`] ermittelte [`TimerInfo`] zurück.
 pub fn info() -> TimerInfo {
@@ -188,7 +216,23 @@ pub unsafe fn init_and_start(acpi: &AcpiInfo, tsc_hz: u64) -> TimerInfo {
     };
 
     let elapsed = u32::MAX.saturating_sub(apic::timer_current_count());
-    if calibrated && elapsed > 0 {
+    let caps = cpu_caps::caps();
+    if can_use_tsc_deadline(caps.has_tsc_deadline, caps.has_invariant_tsc, tsc_hz) {
+        let tsc_per_ms = (tsc_hz / (TARGET_TIMER_HZ as u64)).max(1_000);
+        TSC_TICKS_PER_MS.store(tsc_per_ms, Ordering::Release);
+        TSC_DEADLINE_ACTIVE.store(true, Ordering::Release);
+        info.tsc_deadline_active = true;
+        info.tsc_ticks_per_ms = tsc_per_ms;
+        if calibrated && elapsed > 0 {
+            let ticks_per_ms = (elapsed / 10).max(64);
+            info.lapic_ticks_per_ms = ticks_per_ms;
+            info.lapic_bus_hz = (ticks_per_ms as u64) * 16 * (TARGET_TIMER_HZ as u64);
+        }
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        unsafe { apic::timer_start_tsc_deadline(VEC_APIC_TIMER, now.wrapping_add(tsc_per_ms)) };
+    } else if calibrated && elapsed > 0 {
+        TSC_DEADLINE_ACTIVE.store(false, Ordering::Release);
+        TSC_TICKS_PER_MS.store(0, Ordering::Release);
         let ticks_per_ms = (elapsed / 10).max(64);
         info.lapic_ticks_per_ms = ticks_per_ms;
         info.lapic_bus_hz = (ticks_per_ms as u64) * 16 * (TARGET_TIMER_HZ as u64);
@@ -211,4 +255,18 @@ pub unsafe fn init_and_start(_acpi: &AcpiInfo, _tsc_hz: u64) -> TimerInfo {
     };
     *TIMER_INFO.lock() = info;
     info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tsc_deadline_requires_feature_invariant_tsc_and_valid_hz() {
+        assert!(!can_use_tsc_deadline(false, true, 2_500_000_000));
+        assert!(!can_use_tsc_deadline(true, false, 2_500_000_000));
+        assert!(!can_use_tsc_deadline(true, true, 0));
+        assert!(!can_use_tsc_deadline(true, true, 500_000));
+        assert!(can_use_tsc_deadline(true, true, 2_500_000_000));
+    }
 }

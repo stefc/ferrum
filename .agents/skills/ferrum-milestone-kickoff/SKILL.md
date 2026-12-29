@@ -72,7 +72,14 @@ Detaildatei `docs/planning/M<N>-phase-<P>-<slug>.md` an (Referenz: `docs/plannin
 2. **Wichtige Leitplanken & Invarianten:**
    - Reale Hardware-Topologie der Ziel-MacBooks (`A1181`–`A1502`), Sicherheitsregeln (z. B. Read-Only-Gate),
      ABI-/Speicher-/Stack-/ISA-Grenzen und `RW1C`/DMA-Vorgaben.
-3. **Phasenplan & Einzeldateien (empfohlen: 4–6 inkrementelle Phasen):**
+3. **Phasenplan, Blueprint-Zeichnung & Einzeldateien (empfohlen: 4–6 inkrementelle Phasen):**
+   - **Pflicht-Zeichnung (`assets/m<N>-*.png`, abgeglichen mit Skill `research`):** Erstelle mindestens eine
+     monochrome Blueprint-/Sequenzdiagramm-Zeichnung im Projektstil (helles Punktraster-Papier `#f7f7f5`,
+     schraffierte Schattenboxen, Phasen-Klammern links, zwei schraffierte Zusammenfassungs-Karten unten,
+     `JetBrains Mono` mit `DejaVu Sans Mono Bold` `<tspan>` für `Ϝ`, deckende `#f7f7f5`-Label-Pills über
+     gestrichelten Lifelines, via `rsvg-convert` aus `scratch/` gerendert), prüfe das PNG **immer**
+     visuell per `read_file` auf Überläufe/Randabstände und binde es direkt oben in
+     `docs/planning/M<N>.md` (`![...](../../assets/m<N>-*.png)`) ein.
    - `M<N>.md` verlinkt alle `M<N>-phase-<P>-<slug>.md` in einer Übersichtstabelle inkl.
      Parallelisierungs-Matrix (konfliktfreie Dateischnitte für Worktrees/Subagenten).
    - Jede Einzeldatei `M<N>-phase-<P>-<slug>.md` enthält:
@@ -80,6 +87,11 @@ Detaildatei `docs/planning/M<N>-phase-<P>-<slug>.md` an (Referenz: `docs/plannin
      - **Konkrete Datenstrukturen / Traits / Shell-Befehle** (ohne Implementierungsdetails vorwegzunehmen,
        die erst beim Coden entstehen).
      - **Pflicht-Unit-Tests** (Host-Tests für Parser, `RW1C`-Masken, Layout-Asserts, Fehlerfälle).
+   - **Pflicht-Zeilenumbruch (`scripts/wrap-markdown.py`):** Formatiere `docs/planning/M<N>.md` und alle
+     `docs/planning/M<N>-phase-*.md` vor der Abnahme mit
+     `python3 scripts/wrap-markdown.py -w 110 docs/planning/M<N>*.md` und prüfe per
+     `python3 scripts/wrap-markdown.py -w 110 --check docs/planning/M<N>*.md` (Tabellen, Code-/Mermaid-Blöcke
+     und Überschriften bleiben unberührt; Fließtext/Listen/Alerts bleiben gut lesbar `<= 110` Zeichen).
 4. **QEMU-Testtopologie & On-Screen-Diagnose:**
    - Exakte QEMU-Geräteparameter, damit jeder neue Treiberpfad lokal echte DMA-/I/O-Transfers ausführt
      (kein leer laufender Controller).

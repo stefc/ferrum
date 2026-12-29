@@ -2,7 +2,8 @@
 name: ferrum-release-workflow
 description: >-
   Use this skill whenever preparing, merging, tagging, verifying, or publishing a FerrumOS GitHub
-  release (`dev` -> `main` -> `release/vX.Y.Z`), formatting release notes, backfilling QEMU
+  release (`dev` -> `main` -> `release/vX.Y` with SemVer tag `vX.Y.Z`, hotfixes landing on the
+  same `release/vX.Y` branch and tagging `vX.Y.(Z+1)`), formatting release notes, backfilling QEMU
   screenshots into release descriptions, syncing the final release to the FERRUMOS USB stick,
   or bumping `dev` to the next version and volume icon color after a release.
 ---
@@ -53,24 +54,41 @@ Vor dem Start des Releases auf `dev` sicherstellen:
      *(Danach den lokalen unpushten Merge-Commit ggf. mit `git reset --soft <lokaler-folgestand>` zurücknehmen, ohne fremde Commits zu überschreiben.)*
 4. PR in `main` mergen (`gh pr merge <nr> --merge`) und lokalen Stand holen (`git fetch origin main`).
 
-## 2. Pflichtschritt: `release/vX.Y.Z`-Branch pushen (CI-Trigger!)
+## 2. Pflichtschritt: Zweistelligen `release/vX.Y`-Branch pushen (CI-Trigger & SemVer-Tag `vX.Y.Z`!)
 
-> **Wichtig:** `.github/workflows/release.yml` triggert auf `push` auf Branches `release/v*`! Ein bloßes
-> `gh release create` auf `main` legt weder den Release-Branch an noch baut es die CI-Release-Assets.
+> **Release-Branch-Konvention (ab `v0.11+` / künftigen Releases):**
+> - Der Release-Branch trägt **nur zwei Versionsstellen**: **`release/vX.Y`** (z. B. `release/v0.11`,
+>   `release/v0.12`) — **kein** Patch-Suffix wie `release/v0.11.0`.
+> - **Hotfixes** (`hotfix/vX.Y.(Z+1)-<slug>`, vgl. Skill `hotfix`) landen direkt in **demselben**
+>   Branch `release/vX.Y`.
+> - Die **reale SemVer-Version** wird ausschließlich per **Git-Tag** markiert: **`vX.Y.0`**, nach dem
+>   ersten Hotfix **`vX.Y.1`**, danach **`vX.Y.2`** usw. (abgeleitet aus `Cargo.toml`
+>   `[workspace.package] version`!).
+> - **Wichtig:** `.github/workflows/release.yml` triggert auf `push` auf Branches `release/v*`! Ein
+>   bloßes `gh release create` auf `main` legt weder den Release-Branch an noch baut es die
+>   CI-Release-Assets. *(Hinweis für `.github/workflows/release.yml`: Vor dem ersten
+>   zweistelligen `release/vX.Y`-Push sicherstellen, dass `TAG` und `BOOT_LABEL` im Workflow aus
+>   `Cargo.toml` `[workspace.package] version` statt aus `${GITHUB_REF_NAME#release/}` gelesen
+>   werden — sonst würde das Tag nur `vX.Y` statt `vX.Y.Z` heißen!)*
 
 ```bash
-git push origin origin/main:refs/heads/release/vX.Y.Z
+git push origin origin/main:refs/heads/release/vX.Y
 ```
 
 - **Release-Gates in `release.yml` (ab `v0.6.0`):** Das Workflow-Secret `FERRUM_SIGNING_KEY` muss zu
   `config/kernel-signing.pub` passen; gebaut wird mit `REQUIRE_SIGNED=1`, Dual-EFI (`BOOTX64.EFI` +
   `BOOTIA32.EFI`), `scripts/check-stack-sizes.py` sowie kryptografischer `FRLZ4K v2`-Prüfung aller
   vier Kernels (`a1181`..`a1502`).
-- Workflow überwachen (`gh run list --branch release/vX.Y.Z` / `gh run watch <id> --exit-status`), bis der
-  `Release`-Workflow grün durchgelaufen ist.
-- **Hinweis bei späterem Rebuild eines bestehenden `release/vX.Y.Z`-Branches:** `softprops/action-gh-release@v2`
-  behält hochgeladene Assets (`ferrum-vX.Y.Z.png`), setzt aber den Release-Body zurück – danach prüfen,
-  ob Release-Notes und Screenshot-Link noch im Body stehen, und ggf. über `--notes-file` erneut setzen.
+- Workflow überwachen (`gh run list --branch release/vX.Y` / `gh run watch <id> --exit-status`), bis der
+  `Release`-Workflow grün durchgelaufen ist und Tag **`vX.Y.Z`** erzeugt hat.
+- **Hinweis bei Hotfix-Builds / späterem Rebuild auf `release/vX.Y`:** Jedes Patch-Release erhöht
+  zuvor `Cargo.toml` (`version = "X.Y.(Z+1)"`) und bekommt sein eigenes Tag `vX.Y.(Z+1)`; wird
+  ein bestehendes Tag erneut gebaut, behält `softprops/action-gh-release@v2` hochgeladene Assets
+  (`ferrum-vX.Y.Z.png`), setzt aber den Release-Body zurück – danach prüfen, ob Release-Notes und
+  Screenshot-Link noch im Body stehen, und ggf. über `--notes-file` erneut setzen.
+- **Historische Bestands-Branches:** Ältere dreistellige Branches (`release/v0.1.0`..`release/v0.11.0`)
+  bleiben aus Historiengründen unverändert; alle neuen Releases und künftigen Hotfix-Linien nutzen
+  `release/vX.Y`.
 
 ## 3. Release-Asset- & Tag-Verifikation
 
@@ -92,7 +110,9 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
      extrahieren und auf das `FRLZ4K\0\x02`-Header-Format (Ed25519-signiert) prüfen:
      ```bash
      mcopy -i ferrumos.img@@1048576 ::/EFI/BOOT/kernel.a1181 ::/EFI/BOOT/kernel.a1278 ::/EFI/BOOT/kernel.a1425 ::/EFI/BOOT/kernel.a1502 .
+     mdir -i ferrumos.img@@1048576 ::/EFI/FERRUM
      ```
+   - Zusätzlich prüfen, dass alle 8 Ed25519-signierten Ring-3-Utilities (`coreutils.elf`..`hudutils.elf`) unter `::/EFI/FERRUM/` enthalten sind.
    - Temporäres Verzeichnis `/tmp/ferrum-rel-verify` anschließend wieder entfernen.
    - Versionsprüfung in `BOOTX64.EFI`: Eingebettet ist `vX.Y.<commits>+<short_hash>` (nicht bloß
      `X.Y.0` wie in `FERRUM.TXT`) — gegen `b"X.Y."` / `b"<short_hash>"` und Byte-Gleichheit mit
@@ -104,8 +124,10 @@ Nach erfolgreichem CI-Lauf das erzeugte GitHub-Release und seine Artefakte stich
 
 Jedes Release erhält strukturierte Release-Notes und einen aktuellen Screenshot der laufenden Version aus QEMU/OVMF:
 
-1. Release-Image bauen (`make image-release`; falls `dev` bereits weiter ist, in einem temporären Worktree
-   `git worktree add --detach /tmp/ferrum-rel vX.Y.Z` arbeiten und danach `git worktree remove --force /tmp/ferrum-rel` aufräumen).
+1. Bevorzugt direkt eine Kopie des in Schritt 3 heruntergeladenen, Ed25519-signierten Release-`ferrumos.img`
+   (`/tmp/ferrum-rel-verify/ferrumos.img` → `/tmp/ferrumos-shot.img`) nutzen — das spart einen lokalen
+   Release-Rebuild/Worktree und zeigt garantiert exakt den finalen Release-Commit-Hash im HUD. (Nur falls
+   das Image noch nicht vorliegt: `make image-release` bzw. temporärer Worktree `git worktree add --detach /tmp/ferrum-rel vX.Y.Z`.)
 2. Auf einer **Kopie** (`/tmp/ferrumos-shot.img`) mit Dual-USB-Topologie in QEMU booten, damit das HUD auch
    `PCIe / PCI FABRIC` und `USB CONTROLLERS & DEVICES` (`MSIX`, `QEMU USB Keyboard` & `Tablet`) zeigt und
    `target/ferrumos.img` sauber bleibt:
@@ -144,7 +166,7 @@ Wenn der `FERRUMOS`-USB-Stick für Hardware-Tests eingesteckt ist, den finalen R
    - `EFI/BOOT/BOOTX64.EFI` + `EFI/BOOT/BOOTIA32.EFI`
    - **`System/Library/CoreServices/boot.efi`** (+ `.disk_label*`), sofern vorhanden (Apple EFI bootet
      diesen blessed Pfad vorrangig vor `EFI/BOOT/BOOTX64.EFI`!)
-   - Alle `EFI/BOOT/kernel.a1181`..`kernel.a1502`, `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
+   - Alle `EFI/BOOT/kernel.a1181`..`kernel.a1502`, **`EFI/FERRUM/*.elf`** (alle 8 signierten Ring-3-Utilities), `.disk_label*`, `FERRUM.TXT`, `.VolumeIcon.icns`
    - Vorzugsweise direkt die aus dem verifizierten, Ed25519-signierten Release-`ferrumos.img@@1048576`
      per `mcopy` nach `/tmp/ferrum-rel-stage` extrahierten Dateien (nicht den lokalen Dev-Build)
      synchronisieren, inkl. `.disk_label*` auch unter `System/Library/CoreServices/`, sofern vorhanden.
@@ -165,7 +187,7 @@ Zurück auf Branch `dev`:
      gegen den Vorgänger-Release und `assets/icons.webp` prüfen, damit der Farbton garantiert **vorwärts**
      in der Palette wandert (Referenzwerte: `v0.4` = `04` Azur `203°`, `v0.5` = `05` Türkis `188°`,
      `v0.6` = `06` Mintgrün `168°`, `v0.7` = `07` Smaragdgrün `152°`, `v0.8` = `08` Grün `136°`,
-     `v0.9` = `09` `120°`, `v0.10` = `10` `104°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
+     `v0.9` = `09` `120°`, `v0.10` = `10` `104°`, `v0.11` = `11` `89°`, `v0.12` = `12` `73°`; Schritt `-modulate 100,100,91.1` ≈ `-16°`).
    - Im `magick`-Format-String keine `% `-Sequenzen verwenden; exakt `"H=%[fx:round(mean.r*360)]°\n"` nutzen.
    - Farbton unter Erhalt des Alpha-Kanals zuerst auf eine Vorschau-Datei verschieben
      (`magick assets/ferrum.png -modulate 100,100,<hue_faktor> /tmp/ferrum-next.png`), visuell + per HSL

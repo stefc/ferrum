@@ -87,7 +87,7 @@ pub const fn sanitize_user_rflags(rflags: u64) -> u64 {
     (rflags & !FORBIDDEN_USER_RFLAGS) | RFLAGS_IF | RFLAGS_RESERVED1
 }
 
-/// Per-CPU-Syscall-Arbeitsbereich (erreichbar über `gs:[offset]` im Ring-0-Fastpath).
+/// Per-CPU-Syscall- und Preemption-Arbeitsbereich (erreichbar über `gs:[offset]` im Ring-0-Fastpath).
 #[repr(C, align(64))]
 pub struct PerCpuSyscallData {
     /// Offset `0`: Per-Prozess Kernel-Syscall-Stack-Top (`rsp0`, 16-Byte-aligned).
@@ -96,8 +96,18 @@ pub struct PerCpuSyscallData {
     pub user_rsp_scratch: u64,
     /// Offset `16`: Gepackte aktuelle `ProcessId` (`(generation << 16) | slot`), `0` im Kernel-Idle.
     pub current_pid_raw: u32,
-    /// Offset `20`: Logische CPU-ID (`0 = BSP`, `1 = AP1`).
+    /// Offset `20`: Logische CPU-ID (`0 = BSP`, `1..=7 = AP1..AP7`).
     pub cpu_id: u32,
+    /// Offset `24`: Verbleibende SMT-skalierte Quantum-Subticks (`0` = Preemption aus).
+    pub quantum_subticks_left: u32,
+    /// Offset `28`: Tick-Kosten (`2` allein auf physischem Kern, `1` bei aktivem HT-Sibling).
+    pub sibling_idle_cost: u32,
+    /// Offset `32`: Sofort-Preempt-Flag (gesetzt durch `VEC_IPI_RESCHED` / `0x31`).
+    pub preempt_flag: u32,
+    /// Offset `36`: Ausrichtungs-Padding.
+    pub _pad36: u32,
+    /// Offset `40`: Virtuelle Adresse des 64-B-aligned FPU-Bereichs des laufenden Ring-3-Prozesses (`0` = inaktiv).
+    pub current_fpu_virt: u64,
 }
 
 impl PerCpuSyscallData {
@@ -107,6 +117,11 @@ impl PerCpuSyscallData {
             user_rsp_scratch: 0,
             current_pid_raw: 0,
             cpu_id,
+            quantum_subticks_left: 0,
+            sibling_idle_cost: 2,
+            preempt_flag: 0,
+            _pad36: 0,
+            current_fpu_virt: 0,
         }
     }
 }
@@ -149,9 +164,91 @@ pub enum SyscallReturnMode {
 /// Signatur des registrierbaren Rust-Syscall-Dispatchers (ab Phase 4 verdrahtet).
 pub type SyscallDispatcherFn = fn(&mut SyscallFrame) -> SyscallReturnMode;
 
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+const MAX_AP_SLOTS: usize = 7;
+
 static mut BSP_PER_CPU: PerCpuSyscallData = PerCpuSyscallData::new(0);
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-static mut AP1_PER_CPU: PerCpuSyscallData = PerCpuSyscallData::new(1);
+static mut AP_PER_CPU: [PerCpuSyscallData; MAX_AP_SLOTS] = [
+    PerCpuSyscallData::new(1),
+    PerCpuSyscallData::new(2),
+    PerCpuSyscallData::new(3),
+    PerCpuSyscallData::new(4),
+    PerCpuSyscallData::new(5),
+    PerCpuSyscallData::new(6),
+    PerCpuSyscallData::new(7),
+];
+
+/// Liefert einen mutablen Zeiger auf den `PerCpuSyscallData`-Block von `cpu_idx`.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline]
+fn per_cpu_ptr(cpu_idx: usize) -> *mut PerCpuSyscallData {
+    if cpu_idx == 0 {
+        core::ptr::addr_of_mut!(BSP_PER_CPU)
+    } else if cpu_idx <= MAX_AP_SLOTS {
+        unsafe { core::ptr::addr_of_mut!(AP_PER_CPU[cpu_idx - 1]) }
+    } else {
+        core::ptr::addr_of_mut!(BSP_PER_CPU)
+    }
+}
+
+/// Liest die logische CPU-ID des aktuell ausführenden Kerns aus `gs:[20]` (0..=7).
+#[inline]
+pub fn current_cpu_id() -> usize {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    {
+        let id: u32;
+        unsafe {
+            core::arch::asm!(
+                "mov {out:e}, dword ptr gs:[20]",
+                out = out(reg) id,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+        (id as usize).min(MAX_AP_SLOTS)
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    {
+        0
+    }
+}
+
+/// Konfiguriert das Timer-Quantum (`subticks`, `cost`, `fpu_virt`) im Per-CPU-Block.
+#[allow(dead_code)]
+pub fn arm_preempt_state(
+    cpu_idx: usize,
+    subticks_left: u32,
+    sibling_idle_cost: u32,
+    fpu_virt: u64,
+) {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    unsafe {
+        let ptr = per_cpu_ptr(cpu_idx);
+        (*ptr).quantum_subticks_left = subticks_left;
+        (*ptr).sibling_idle_cost = sibling_idle_cost.clamp(1, 2);
+        (*ptr).preempt_flag = 0;
+        (*ptr).current_fpu_virt = fpu_virt;
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    let _ = (cpu_idx, subticks_left, sibling_idle_cost, fpu_virt);
+}
+
+/// Löscht und liefert das `preempt_flag` des angegebenen Kerns (`gs:[32]`).
+#[allow(dead_code)]
+pub fn take_preempt_flag(cpu_idx: usize) -> bool {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    unsafe {
+        let ptr = per_cpu_ptr(cpu_idx);
+        let was = (*ptr).preempt_flag != 0;
+        (*ptr).preempt_flag = 0;
+        was
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    {
+        let _ = cpu_idx;
+        false
+    }
+}
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 static SYSCALL_DISPATCHER: AtomicUsize = AtomicUsize::new(0);
@@ -167,29 +264,57 @@ pub fn set_dispatcher(handler: SyscallDispatcherFn) {
 #[allow(dead_code)]
 pub fn set_dispatcher(_handler: SyscallDispatcherFn) {}
 
-/// Aktualisiert den per-Prozess Kernel-Syscall-Stack (`kernel_rsp`) auf dem `BSP`
+/// Aktualisiert den per-Prozess Kernel-Syscall-Stack (`kernel_rsp`) auf dem laufenden Kern
 /// sowie synchron `TSS.rsp0`.
 #[allow(dead_code)]
 pub fn set_kernel_rsp(rsp0: u64) {
+    let cpu = current_cpu_id();
+    set_kernel_rsp_for_cpu(cpu, rsp0);
+}
+
+/// Aktualisiert `kernel_rsp` und `TSS.rsp0` gezielt für `cpu_idx`.
+#[allow(dead_code)]
+pub fn set_kernel_rsp_for_cpu(cpu_idx: usize, rsp0: u64) {
     let aligned = rsp0 & !0xFu64;
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    unsafe {
+        (*per_cpu_ptr(cpu_idx)).kernel_rsp = aligned;
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
     unsafe {
         (*core::ptr::addr_of_mut!(BSP_PER_CPU)).kernel_rsp = aligned;
     }
-    super::gdt::set_kernel_rsp0(aligned);
+    super::gdt::set_kernel_rsp0_for_cpu(cpu_idx, aligned);
 }
 
-/// Setzt die gepackte aktive `ProcessId` im `BSP`-Per-CPU-Block (`0` = Kernel-Idle).
+/// Setzt die gepackte aktive `ProcessId` im Per-CPU-Block des laufenden Kerns (`0` = Idle).
 #[allow(dead_code)]
 pub fn set_current_pid_raw(pid_raw: u32) {
+    let cpu = current_cpu_id();
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     unsafe {
-        (*core::ptr::addr_of_mut!(BSP_PER_CPU)).current_pid_raw = pid_raw;
+        (*per_cpu_ptr(cpu)).current_pid_raw = pid_raw;
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    {
+        let _ = cpu;
+        unsafe {
+            (*core::ptr::addr_of_mut!(BSP_PER_CPU)).current_pid_raw = pid_raw;
+        }
     }
 }
 
-/// Liest die gepackte aktive `ProcessId` aus dem `BSP`-Per-CPU-Block.
+/// Liest die gepackte aktive `ProcessId` aus dem Per-CPU-Block des laufenden Kerns.
 #[allow(dead_code)]
 pub fn current_pid_raw() -> u32 {
-    unsafe { (*core::ptr::addr_of!(BSP_PER_CPU)).current_pid_raw }
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    unsafe {
+        (*per_cpu_ptr(current_cpu_id())).current_pid_raw
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    unsafe {
+        (*core::ptr::addr_of!(BSP_PER_CPU)).current_pid_raw
+    }
 }
 
 /// Schreibt einen 64-Bit-MSR (`wrmsr`).
@@ -273,31 +398,38 @@ pub unsafe fn init_bsp() {
 #[allow(dead_code)]
 pub unsafe fn init_bsp() {}
 
-/// Initialisiert `SYSCALL`/`SYSRET`-MSRs und `PerCpuSyscallData` auf `AP1`.
+/// Initialisiert `SYSCALL`/`SYSRET`-MSRs und `PerCpuSyscallData` auf `AP_{cpu_idx}` (`1..=7`).
 ///
 /// # Safety
-/// Darf ausschließlich auf `AP1` nach `gdt::init_ap1()` bei `cli` aufgerufen werden.
+/// Darf ausschließlich auf `AP_{cpu_idx}` nach `gdt::init_ap(cpu_idx, ...)` bei `cli` aufgerufen werden.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-pub unsafe fn init_ap1() {
+pub unsafe fn init_ap(cpu_idx: usize) {
+    if cpu_idx == 0 || cpu_idx > MAX_AP_SLOTS {
+        return;
+    }
     let cur_rsp: u64;
     unsafe {
         core::arch::asm!("mov {}, rsp", out(reg) cur_rsp, options(nomem, nostack, preserves_flags));
-        let ptr = core::ptr::addr_of_mut!(AP1_PER_CPU);
+        let ptr = per_cpu_ptr(cpu_idx);
         (*ptr).kernel_rsp = cur_rsp & !0xFu64;
         (*ptr).user_rsp_scratch = 0;
         (*ptr).current_pid_raw = 0;
-        (*ptr).cpu_id = 1;
+        (*ptr).cpu_id = cpu_idx as u32;
+        (*ptr).quantum_subticks_left = 0;
+        (*ptr).sibling_idle_cost = 2;
+        (*ptr).preempt_flag = 0;
+        (*ptr).current_fpu_virt = 0;
         init_cpu_msrs(ptr as u64);
     }
 }
 
-/// Host-No-Op-Stub für [`init_ap1`].
+/// Host-No-Op-Stub für [`init_ap`].
 ///
 /// # Safety
 /// Identischer Sicherheitsvertrag wie die Bare-Metal-Implementierung.
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 #[allow(dead_code)]
-pub unsafe fn init_ap1() {}
+pub unsafe fn init_ap(_cpu_idx: usize) {}
 
 /// Zentraler Rust-Syscall-Einstieg, aufgerufen von `syscall_entry_asm`.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -533,6 +665,10 @@ mod tests {
         assert_eq!(offset_of!(PerCpuSyscallData, user_rsp_scratch), 8);
         assert_eq!(offset_of!(PerCpuSyscallData, current_pid_raw), 16);
         assert_eq!(offset_of!(PerCpuSyscallData, cpu_id), 20);
+        assert_eq!(offset_of!(PerCpuSyscallData, quantum_subticks_left), 24);
+        assert_eq!(offset_of!(PerCpuSyscallData, sibling_idle_cost), 28);
+        assert_eq!(offset_of!(PerCpuSyscallData, preempt_flag), 32);
+        assert_eq!(offset_of!(PerCpuSyscallData, current_fpu_virt), 40);
 
         assert_eq!(size_of::<SyscallFrame>(), 128);
         assert_eq!(offset_of!(SyscallFrame, r15), 0);

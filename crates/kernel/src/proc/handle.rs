@@ -79,6 +79,12 @@ impl ProcessId {
         generation: 0,
     };
 
+    /// Reserviertes Sentinel für synchrone Ring-0 → Ring-3-Treiber-RPCs (`driver_rpc`).
+    pub const KERNEL_RPC: Self = Self {
+        slot: u16::MAX - 1,
+        generation: 1,
+    };
+
     #[inline]
     pub const fn new(slot: u16, generation: u16) -> Self {
         Self { slot, generation }
@@ -86,7 +92,7 @@ impl ProcessId {
 
     #[inline]
     pub const fn is_valid(self) -> bool {
-        self.slot != u16::MAX && self.generation != 0
+        self.slot != u16::MAX && self.slot != u16::MAX - 1 && self.generation != 0
     }
 
     /// Packt `(generation << 16) | slot` in 32 Bit für `PerCpuSyscallData.current_pid_raw`.
@@ -214,6 +220,46 @@ pub enum HandleEntry {
     ProcessControl {
         target: ProcessId,
     },
+    /// Geräte- und BAR-grenzengeprüfte MMIO-Capability (`UC` oder `PAT-WC`, Phase B).
+    DeviceMmio {
+        bdf: u16,
+        bar_idx: u8,
+        cache_wc: bool,
+        base_phys: u64,
+        page_count: u32,
+        rights: u16,
+    },
+    /// BDF-isolierte PCI-Config-Space-Capability (`Phase B`).
+    PciDevice {
+        bdf: u16,
+        class_code: u32,
+        allowed_bars_mask: u8,
+        rights: u16,
+    },
+    /// Zero-SIMD-IRQ-zu-Pulse-Capability (`0x40..=0x4F`, `Phase B`).
+    IrqControl {
+        vector: u8,
+        bdf: u16,
+        level_triggered: bool,
+        rights: u16,
+    },
+    /// Kontingentierter `ZoneDma32`-DMA-Pool gebunden an eine `VT-d`-Domäne (`Phase B`).
+    DmaPool {
+        domain_id: u16,
+        bdf: u16,
+        max_pages: u16,
+        rights: u16,
+    },
+    /// Einzelner physisch zusammenhängender `ZoneDma32`-DMA-Puffer (`Phase B`).
+    DmaMem {
+        dma_id: u32,
+        rights: u16,
+    },
+    /// Kontingentierter anonymer User-Heap-Seiten-Pool (`OP_HEAP_ALLOC_PAGES`, `Phase B`).
+    HeapPool {
+        max_pages: u32,
+        rights: u16,
+    },
 }
 
 impl HandleEntry {
@@ -231,7 +277,13 @@ impl HandleEntry {
             | Self::KernelService { rights, .. }
             | Self::SharedMem { rights, .. }
             | Self::ReadOnlyKernelPage { rights, .. }
-            | Self::VerifiedElf { rights, .. } => rights,
+            | Self::VerifiedElf { rights, .. }
+            | Self::DeviceMmio { rights, .. }
+            | Self::PciDevice { rights, .. }
+            | Self::IrqControl { rights, .. }
+            | Self::DmaPool { rights, .. }
+            | Self::DmaMem { rights, .. }
+            | Self::HeapPool { rights, .. } => rights,
             Self::ReplyCap { .. } => RIGHT_CALL,
             Self::ProcessControl { .. } => RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
         }
@@ -321,6 +373,110 @@ impl HandleEntry {
                 }
                 Ok(Self::ProcessControl { target })
             }
+            Self::DeviceMmio {
+                bdf,
+                bar_idx,
+                cache_wc,
+                base_phys,
+                page_count,
+                rights,
+            } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::DeviceMmio {
+                    bdf,
+                    bar_idx,
+                    cache_wc,
+                    base_phys,
+                    page_count,
+                    rights: rights & requested_rights,
+                })
+            }
+            Self::PciDevice {
+                bdf,
+                class_code,
+                allowed_bars_mask,
+                rights,
+            } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::PciDevice {
+                    bdf,
+                    class_code,
+                    allowed_bars_mask,
+                    rights: rights & requested_rights,
+                })
+            }
+            Self::IrqControl {
+                vector,
+                bdf,
+                level_triggered,
+                rights,
+            } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::IrqControl {
+                    vector,
+                    bdf,
+                    level_triggered,
+                    rights: rights & requested_rights,
+                })
+            }
+            Self::DmaPool {
+                domain_id,
+                bdf,
+                max_pages,
+                rights,
+            } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::DmaPool {
+                    domain_id,
+                    bdf,
+                    max_pages,
+                    rights: rights & requested_rights,
+                })
+            }
+            Self::DmaMem { dma_id, rights } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::DmaMem {
+                    dma_id,
+                    rights: rights & requested_rights,
+                })
+            }
+            Self::HeapPool { max_pages, rights } => {
+                if (rights & RIGHT_DELEGATE) == 0 {
+                    return Err(Errno::InvalidHandle);
+                }
+                if (requested_rights & !rights) != 0 {
+                    return Err(Errno::InvalidArgs);
+                }
+                Ok(Self::HeapPool {
+                    max_pages,
+                    rights: rights & requested_rights,
+                })
+            }
         }
     }
 
@@ -335,6 +491,12 @@ impl HandleEntry {
             Self::ReadOnlyKernelPage { .. } => "RoKernelPage",
             Self::VerifiedElf { .. } => "VerifiedElf",
             Self::ProcessControl { .. } => "ProcControl",
+            Self::DeviceMmio { .. } => "DeviceMmio",
+            Self::PciDevice { .. } => "PciDevice",
+            Self::IrqControl { .. } => "IrqControl",
+            Self::DmaPool { .. } => "DmaPool",
+            Self::DmaMem { .. } => "DmaMem",
+            Self::HeapPool { .. } => "HeapPool",
         }
     }
 }

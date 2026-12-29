@@ -89,6 +89,7 @@ pub fn strip_mount_prefix<'a>(path: &'a str, mountpoint: &str) -> Option<&'a str
 }
 
 /// Prüft, ob `dir` ein echter Vorfahr eines `mountpoint` ist (für synthetische `/`, `/boot`, `/mnt`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn immediate_virtual_child<'a>(dir: &str, mountpoint: &'a str) -> Option<&'a str> {
     let rest = if dir == "/" {
         mountpoint.strip_prefix('/')?

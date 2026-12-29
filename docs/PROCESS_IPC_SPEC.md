@@ -4,7 +4,7 @@
 | :--- | :--- |
 | **Projekt** | ϜerrumΩΣ (`#![no_std]` Rust) |
 | **Roadmap-Einordnung** | **Milestone M11 / `v0.11.0`** (baut auf der Higher-Half-Vorarbeit & `cpu_virt`/`dma_phys`-Entkopplung aus [`planning/M10.md`](planning/M10.md) auf; vgl. [`planning/M11.md`](planning/M11.md) & [`roadmap.md`](roadmap.md)) |
-| **Microkernel-Stufenplan** | **Zweiphasig (`Phase A` & `Phase B`, vgl. §10):** **M11 realisiert `Phase A`** (hardwarefreie Ring-3-Prozesse, 8 signierte Multi-Entry-Utilities, `__discover`-Protokoll, Ring-3-Pipe-Filter, `14` capability-isolierte `KernelService`-Gateways ohne MMIO-/IRQ-/DMA-Rechte in Ring 3). **`Phase B`** (Ring-3-Bus-/DMA-/IRQ-Treiber + Intel-VT-d) folgt erst nach `v1.0`. |
+| **Microkernel-Stufenplan** | **Zweiphasig (`Phase A` & `Phase B`, vgl. §10):** **M11 realisiert `Phase A`** (hardwarefreie Ring-3-Prozesse, 8 signierte Multi-Entry-Utilities, `__discover`-Protokoll, Ring-3-Pipe-Filter, `14` capability-isolierte `KernelService`-Gateways ohne MMIO-/IRQ-/DMA-Rechte in Ring 3). **`Phase B`** (Ring-3-Bus-/DMA-/IRQ-Treiber + Intel-VT-d) folgt unmittelbar in **Milestone M12 (`v0.12.0`)**. |
 | **Zielhardware** | Intel-`x86_64`-MacBooks: **A1181** (`MacBook5,2`), **A1278** (`MacBookPro9,2`), **A1425** (`MacBookPro10,2`), **A1502** (`MacBookPro12,1`), später **A1708** |
 | **Zielarchitektur** | `x86_64`, **Higher-Half-Kernel (`VMA 0xFFFF_FFFF_8400_0000`, `LMA 0x0400_0000`) + Direct Physical Map (`0xFFFF_8000_0000_0000`)**, Ring 0 / Ring 3 |
 | **Binärformat** | `ELF64` (statisch gelinkt, Target [`targets/x86_64-unknown-none-user-sse2.json`](../targets/x86_64-unknown-none-user-sse2.json), `W^X`, Ed25519-signiert per `PT_NOTE` `SIG1`/`APP1`, Multi-Entry-fähig) |
@@ -49,7 +49,7 @@ Diese Tabelle dokumentiert den realen Code-Stand in `v0.11.0` gegenüber den fr�
 | **Microkernel-IPC** | Syscall-Overhead bei hochfrequenten Zeitabfragen | Capability-basierte **`ReadOnlyKernelPage(ClockPage)`** mit `Seqlock` + `lfence; rdtsc` (Zero-Syscall vDSO-Pendant). |
 
 > [!IMPORTANT]
-> **Microkernel-Scope `Phase A` (M11) vs. `Phase B` (Post-`v1.0`):**
+> **Microkernel-Scope `Phase A` (M11) vs. `Phase B` (M12):**
 > In **`v0.11.0` (`Phase A`)** besitzt **kein** Ring-3-Prozess direkte MMIO-, Interrupt- oder Bus-Master-DMA-Privilegien. Alle Hardwaretreiber (PCI/ECAM, USB `xHCI`/`EHCI`/`OHCI`, Storage `AHCI`/`NVMe`/`USB-BOT`, Audio `HDA`, `SMC`, `FAT32`/`exFAT`-VFS, `Forge Glass`-HUD) verbleiben in Ring 0 und werden den 8 Ring-3-Utilities ausschließlich über capability-geprüfte `Phase-A`-`KernelService`-Gateways („Pseudo-Inboxes“) zugänglich gemacht (Details siehe **§4.4** & **§10**).
 
 ---
@@ -491,7 +491,7 @@ Zielwerte für die `ipcbench`-`RDTSC`-Microbenchmark-Suite (Referenz: `~3 GHz` `
 | **Dauerhafte `Phase-A`-Software-Server** (`VFS`/`FAT32`/`exFAT`, `TTY`/`Keymaps`, `Forge Glass`-Compositor, `Audio`-Synthese) | *Nächste `Phase-A`-Ausbaustufe (Post-M11)* | `vfs-server.elf`, `tty-server.elf`, `compositor.elf` (`PAT-WC`-GOP-`SharedMem`), `audio-synth.elf` — nutzen unverändert das bestehende `v0.11.0`-Syscall-ABI (`sys_call`/`sys_recv`/`sys_reply`, `sys_lease_io`, `sys_pulse`, `sys_mem_map`). |
 | **Hardwarefreie Netzwerk-Protokoll-Stacks** ([`NETWORK_SPEC.md`](NETWORK_SPEC.md): `net-stack-v6`, `sixlowpan`, `crypto-actor`) | *Post-`v1.0` (`Stufe N6`)* | `#![forbid(unsafe_code)]`-Protokollmaschinen über `SharedMem`-Ringbuffer + `sys_pulse`-Doorbell. |
 
-### 10.2 `Phase B` — Hardware-, Bus- & DMA-Treiber in Ring 3 *(Post-`v1.0`)*
+### 10.2 `Phase B` — Hardware-, Bus- & DMA-Treiber in Ring 3 *(Milestone M12 / `v0.12.0`)*
 
 Erst in `Phase B` wechseln die hardwarenahen Bus- und Gerätetreiber (`usb-drv.elf`, `storage-drv.elf`, `audio-drv.elf`, Hardware-Display-Planes, `net-drv.elf`) in isolierte Ring-3-Prozesse. Dafür erforderliche Spec-Erweiterungen (bewusst nicht Teil von M11):
 

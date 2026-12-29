@@ -129,7 +129,8 @@ Starte genau einen autonomen Subagenten (`invoke_subagent` mit `TypeName: "self"
     `make test`, `make clippy`, `make esp-release`/`make image-release`,
     `python3 scripts/check-stack-sizes.py` (Frames & Call-Chain), `llvm-nm`
     Feature-/Bootloader-Isolation, `llvm-objdump` Core-2-Duo-ISA-Check und bei
-    Bare-Metal-/SMP-Milestones `make test-qemu-smoke`).
+    Bare-Metal-/SMP-Milestones `make test-qemu-smoke` inkl. aktivem QEMU-Aufruf aller neu
+    hinzugefügten Shell-/Bench-Befehle sowie Fault-/Eviction-Pfade).
   - Sauberes `git -C <wt> status --short` sicherstellen (keine uncommitteten Reste).
   - **Keinen** Merge nach `dev` und keinen `git push` im Subagenten durchführen.
   - Abschlussbericht per `send_message` an `<caller_conversation_id>` senden:
