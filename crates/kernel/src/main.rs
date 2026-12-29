@@ -534,6 +534,7 @@ fn init_acpi_and_runtime(
     );
     let vtd_summary = mm::vtd::init(&acpi_info_box);
     log_vtd_init_status(&vtd_summary, tty_srv);
+    let _boot_mods = proc::supervisor::ingest_boot_modules(boot_info);
     drop(acpi_info_box);
 
     let serial_client = tty::SerialTtyClient::probe();

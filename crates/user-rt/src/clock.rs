@@ -61,6 +61,13 @@ impl ClockPageReader {
         })
     }
 
+    /// Liest die kalibrierte TSC-Frequenz in Hertz aus der `ClockPage` (Zero-Syscall).
+    #[inline]
+    pub fn tsc_hz(&self) -> u64 {
+        let page = unsafe { &*self.ptr };
+        unsafe { core::ptr::read_volatile(&page.tsc_hz) }
+    }
+
     /// Liest `(monotonic_ns, wall_unix_ns)` ohne jeden Syscall per `Seqlock` + `lfence; rdtsc`.
     pub fn read_now(&self) -> (u64, i64) {
         let page = unsafe { &*self.ptr };
