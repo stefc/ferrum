@@ -60,11 +60,12 @@ jobs:
       - name: Run host unit tests
         run: make test
 
-      - name: Build UEFI bootloader, signed kernels and Ring-3 userutils (release, strict Ed25519 + stack-check)
+      - name: Build UEFI bootloader, signed kernels, Ring-3 userutils and Ring-3 drivers (release, strict Ed25519 + stack-check + 0-symbol-gate)
         run: |
           REQUIRE_SIGNED=1 make release
           make kernels-release
           make userutils-release
+          make drivers-release
 
       - name: Cleanup temporary signing key
         if: always()
@@ -76,7 +77,9 @@ jobs:
           EFI_OUT="dist/ferrum-boot.efi"
           IMG_OUT="dist/ferrumos.img"
           cp target/ferrumOs.efi64 "${EFI_OUT}"
-          BOOT_LABEL="${GITHUB_REF_NAME#release/}" ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" target/kernels target/ferrumOs.efi32 target/userutils
+          PKG_VER="$(python3 -c 'import re; print(re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read()).group(1))')"
+          BOOT_LABEL="ϜerrumΩΣ (v${PKG_VER})" BOOT_LABEL_ASCII="FerrumOS (v${PKG_VER})" \
+            ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" target/kernels target/ferrumOs.efi32 target/userutils target/drivers
           ls -lh dist/
 
       - name: Verify bootable GPT/FAT32 image
@@ -93,6 +96,7 @@ jobs:
 
           mdir -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/BOOT
           mdir -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/FERRUM
+          mdir -i "${IMG_OUT}@@${PART_OFFSET}" ::/EFI/FERRUM/DRV
           mtype -i "${IMG_OUT}@@${PART_OFFSET}" ::/FERRUM.TXT
 
           TMP_DIR="$(mktemp -d)"
@@ -146,6 +150,13 @@ jobs:
             python3 scripts/sign-user-elf.py --verify "${TMP_DIR}/${u}.elf" --pubkey config/kernel-signing.pub --key-id 1
           done
 
+          for d in audio-drv storage-drv usb-drv vfs-server; do
+            mcopy -i "${IMG_OUT}@@${PART_OFFSET}" "::/EFI/FERRUM/DRV/${d}.elf" "${TMP_DIR}/${d}.elf"
+            python3 scripts/sign-user-elf.py --verify "${TMP_DIR}/${d}.elf" --pubkey config/kernel-signing.pub --key-id 1
+          done
+
+          python3 scripts/verify-ferrum.py --pubkey config/kernel-signing.pub "${EFI_OUT}" "${IMG_OUT}"
+
           dd if="${IMG_OUT}" of="${TMP_DIR}/esp.img" bs=512 skip=2048 count=126976 status=none
           fsck.fat -n "${TMP_DIR}/esp.img"
 
@@ -175,7 +186,8 @@ jobs:
       - name: Generate release metadata and checksums
         id: meta
         run: |
-          TAG="${GITHUB_REF_NAME#release/}"
+          PKG_VER="$(python3 -c 'import re; print(re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read()).group(1))')"
+          TAG="v${PKG_VER}"
           NAME="FerrumOS ${TAG}"
           UPDATE_TAG="true"
           GENERATE_NOTES="true"
@@ -215,7 +227,7 @@ jobs:
             Komplettes, geprüftes FerrumOS-Release aus ${{ steps.meta.outputs.source_desc }}.
 
             ### Enthaltene Dateien
-            - `ferrumos.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-Universal-USB-Image** (Dual-EFI `BOOTX64.EFI`/`BOOTIA32.EFI`, signierte Kernel `a1181`..`a1502`, 8 signierte Ring-3-Utilities `coreutils`/`shellutils`/`procutils`/`fsutils`/`hwutils`/`cpuutils`/`kbdutils`/`hudutils`, `.VolumeIcon.icns` und `FERRUM.TXT`)
+            - `ferrumos.img`: **Fertiges bootfähiges 64-MiB-GPT/FAT32-Universal-USB-Image** (Dual-EFI `BOOTX64.EFI`/`BOOTIA32.EFI`, signierte Kernel `a1181`..`a1502`, 8 signierte Ring-3-Utilities `coreutils`..`hudutils`, 4 signierte Ring-3-Treiber `audio-drv`/`storage-drv`/`usb-drv`/`vfs-server`, `.VolumeIcon.icns` und `FERRUM.TXT`)
             - `ferrum-boot.efi`: Einzelnes 64-Bit-UEFI-Bootloader-Binary (`EFI/BOOT/BOOTX64.EFI`)
             - `SHA256SUMS.txt`: SHA-256-Prüfsummen
 
