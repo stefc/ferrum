@@ -414,6 +414,32 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Reboot (vgl. `[TD-26]` [#49](https://github.com/stefc/ferrum/issues/49)). Vollständiger Detailplan:
   [`docs/install-applet-plan.md`](install-applet-plan.md) (Visualisierung:
   [`assets/install-applet-sequence.png`](../assets/install-applet-sequence.png)).
+- [ ] **`[UX-15]` `fsutils`-Applet `mkfs.exfat` (GPT-Volume mit `exFAT` & Label formatieren,
+  POSIX-Standardstruktur
+  & ausführliche Ordner-Doku, Aufwand `M`):** ([#64](https://github.com/stefc/ferrum/issues/64))
+  Aktuell bietet [`crates/fsutils/applets.txt`](../crates/fsutils/applets.txt) `15` Dateisystem-Applets
+  (`pwd`..`rmdir`) und [`crates/hal-fs/src/exfat/`](../crates/hal-fs/src/exfat) einen
+  Read/Write-exFAT-Treiber,
+  aber noch kein Werkzeug, um eine GPT-Partition direkt unter ϜerrumΩΣ mit `exFAT`, Volume-Label und der
+  minimalen POSIX-Grundstruktur zu formatieren. *Ziel:* Ein neues Ring-3-Applet **`mkfs.exfat`**
+  (`mkfs.exfat -L <label> <partition>`, `CAP_BIT_VFS_ADMIN` in `fsutils.elf`, gespeist von einem
+  Cleanroom-`#![no_std]`-Formatter `crates/hal-fs/src/exfat/format.rs` mit Main-/Backup-Boot-Region,
+  `BootChecksum`, Allocation-Bitmap `0x81`, Up-Case `0x82` und `<= 11`-Zeichen-UTF-16LE-Label `0x83`)
+  formatiert gezielt entsperrte GPT-Datenpartitionen (`512 B` & `4Kn`) und legt anschließend per sofortigem
+  Self-Mount die realen Standard-Verzeichnisse **`boot/efi`**, **`bin/`**, **`etc/`**, **`root/`**,
+  **`var/log/`** und **`mnt/`** an (ohne Pseudo-Verzeichnisse wie `/dev`, `/tmp`, `/run`, `/sys` auf Platte zu
+  schreiben). Die doppelte `WPROT`-Schranke
+  ([`crates/storage-drv/src/wprot.rs`](../crates/storage-drv/src/wprot.rs))
+  blockiert weiterhin ausnahmslos `Apple-APFS`, `Apple-HFS+`, `Apple-CoreStorage`, `Apple-Boot` und
+  `EFI-System` (`ERRNO_WRITE_PROTECTED`), während ein Unmount-Check, LBA-Anzeige und interaktive
+  Partitionsnamen-Bestätigung versehentliches Formatieren ausschließen (dient zugleich als wiederverwendbare
+  Basis für `[UX-14]` / [#62](https://github.com/stefc/ferrum/issues/62)). Ergänzend entsteht eine
+  ausführliche
+  Verzeichnisbaum-Dokumentation (`docs/arch/filesystem-hierarchy.md`, verlinkt in `README.md` und `[UX-11]`),
+  die Zweck, Rechte, typische Inhalte und Abgrenzung zu virtuellen Pseudo-Verzeichnissen für jeden einzelnen
+  Ordner beschreibt; Host-Unit-Tests, `WPROT`-Negativtests und `fsck.exfat` im QEMU-Dual-Partition-Lauf
+  sichern
+  die Konformität ab (Detailplan: [`docs/research/mkfs-exfat-plan.md`](research/mkfs-exfat-plan.md)).
 - [ ] **Vollständiges Terminal (`M13`):** ([#26](https://github.com/stefc/ferrum/issues/26))
   VT100-/ANSI-Escape-Sequenzen (`vte`), Truecolor, Attribute und Nerd-Font-Private-Use-Glyphen jenseits von
   ASCII `0x20..=0x7E` samt Dirty-Cell-Rendering integrieren.
