@@ -423,3 +423,118 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
         count: loaded_count,
     }
 }
+
+/// UTF-16LE-Pfad `\EFI\FERRUM\FONTS\boot.fgf\0`.
+const BOOT_FGF_PATH_UTF16: [u16; 27] = [
+    b'\\' as u16,
+    b'E' as u16,
+    b'F' as u16,
+    b'I' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'E' as u16,
+    b'R' as u16,
+    b'R' as u16,
+    b'U' as u16,
+    b'M' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'O' as u16,
+    b'N' as u16,
+    b'T' as u16,
+    b'S' as u16,
+    b'\\' as u16,
+    b'b' as u16,
+    b'o' as u16,
+    b'o' as u16,
+    b't' as u16,
+    b'.' as u16,
+    b'f' as u16,
+    b'g' as u16,
+    b'f' as u16,
+    0,
+];
+
+/// Maximal akzeptierte Größe von `boot.fgf` (`128 KiB`).
+const MAX_BOOT_FGF_BYTES: usize = 128 * 1024;
+
+/// Lädt `\EFI\FERRUM\FONTS\boot.fgf` vor dem ersten GOP-Splash-Frame in `EfiLoaderData < 4 GiB`,
+/// damit `BootScreenRenderer` den Bootscreen live aus `boot.fgf` (`Tier 1 Small`) rendern kann.
+///
+/// # Safety
+/// `image_handle` und `boot_services` müssen gültige UEFI-Handles vor `ExitBootServices()` sein.
+pub unsafe fn load_boot_fgf_bytes(
+    image_handle: Handle,
+    boot_services: *mut BootServices,
+) -> Option<&'static [u8]> {
+    let bs = unsafe { boot_services.as_ref() }?;
+    let mut li_ptr: *mut c_void = core::ptr::null_mut();
+    if (bs.handle_protocol)(image_handle, &LOADED_IMAGE_PROTOCOL_GUID, &mut li_ptr) != EFI_SUCCESS
+        || li_ptr.is_null()
+    {
+        return None;
+    }
+    let li = unsafe { &*(li_ptr as *const LoadedImageProtocol) };
+    if li.device_handle.is_null() {
+        return None;
+    }
+    let mut fs_ptr: *mut c_void = core::ptr::null_mut();
+    if (bs.handle_protocol)(
+        li.device_handle,
+        &SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+        &mut fs_ptr,
+    ) != EFI_SUCCESS
+        || fs_ptr.is_null()
+    {
+        return None;
+    }
+    let fs = unsafe { &mut *(fs_ptr as *mut SimpleFileSystemProtocol) };
+    let mut root: *mut FileProtocol = core::ptr::null_mut();
+    if (fs.open_volume)(fs, &mut root) != EFI_SUCCESS || root.is_null() {
+        return None;
+    }
+    let root_ref = unsafe { &mut *root };
+    let mut file: *mut FileProtocol = core::ptr::null_mut();
+    if (root_ref.open)(
+        root_ref,
+        &mut file,
+        BOOT_FGF_PATH_UTF16.as_ptr(),
+        EFI_FILE_MODE_READ,
+        0,
+    ) != EFI_SUCCESS
+        || file.is_null()
+    {
+        let _ = (root_ref.close)(root_ref);
+        return None;
+    }
+    let file_ref = unsafe { &mut *file };
+
+    let pages = MAX_BOOT_FGF_BYTES.div_ceil(4096);
+    let Some(phys) = (unsafe { allocate_pages_below_4g(boot_services, pages) }) else {
+        let _ = (file_ref.close)(file_ref);
+        let _ = (root_ref.close)(root_ref);
+        return None;
+    };
+
+    let mut total_read = 0usize;
+    while total_read < MAX_BOOT_FGF_BYTES {
+        let mut req = MAX_BOOT_FGF_BYTES - total_read;
+        let dst = (phys as usize + total_read) as *mut c_void;
+        if (file_ref.read)(file_ref, &mut req, dst) != EFI_SUCCESS {
+            total_read = 0;
+            break;
+        }
+        if req == 0 {
+            break;
+        }
+        total_read += req;
+    }
+    let _ = (file_ref.close)(file_ref);
+    let _ = (root_ref.close)(root_ref);
+
+    if total_read < 68 {
+        unsafe { free_pages_any(boot_services, phys, pages) };
+        return None;
+    }
+    Some(unsafe { core::slice::from_raw_parts(phys as usize as *const u8, total_read) })
+}

@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 #![allow(dead_code)]
 
+use super::fgf::{dist_sq_seg_q4, BootFgfDecoder, FgfError, FgfHeader, SegQ4};
 use super::font::{
     fast_isqrt_u32, lookup_char, measure_glyphs_px, measure_text_px, sin_lut, Glyph,
     TITLE_GREEK_GLYPHS, TITLE_IS_GREEK,
@@ -890,13 +891,156 @@ struct TextAnim {
     slant_q8: i32,
 }
 
-/// Rendert eine einzelne zentrierte ASCII-Zeichenkette über quadratische Bézier-Splines.
+/// Rendert eine zentrierte Zeichenkette live aus `boot.fgf` (`BootFgfDecoder`, Tier 1, `0 B` Heap,
+/// reine Fixpunkt-Arithmetik `1/16 px`).
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn draw_fgf_text_raw(
+    dec: &BootFgfDecoder<'_>,
+    dst: &mut [u32],
+    dst_stride: usize,
+    width: usize,
+    height: usize,
+    format: PixelFormat,
+    masks: ColorMasks,
+    text: &str,
+    center_y: i32,
+    cap_h_px: i32,
+    stroke_r_q4: i32,
+    glow_r_q4: i32,
+    tracking_units: i32,
+    color_top: [u8; 3],
+    color_bot: [u8; 3],
+    glow_color: [u8; 3],
+    glow_strength: u32,
+    highlight_ok: bool,
+) {
+    if text.is_empty() || cap_h_px <= 0 {
+        return;
+    }
+    let total_w = dec.measure_text_px(text, cap_h_px, tracking_units);
+    let ok_start = if highlight_ok {
+        text.find("[ OK ]").map(|b| text[..b].chars().count())
+    } else {
+        None
+    };
+    let mut pen_x_q4 = ((width as i32 - total_w) / 2) * 16;
+    let cap_h_q4 = cap_h_px * 16;
+    let track_q4 = (tracking_units * cap_h_q4) / 14;
+    let top_y = center_y - cap_h_px / 2;
+    let box_h_px = (cap_h_px * 16) / 14;
+    let inner_r = stroke_r_q4.max(4);
+    let outer_r = inner_r + 16;
+    let inner_sq = (inner_r as i64 * inner_r as i64) as u32;
+    let outer_sq = (outer_r as i64 * outer_r as i64) as u32;
+    let glow_sq = if glow_strength > 0 && glow_r_q4 > outer_r {
+        (glow_r_q4 as i64 * glow_r_q4 as i64) as u32
+    } else {
+        0
+    };
+    let pad_px = ((glow_r_q4.max(outer_r) + 15) / 16) + 2;
+
+    // Kompakter Stack-Puffer (`48 * 16 B = 768 B`, weit unter dem 2.048-B-Frame-Budget).
+    let mut segs = [SegQ4 {
+        ax: 0,
+        ay: 0,
+        bx: 0,
+        by: 0,
+    }; 48];
+
+    for (idx, ch) in text.chars().enumerate() {
+        let mut n_segs = 0usize;
+        let eval = dec.eval_codepoint_q4(ch as u32, cap_h_q4, false, |s| {
+            if n_segs < segs.len() {
+                segs[n_segs] = s;
+                n_segs += 1;
+            }
+        });
+        let adv_q4 = match eval {
+            Ok(ev) => ev.advance_q4,
+            Err(_) => dec.measure_char_q4(ch, cap_h_q4),
+        };
+        if n_segs > 0 {
+            let is_ok = matches!(ok_start, Some(pos) if idx >= pos + 2 && idx < pos + 4);
+            let mut min_x = i32::MAX;
+            let mut max_x = i32::MIN;
+            let mut min_y = i32::MAX;
+            let mut max_y = i32::MIN;
+            for seg in &segs[..n_segs] {
+                min_x = min_x.min(seg.ax).min(seg.bx);
+                max_x = max_x.max(seg.ax).max(seg.bx);
+                min_y = min_y.min(seg.ay).min(seg.by);
+                max_y = max_y.max(seg.ay).max(seg.by);
+            }
+            let x0 = (((pen_x_q4 + min_x) >> 4) - pad_px).max(0) as usize;
+            let x1 = ((((pen_x_q4 + max_x + 15) >> 4) + pad_px) as usize).min(width);
+            let y0 = (top_y + (min_y >> 4) - pad_px).max(0) as usize;
+            let y1 = ((top_y + ((max_y + 15) >> 4) + pad_px) as usize).min(height);
+            let denom_h = box_h_px.max(1);
+            for y in y0..y1 {
+                let ly = (y as i32 - top_y).clamp(0, denom_h);
+                let fg = if is_ok {
+                    [102, 232, 148]
+                } else {
+                    [
+                        (color_top[0] as i32
+                            + ((color_bot[0] as i32 - color_top[0] as i32) * ly) / denom_h)
+                            as u8,
+                        (color_top[1] as i32
+                            + ((color_bot[1] as i32 - color_top[1] as i32) * ly) / denom_h)
+                            as u8,
+                        (color_top[2] as i32
+                            + ((color_bot[2] as i32 - color_top[2] as i32) * ly) / denom_h)
+                            as u8,
+                    ]
+                };
+                let py_q4 = (y as i32 - top_y) * 16 + 8;
+                let row_off = y * dst_stride;
+                for x in x0..x1 {
+                    let px_q4 = x as i32 * 16 + 8 - pen_x_q4;
+                    let mut min_d2 = u32::MAX;
+                    for &seg in &segs[..n_segs] {
+                        let d2 = dist_sq_seg_q4(px_q4, py_q4, seg);
+                        if d2 < min_d2 {
+                            min_d2 = d2;
+                            if min_d2 <= inner_sq {
+                                break;
+                            }
+                        }
+                    }
+                    let mut px = dst[row_off + x];
+                    if glow_sq > outer_sq && min_d2 < glow_sq && min_d2 > inner_sq {
+                        let gs = ((glow_sq - min_d2) as u64 * glow_strength as u64
+                            / (glow_sq - inner_sq).max(1) as u64)
+                            .min(255) as u32;
+                        px = add_packed_rgb(px, glow_color, gs, format, masks);
+                    }
+                    if min_d2 < outer_sq {
+                        let a = if min_d2 <= inner_sq {
+                            255u32
+                        } else {
+                            ((outer_sq - min_d2) as u64 * 255 / (outer_sq - inner_sq).max(1) as u64)
+                                .min(255) as u32
+                        };
+                        px = blend_packed_rgb(px, fg, a, format, masks);
+                    }
+                    dst[row_off + x] = px;
+                }
+            }
+        }
+        pen_x_q4 += adv_q4 + track_q4;
+    }
+}
+
+/// Rendert eine einzelne zentrierte ASCII-Zeichenkette über quadratische Bézier-Splines
+/// (bevorzugt live aus `boot.fgf`, Fallback auf statisches `font.rs`).
 ///
 /// # Safety
 /// `dst` muss mindestens `height * dst_stride` und `bg` mindestens `height * bg_stride`
 /// `u32`-Pixel umfassen.
 #[allow(clippy::too_many_arguments)]
 fn draw_spline_text_raw(
+    boot_fgf: Option<&BootFgfDecoder<'_>>,
     dst: &mut [u32],
     dst_stride: usize,
     bg: Option<&[u32]>,
@@ -919,6 +1063,29 @@ fn draw_spline_text_raw(
     highlight_ok: bool,
     anim: TextAnim,
 ) {
+    if let Some(dec) = boot_fgf {
+        draw_fgf_text_raw(
+            dec,
+            dst,
+            dst_stride,
+            width,
+            height,
+            format,
+            masks,
+            text,
+            center_y,
+            cap_h_px,
+            stroke_r_q4,
+            glow_r_q4,
+            tracking_units,
+            color_top,
+            color_bot,
+            glow_color,
+            glow_strength,
+            highlight_ok,
+        );
+        return;
+    }
     if text.is_empty() || cap_h_px <= 0 {
         return;
     }
@@ -2255,6 +2422,8 @@ pub struct BootScreenRenderer<'a> {
     tick_count: u64,
     tick_total_cycles: u64,
     tick_max_cycles: u64,
+    /// Optionaler, validierter `Tier 1 Small`-`FGF v1.0`-Decoder für `\EFI\FERRUM\FONTS\boot.fgf`.
+    boot_fgf: Option<BootFgfDecoder<'a>>,
 }
 
 /// Berechnet die 8-Pixel-ausgerichtete, X-gecroppte Zone 3 (`ϜerrumΩΣ` + Logo-Überlapp).
@@ -3236,7 +3405,22 @@ impl<'a> BootScreenRenderer<'a> {
             tick_count: 0,
             tick_total_cycles: 0,
             tick_max_cycles: 0,
+            boot_fgf: None,
         }
+    }
+
+    /// Bindet validierte `boot.fgf`-Bytes (`Tier 1 Small`, `CRC-32`-geprüft) an den Bootscreen.
+    pub fn set_boot_fgf(&mut self, bytes: &'a [u8]) -> Result<FgfHeader, FgfError> {
+        let dec = BootFgfDecoder::parse(bytes)?;
+        let hdr = *dec.header();
+        self.boot_fgf = Some(dec);
+        Ok(hdr)
+    }
+
+    /// Gibt an, ob der Bootscreen aktiv aus `boot.fgf` rendert.
+    #[inline]
+    pub const fn has_boot_fgf(&self) -> bool {
+        self.boot_fgf.is_some()
     }
 
     /// Erzeugt den `#[repr(C)]` Shared State (`BootAnimState`) für die spätere
@@ -4559,6 +4743,7 @@ impl<'a> BootScreenRenderer<'a> {
         let sub_cap_h = (self.height as i32 / 54).max(9);
         let sub_cy = (half_h + 0.422 * half_h) as i32 - y_off;
         draw_spline_text_raw(
+            self.boot_fgf.as_ref(),
             &mut self.hero_scratch[..band_px],
             hr.w,
             None,
@@ -4588,6 +4773,7 @@ impl<'a> BootScreenRenderer<'a> {
             let ver_cap_h = (self.height as i32 / 60).max(8);
             let ver_cy = (half_h + 0.480 * half_h) as i32 - y_off;
             draw_spline_text_raw(
+                self.boot_fgf.as_ref(),
                 &mut self.hero_scratch[..band_px],
                 hr.w,
                 None,
@@ -4875,6 +5061,7 @@ impl<'a> BootScreenRenderer<'a> {
             slant_q8: 0,
         };
         draw_spline_text_raw(
+            self.boot_fgf.as_ref(),
             &mut self.hero_scratch[..band_px],
             tr.w,
             None,
@@ -4898,6 +5085,7 @@ impl<'a> BootScreenRenderer<'a> {
             static_anim,
         );
         draw_spline_text_raw(
+            self.boot_fgf.as_ref(),
             &mut self.hero_scratch[..band_px],
             tr.w,
             None,

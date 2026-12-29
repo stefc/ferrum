@@ -1259,6 +1259,7 @@ unsafe fn run_gop_bootscreen(
     let mut polled_key = BootKeyEvent::None;
     let polled_key_ptr: *mut BootKeyEvent = &mut polled_key;
     let mut fb_sink = unsafe { LinearFramebuffer::from_info(gop.info) }?;
+    let boot_fgf_bytes = unsafe { fs_boot::load_boot_fgf_bytes(image_handle, st.boot_services) };
     let mut renderer = BootScreenRenderer::init_fast_single_pass(
         backbuffer,
         hero_scratch,
@@ -1294,6 +1295,32 @@ unsafe fn run_gop_bootscreen(
             }
         },
     );
+
+    if let Some(fgf_bytes) = boot_fgf_bytes {
+        match renderer.set_boot_fgf(fgf_bytes) {
+            Ok(hdr) => {
+                let _ = writeln!(
+                    boot_log,
+                    "boot_fgf: loaded ({} B, {} glyphs, Tier {}, CRC-32=0x{:08X})",
+                    fgf_bytes.len(),
+                    hdr.glyph_count,
+                    hdr.max_file_tier,
+                    hdr.crc32
+                );
+            }
+            Err(_) => {
+                let _ = writeln!(
+                    boot_log,
+                    "boot_fgf: invalid (fallback to static spline font)"
+                );
+            }
+        }
+    } else {
+        let _ = writeln!(
+            boot_log,
+            "boot_fgf: not found (fallback to static spline font)"
+        );
+    }
 
     let splash_init_ms = if tsc_hz > 0 {
         ((read_tsc().wrapping_sub(splash_init_t0) as u128 * 1_000) / tsc_hz as u128) as u64
