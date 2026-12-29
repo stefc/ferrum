@@ -13,7 +13,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use ferrum_common::fgf::{rasterize_edges_winding, FgfHeader, FgfStyleReq, KernelFgfDecoder};
+use ferrum_common::fgf::{FgfHeader, FgfStyleReq, KernelFgfDecoder};
 
 use crate::mm::sync::IrqSpinLock;
 
@@ -187,21 +187,27 @@ impl FgfFontSet {
     }
 
     /// Rasterisiert eine Glyphe über die Fallback-Kette (`jetbrains-mono.fgf -> boot.fgf -> .notdef`)
-    /// in einen Caller-Alpha-Puffer (`cell_w * cell_h`).
-    pub fn rasterize_glyph(
+    /// in einen Caller-Alpha-Puffer (`(cell_w + 2*gutter_px) * (cell_h + 2*gutter_px)`) mit
+    /// `ss × ss` Scanline-SSAA, analytischer Bold-Kontur-Verdickung (`FGF_SPEC.md` §5.1) und
+    /// pixelgenauem Baseline-Snapping (identische Geometrie zum `v0.12`-Atlas).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rasterize_glyph_into_slot(
         &self,
         codepoint: u32,
         style_flags: u8,
         cell_w: usize,
         cell_h: usize,
+        gutter_px: usize,
+        ss: usize,
         out_alpha: &mut [u8],
     ) -> (GlyphSource, bool) {
+        use ferrum_font::{embolden_closed_edges, rasterize_edges_ssaa};
+
+        let slot_w = cell_w + gutter_px * 2;
+        let slot_h = cell_h + gutter_px * 2;
+        let is_bold = (style_flags & STYLE_BOLD) != 0;
         let style = FgfStyleReq {
-            weight: if (style_flags & STYLE_BOLD) != 0 {
-                700
-            } else {
-                400
-            },
+            weight: if is_bold { 700 } else { 400 },
             italic: (style_flags & STYLE_ITALIC) != 0,
             palette_idx: 0,
         };
@@ -214,21 +220,45 @@ impl FgfFontSet {
                 if let Ok(ev) = dec.eval_gid(gid, style, |e| edges.push(e)) {
                     let dw = ev.double_width;
                     if !edges.is_empty() {
-                        let scale = cell_w as f32 / (dec.header().default_advance as f32).max(1.0);
-                        let tx = if (style_flags & STYLE_WIDE_RIGHT_HALF) != 0 {
-                            -(cell_w as f32)
+                        let hdr = dec.header();
+                        if is_bold {
+                            let em = (hdr.units_per_em as f32).max(100.0);
+                            // Symmetrische Stammverstärkung (Regular ~88 -> Bold ~124 EM bei EM=1000)
+                            embolden_closed_edges(
+                                &mut edges,
+                                em * 0.018,
+                                em * 0.013,
+                                hdr.y_axis_down,
+                            );
+                        }
+                        let scale = cell_w as f32 / (hdr.default_advance as f32).max(1.0);
+                        let tx = gutter_px as f32
+                            + if (style_flags & STYLE_WIDE_RIGHT_HALF) != 0 {
+                                -(cell_w as f32)
+                            } else {
+                                0.0
+                            };
+                        // Exakte v0.12-Baseline + Blue-Zone-Pixel-Snapping auf Non-Retina (`cell_h <= 32`)
+                        let raw_baseline_y = gutter_px as f32 + cell_h as f32 * 0.77;
+                        let baseline_y = if cell_h <= 32 {
+                            (raw_baseline_y + 0.5) as i32 as f32
                         } else {
-                            0.0
+                            raw_baseline_y
                         };
-                        let ty = cell_h as f32 * 0.23;
-                        rasterize_edges_winding(
+                        let ty = if hdr.y_axis_down {
+                            gutter_px as f32
+                        } else {
+                            slot_h as f32 - baseline_y
+                        };
+                        rasterize_edges_ssaa(
                             &edges,
                             scale,
                             tx,
                             ty,
-                            dec.header().y_axis_down,
-                            cell_w,
-                            cell_h,
+                            hdr.y_axis_down,
+                            slot_w,
+                            slot_h,
+                            ss,
                             out_alpha,
                         );
                     }
@@ -243,23 +273,25 @@ impl FgfFontSet {
                 edges.clear();
                 if let Ok(ev) = dec.eval_gid(gid, style, |e| edges.push(e)) {
                     if !edges.is_empty() {
-                        let cap_h = (dec.header().cap_height as f32).max(1.0);
+                        let hdr = dec.header();
+                        let cap_h = (hdr.cap_height as f32).max(1.0);
                         let scale = (cell_h as f32 * 0.68) / cap_h;
-                        let ty = cell_h as f32 * 0.14;
-                        // boot.fgf nutzt offene Centerline-Pfade -> mit leichtem Stroke-Radius rastern
+                        let ty = gutter_px as f32 + cell_h as f32 * 0.14;
+                        let stroke_mult = if is_bold { 0.095 } else { 0.065 };
                         for e in &mut edges {
                             if e.stroke_r <= 0.0 {
-                                e.stroke_r = (cap_h * 0.065).max(4.0);
+                                e.stroke_r = (cap_h * stroke_mult).max(4.0);
                             }
                         }
-                        rasterize_edges_winding(
+                        rasterize_edges_ssaa(
                             &edges,
                             scale,
-                            1.0,
+                            gutter_px as f32 + 1.0,
                             ty,
-                            dec.header().y_axis_down,
-                            cell_w,
-                            cell_h,
+                            hdr.y_axis_down,
+                            slot_w,
+                            slot_h,
+                            ss,
                             out_alpha,
                         );
                     }
@@ -269,8 +301,32 @@ impl FgfFontSet {
         }
 
         // 3. Deterministische `.notdef`-Tofu-Box (niemals stiller Leerzeichen-Drop!)
-        draw_notdef_tofu(cell_w, cell_h, out_alpha);
+        if gutter_px == 0 {
+            draw_notdef_tofu(cell_w, cell_h, out_alpha);
+        } else {
+            let mut inner = vec![0u8; cell_w * cell_h];
+            draw_notdef_tofu(cell_w, cell_h, &mut inner);
+            for cy in 0..cell_h {
+                let dst = (cy + gutter_px) * slot_w + gutter_px;
+                let src = cy * cell_w;
+                out_alpha[dst..dst + cell_w].copy_from_slice(&inner[src..src + cell_w]);
+            }
+        }
         (GlyphSource::NotDefTofu, false)
+    }
+
+    /// Rasterisiert eine Glyphe über die Fallback-Kette (`jetbrains-mono.fgf -> boot.fgf -> .notdef`)
+    /// in einen Caller-Alpha-Puffer (`cell_w * cell_h`).
+    pub fn rasterize_glyph(
+        &self,
+        codepoint: u32,
+        style_flags: u8,
+        cell_w: usize,
+        cell_h: usize,
+        out_alpha: &mut [u8],
+    ) -> (GlyphSource, bool) {
+        let ss = if cell_h >= 36 { 2 } else { 4 };
+        self.rasterize_glyph_into_slot(codepoint, style_flags, cell_w, cell_h, 0, ss, out_alpha)
     }
 }
 
@@ -320,6 +376,9 @@ pub fn ingest_boot_fonts(boot_info: &ferrum_common::BootInfo) -> FgfFontSetStatu
     let desc_base =
         (hdr_virt + core::mem::size_of::<BootModuleTableHeader>()) as *const BootModuleDesc;
     let mut fset = GLOBAL_FONT_SET.lock();
+    if fset.status.primary_loaded && fset.status.fallback_loaded {
+        return fset.status();
+    }
 
     for i in 0..count {
         let desc = unsafe { *desc_base.add(i) };

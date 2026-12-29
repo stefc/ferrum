@@ -476,6 +476,8 @@ fn init_acpi_and_runtime(
     services::BOOT_STAGE_TIMELINE
         .lock()
         .record(services::BootStage::AcpiIrq, read_tsc());
+    // Boot-Fonts (`jetbrains-mono.fgf`, `boot.fgf`) zwingend VOR dem AP1-Atlas-Prebake laden!
+    let _ = graphics::fgf_cache::ingest_boot_fonts(boot_info);
     if irq_init.ap1_online {
         let scale = if boot_info.framebuffer.height >= 1200 {
             2.0f32

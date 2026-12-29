@@ -940,13 +940,13 @@ fn draw_fgf_text_raw(
     };
     let pad_px = ((glow_r_q4.max(outer_r) + 15) / 16) + 2;
 
-    // Kompakter Stack-Puffer (`48 * 16 B = 768 B`, weit unter dem 2.048-B-Frame-Budget).
+    // Kompakter Stack-Puffer (`64 * 16 B = 1.024 B`, weit unter dem 2.048-B-Frame-Budget).
     let mut segs = [SegQ4 {
         ax: 0,
         ay: 0,
         bx: 0,
         by: 0,
-    }; 48];
+    }; 64];
 
     for (idx, ch) in text.chars().enumerate() {
         let mut n_segs = 0usize;
@@ -1010,17 +1010,19 @@ fn draw_fgf_text_raw(
                     }
                     let mut px = dst[row_off + x];
                     if glow_sq > outer_sq && min_d2 < glow_sq && min_d2 > inner_sq {
-                        let gs = ((glow_sq - min_d2) as u64 * glow_strength as u64
-                            / (glow_sq - inner_sq).max(1) as u64)
-                            .min(255) as u32;
+                        let d = fast_isqrt_u32(min_d2) as i32;
+                        let span = (glow_r_q4 - inner_r).max(1);
+                        let t = ((glow_r_q4 - d).clamp(0, span) as u32 * 255) / span as u32;
+                        let gs = ((t * t * glow_strength) >> 16).min(255);
                         px = add_packed_rgb(px, glow_color, gs, format, masks);
                     }
                     if min_d2 < outer_sq {
                         let a = if min_d2 <= inner_sq {
                             255u32
                         } else {
-                            ((outer_sq - min_d2) as u64 * 255 / (outer_sq - inner_sq).max(1) as u64)
-                                .min(255) as u32
+                            let d = fast_isqrt_u32(min_d2) as i32;
+                            let span = (outer_r - inner_r).max(1);
+                            (((outer_r - d).clamp(0, span) as u32 * 255) / span as u32).min(255)
                         };
                         px = blend_packed_rgb(px, fg, a, format, masks);
                     }

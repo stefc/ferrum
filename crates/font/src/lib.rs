@@ -28,10 +28,10 @@ pub use header::{
     ExtChunk, ExtChunkIter, FgfError, FgfHeader, GlyphDirEntry, EXT_TAG_ANCHOR, EXT_TAG_COLR,
     EXT_TAG_HINT, EXT_TAG_KERN_LIGA, EXT_TAG_METRICS, EXT_TAG_UVS_ITAL, EXT_TAG_VAR, FGF_MAGIC,
 };
-#[cfg(any(feature = "tier2", test))]
-pub use raster::rasterize_edges_winding;
 #[cfg(any(feature = "tier1", test))]
 pub use raster::{dist_sq_seg_q4, rasterize_segments_sdf_q4};
+#[cfg(any(feature = "tier2", test))]
+pub use raster::{embolden_closed_edges, rasterize_edges_ssaa, rasterize_edges_winding};
 #[cfg(any(feature = "tier1", test))]
 pub use tier1::{BootFgfDecoder, BootGlyphEval, SegQ4, BOOT_DECODER_MAX_TIER};
 #[cfg(any(feature = "tier2", test))]
@@ -345,5 +345,78 @@ mod tests {
                 "Banner '{text}' lieferte zu wenig Coverage ({total_covered})"
             );
         }
+    }
+
+    const fn edge(x0: f32, y0: f32, x1: f32, y1: f32) -> FgfEdgeF32 {
+        FgfEdgeF32 {
+            x0,
+            y0,
+            x1,
+            y1,
+            stroke_r: 0.0,
+            rgba: [0, 0, 0, 0],
+        }
+    }
+
+    #[test]
+    fn ssaa_4x4_produces_smooth_horizontal_and_vertical_antialiasing() {
+        // Schräges Dreieck (CW bei y_axis_down=false) -> 4x4 SSAA muss deutlich mehr als 4
+        // unterschiedliche Zwischen-Alpha-Stufen (0 < a < 255) erzeugen.
+        let tri = [
+            edge(100.0, 100.0, 260.0, 820.0),
+            edge(260.0, 820.0, 520.0, 160.0),
+            edge(520.0, 160.0, 100.0, 100.0),
+        ];
+        let mut alpha = std::vec![0u8; 16 * 28];
+        let cov = rasterize_edges_ssaa(&tri, 12.0 / 600.0, 2.0, 6.0, false, 16, 28, 4, &mut alpha);
+        assert!(cov > 20);
+        let mut distinct = [false; 256];
+        for &a in &alpha {
+            if a > 0 && a < 255 {
+                distinct[a as usize] = true;
+            }
+        }
+        let mid_levels = distinct.iter().filter(|&&b| b).count();
+        assert!(
+            mid_levels >= 6,
+            "4x4-SSAA muss mindestens 6 verschiedene AA-Zwischenstufen erzeugen (gefunden: {mid_levels})"
+        );
+    }
+
+    #[test]
+    fn embolden_closed_edges_thickens_symmetrically_and_keeps_counter_open() {
+        // Quadratischer Ring ('O'-Modell, EM=1000): Außenkontur CW, Loch CCW.
+        let ring = [
+            // Außen CW: (100,100)->(100,700)->(500,700)->(500,100)
+            edge(100.0, 100.0, 100.0, 700.0),
+            edge(100.0, 700.0, 500.0, 700.0),
+            edge(500.0, 700.0, 500.0, 100.0),
+            edge(500.0, 100.0, 100.0, 100.0),
+            // Innenloch CCW: (210,210)->(390,210)->(390,590)->(210,590)
+            edge(210.0, 210.0, 390.0, 210.0),
+            edge(390.0, 210.0, 390.0, 590.0),
+            edge(390.0, 590.0, 210.0, 590.0),
+            edge(210.0, 590.0, 210.0, 210.0),
+        ];
+        let mut bold_ring = ring;
+        embolden_closed_edges(&mut bold_ring, 22.0, 16.0, false);
+
+        let mut reg_a = std::vec![0u8; 20 * 30];
+        let mut bold_a = std::vec![0u8; 20 * 30];
+        rasterize_edges_ssaa(&ring, 0.025, 2.0, 5.0, false, 20, 30, 4, &mut reg_a);
+        rasterize_edges_ssaa(&bold_ring, 0.025, 2.0, 5.0, false, 20, 30, 4, &mut bold_a);
+
+        let reg_sum: u64 = reg_a.iter().map(|&v| v as u64).sum();
+        let bold_sum: u64 = bold_a.iter().map(|&v| v as u64).sum();
+        assert!(
+            bold_sum > reg_sum + reg_sum / 5,
+            "Bold muss sichtbar kräftiger sein als Regular (reg={reg_sum}, bold={bold_sum})"
+        );
+        // Zentrum des Rings (x=9..10, y=15) muss als offene Punze frei bleiben!
+        assert_eq!(
+            bold_a[15 * 20 + 9],
+            0,
+            "Punze im Ring-Zentrum darf durch Bold nicht zulaufen"
+        );
     }
 }
