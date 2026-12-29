@@ -1,10 +1,14 @@
-//! CPUID-geprüfte Sicherheits- und MMU-Fähigkeiten (`PCID`, `INVPCID`, `SMEP`, `SMAP`, `XSAVE`)
-//! sowie 3-stufiges TLB-Invalidierungs-Dispatch für `A1181`..`A1502`.
+//! CPUID-geprüfte Sicherheits-, MMU-, Timer- und FPU-Fähigkeiten
+//! (`PCID`, `INVPCID`, `SMEP`, `SMAP`, `ARAT`, `TSC-Deadline`, `XSAVE`/`XSAVEOPT`, `x2APIC`)
+//! sowie 3-stufiges TLB-Invalidierungs-Dispatch für `A1181`..`A1708`.
 //!
 //! Hardware-Matrix:
-//! - **A1181** (Core 2 Duo / Penryn): kein `PCID`, kein `INVPCID`, kein `SMEP`/`SMAP`, kein `XSAVE` (`FXSAVE` 512 B).
-//! - **A1278 / A1425** (Ivy Bridge): `PCID` + `SMEP` + `FSGSBASE` + `XSAVE`, kein `INVPCID`, kein `SMAP`.
-//! - **A1502** (Broadwell): `PCID` + `INVPCID` + `SMEP` + `SMAP` + `FSGSBASE` + `XSAVE`.
+//! - **A1181** (Core 2 Duo / Merom/Penryn): kein `PCID`, kein `INVPCID`, kein `SMEP`/`SMAP`,
+//!   kein `ARAT` (Merom), kein `TSC-Deadline`, kein `XSAVE`/`XSAVEOPT` (`FXSAVE` 512 B).
+//! - **A1278 / A1425** (Ivy Bridge): `PCID` + `SMEP` + `FSGSBASE` + `ARAT` + `TSC-Deadline`
+//!   + `XSAVE`/`XSAVEOPT`, kein `INVPCID`, kein `SMAP`.
+//! - **A1502 / A1708** (Broadwell / Kaby Lake): `PCID` + `INVPCID` + `SMEP` + `SMAP`
+//!   + `FSGSBASE` + `ARAT` + `TSC-Deadline` + `XSAVE`/`XSAVEOPT` + `x2APIC`-fähig.
 //!
 //! **ISA-Invariante:** Auf `target-a1181` wird der `INVPCID`-Opcode per `cfg` vollständig
 //! ausgeschlossen (und nirgends im Kernel wird `STAC`/`CLAC` emittiert, da User-Speicherzugriffe
@@ -45,7 +49,7 @@ impl TlbFlushStrategy {
     }
 }
 
-/// Erkannte CPU-Sicherheits-, MMU- und FPU-Fähigkeiten.
+/// Erkannte CPU-Sicherheits-, MMU-, Timer-, APIC- und FPU-Fähigkeiten.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CpuSecurityCaps {
     pub has_pcid: bool,
@@ -54,7 +58,12 @@ pub struct CpuSecurityCaps {
     pub has_smap: bool,
     pub has_fsgsbase: bool,
     pub has_xsave: bool,
+    pub has_xsaveopt: bool,
     pub has_avx: bool,
+    pub has_arat: bool,
+    pub has_tsc_deadline: bool,
+    pub has_invariant_tsc: bool,
+    pub has_x2apic: bool,
     pub xsave_area_bytes: u32,
 }
 
@@ -69,22 +78,36 @@ impl CpuSecurityCaps {
             has_smap: false,
             has_fsgsbase: false,
             has_xsave: false,
+            has_xsaveopt: false,
             has_avx: false,
+            has_arat: false,
+            has_tsc_deadline: false,
+            has_invariant_tsc: false,
+            has_x2apic: false,
             xsave_area_bytes: 512,
         }
     }
 
-    /// Dekodiert die CPUID-Rohwerte (`Leaf 1 ECX`, `max_basic_leaf`, `Leaf 7.0 EBX`,
-    /// `Leaf 0x0D.0 EBX`) rein funktional (unit-testbar ohne Hardware-CPUID).
-    pub const fn from_cpuid_leaves(
+    /// Dekodiert die vollständigen CPUID-Rohwerte (`Leaf 1 ECX`, `max_basic_leaf`,
+    /// `Leaf 6 EAX`, `Leaf 7.0 EBX`, `Leaf 0x0D.0 EBX`, `Leaf 0x0D.1 EAX`,
+    /// `Leaf 0x8000_0007 EDX[8]`) rein funktional (unit-testbar ohne Hardware-CPUID).
+    pub const fn from_cpuid_leaves_ex(
         leaf1_ecx: u32,
         max_basic_leaf: u32,
+        leaf6_eax: u32,
         leaf7_ebx: u32,
-        leaf0d_ebx: u32,
+        leaf0d_0_ebx: u32,
+        leaf0d_1_eax: u32,
+        has_invariant_tsc: bool,
     ) -> Self {
         let has_pcid = (leaf1_ecx & (1 << 17)) != 0;
+        let has_x2apic = (leaf1_ecx & (1 << 21)) != 0;
+        let has_tsc_deadline = (leaf1_ecx & (1 << 24)) != 0;
         let has_xsave = (leaf1_ecx & (1 << 26)) != 0;
         let has_avx = (leaf1_ecx & (1 << 28)) != 0;
+
+        // CPUID.06H:EAX[2] = ARAT (Always Running APIC Timer).
+        let has_arat = max_basic_leaf >= 6 && (leaf6_eax & (1 << 2)) != 0;
 
         let (has_fsgsbase, has_smep, has_invpcid, has_smap) = if max_basic_leaf >= 7 {
             (
@@ -97,8 +120,11 @@ impl CpuSecurityCaps {
             (false, false, false, false)
         };
 
-        let xsave_area_bytes = if has_xsave && max_basic_leaf >= 0x0D && leaf0d_ebx >= 512 {
-            leaf0d_ebx
+        // CPUID.0DH.1:EAX[0] = XSAVEOPT verfügbar.
+        let has_xsaveopt = has_xsave && max_basic_leaf >= 0x0D && (leaf0d_1_eax & 1) != 0;
+
+        let xsave_area_bytes = if has_xsave && max_basic_leaf >= 0x0D && leaf0d_0_ebx >= 512 {
+            leaf0d_0_ebx
         } else if has_xsave && has_avx {
             832
         } else {
@@ -112,9 +138,33 @@ impl CpuSecurityCaps {
             has_smap,
             has_fsgsbase,
             has_xsave,
+            has_xsaveopt,
             has_avx,
+            has_arat,
+            has_tsc_deadline,
+            has_invariant_tsc,
+            has_x2apic,
             xsave_area_bytes,
         }
+    }
+
+    /// Kompatibilitäts-Wrapper für die 4 Basis-CPUID-Parameter (`leaf6`/`0D.1`/`inv_tsc` = 0/false).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub const fn from_cpuid_leaves(
+        leaf1_ecx: u32,
+        max_basic_leaf: u32,
+        leaf7_ebx: u32,
+        leaf0d_ebx: u32,
+    ) -> Self {
+        Self::from_cpuid_leaves_ex(
+            leaf1_ecx,
+            max_basic_leaf,
+            0,
+            leaf7_ebx,
+            leaf0d_ebx,
+            0,
+            false,
+        )
     }
 
     /// Bestimmt die 3-stufige TLB-Invalidierungsstrategie anhand der CPU-Fähigkeiten.
@@ -153,13 +203,18 @@ static CAPS_SMEP: AtomicBool = AtomicBool::new(false);
 static CAPS_SMAP: AtomicBool = AtomicBool::new(false);
 static CAPS_FSGSBASE: AtomicBool = AtomicBool::new(false);
 static CAPS_XSAVE: AtomicBool = AtomicBool::new(false);
+static CAPS_XSAVEOPT: AtomicBool = AtomicBool::new(false);
 static CAPS_AVX: AtomicBool = AtomicBool::new(false);
+static CAPS_ARAT: AtomicBool = AtomicBool::new(false);
+static CAPS_TSC_DEADLINE: AtomicBool = AtomicBool::new(false);
+static CAPS_INVARIANT_TSC: AtomicBool = AtomicBool::new(false);
+static CAPS_X2APIC: AtomicBool = AtomicBool::new(false);
 static CAPS_XSAVE_BYTES: AtomicU32 = AtomicU32::new(512);
 static PCIDE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SMEP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SMAP_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Liest die realen `CPUID`-Blätter (`0`, `1`, `7.0`, `0x0D.0`) aus der CPU.
+/// Liest die realen `CPUID`-Blätter (`0`, `1`, `6`, `7.0`, `0x0D.0/1`, `0x8000_0007`) aus der CPU.
 #[cfg(target_arch = "x86_64")]
 pub fn detect_from_hardware() -> CpuSecurityCaps {
     let leaf0 = core::arch::x86_64::__cpuid_count(0, 0);
@@ -169,17 +224,39 @@ pub fn detect_from_hardware() -> CpuSecurityCaps {
     } else {
         0
     };
+    let leaf6_eax = if max_basic >= 6 {
+        core::arch::x86_64::__cpuid_count(6, 0).eax
+    } else {
+        0
+    };
     let leaf7_ebx = if max_basic >= 7 {
         core::arch::x86_64::__cpuid_count(7, 0).ebx
     } else {
         0
     };
-    let leaf0d_ebx = if max_basic >= 0x0D && (leaf1_ecx & (1 << 26)) != 0 {
-        core::arch::x86_64::__cpuid_count(0x0D, 0).ebx
+    let (leaf0d_0_ebx, leaf0d_1_eax) = if max_basic >= 0x0D && (leaf1_ecx & (1 << 26)) != 0 {
+        (
+            core::arch::x86_64::__cpuid_count(0x0D, 0).ebx,
+            core::arch::x86_64::__cpuid_count(0x0D, 1).eax,
+        )
     } else {
-        0
+        (0, 0)
     };
-    CpuSecurityCaps::from_cpuid_leaves(leaf1_ecx, max_basic, leaf7_ebx, leaf0d_ebx)
+    let max_ext = core::arch::x86_64::__cpuid_count(0x8000_0000, 0).eax;
+    let has_invariant_tsc = if max_ext >= 0x8000_0007 {
+        (core::arch::x86_64::__cpuid_count(0x8000_0007, 0).edx & (1 << 8)) != 0
+    } else {
+        false
+    };
+    CpuSecurityCaps::from_cpuid_leaves_ex(
+        leaf1_ecx,
+        max_basic,
+        leaf6_eax,
+        leaf7_ebx,
+        leaf0d_0_ebx,
+        leaf0d_1_eax,
+        has_invariant_tsc,
+    )
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -197,7 +274,12 @@ pub fn caps() -> CpuSecurityCaps {
         has_smap: CAPS_SMAP.load(Ordering::Relaxed),
         has_fsgsbase: CAPS_FSGSBASE.load(Ordering::Relaxed),
         has_xsave: CAPS_XSAVE.load(Ordering::Relaxed),
+        has_xsaveopt: CAPS_XSAVEOPT.load(Ordering::Relaxed),
         has_avx: CAPS_AVX.load(Ordering::Relaxed),
+        has_arat: CAPS_ARAT.load(Ordering::Relaxed),
+        has_tsc_deadline: CAPS_TSC_DEADLINE.load(Ordering::Relaxed),
+        has_invariant_tsc: CAPS_INVARIANT_TSC.load(Ordering::Relaxed),
+        has_x2apic: CAPS_X2APIC.load(Ordering::Relaxed),
         xsave_area_bytes: CAPS_XSAVE_BYTES.load(Ordering::Relaxed),
     }
 }
@@ -258,8 +340,17 @@ pub unsafe fn init_bsp() -> CpuSecurityCaps {
     CAPS_SMAP.store(c.has_smap, Ordering::Relaxed);
     CAPS_FSGSBASE.store(c.has_fsgsbase, Ordering::Relaxed);
     CAPS_XSAVE.store(c.has_xsave, Ordering::Relaxed);
+    CAPS_XSAVEOPT.store(c.has_xsaveopt, Ordering::Relaxed);
     CAPS_AVX.store(c.has_avx, Ordering::Relaxed);
+    CAPS_ARAT.store(c.has_arat, Ordering::Relaxed);
+    CAPS_TSC_DEADLINE.store(c.has_tsc_deadline, Ordering::Relaxed);
+    CAPS_INVARIANT_TSC.store(c.has_invariant_tsc, Ordering::Relaxed);
+    CAPS_X2APIC.store(c.has_x2apic, Ordering::Relaxed);
     CAPS_XSAVE_BYTES.store(c.xsave_area_bytes, Ordering::Relaxed);
+    // Boot-Prüfung: XSAVE-Bereichsgröße darf `FPU_AREA_BYTES` nicht überschreiten.
+    debug_assert!(crate::proc::fpu::is_xsave_area_supported(
+        c.xsave_area_bytes
+    ));
 
     let active_cr4 = unsafe { apply_cr4_features(&c) };
     PCIDE_ACTIVE.store((active_cr4 & CR4_PCIDE) != 0, Ordering::Release);
@@ -477,28 +568,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tlb_strategy_matches_a1181_ivy_and_broadwell_profiles() {
-        // A1181 (Core 2 Duo Penryn): max basic leaf 0x0D nicht unterstützt, kein PCID/SMEP/SMAP/XSAVE.
-        let a1181 = CpuSecurityCaps::from_cpuid_leaves(0x0008_E3BD, 0x0A, 0, 0);
+    fn tlb_strategy_and_scheduler_caps_matrix_a1181_to_a1708() {
+        // A1181 (Core 2 Duo Merom/Penryn): max basic leaf 0x0A, kein PCID/SMEP/SMAP/XSAVE/ARAT/TSC-Deadline.
+        let a1181 = CpuSecurityCaps::from_cpuid_leaves_ex(0x0008_E3BD, 0x0A, 0x0, 0, 0, 0, false);
         assert!(!a1181.has_pcid);
         assert!(!a1181.has_invpcid);
         assert!(!a1181.has_smep);
         assert!(!a1181.has_smap);
         assert!(!a1181.has_xsave);
+        assert!(!a1181.has_xsaveopt);
+        assert!(!a1181.has_arat);
+        assert!(!a1181.has_tsc_deadline);
+        assert!(!a1181.has_invariant_tsc);
+        assert!(!a1181.has_x2apic);
         assert_eq!(a1181.xsave_area_bytes, 512);
         assert_eq!(a1181.tlb_strategy(), TlbFlushStrategy::LegacyCr3Reload);
         assert_eq!(a1181.cr4_enable_mask(true), 0);
 
-        // A1278 / A1425 (Ivy Bridge): PCID + XSAVE + AVX + FSGSBASE + SMEP, kein INVPCID, kein SMAP.
-        let ivy_leaf1_ecx = (1 << 17) | (1 << 26) | (1 << 28);
+        // A1278 / A1425 (Ivy Bridge): PCID + XSAVE/XSAVEOPT + AVX + FSGSBASE + SMEP + ARAT + TSC-Deadline, kein INVPCID/SMAP.
+        let ivy_leaf1_ecx = (1 << 17) | (1 << 21) | (1 << 24) | (1 << 26) | (1 << 28);
         let ivy_leaf7_ebx = (1 << 0) | (1 << 7);
-        let a1278 = CpuSecurityCaps::from_cpuid_leaves(ivy_leaf1_ecx, 0x0D, ivy_leaf7_ebx, 832);
+        let a1278 = CpuSecurityCaps::from_cpuid_leaves_ex(
+            ivy_leaf1_ecx,
+            0x0D,
+            1 << 2,
+            ivy_leaf7_ebx,
+            832,
+            1,
+            true,
+        );
         assert!(a1278.has_pcid);
         assert!(!a1278.has_invpcid);
         assert!(a1278.has_smep);
         assert!(!a1278.has_smap);
         assert!(a1278.has_fsgsbase);
         assert!(a1278.has_xsave);
+        assert!(a1278.has_xsaveopt);
+        assert!(a1278.has_arat);
+        assert!(a1278.has_tsc_deadline);
+        assert!(a1278.has_invariant_tsc);
+        assert!(a1278.has_x2apic);
         assert_eq!(a1278.xsave_area_bytes, 832);
         assert_eq!(a1278.tlb_strategy(), TlbFlushStrategy::PcidCr3Reload);
         assert_eq!(
@@ -508,18 +617,45 @@ mod tests {
         // Bei CR3[11:0] != 0 darf CR4.PCIDE niemals gesetzt werden (sonst #GP!).
         assert_eq!(a1278.cr4_enable_mask(false), CR4_FSGSBASE | CR4_SMEP);
 
-        // A1502 (Broadwell): PCID + INVPCID + SMEP + SMAP + FSGSBASE + XSAVE/AVX.
-        let bdw_leaf1_ecx = (1 << 17) | (1 << 26) | (1 << 28);
+        // A1502 (Broadwell) & A1708 (Kaby Lake): +INVPCID, +SMAP, +ARAT, +TSC-Deadline, +XSAVEOPT, +x2APIC.
+        let bdw_leaf1_ecx = (1 << 17) | (1 << 21) | (1 << 24) | (1 << 26) | (1 << 28);
         let bdw_leaf7_ebx = (1 << 0) | (1 << 7) | (1 << 10) | (1 << 20);
-        let a1502 = CpuSecurityCaps::from_cpuid_leaves(bdw_leaf1_ecx, 0x14, bdw_leaf7_ebx, 832);
-        assert!(a1502.has_pcid);
-        assert!(a1502.has_invpcid);
-        assert!(a1502.has_smep);
-        assert!(a1502.has_smap);
-        assert_eq!(a1502.tlb_strategy(), TlbFlushStrategy::PcidInvpcid);
-        assert_eq!(
-            a1502.cr4_enable_mask(true),
-            CR4_FSGSBASE | CR4_SMEP | CR4_SMAP | CR4_PCIDE
-        );
+        for max_leaf in [0x14u32, 0x16u32] {
+            let cap = CpuSecurityCaps::from_cpuid_leaves_ex(
+                bdw_leaf1_ecx,
+                max_leaf,
+                1 << 2,
+                bdw_leaf7_ebx,
+                832,
+                1,
+                true,
+            );
+            assert!(cap.has_pcid);
+            assert!(cap.has_invpcid);
+            assert!(cap.has_smep);
+            assert!(cap.has_smap);
+            assert!(cap.has_xsaveopt);
+            assert!(cap.has_arat);
+            assert!(cap.has_tsc_deadline);
+            assert!(cap.has_invariant_tsc);
+            assert!(cap.has_x2apic);
+            assert_eq!(cap.tlb_strategy(), TlbFlushStrategy::PcidInvpcid);
+            assert_eq!(
+                cap.cr4_enable_mask(true),
+                CR4_FSGSBASE | CR4_SMEP | CR4_SMAP | CR4_PCIDE
+            );
+        }
+
+        // XSAVEOPT darf niemals ohne XSAVE oder bei max_basic_leaf < 0x0D gemeldet werden.
+        let no_xsaveopt = CpuSecurityCaps::from_cpuid_leaves_ex(0, 0x0D, 0, 0, 0, 1, false);
+        assert!(!no_xsaveopt.has_xsaveopt);
+        // ARAT darf niemals bei max_basic_leaf < 6 gemeldet werden.
+        let no_arat = CpuSecurityCaps::from_cpuid_leaves_ex(0, 5, 1 << 2, 0, 0, 0, false);
+        assert!(!no_arat.has_arat);
+        // Bestehender 4-Argument-Wrapper bleibt konsistent.
+        let legacy = CpuSecurityCaps::from_cpuid_leaves(ivy_leaf1_ecx, 0x0D, ivy_leaf7_ebx, 832);
+        assert!(legacy.has_pcid);
+        assert!(!legacy.has_arat);
+        assert!(!legacy.has_xsaveopt);
     }
 }

@@ -18,8 +18,14 @@ use crate::arch::idt;
 pub const VEC_PIC_SPURIOUS_MASTER: u8 = 0x27;
 /// Remappter Legacy-8259A-PIC Spurious-Vektor (Slave IRQ15).
 pub const VEC_PIC_SPURIOUS_SLAVE: u8 = 0x2F;
-/// Local-APIC-Timer (Periodic `1000 Hz` = `1 ms` Tick).
+/// Local-APIC-Timer (Periodic `1000 Hz` = `1 ms` Tick bzw. `TSC-Deadline`).
 pub const VEC_APIC_TIMER: u8 = 0x30;
+/// Inter-Processor-Interrupt für Wakeup / Preemption-Reschedule (Zero-SIMD).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const VEC_IPI_RESCHED: u8 = 0x31;
+/// Inter-Processor-Interrupt für Lazy-TLB- / Page-Table-Shootdown (Zero-SIMD).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const VEC_IPI_TLB: u8 = 0x32;
 /// Basisvektor des PCI-/PCIe-IRQ-Vektorpools (`0x40..=0x4F`).
 pub const VEC_PCI_BASE: u8 = 0x40;
 /// Anzahl der verfügbaren PCI-/PCIe-IRQ-Vektoren (`16` Slots).
@@ -32,6 +38,12 @@ pub const VEC_APIC_SPURIOUS: u8 = 0xFF;
 /// Monotoner `1000-Hz`-Millisekunden-Zähler aus dem Local-APIC-Timer-IRQ (`0x30`).
 #[no_mangle]
 pub static TIMER_TICKS_MS: AtomicU64 = AtomicU64::new(0);
+/// Anzahl empfangener `RESCHED`-IPIs (`0x31`).
+#[no_mangle]
+pub static IPI_RESCHED_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Anzahl empfangener `TLB`-Shootdown-IPIs (`0x32`).
+#[no_mangle]
+pub static IPI_TLB_COUNT: AtomicU64 = AtomicU64::new(0);
 /// Anzahl empfangener Local-APIC-Spurious-Interrupts (`0xFF`).
 #[no_mangle]
 pub static APIC_SPURIOUS_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -57,6 +69,18 @@ pub static PCI_VEC_IOAPIC_REG: [AtomicU32; NUM_PCI_VECTORS] = [const { AtomicU32
 #[inline]
 pub fn timer_ticks_ms() -> u64 {
     TIMER_TICKS_MS.load(Ordering::Relaxed)
+}
+
+#[inline]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn ipi_resched_count() -> u64 {
+    IPI_RESCHED_COUNT.load(Ordering::Relaxed)
+}
+
+#[inline]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn ipi_tlb_count() -> u64 {
+    IPI_TLB_COUNT.load(Ordering::Relaxed)
 }
 
 #[inline]
@@ -119,21 +143,116 @@ pub fn get_pci_vec_ioapic(vector: u8) -> (u64, u32) {
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 core::arch::global_asm!(
-    // 0x30: Local-APIC-Timer (1000 Hz) – inkrementiert TIMER_TICKS_MS + sendet LAPIC EOI.
+    // 0x30: Local-APIC-Timer (1000 Hz) – inkrementiert TIMER_TICKS_MS, sendet xAPIC/x2APIC EOI
+    // und bewaffnet bei aktivem `IA32_TSC_DEADLINE` die nächste `1-ms`-Deadline neu.
     // Bedingtes `swapgs` bei Ring-3-Herkunft (`CS & 3 == 3`); 0 berührte XMM/YMM-Register!
     ".global irq_stub_apic_timer",
     "irq_stub_apic_timer:",
     "    push rax",
-    "    test byte ptr [rsp + 16], 3",
+    "    push rcx",
+    "    push rdx",
+    "    test byte ptr [rsp + 32], 3",
     "    jz 1f",
     "    swapgs",
     "1:",
     "    lock add qword ptr [rip + {ticks}], 1",
+    // EOI: x2APIC MSR 0x80B oder xAPIC MMIO +0xB0.
+    "    cmp byte ptr [rip + {x2apic}], 0",
+    "    je 10f",
+    "    mov ecx, 0x80B",
+    "    xor eax, eax",
+    "    xor edx, edx",
+    "    wrmsr",
+    "    jmp 2f",
+    "10:",
     "    mov rax, qword ptr [rip + {lapic_base}]",
     "    test rax, rax",
     "    jz 2f",
     "    mov dword ptr [rax + 0xB0], 0",
     "2:",
+    // Optionales Re-Arm für IA32_TSC_DEADLINE (reines Integer-ASM, 0 SIMD!).
+    "    cmp byte ptr [rip + {tsc_dl_active}], 0",
+    "    je 20f",
+    "    mov rcx, qword ptr [rip + {tsc_period}]",
+    "    test rcx, rcx",
+    "    jz 20f",
+    "    rdtsc",
+    "    shl rdx, 32",
+    "    or rax, rdx",
+    "    add rax, rcx",
+    "    mov rdx, rax",
+    "    shr rdx, 32",
+    "    mov ecx, 0x6E0",
+    "    wrmsr",
+    "20:",
+    "    pop rdx",
+    "    pop rcx",
+    "    pop rax",
+    "    test byte ptr [rsp + 8], 3",
+    "    jz 3f",
+    "    swapgs",
+    "3:",
+    "    iretq",
+
+    // 0x31: Wakeup-/Reschedule-IPI – reiner Zero-SIMD-Stub mit xAPIC/x2APIC-EOI.
+    ".global irq_stub_ipi_resched",
+    "irq_stub_ipi_resched:",
+    "    push rax",
+    "    push rcx",
+    "    push rdx",
+    "    test byte ptr [rsp + 32], 3",
+    "    jz 1f",
+    "    swapgs",
+    "1:",
+    "    lock add qword ptr [rip + {ipi_resched}], 1",
+    "    cmp byte ptr [rip + {x2apic}], 0",
+    "    je 10f",
+    "    mov ecx, 0x80B",
+    "    xor eax, eax",
+    "    xor edx, edx",
+    "    wrmsr",
+    "    jmp 2f",
+    "10:",
+    "    mov rax, qword ptr [rip + {lapic_base}]",
+    "    test rax, rax",
+    "    jz 2f",
+    "    mov dword ptr [rax + 0xB0], 0",
+    "2:",
+    "    pop rdx",
+    "    pop rcx",
+    "    pop rax",
+    "    test byte ptr [rsp + 8], 3",
+    "    jz 3f",
+    "    swapgs",
+    "3:",
+    "    iretq",
+
+    // 0x32: Lazy-TLB-/Page-Table-Shootdown-IPI – reiner Zero-SIMD-Stub mit xAPIC/x2APIC-EOI.
+    ".global irq_stub_ipi_tlb",
+    "irq_stub_ipi_tlb:",
+    "    push rax",
+    "    push rcx",
+    "    push rdx",
+    "    test byte ptr [rsp + 32], 3",
+    "    jz 1f",
+    "    swapgs",
+    "1:",
+    "    lock add qword ptr [rip + {ipi_tlb}], 1",
+    "    cmp byte ptr [rip + {x2apic}], 0",
+    "    je 10f",
+    "    mov ecx, 0x80B",
+    "    xor eax, eax",
+    "    xor edx, edx",
+    "    wrmsr",
+    "    jmp 2f",
+    "10:",
+    "    mov rax, qword ptr [rip + {lapic_base}]",
+    "    test rax, rax",
+    "    jz 2f",
+    "    mov dword ptr [rax + 0xB0], 0",
+    "2:",
+    "    pop rdx",
+    "    pop rcx",
     "    pop rax",
     "    test byte ptr [rsp + 8], 3",
     "    jz 3f",
@@ -155,21 +274,35 @@ core::arch::global_asm!(
     "2:",
     "    iretq",
 
-    // 0xFE: Local-APIC-Error – ESR löschen + EOI senden.
+    // 0xFE: Local-APIC-Error – ESR löschen + xAPIC/x2APIC-EOI senden.
     ".global irq_stub_apic_error",
     "irq_stub_apic_error:",
     "    push rax",
-    "    test byte ptr [rsp + 16], 3",
+    "    push rcx",
+    "    push rdx",
+    "    test byte ptr [rsp + 32], 3",
     "    jz 1f",
     "    swapgs",
     "1:",
     "    lock add qword ptr [rip + {apic_err}], 1",
+    "    cmp byte ptr [rip + {x2apic}], 0",
+    "    je 10f",
+    "    xor eax, eax",
+    "    xor edx, edx",
+    "    mov ecx, 0x828",
+    "    wrmsr",
+    "    mov ecx, 0x80B",
+    "    wrmsr",
+    "    jmp 3f",
+    "10:",
     "    mov rax, qword ptr [rip + {lapic_base}]",
     "    test rax, rax",
     "    jz 3f",
     "    mov dword ptr [rax + 0x280], 0",
     "    mov dword ptr [rax + 0xB0], 0",
     "3:",
+    "    pop rdx",
+    "    pop rcx",
     "    pop rax",
     "    test byte ptr [rsp + 8], 3",
     "    jz 4f",
@@ -217,6 +350,14 @@ core::arch::global_asm!(
     "    or eax, 0x00010000",
     "    mov dword ptr [rcx + 0x10], eax",
     "1:",
+    "    cmp byte ptr [rip + {x2apic}], 0",
+    "    je 10f",
+    "    mov ecx, 0x80B",
+    "    xor eax, eax",
+    "    xor edx, edx",
+    "    wrmsr",
+    "    jmp 2f",
+    "10:",
     "    mov rax, qword ptr [rip + {lapic_base}]",
     "    test rax, rax",
     "    jz 2f",
@@ -249,7 +390,12 @@ core::arch::global_asm!(
     "pci_irq_stub 15",
 
     ticks = sym TIMER_TICKS_MS,
+    ipi_resched = sym IPI_RESCHED_COUNT,
+    ipi_tlb = sym IPI_TLB_COUNT,
     lapic_base = sym crate::arch::apic::LAPIC_MMIO_BASE,
+    x2apic = sym crate::arch::apic::X2APIC_ACTIVE,
+    tsc_dl_active = sym crate::arch::timer::TSC_DEADLINE_ACTIVE,
+    tsc_period = sym crate::arch::timer::TSC_TICKS_PER_MS,
     apic_spur = sym APIC_SPURIOUS_COUNT,
     apic_err = sym APIC_ERROR_COUNT,
     pic_spur = sym PIC_SPURIOUS_COUNT,
@@ -262,6 +408,8 @@ core::arch::global_asm!(
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 extern "C" {
     fn irq_stub_apic_timer();
+    fn irq_stub_ipi_resched();
+    fn irq_stub_ipi_tlb();
     fn irq_stub_apic_spurious();
     fn irq_stub_apic_error();
     fn irq_stub_pic_spurious();
@@ -320,6 +468,11 @@ pub unsafe fn register_irq_handlers() {
             VEC_APIC_TIMER,
             irq_stub_apic_timer as *const () as usize as u64,
         );
+        idt::set_irq_handler(
+            VEC_IPI_RESCHED,
+            irq_stub_ipi_resched as *const () as usize as u64,
+        );
+        idt::set_irq_handler(VEC_IPI_TLB, irq_stub_ipi_tlb as *const () as usize as u64);
         for (i, &stub) in pci_stubs.iter().enumerate() {
             idt::set_irq_handler(VEC_PCI_BASE + i as u8, stub as *const () as usize as u64);
         }
