@@ -16,6 +16,7 @@ extern crate alloc;
 
 pub mod arch;
 pub mod drivers;
+pub mod feterm;
 pub mod fs;
 pub mod graphics;
 #[cfg_attr(
