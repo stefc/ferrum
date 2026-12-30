@@ -3,9 +3,10 @@ name: ferrum-release-workflow
 description: >-
   Use this skill whenever preparing, merging, tagging, verifying, or publishing a FerrumOS GitHub
   release (`dev` -> `main` -> `release/vX.Y` with SemVer tag `vX.Y.Z`, hotfixes landing on the
-  same `release/vX.Y` branch and tagging `vX.Y.(Z+1)`), formatting release notes, backfilling QEMU
-  screenshots into release descriptions, syncing the final release to the FERRUMOS USB stick,
-  or bumping `dev` to the next version and volume icon color after a release.
+  same `release/vX.Y` branch and tagging `vX.Y.(Z+1)`) via a dedicated `Gemini Helium (Low)`
+  subagent, formatting release notes, backfilling QEMU screenshots into release descriptions,
+  syncing the final release to the FERRUMOS USB stick, or bumping `dev` to the next version and
+  volume icon color after a release.
 ---
 
 # FerrumOS Release- & Post-Release-Workflow
@@ -13,6 +14,26 @@ description: >-
 Vollständiges Runbook für ein konsistentes FerrumOS-Release auf GitHub inklusive Pre-Flight-Checks,
 CI-Artefakt-Trigger, Asset-/Signatur-Verifikation, strukturierten Release-Notes, QEMU-Screenshot,
 optionalem USB-Stick-Sync und anschließender Vorbereitung des nächsten Milestones auf `dev`.
+
+## Delegation & isolierter Worktree (verbindlich)
+
+Der komplette Release- und Post-Release-Workflow läuft **immer** in einem Subagenten mit dem Modell
+**`Gemini Helium (Low)`** innerhalb eines eigenen Git-Worktrees **`.worktrees/release`**, nie direkt im
+Haupt-Checkout (`<orig>`):
+
+1. Subagent per `invoke_subagent` starten (`TypeName: "self"`, `Model: "Gemini Helium (Low)"`).
+2. **Worktree `.worktrees/release` vorbereiten:**
+   - Vorab `git fetch origin dev main` (`BypassSandbox: true`).
+   - Existiert `<orig>/.worktrees/release` noch nicht:
+     `git worktree add --detach <orig>/.worktrees/release origin/dev`
+   - Existiert `<orig>/.worktrees/release` bereits: prüfen, dass keine uncommitteten Änderungen vorliegen,
+     und auf `origin/dev` (bzw. für `release/vX.Y` auf `origin/main`) umschalten.
+   - Alle Release-Schritte (`release/vX.Y`-Push, Asset-/Signatur-Prüfung, QEMU-Screenshot, Release-Notes,
+     optionaler USB-Sync und Post-Release-Bump-PR/Commit für `dev`) laufen strikt in `.worktrees/release`,
+     ohne `<orig>` anzutasten. Nach Abschluss `.worktrees/release` sauber belassen oder auf Wunsch per
+     `git worktree remove <orig>/.worktrees/release` entfernen.
+3. Der Subagent meldet Release-URL, Tag `vX.Y.Z`, Verifikationsergebnisse und Bump-Status per `send_message`
+   zurück.
 
 ## Tool-Priorität (MCP-Server `github` zuerst)
 

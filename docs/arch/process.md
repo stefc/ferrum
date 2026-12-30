@@ -55,7 +55,7 @@ Legende der Spalte **GitHub / Git**:
 | [`ticket-implementer`](../../.agents/skills/ticket-implementer/SKILL.md) | `#<N>` / `M<N>` / Hotfix | Dev | **`GH + GIT`** | Implementer-Subagent (`self`) + Aufrufer (§6) | `.worktrees/feature-<N>`, `.worktrees/implement` (`dev`) · `.worktrees/hotfix` (`release/vX.Y`) | 7 Gates, PR + autonome Konflikt-/CI-/Kommentar-Wache (§5), Closeout (§6) |
 | [`ferrum-qemu-testing`](../../.agents/skills/ferrum-qemu-testing/SKILL.md) | Build / QEMU-Test | QA | `—` | Querschnitts-Runbook | *(aktueller Worktree)* | `make test-qemu-smoke` (`13/13`), ISA-/Stack-/Tamper-Checks |
 | [`ferrum-milestone-closeout`](../../.agents/skills/ferrum-milestone-closeout/SKILL.md) | `/ferrum-milestone-closeout` | QA / Closeout | **`GH + GIT`** | Verbindlich `Claude Sonnet (Low)` | `dev` | Abschlussbericht, `docs/topics/vX.Y.Z.md`, Top-5-TD-Issues, GH-Milestone `closed` (`due_on`), CI grün |
-| [`ferrum-release-workflow`](../../.agents/skills/ferrum-release-workflow/SKILL.md) | Release / Patch | Release-Manager | **`GH + GIT`** | Direkt | `dev` → `main` → `release/vX.Y` | Tag `vX.Y.Z`, Assets, Screenshot, Bump auf `vX.(Y+1).0` |
+| [`ferrum-release-workflow`](../../.agents/skills/ferrum-release-workflow/SKILL.md) | Release / Patch | Release-Manager | **`GH + GIT`** | Verbindlich `Gemini Helium (Low)` | `.worktrees/release` (`dev` → `main` → `release/vX.Y`) | Tag `vX.Y.Z`, Assets, Screenshot, Bump auf `vX.(Y+1).0` |
 
 ---
 
@@ -357,6 +357,7 @@ Die vier Standardabläufe entsprechen den horizontalen Bändern in der
 | `.worktrees/implement` | `implement` | `ticket-implementer` (Modus B) | Wird zu Beginn frisch auf `dev` zurückgesetzt (`target/` bleibt erhalten) |
 | `.worktrees/feature-<N>` | `feature/<slug>` | `ticket-implementer` (Modus A) | Ein eigener Worktree pro Ticket/Feature für parallele PRs; nach Merge entfernt |
 | `.worktrees/hotfix` | `hotfix/<slug>` | `ticket-implementer` (Modus C) | Ab `origin/release/vX.Y` (Altbestand: `release/vX.Y.Z`), PR gegen `release/vX.Y` |
+| `.worktrees/release` | detached / `release/vX.Y` | `ferrum-release-workflow` | Isolierter Release-Worktree (`Gemini Helium Low`), tastet Haupt-Checkout `dev` nicht an |
 
 ### 7.2 Dokumentierte Randhinweise (IST-Stand der Skills)
 
