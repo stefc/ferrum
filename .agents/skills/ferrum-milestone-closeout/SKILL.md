@@ -3,9 +3,9 @@ name: ferrum-milestone-closeout
 description: >-
   Use this skill when finishing and closing out a FerrumOS milestone (M8+) via a dedicated
   `Claude Sonnet (Low)` subagent: running all quality, stack-size, ISA, and QEMU verification
-  gates, running a Top-5 tech debt audit while removing all completed items from
-  `docs/backlog-plan.md` without replacement, writing `docs/report/milestone-<N>-abschlussbericht.md`,
-  documenting the sprint's top 3 technical topics with code snippets in `docs/topics/vX.Y.Z.md`,
+  gates, running a Top-5 tech debt audit and filing them directly as GitHub issues with Issue Type
+  `Technical Debt` while removing all completed items from `docs/backlog-plan.md` without
+  replacement, writing `docs/report/milestone-<N>-abschlussbericht.md`, documenting the sprint's
   updating `docs/roadmap.md` and project docs, setting today's end date (`due_on`) on the
   GitHub milestone, recording honest hardware test status, committing cleanly on `dev`,
   verifying a green CI run on `dev`, and handing off to `ferrum-release-workflow`.
@@ -85,9 +85,9 @@ Erstelle `docs/report/milestone-<N>-abschlussbericht.md` auf Deutsch im etablier
   (`make check`, `make test`, `make clippy`, `make image-release`, `check-stack-sizes.py`, ISA-Check,
   QEMU, echte Hardware).
 - **§4 Offene Punkte, Top-5-Tech-Debts & Ausblick:** Ehrliche Follow-ups/Risiken, Verweis auf die neu
-  eingetragenen Top-5-Tech-Debts in `docs/backlog-plan.md` und kurzer Ausblick auf Milestone `M<N+1>`.
+  angelegten Top-5-Tech-Debt-Issues auf GitHub und kurzer Ausblick auf Milestone `M<N+1>`.
 
-## 3. Top-5-Tech-Debt-Audit & Backlog-Pflege (`docs/backlog-plan.md`)
+## 3. Top-5-Tech-Debt-Audit (GitHub-Issues) & Backlog-Bereinigung (`docs/backlog-plan.md`)
 
 Nach Abschluss der Implementierung gezielt den Codebestand des Milestones (`git diff` seit dem letzten
 Release, neu entstandene Workarounds, `TODO`/`FIXME`, Stack-Spitzenwerte, Code-Duplikate, fehlende
@@ -96,12 +96,15 @@ Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulde
 1. **Top 5 Tech Debts identifizieren & priorisieren:**
    - Genau die **5 wirkungsvollsten / riskantesten** offenen Tech Debts auswählen (mit kurzer
      Begründung, betroffenen Dateien/Crates und grobem Nutzen/Risiko).
-2. **In `docs/backlog-plan.md` aufräumen & eintragen:**
+2. **Direkt auf GitHub als Issue (`Technical Debt`) anlegen:**
+   - Vorab Duplikat-Check gegen offene GitHub-Issues in `stefc/ferrum` durchführen.
+   - Die neu identifizierten **Top 5 Tech Debts** **nicht** in `docs/backlog-plan.md` eintragen, sondern
+     direkt als GitHub-Issues in `stefc/ferrum` anlegen (`gh issue create -R stefc/ferrum ...`,
+     `BypassSandbox: true`) und per GraphQL `updateIssue` direkt den **Issue Type `Technical Debt`**
+     (`IT_kwDOAAcXOM44BiIM`) setzen.
+3. **`docs/backlog-plan.md` bereinigen:**
    - **Alle erledigten Einträge (`- [x]` sowie sämtliche abgeschlossenen Pakete des aktuellen Milestones)
      ersatzlos aus `docs/backlog-plan.md` streichen** (keine erledigten Einträge im Backlog behalten).
-   - Die neu identifizierten **Top 5 Tech Debts** sauber strukturiert und priorisiert in
-     `docs/backlog-plan.md` aufnehmen (ohne Duplikate zu bereits offenen Einträgen), sodass sie beim
-     nächsten `ferrum-milestone-kickoff` direkt als Kandidaten vorliegen.
 
 ## 4. Projekt-Dokumentation, GitHub-Milestone & Wissen abgleichen
 

@@ -40,11 +40,13 @@ vorgenommen. Der Plan wird ausschließlich an das jeweilige GitHub-Ticket angeh�
      steht, per `gh api graphql` (`issueFieldValues` → `Effort`) nachladen.
    - Falls keine offenen `ready`-Issues existieren, dies dem Nutzer kurz melden und beenden.
 
-## 2. Nutzer fragen
+## 2. Nutzer per Checkbox-Liste fragen
 
-Stelle dem Nutzer die gefundenen `ready`-Issues kompakt vor (Nummer, Titel, `Effort`, `Priority`, gewähltes
-Modell) und frage ihn per `ask_question` (oder bei einem einzelnen Ticket in Klartext), **welche Tickets
-geplant werden sollen**. Beginne erst nach der Bestätigung mit der Planung.
+Stelle dem Nutzer die gefundenen `ready`-Issues kompakt als **Mehrfachauswahl-Checkbox-Liste** über
+`ask_question` (`is_multi_select: true`) vor — pro Eintrag mit `#<Nr>`, `Priority`, `Effort`, gewähltem
+Helium-Modell und Titel (z. B. `#76 [Medium/Low · Helium (Low)] ipcbench-Ausgabe modernisieren`). Bei sehr
+vielen offenen `ready`-Issues (z. B. > 20) sortiere die neuesten bzw. höchstpriorisierten zuerst oder frage
+in übersichtlichen Blöcken. Beginne erst nach der Auswahl mit der Planung.
 
 ## 3. Planung per Gemini-Helium-Subagent (Effort-Mapping)
 

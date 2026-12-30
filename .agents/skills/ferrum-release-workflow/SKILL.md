@@ -14,6 +14,16 @@ Vollständiges Runbook für ein konsistentes FerrumOS-Release auf GitHub inklusi
 CI-Artefakt-Trigger, Asset-/Signatur-Verifikation, strukturierten Release-Notes, QEMU-Screenshot,
 optionalem USB-Stick-Sync und anschließender Vorbereitung des nächsten Milestones auf `dev`.
 
+## Tool-Priorität (MCP-Server `github` zuerst)
+
+1. **Primär MCP-Server `github`:** Nutze für alle unterstützten GitHub-Operationen (PR `dev` → `main`
+   erstellen/mergen, Releases lesen/erstellen/bearbeiten, Release-Notes aktualisieren, Workflow-Runs/Checks
+   abfragen) zuerst die Tools des verbundenen MCP-Servers `github` (kein `BypassSandbox` erforderlich).
+2. **Fallback `gh` CLI:** Nur für Operationen, die der `github`-MCP-Server nicht anbietet (z. B.
+   Binär-Upload `gh release upload`, lokaler Asset-Download `gh release download` oder Streaming via
+   `gh run watch`), sowie für schreibende `git`-Befehle (`git push`, `git tag`) auf die CLI mit
+   `BypassSandbox: true` zurückfallen.
+
 ## 0. Pre-Flight-Checks & Übergang aus `ferrum-milestone-closeout`
 
 Vor dem Start des Releases auf `dev` sicherstellen:
