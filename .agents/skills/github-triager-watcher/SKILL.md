@@ -5,114 +5,82 @@ description: >-
   the `ready` label in `stefc/ferrum`: assessing and setting Issue Type (`Bug`, `Feature`,
   `Technical Debt`, `Task`), Priority (`Urgent`, `High`, `Medium`, `Low`), and Effort
   (`High`, `Medium`, `Low`), adding the `ready` label once all three are set, notifying the
-  caller, and polling every 15 minutes until 1 hour passes with no new unready issues
+  caller, and polling every 30 minutes until 1 hour passes with no new unready issues
   (issues labeled `Refined` count as already triaged).
 ---
 
-# GitHub Issue Triager & Watcher (`github-triager-watcher`)
+# GitHub Issue Triager & Watcher
 
-Standard-Runbook für die automatisierte Triage und Überwachung offener GitHub-Issues ohne
-`ready`-Label in `stefc/ferrum`, bevorzugt als autonomer Subagent (z. B. mit Modell
-`Gemini Neon (Low)`), damit der Hauptagent nicht blockiert wird.
+Runbook für Triage und Überwachung offener Issues ohne `ready`-Label in `stefc/ferrum` (bevorzugt als
+Subagent, z. B. `Gemini Hydrogen (Low)`, mit `EnableMCPTools: true` bzw. `TypeName: "self"`). **Keine**
+Repo-Dateien ändern.
 
-## 1. Initialisierung & GitHub-Schema-Abfrage
+## Tool-Priorität (MCP-Server `github` zuerst)
 
-Führe alle `gh`-Befehle mit `BypassSandbox: true` aus; ändere **keine** Dateien im
-Git-Repository.
+1. **Primär MCP-Server `github`:** Nutze für alle unterstützten GitHub-Operationen (Issues auflisten/lesen,
+   Labels prüfen/anlegen/hinzufügen, Issue-Felder/Type aktualisieren) zuerst die Tools des verbundenen
+   MCP-Servers `github` (kein `BypassSandbox` erforderlich).
+2. **Fallback `gh` CLI:** Nur für Operationen, die der `github`-MCP-Server nicht als Tool anbietet —
+   insbesondere GitHub-native Repository `issueFields` (`Priority`, `Effort` via GraphQL `setIssueFieldValue`)
+   oder `issueTypeId` — auf `gh` / `gh api graphql` mit `BypassSandbox: true` zurückfallen.
 
-1. **Label `ready` sicherstellen:**
-   - Prüfe per `gh label list --repo stefc/ferrum --limit 100`. Fehlt `ready`, lege es an:
-     `gh label create ready --repo stefc/ferrum --color "0E8A16" --description "Issue is triaged with Type, Priority, and Effort"`.
-2. **Native Issue-Felder (`Priority`, `Effort`) & Issue-Types abfragen:**
-   - Nutze `gh api graphql` auf `repository(owner: "stefc", name: "ferrum")` (**ohne**
-     `projectsV2`, da `repo`-Scope genügt):
-     ```graphql
-     query {
-       repository(owner: "stefc", name: "ferrum") {
-         id
-         issueFields(first: 20) {
-           nodes {
-             ... on IssueFieldSingleSelect {
-               id
-               name
-               options { id name }
-             }
-           }
-         }
-         issues(first: 100, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
-           nodes {
-             id
-             number
-             title
-             body
-             issueType { name }
-             labels(first: 20) { nodes { name } }
-             issueFieldValues(first: 10) {
-               nodes {
-                 ... on IssueFieldSingleSelectValue {
-                   value
-                   optionId
-                   field { ... on IssueFieldSingleSelect { id name } }
-                 }
-               }
-             }
+## 1. Initialisierung & Schema
+
+1. **Label `ready` prüfen:** Über das Label-Tool des MCP-Servers `github` prüfen (Fallback:
+   `gh label list --repo stefc/ferrum --limit 100`). Falls fehlend, anlegen (Name `ready`, Farbe `0E8A16`,
+   Beschreibung `"Issue is triaged with Type, Priority, and Effort"`; Fallback:
+   `gh label create ready --repo stefc/ferrum --color "0E8A16" --description "Issue is triaged with Type, Priority, and Effort"`).
+2. **Offene Issues & Schema abfragen:**
+   - Offene Issues und Labels über das Issue-Listing-Tool des MCP-Servers `github` (`owner: "stefc"`,
+     `repo: "ferrum"`, `state: "open"`) abrufen.
+   - Falls `issueType` oder `issueFields` (`Priority`, `Effort`) nicht in der MCP-Antwort enthalten sind,
+     Schema & Feldwerte per `gh api graphql` (Fallback, ohne `projectsV2`) ergänzen:
+   ```graphql
+   query {
+     repository(owner: "stefc", name: "ferrum") {
+       id
+       issueFields(first: 20) { nodes { ... on IssueFieldSingleSelect { id name options { id name } } } }
+       issues(first: 100, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
+         nodes {
+           id number title body issueType { name }
+           labels(first: 20) { nodes { name } }
+           issueFieldValues(first: 10) {
+             nodes { ... on IssueFieldSingleSelectValue { value optionId field { ... on IssueFieldSingleSelect { id name } } } }
            }
          }
        }
      }
-     ```
-   - Bekannte `issueTypeId`-Werte in `stefc/ferrum` (`R_kgDOWZTRKA`):
-     - `Technical Debt`: `IT_kwDOAAcXOM44BiIM` (`[TD-XX]`, Refactoring, Architektur-/Stack-/CI-Härte)
-     - `Feature`: `IT_kwDOAAcXOM4CPF7s` (`[PERF-XX]`, `[UX-XX]`, neue Subsysteme/Applets/Hardware-Features)
-     - `Bug`: `IT_kwDOAAcXOM4CPF7r` (reproduzierbare Fehler & Regressionen)
-     - `Task`: `IT_kwDOAAcXOM4CPF7q` (Doku, Hardware-Nachtests, Pflegeaufgaben)
-   - Prüfe vorab, ob das native Single-Select-Feld `Effort` bereits unter `issueFields`
-     existiert (analog zu `Priority` = `IFSS_kgDOAvmHJA`). Falls es fehlt, nutze ein klares
-     Fallback-Label (`effort:high` / `effort:medium` / `effort:low`) oder melde das fehlende
-     Feld und dokumentiere es konsistent.
+   }
+   ```
+   - **Repo-ID:** `R_kgDOWZTRKA` | **Priority-Field:** `IFSS_kgDOAvmHJA`
+   - **Issue-Type-IDs:** `Technical Debt` (`IT_kwDOAAcXOM44BiIM`), `Feature` (`IT_kwDOAAcXOM4CPF7s`), `Bug`
+     (`IT_kwDOAAcXOM4CPF7r`), `Task` (`IT_kwDOAAcXOM4CPF7q`)
+   - **Effort:** Prüfen, ob Single-Select `Effort` in `issueFields` existiert; sonst Fallback-Label
+     `effort:high` / `effort:medium` / `effort:low` über den MCP-Server `github` setzen.
 
-## 2. Triage-Durchlauf für offene Tickets ohne `ready`
+## 2. Triage-Durchlauf
 
-Filtere alle offenen Issues heraus, denen das Label `ready` fehlt, und prüfe pro Ticket:
+Filter: offene Issues **ohne** `ready` und **ohne** `Refined` (`Refined` gilt als bereits triagiert). Pro
+Ticket fehlende Felder ergänzen (Basis: Titel, Body, ggf.
+[`docs/backlog-plan.md`](../../../docs/backlog-plan.md)):
 
-> Label-Pipeline: `ready` (triagiert) → `Refined` (Umsetzungsplan hinterlegt). Tickets mit
-> `Refined` gelten als triagiert und werden **nicht** erneut bewertet oder mit `ready`
-> versehen (Filter: weder `ready` noch `Refined`).
+1. **Issue Type** (MCP-Tool `update_issue` falls unterstützt, sonst GraphQL `updateIssue` → `issueTypeId`):
+   `Bug` (Fehler/Regression), `Feature` (`[PERF-XX]`, `[UX-XX]`, neue Features), `Technical Debt` (`[TD-XX]`,
+   Refactoring/CI/Architektur), `Task` (Doku/Tests/Pflege).
+2. **Priority** (MCP-Tool falls unterstützt, sonst GraphQL `setIssueFieldValue` → `IFSS_kgDOAvmHJA`):
+   `Urgent` (Blocker, Korruption, Daten-/Hardware-Risiko), `High` (Sicherheit, Hardware/Treiber, Performance),
+   `Medium` (Komfort, UX, Diagnose), `Low` (optionale Doku/Lints).
+3. **Effort:** `Low` (S), `Medium` (M), `High` (L) nach betroffenen Crates/Schichten (`boot`, `kernel`, `hal`,
+   Ring-3, Hardware-Bring-up). Falls nur als Label vorhanden, über den MCP-Server `github` setzen.
+4. **Label `ready`:** Sobald alle 3 Felder gesetzt sind → über das Issue-/Label-Tool des MCP-Servers `github`
+   hinzufügen (Fallback: `gh issue edit <N> --repo stefc/ferrum --add-label ready`).
 
-1. **Issue Type** (`Bug`, `Feature`, `Technical Debt`, `Task`):
-   - Wenn noch nicht gesetzt, anhand Titel, Beschreibung und ggf.
-     [`docs/backlog-plan.md`](../../../docs/backlog-plan.md)
-     bewerten und via `updateIssue` (`issueTypeId`) setzen.
-2. **Priority** (`Urgent`, `High`, `Medium`, `Low`):
-   - Wenn noch nicht gesetzt, nach **Risiko × Hebel** bewerten:
-     - `Urgent`: unmittelbarer Blocker, Speicherkorruption, Daten-/Hardware-Risiko
-     - `High`: wichtige Sicherheits-, Hardware-, Treiber- oder Performance-Ziele
-     - `Medium`: Komfort-, Modularisierungs-, UX- oder Diagnose-Erweiterungen
-     - `Low`: optionale Verfeinerung oder nachrangige Doku-/Lint-Arbeit
-   - Via GraphQL `setIssueFieldValue` (`fieldId: "IFSS_kgDOAvmHJA"`) setzen.
-3. **Effort** (`High`, `Medium`, `Low`):
-   - Wenn noch nicht gesetzt, anhand betroffener Crates/Schichten (`boot`, `kernel`, `hal`,
-     Ring-3-Applets, Hardware-Bring-up) bewerten (`Low` = S, `Medium` = M, `High` = L) und
-     setzen.
-4. **Label `ready` setzen:**
-   - Sobald **alle drei** Kriterien (`Issue Type`, `Priority`, `Effort`) gesetzt sind,
-     füge das Label `ready` per `gh issue edit <N> --repo stefc/ferrum --add-label ready` hinzu.
+## 3. Benachrichtigung & Watcher-Schleife
 
-## 3. Benachrichtigung & 15-Minuten-Watcher-Schleife
-
-1. **Zusammenfassung an Aufrufer senden:**
-   - Sobald keine offenen Tickets ohne `ready` mehr vorliegen, sende eine kompakte
-     Zusammenfassung per `send_message` an die übergebene Parent-`conversationId` (bearbeitete
-     Tickets inkl. gesetztem `Type`, `Priority`, `Effort` und `ready` bzw. `0` neue Tickets).
-2. **15-Minuten-Timer & 1-Stunden-Abbruchbedingung:**
-   - Halte einen Zähler `consecutive_empty_cycles`:
-     - Wurden in diesem Zyklus Tickets bearbeitet → `consecutive_empty_cycles = 0`.
-     - Lagen `0` neue Tickets ohne `ready` vor → `consecutive_empty_cycles += 1`.
-   - Solange `consecutive_empty_cycles < 4` (weniger als 1 Stunde = `4 × 15 min` ohne neue
-     Tickets):
-     - Starte
-       `schedule(DurationSeconds=900, Prompt="15-Minuten-Check: Suche erneut auf GitHub nach offenen Tickets ohne Label 'ready'.")`
-       und beende den Turn ohne weitere Tool-Calls (niemals `sleep` in der Shell!).
-   - Sobald `consecutive_empty_cycles >= 4` (eine volle Stunde ohne neue unklassifizierte
-     Tickets):
-     - Beende den Watcher-Zyklus und liefere eine kurze Abschlussmeldung an den Aufrufer.
+1. Sobald alle offenen Tickets ohne `ready`/`Refined` bearbeitet sind, kompakte Zusammenfassung per
+   `send_message` an den Aufrufer senden.
+2. Zähler `consecutive_empty_cycles`: bei bearbeiteten Tickets `= 0`, bei `0` neuen Tickets `+= 1`.
+3. Solange `consecutive_empty_cycles < 2` (< 1 Stunde = `2 × 30 min`):
+   `schedule(DurationSeconds=1800, Prompt="30-Minuten-Check: Suche erneut auf GitHub nach offenen Tickets ohne Label 'ready'.")`
+   und Turn ohne weitere Tool-Calls beenden (kein `sleep`).
+4. Bei `consecutive_empty_cycles >= 2`: Watcher beenden und kurze Abschlussmeldung an den Aufrufer senden.

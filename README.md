@@ -376,7 +376,8 @@ make esp-release
 
 ## NVRAM-Konfiguration unter macOS
 
-ϜerrumΩΣ speichert seine kompakte **5-Byte-Konfiguration** gemäß [`docs/spec/NVRAM_SPEC.md`](docs/spec/NVRAM_SPEC.md)
+ϜerrumΩΣ speichert seine kompakte **5-Byte-Konfiguration** gemäß
+[`docs/spec/NVRAM_SPEC.md`](docs/spec/NVRAM_SPEC.md)
 unter der privaten Vendor-GUID `a4197816-64ad-4d16-b3aa-c177894e8021`:
 
 | Variable | Größe | Inhalt |
@@ -449,6 +450,39 @@ nächsten Milestone auf `dev`.
 | **`ferrum-hardware-bringup`** | [`.agents/skills/ferrum-hardware-bringup/SKILL.md`](.agents/skills/ferrum-hardware-bringup/SKILL.md) | 1-Loop-Methodik für PCI/MMIO/DMA-Treiber: `AC64`/Cacheline- & `RW1C`-Checkliste, aktive QEMU-Geräte an jedem Controller, On-Screen-Flight-Recorder (First-Error-Freeze + 120-Zeichen-Zeile) und verifizierter `FERRUMOS`-USB-Deploy. |
 | **`ferrum-milestone-closeout`** | [`.agents/skills/ferrum-milestone-closeout/SKILL.md`](.agents/skills/ferrum-milestone-closeout/SKILL.md) | Führt alle Qualitäts-, Stack-, ISA- und QEMU-Gates aus, erstellt `docs/report/milestone-<N>-abschlussbericht.md`, trägt die **Top 5 Tech Debts** in `docs/backlog-plan.md` ein, aktualisiert `docs/roadmap.md` und committet sauber auf `dev`. |
 | **`ferrum-release-workflow`** | [`.agents/skills/ferrum-release-workflow/SKILL.md`](.agents/skills/ferrum-release-workflow/SKILL.md) | Erstellt und mergt den PR `dev` → `main`, triggert `release/vX.Y.Z`, verifiziert signierte `FRLZ4K v2`-Assets, pflegt Release-Notes + QEMU-Screenshot, synct den `FERRUMOS`-Stick und erhöht Version sowie Icon-Farbe auf `dev`. |
+
+### MCP-Server für `git` & `gh` (optional)
+
+Für direkte `git`- und GitHub-Operationen über MCP (zusätzlich zu `git`/`gh` in der Shell) lassen sich zwei
+Standard-MCP-Server in `~/.gemini/antigravity/mcp_config.json` hinterlegen:
+
+```json
+{
+  "mcpServers": {
+    "git": {
+      "command": "uvx",
+      "args": ["mcp-server-git", "--repository", "/pfad/zu/ferrum"]
+    },
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "<dein_github_pat>"
+      }
+    }
+  }
+}
+```
+
+- **Voraussetzungen:** `uv` (`uvx`) für `mcp-server-git`, `node`/`npx` für
+  `@modelcontextprotocol/server-github` sowie ein GitHub Personal Access Token (`repo`-Scope; alternativ
+  Ausgabe von `gh auth token`).
+
+## Installation CachyOs 
+
+Unter CachyOS (Arch-Basis) installierst du alle benötigten Pakete direkt über pacman:
+
+`sudo pacman -S uv nodejs npm
 
 ---
 
@@ -530,7 +564,8 @@ und **Fuchsia (Zircon)** als an den historisch gewachsenen Desktop-Kerneln der 1
    Linux/Windows/QNX auf hunderte Kerne und hochgradig parallele Multi-Thread-Server-Pools; ϜerrumΩΣ zielt
    bewusst auf minimale Latenz für `2C/2T` bis `2C/4T` der Intel-MacBooks.
 4. **Hardware-Breite, 3D-GPU, Netzwerk & Ökosystem:** `Vulkan`/`Metal`/`DirectX 12`, WLAN/Bluetooth/TCP-IP
-   (erst als IPv6-Only-Konzept in [`docs/spec/NETWORK_SPEC.md`](docs/spec/NETWORK_SPEC.md) skizziert), tausende
+   (erst als IPv6-Only-Konzept in [`docs/spec/NETWORK_SPEC.md`](docs/spec/NETWORK_SPEC.md) skizziert),
+   tausende
    Fremdtreiber sowie POSIX-/Win32-Binärkompatibilität liegen klar außerhalb des `v1.0`-Scopes.
 5. **Formale Verifikation & harte Echtzeit-Garantien (WCET):** Anders als **seL4** (maschinell bewiesene
    Korrektheit) oder **QNX Neutrino** (`ISO 26262 ASIL D` + garantierte Worst-Case-Interrupt-Sperrzeiten im
