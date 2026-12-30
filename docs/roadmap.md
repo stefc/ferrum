@@ -473,8 +473,13 @@ Buchthemen: [`docs/topics/v0.12.0.md`](topics/v0.12.0.md), Top-5-Tech-Debts `[TD
 `jetbrains-mono.fgf`, Fließtext, Cursor, Farben, Icons, `14`-Phasen-`bootchart`, `uname` und Shell-Prompt
 läuft flüssig *(in QEMU/OVMF verifiziert; echte MacBook-Hardware `A1181`–`A1502` als `[TD-43]` offen)* –
 Abschlussbericht: [`docs/report/milestone-13-abschlussbericht.md`](report/milestone-13-abschlussbericht.md),
-Buchthemen: [`docs/topics/v0.13.0.md`](topics/v0.13.0.md), Top-5-Tech-Debts `[TD-42]`–`[TD-46]` in
-[`docs/backlog-plan.md`](backlog-plan.md).
+Buchthemen: [`docs/topics/v0.13.0.md`](topics/v0.13.0.md), Top-5-Tech-Debts als GitHub-Issues
+(`Technical Debt`):
+`[TD-42]` ([#79](https://github.com/stefc/ferrum/issues/79)),
+`[TD-43]` ([#81](https://github.com/stefc/ferrum/issues/81)),
+`[TD-44]` ([#78](https://github.com/stefc/ferrum/issues/78)),
+`[TD-45]` ([#80](https://github.com/stefc/ferrum/issues/80)),
+`[TD-46]` ([#77](https://github.com/stefc/ferrum/issues/77)).
 
 ## Sprint 14 – Basis-Befehle und Release v1.0 (Woche 40–42)
 

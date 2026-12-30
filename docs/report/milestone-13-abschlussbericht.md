@@ -11,7 +11,8 @@ LZ4-gepackte Higher-Half-ELF64-Kernel `kernel.a1181` (`696.182 B`), `kernel.a127
 `BOOT_MOD_FLAG_FONT` für Font-Preload vor `ExitBootServices()`) + eigenständige `ferrum-uabi`-Crate  
 **Status Milestone M13:** **Erreicht (`v0.13.0` – `FGF v1.0`-Font-Pipeline, `FeTerm`-Zellraster-Terminal,
 `ECMA-48`, `14`-Phasen-`bootchart`, `uname`, Applet-Modularisierung & `13/13`-QEMU-Smoke-Matrix inkl.
-Ed25519-Tamper-Negativtest bestanden; echte MacBook-Hardware `A1181`–`A1502` für M13 als `[TD-43]` offen)**
+Ed25519-Tamper-Negativtest bestanden; echte MacBook-Hardware `A1181`–`A1502` für M13 als
+[`[TD-43]` #81](https://github.com/stefc/ferrum/issues/81) offen)**
 
 ---
 
@@ -108,16 +109,21 @@ Ed25519-Tamper-Negativtest bestanden; echte MacBook-Hardware `A1181`–`A1502` f
 
 ## 4. Offene Punkte, Top-5-Tech-Debts & Ausblick auf M14 (`v1.0`)
 
-1. **Top-5-Tech-Debts aus dem M13-Audit (neu in [`docs/backlog-plan.md`](../backlog-plan.md) erfasst):**
-   - **`[TD-42]`** Monolithische `ferrum-font` (`tier3.rs` `1.392 LOC`) & `ferrum-uabi` (`wire.rs`
-     `1.365 LOC`) aufteilen sowie `clippy::too_many_arguments`-Signaturen bereinigen.
-   - **`[TD-43]`** Echter MacBook-Hardware-Gegentest für M13 (`boot.fgf`/`jetbrains-mono.fgf`, `FeTerm`,
-     `bootchart`, `uname`, `Cmd+Space` auf `A1181`–`A1502`).
-   - **`[TD-44]`** Dateiweites `#![allow(dead_code)]` in `fgf_cache.rs` & Alt-`atlas.rs`-Duplikat abbauen.
-   - **`[TD-45]`** Python-Unit-Tests für `scripts/build-fgf-fonts.py` (`864 LOC`) & automatisierter
-     `FGF`-`CRC-32`-Negativtest in QEMU.
-   - **`[TD-46]`** Gemeinsamer `&mut ClipSurface<'_>`-Kontext für `block_glyphs.rs`, `box_drawing.rs` &
-     `feterm/render.rs` (inkl. Stack-Headroom für `build_renderer_boxed` / `dispatch_sysinfo_ro`).
+1. **Top-5-Tech-Debts aus dem M13-Audit (direkt als GitHub-Issues mit Issue Type `Technical Debt` angelegt,
+   nicht in `docs/backlog-plan.md`):**
+   - **`[TD-42]` ([#79](https://github.com/stefc/ferrum/issues/79))** Monolithische `ferrum-font` (`tier3.rs`
+     `1.392 LOC`) & `ferrum-uabi` (`wire.rs` `1.365 LOC`) aufteilen sowie `clippy::too_many_arguments`-
+     Signaturen bereinigen.
+   - **`[TD-43]` ([#81](https://github.com/stefc/ferrum/issues/81))** Echter MacBook-Hardware-Gegentest für
+     M13 (`boot.fgf`/`jetbrains-mono.fgf`, `FeTerm`, `bootchart`, `uname`, `Cmd+Space` auf `A1181`–`A1502`).
+   - **`[TD-44]` ([#78](https://github.com/stefc/ferrum/issues/78))** Dateiweites `#![allow(dead_code)]` in
+     `fgf_cache.rs` & Alt-`atlas.rs`-Duplikat abbauen.
+   - **`[TD-45]` ([#80](https://github.com/stefc/ferrum/issues/80))** Python-Unit-Tests für
+     `scripts/build-fgf-fonts.py` (`864 LOC`) & automatisierter `FGF`-`CRC-32`-Negativtest in QEMU.
+   - **`[TD-46]` ([#77](https://github.com/stefc/ferrum/issues/77))** Gemeinsamer
+     `&mut ClipSurface<'_>`-Kontext
+     für `block_glyphs.rs`, `box_drawing.rs` & `feterm/render.rs` (inkl. Stack-Headroom für
+     `build_renderer_boxed` / `dispatch_sysinfo_ro`).
 2. **Bereinigtes Backlog:** Alle `[x]`-Einträge und abgeschlossenen M13-Pakete (`[TD-30]`, `[TD-31]`,
    `[TD-32]`, `[TD-33]`, `[TD-34]`, `[TD-38]`, `[TD-40]`, `[TD-01]`, `[TD-27]`, `[PERF-07]`, `[UX-09]`,
    `[UX-13]`, `#26`, `#29`) wurden ersatzlos aus [`docs/backlog-plan.md`](../backlog-plan.md) entfernt.

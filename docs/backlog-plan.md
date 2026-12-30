@@ -2,8 +2,11 @@
 
 Bereinigter Stand nach **Milestone M13 (`v0.13.0`)**: Alle erledigten `[x]`-Aufgaben sowie die in M13
 abgeschlossenen Pakete (`[TD-30]`, `[TD-31]`, `[TD-32]`, `[TD-33]`, `[TD-34]`, `[TD-38]`, `[TD-40]`,
-`[TD-01]`, `[TD-27]`, `[PERF-07]`, `[UX-09]`, `[UX-13]`, `#26`, `#29`) wurden ersatzlos entfernt; neu
-hinzugekommen sind die Top-5-Tech-Debts aus dem M13-Audit (**`[TD-42]`–`[TD-46]`**).
+`[TD-01]`, `[TD-27]`, `[PERF-07]`, `[UX-09]`, `[UX-13]`, `#26`, `#29`) wurden ersatzlos entfernt. Die
+neu identifizierten Top-5-Tech-Debts aus dem M13-Audit (`[TD-42]`–`[TD-46]`) werden direkt als GitHub-Issues
+mit Issue Type **`Technical Debt`** geführt ([#79](https://github.com/stefc/ferrum/issues/79),
+[#81](https://github.com/stefc/ferrum/issues/81), [#78](https://github.com/stefc/ferrum/issues/78),
+[#80](https://github.com/stefc/ferrum/issues/80), [#77](https://github.com/stefc/ferrum/issues/77)).
 Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchmarks.md` und Git-Log.
 
 *(Hinweis zur ID-Trennung: Nach dem Merge von Branch `research` nach `dev` liegen sämtliche Planungsdokumente
@@ -16,12 +19,6 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
 ## 1. `[TD]` Technische Schulden & Architektur-Hardening
 
 ### `P1` – Sicherheit, Speicher, DMA, Ring-3-SMP & Hardware-Nachtests
-- [ ] **`[TD-43]` Echter MacBook-Hardware-Gegentest für M13 (`boot.fgf`/`jetbrains-mono.fgf`, `FeTerm`,
-  `bootchart`, `uname`, `Cmd+Space`, `A1181`–`A1502`, `Priority: High`):**
-  Alle M13-Änderungen (`0387866`..`33dfe14`) sind in QEMU/OVMF verifiziert, stehen aber auf allen vier
-  physischen MacBooks (`A1181`, `A1278`, `A1425`, `A1502`) noch aus — insbesondere Retina-`4×4`-SSAA-Kosten,
-  `boot.fgf`-GOP-Splash-Timing, `FeTerm`-`120-Hz`-Dirty-Cell-Rendering, `bootchart`-14-Phasen-Farben und
-  `Cmd+Space` `DE <-> US` auf Apple-Topcases.
 - [ ] **`[TD-35]` `VT-d` Hardware-Root-Table-Commit (`RTADDR`/`GCMD_SRTP`/`GCMD_TE`) &
   `FSTS`/`FRCD`-Fault-Handler (`Priority: High`):**
   [`crates/kernel/src/mm/vtd.rs`](../crates/kernel/src/mm/vtd.rs) (`767 LOC`, `#![allow(dead_code)]`) baut
@@ -60,21 +57,6 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   stromsparendes `1000-Hz`-`hlt`-Pacing *(getrennt von `#10` auf Branch `research`)*.
 
 ### `P2` – Laufzeit, IPC, Storage-Interrupts, SMP & Host-Testbarkeit
-- [ ] **`[TD-42]` Monolithische `ferrum-font` (`tier3.rs` `1.392 LOC`) & `ferrum-uabi` (`wire.rs` `1.365 LOC`)
-  aufteilen sowie `clippy::too_many_arguments`-Signaturen bereinigen (`Priority: Medium`):**
-  Beide in M13 ausgelagerten Crates überschreiten bereits `1.350 LOC` in Einzeldateien
-  ([`crates/font/src/tier3.rs`](../crates/font/src/tier3.rs),
-  [`crates/uabi/src/wire.rs`](../crates/uabi/src/wire.rs)) und tragen zusammen `10`
-  `#[allow(clippy::too_many_arguments)]`- bzw. `#[allow(dead_code)]`-Attribute. *Ziel:* In fokussierte
-  Teilmodule und kompakte Parameter-Structs ohne ABI- oder Tier-Änderung schneiden.
-- [ ] **`[TD-44]` `fgf_cache.rs`-`#![allow(dead_code)]` & Alt-`atlas.rs`-Duplikat abbauen
-  (`Priority: Medium`):**
-  [`crates/kernel/src/graphics/fgf_cache.rs`](../crates/kernel/src/graphics/fgf_cache.rs) trägt ein
-  dateiweites `#![cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code))]`, während
-  [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) (`998 LOC`) weiterhin
-  `8` `#[allow(dead_code)]`- und `6` `#[allow(clippy::too_many_arguments)]`-Attribute neben dem neuen
-  `FGF`-Cache-Pfad hält. *Ziel:* Produktiven `FgfGlyphCache`-Pfad vereinheitlichen und verwaiste
-  Alt-Atlas-Helfer entfernen.
 - [ ] **`[TD-37]` Retina-Splash-Step-Overhead (`~350–400 ms` auf `A1425`/`A1502`) &
   `A1425`-`USB-Enum`-Ausreißer (`+2.085 ms`, `Priority: Medium`):**
   Die realen `v0.12.175+5deda6d`-Bootcharts ([`docs/audio-benchmarks.md` §7](audio-benchmarks.md)) zeigen auf
@@ -154,18 +136,6 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   Doku-Abgleich.
 
 ### `P3` – Modularisierung, Stack-Headroom & Lint-Bereinigung
-- [ ] **`[TD-45]` `scripts/build-fgf-fonts.py` (`864 LOC`) CI-Unit-Tests & `FGF`-`CRC-32`-Negativtest
-  (`Priority: Low`):**
-  [`scripts/build-fgf-fonts.py`](../scripts/build-fgf-fonts.py) erzeugt `boot.fgf` und `jetbrains-mono.fgf`
-  offline ohne dedizierte Python-Unit-Tests in der CI; zudem fehlt analog zu `a1278_elf_tamper` ein
-  automatisierter QEMU-Negativtest für den `[FGF-ERR] ... fallback=boot.fgf`-Pfad bei manipulierter
-  `.fgf`-CRC.
-- [ ] **`[TD-46]` Gemeinsamer `ClipSurface`-Kontext für `block_glyphs.rs`, `box_drawing.rs` &
-  `feterm/render.rs` (`Priority: Low`):**
-  Die drei Module duplizieren Pixel-Clipping und `SPRITE_DEFAULT_COLOR_KEY`-Bereinigung mit
-  `#[allow(clippy::too_many_arguments)]`-Signaturen. *Ziel:* Kompakten `&mut ClipSurface<'_>`-Kontext
-  extrahieren und den Stack-Headroom von `build_renderer_boxed` (`2.048 B`) / `dispatch_sysinfo_ro`
-  (`2.024 B`) weiter entspannen.
 - [ ] **`[TD-39]` Asynchrone Multi-Core-Treiber-RPC-Queues (`driver_rpc.rs`) & `ferrum-hal`-Feature-Cleanup
   (`Priority: Low`):**
   [`crates/kernel/src/ipc/driver_rpc.rs`](../crates/kernel/src/ipc/driver_rpc.rs) (`165 LOC`) bedient alle 4
