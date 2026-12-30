@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Ed25519-signiertes Multi-Entry Ring-3 Binary hwutils.elf (pci, lspci, usb, lsusb, lsblk, disks, gpt, blk, battery, smc)"
 
+[lib]
+name = "ferrum_hwutils"
+path = "src/lib.rs"
+
 [[bin]]
 name = "hwutils"
 path = "src/main.rs"

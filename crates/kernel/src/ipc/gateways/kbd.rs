@@ -55,6 +55,7 @@ fn dispatch_kbd_ro(
             let payload: Vec<u8> = with_active_shell_ctx(|ctx| {
                 let pol_code = match ctx.input_sys.layout_policy {
                     crate::input::LayoutPolicy::AutoDe => 0u8,
+                    crate::input::LayoutPolicy::AutoUs => 4u8,
                     crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::DeIso) => {
                         1u8
                     }
@@ -64,6 +65,9 @@ fn dispatch_kbd_ro(
                     crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::UsAnsi) => {
                         3u8
                     }
+                    crate::input::LayoutPolicy::Fixed(
+                        crate::input::KeyboardLayoutKind::MacUsAnsi,
+                    ) => 5u8,
                 };
                 let max_devs = ctx.usb_sub.keyboard_count().min(16);
                 let diag = ctx.usb_sub.diag_snapshot();
@@ -83,6 +87,7 @@ fn dispatch_kbd_ro(
                     crate::input::KeyboardLayoutKind::DeIso => 0u8,
                     crate::input::KeyboardLayoutKind::MacDeIso => 1u8,
                     crate::input::KeyboardLayoutKind::UsAnsi => 2u8,
+                    crate::input::KeyboardLayoutKind::MacUsAnsi => 3u8,
                 };
                 for idx in 0..max_devs {
                     let dev = KbdDeviceWire {
@@ -161,6 +166,8 @@ fn dispatch_kbd_ctrl(op_code: u16, words: [u64; 5]) -> Result<[u64; 5], Errno> {
                 1 => crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::DeIso),
                 2 => crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::MacDeIso),
                 3 => crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::UsAnsi),
+                4 => crate::input::LayoutPolicy::AutoUs,
+                5 => crate::input::LayoutPolicy::Fixed(crate::input::KeyboardLayoutKind::MacUsAnsi),
                 _ => return Err(Errno::InvalidArgs),
             };
             with_active_shell_ctx(|ctx| {

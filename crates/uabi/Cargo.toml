@@ -1,0 +1,11 @@
+[package]
+name = "ferrum-uabi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Freestanding no_std Userspace-ABI and IPC wire contract for FerrumOS"
+keywords = ["ferrumos", "uabi", "ipc", "syscall", "no-std"]
+categories = ["no-std", "os"]
+
+[lints]
+workspace = true

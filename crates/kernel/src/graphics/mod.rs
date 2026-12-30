@@ -7,8 +7,11 @@
     all(test, feature = "target-a1278")
 ))]
 pub mod atlas;
+pub mod block_glyphs;
+pub mod box_drawing;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod diag;
+pub mod fgf_cache;
 #[cfg(any(
     all(target_arch = "x86_64", target_os = "none"),
     all(test, feature = "target-a1278")
@@ -16,11 +19,6 @@ pub mod diag;
 pub mod footer;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod header;
-#[cfg(any(
-    all(target_arch = "x86_64", target_os = "none"),
-    all(test, feature = "target-a1278")
-))]
-pub mod jetbrains_mono_data;
 
 /// Gebündelter Zeichenkontext für das HUD-Sprite-Panel (vermeidet überlange Parameterlisten).
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

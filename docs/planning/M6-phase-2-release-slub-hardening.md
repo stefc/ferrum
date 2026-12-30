@@ -14,7 +14,7 @@ Mit Milestone M6 und M7 beginnt der Kernel, komplexe, von externer Hardware geli
 parsen und dafür dynamisch Speicher im SLUB-/Buddy-Allocator anzufordern.
 
 Phase 2 setzt die Maßnahmen **1** und **3** aus
-[`docs/security-hardening-plan.md`](../security-hardening-plan.md) gezielt vor den neuen Bus- und USB-Treibern
+[`docs/research/security-hardening-plan.md`](../research/security-hardening-plan.md) gezielt vor den neuen Bus- und USB-Treibern
 um:
 
 1. **`overflow-checks = true` im `[profile.release]`:** Verhindert stille Zweierkomplement-Überläufe bei

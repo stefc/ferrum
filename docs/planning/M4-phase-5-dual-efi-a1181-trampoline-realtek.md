@@ -21,7 +21,7 @@ das dedizierte Target `kernel.a1181` und die neue Realtek-/MCP79-Audio-Strategie
     `AZX_DCAPS_CORBRP_SELF_CLEAR` (`10DE:0AC0`).
 - `crates/hal/src/video/mod.rs` & `crates/common/src/audio_dt.rs`:
   - Runtime-ISA-Dispatch (`AVX 1.0` vs. `SSE2`-Fallback) für Video-Streaming und Audio-Synthese.
-- `docs/milestone-4-abschlussbericht.md`, `docs/backlog-plan.md`, `docs/roadmap.md`:
+- `docs/report/milestone-4-abschlussbericht.md`, `docs/backlog-plan.md`, `docs/roadmap.md`:
   - Dokumentiert die erfolgreiche `A1181`-Verifikation und räumt abgeschlossene Einzelpläne auf
     (`3802ab0`, Tag `v0.4.1`).
 

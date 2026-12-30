@@ -1,6 +1,6 @@
 //! Dünne `x86_64`-`SYSCALL`-Wrapper (`syscall0..syscall6`) & ABI-Konstanten für Ring 3.
 
-/// Syscall-Nummern gemäß `docs/PROCESS_IPC_SPEC.md` §7.4.
+/// Syscall-Nummern gemäß `docs/spec/PROCESS_IPC_SPEC.md` §7.4.
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_YIELD: u64 = 1;
 pub const SYS_CALL: u64 = 2;

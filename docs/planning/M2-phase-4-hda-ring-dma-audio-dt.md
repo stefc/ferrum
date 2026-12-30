@@ -18,7 +18,7 @@ prozeduralem 9-Spur-Boot-Song (`audio_dt.rs`), behebt den `CORB`/`RIRB`-Timeout 
   - Behebt den `A1502`-`CORB`/`RIRB`-Timeout durch `PMCSR`-Wakeup (`D3hot → D0`), gezielte
     PCH-Controller-Auswahl (`8086:9CA0` statt HDMI `8086:160C`), explizites Warten auf
     `CORBRUN`/`RIRBRUN == 0` und `STATESTS`-Clear vor `GCTL.CRST = 0`.
-- `docs/milestone-2-abschlussbericht.md` & `docs/roadmap.md`:
+- `docs/report/milestone-2-abschlussbericht.md` & `docs/roadmap.md`:
   - Dokumentiert Messwerte aller drei MacBooks und offene Follow-ups (`A1502` `CS4208`-Lautsprecher-Init,
     dezenter Pegel, `Esc`-Chirp, NVRAM-Bereinigung).
 
@@ -31,4 +31,4 @@ prozeduralem 9-Spur-Boot-Song (`audio_dt.rs`), behebt den `CORB`/`RIRB`-Timeout 
 ## 4. Phasen-Gate
 
 - Milestone M2 (`v0.2.0`, `01057df`) auf allen drei MacBooks bestätigt; Abschlussbericht unter
-  [`docs/milestone-2-abschlussbericht.md`](../milestone-2-abschlussbericht.md) abgelegt.
+  [`docs/report/milestone-2-abschlussbericht.md`](../report/milestone-2-abschlussbericht.md) abgelegt.

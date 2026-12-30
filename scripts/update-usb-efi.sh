@@ -10,8 +10,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LABEL_SCRIPT="${SCRIPT_DIR}/make-disk-label.sh"
-BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.12.0)}"
-BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.12.0)}"
+BOOT_LABEL="${BOOT_LABEL:-ϜerrumΩΣ (v0.13.0)}"
+BOOT_LABEL_ASCII="${BOOT_LABEL_ASCII:-FerrumOS (v0.13.0)}"
 ENSURE_EXFAT_PART="${ENSURE_EXFAT_PART:-1}"
 EXFAT_SIZE_MIB="${EXFAT_SIZE_MIB:-512}"
 EXFAT_PARTLABEL="${EXFAT_PARTLABEL:-FERRUM-TEST}"
@@ -161,6 +161,22 @@ if [[ -d "${DRIVERS_DIR}" ]]; then
       sudo cp "${delf}" "${MOUNT_DIR}/EFI/FERRUM/DRV/${dbase}"
       sudo cmp -s "${delf}" "${MOUNT_DIR}/EFI/FERRUM/DRV/${dbase}"
       echo "OK: ${dbase} -> ${PART}:/EFI/FERRUM/DRV/${dbase} aktualisiert und geprüft."
+    done
+  fi
+fi
+
+FONTS_DIR="${REPO_ROOT}/target/fonts"
+if [[ -d "${FONTS_DIR}" ]]; then
+  shopt -s nullglob
+  FONT_FILES=("${FONTS_DIR}"/*.fgf)
+  shopt -u nullglob
+  if [[ "${#FONT_FILES[@]}" -gt 0 ]]; then
+    sudo mkdir -p "${MOUNT_DIR}/EFI/FERRUM/FONTS"
+    for ffile in "${FONT_FILES[@]}"; do
+      fbase="$(basename "${ffile}")"
+      sudo cp "${ffile}" "${MOUNT_DIR}/EFI/FERRUM/FONTS/${fbase}"
+      sudo cmp -s "${ffile}" "${MOUNT_DIR}/EFI/FERRUM/FONTS/${fbase}"
+      echo "OK: ${fbase} -> ${PART}:/EFI/FERRUM/FONTS/${fbase} aktualisiert und geprüft."
     done
   fi
 fi

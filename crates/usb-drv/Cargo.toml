@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Ed25519-signierter Ring-3-USB-Treiber-Server usb-drv.elf (xHCI -> EHCI -> OHCI, HID & USB-BOT)"
 
+[lib]
+name = "ferrum_usb_drv"
+path = "src/lib.rs"
+
 [[bin]]
 name = "usb-drv"
 path = "src/main.rs"

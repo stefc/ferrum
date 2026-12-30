@@ -367,6 +367,9 @@ pub fn ingest_boot_modules(boot_info: &ferrum_common::BootInfo) -> usize {
 
     for i in 0..count {
         let desc = unsafe { *desc_base.add(i) };
+        if (desc.flags & ferrum_common::boot_mod::BOOT_MOD_FLAG_DRIVER) == 0 {
+            continue;
+        }
         if desc.data_phys == 0 || desc.data_len < 64 {
             continue;
         }
@@ -389,7 +392,11 @@ pub fn ingest_boot_modules(boot_info: &ferrum_common::BootInfo) -> usize {
         }
     }
 
-    // Alle Treiber-ELFs sind jetzt in `VerifiedElfCache` im RAM gepinnt -> Rohblock freigeben!
+    // Vorgeladene FGF-v1.0-Fonts (`jetbrains-mono.fgf`, `boot.fgf`) vor dem Reclaim in den
+    // Kernel-Heap (`GLOBAL_FONT_SET`) übernehmen (`0` Ring-0-Dateisystemcode!).
+    let _ = crate::graphics::fgf_cache::ingest_boot_fonts(boot_info);
+
+    // Alle Treiber-ELFs und FGF-Fonts sind jetzt im RAM gepinnt -> Rohblock freigeben!
     crate::mm::reclaim::release_boot_modules_for_reclaim();
     verified
 }

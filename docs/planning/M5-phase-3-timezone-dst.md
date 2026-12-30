@@ -12,7 +12,7 @@ abgeschlossen (`shell_cmd.rs` auf `String`)
 
 `ferrum-hal-clock` liest bereits die Hardware-Echtzeituhr (`CMOS RTC` über Ports `0x70`/`0x71` in `UTC`) und
 berechnet mithilfe der
-3-Byte-NVRAM-Variable `GeoPosition` (H3 Resolution 6, vgl. [`docs/NVRAM_SPEC.md`](NVRAM_SPEC.md)) den
+3-Byte-NVRAM-Variable `GeoPosition` (H3 Resolution 6, vgl. [`docs/spec/NVRAM_SPEC.md`](../spec/NVRAM_SPEC.md)) den
 astronomischen Sonnenauf- und -untergang
 (`SolarDayState`) für das Tag-/Nacht-`LightingRig`.
 

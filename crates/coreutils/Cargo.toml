@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Ed25519-signiertes Multi-Entry Ring-3 Binary coreutils.elf (mem, date, faulttest)"
 
+[lib]
+name = "ferrum_coreutils"
+path = "src/lib.rs"
+
 [[bin]]
 name = "coreutils"
 path = "src/main.rs"

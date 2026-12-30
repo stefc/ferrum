@@ -95,17 +95,27 @@ fn fill_slub_detail_wire() -> SlubDetailWire {
 fn fill_bootchart_wire() -> BootchartWire {
     let tl = *crate::services::BOOT_STAGE_TIMELINE.lock();
     let mut wire = BootchartWire {
-        kernel_ready_ms: tl.kernel_ready_ms().map_or(-1, |v| v as i64),
-        ui_settled_ms: tl.ui_settled_ms().map_or(-1, |v| v as i64),
+        bootloader_us: tl
+            .stage_us(crate::services::BootStage::Bootloader)
+            .map_or(-1, |v| v as i64),
+        kernel_ready_us: tl
+            .stage_us(crate::services::BootStage::KernelReady)
+            .map_or(-1, |v| v as i64),
+        ui_settled_us: tl
+            .stage_us(crate::services::BootStage::UiSettled)
+            .map_or(-1, |v| v as i64),
         count: 0,
-        items: [BootStageItemWire::default(); 11],
+        items: [BootStageItemWire::default(); ferrum_uabi::wire::MAX_BOOTCHART_STAGES],
     };
     for stage in crate::services::BootStage::all() {
-        if let Some(ms) = tl.stage_ms(stage) {
+        if let Some(end_us) = tl.stage_us(stage) {
             let idx = wire.count as usize;
             if idx < wire.items.len() {
                 wire.items[idx] = BootStageItemWire {
-                    ms,
+                    end_us,
+                    code: copy_fixed_str::<4>(stage.code()),
+                    icon_idx: stage.icon_index(),
+                    _pad: [0; 3],
                     label: copy_fixed_str::<16>(stage.label()),
                 };
                 wire.count += 1;

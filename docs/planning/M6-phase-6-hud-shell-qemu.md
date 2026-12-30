@@ -171,7 +171,7 @@ Diagnose-Shell und vollautomatisiert in QEMU ab:
   *(Deckt mit Standard-QEMU-Paketen ohne externe Image-Dateien gleichzeitig `ICH9-EHCI` + `Legacy GSI` +
   `USB-Hub` sowie `xHCI` + `MSI` + `HID Keyboard` + `HID Tablet/Touch` ab!)*
 
-#### [MODIFY] [`docs/roadmap.md`](../roadmap.md), [`docs/backlog-plan.md`](../backlog-plan.md), [`docs/security-hardening-plan.md`](../security-hardening-plan.md), [`docs/architecture.md`](../architecture.md) & [`AGENTS.md`](../../AGENTS.md)
+#### [MODIFY] [`docs/roadmap.md`](../roadmap.md), [`docs/backlog-plan.md`](../backlog-plan.md), [`docs/research/security-hardening-plan.md`](../research/security-hardening-plan.md), [`docs/arch/architecture.md`](../arch/architecture.md) & [`AGENTS.md`](../../AGENTS.md)
 - Abhaken von Sprint 6 / Milestone M6 sowie der erledigten Backlog-Punkte (`16-KiB`-Kernel-Stack,
   `overflow-checks = true`, SLUB/Buddy-Hardening, Ed25519 `FRLZ4K v2`), ehrliche Kennzeichnung noch offener
   echter MacBook-Hardware-Gegentests (`A1181`–`A1502`) und Ergänzung von `ferrum-hal-usb` im

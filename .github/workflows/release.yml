@@ -60,12 +60,14 @@ jobs:
       - name: Run host unit tests
         run: make test
 
-      - name: Build UEFI bootloader, signed kernels, Ring-3 userutils and Ring-3 drivers (release, strict Ed25519 + stack-check + 0-symbol-gate)
+      - name: Build UEFI bootloader, signed kernels, Ring-3 userutils, Ring-3 drivers and FGF fonts (release, strict Ed25519 + stack-check + 0-symbol-gate)
         run: |
           REQUIRE_SIGNED=1 make release
           make kernels-release
           make userutils-release
           make drivers-release
+          make fonts-release
+          python3 scripts/check-isa-gates.py
 
       - name: Cleanup temporary signing key
         if: always()
@@ -79,7 +81,7 @@ jobs:
           cp target/ferrumOs.efi64 "${EFI_OUT}"
           PKG_VER="$(python3 -c 'import re; print(re.search(r"(?m)^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read()).group(1))')"
           BOOT_LABEL="ϜerrumΩΣ (v${PKG_VER})" BOOT_LABEL_ASCII="FerrumOS (v${PKG_VER})" \
-            ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" target/kernels target/ferrumOs.efi32 target/userutils target/drivers
+            ./scripts/make-usb-img.sh "${EFI_OUT}" "${IMG_OUT}" target/kernels target/ferrumOs.efi32 target/userutils target/drivers target/fonts
           ls -lh dist/
 
       - name: Verify bootable GPT/FAT32 image

@@ -49,7 +49,7 @@ pub struct LeaseDesc {
     pub flags: u32,
 }
 
-/// Lebenszyklus-Zustand eines Ring-3-Prozesses (`docs/PROCESS_IPC_SPEC.md` §6.1).
+/// Lebenszyklus-Zustand eines Ring-3-Prozesses (`docs/spec/PROCESS_IPC_SPEC.md` §6.1).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessState {

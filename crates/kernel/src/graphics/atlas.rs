@@ -13,10 +13,114 @@ use ferrum_hal::gpu::math::{clamp_f32, sqrt_f32};
 use ferrum_hal::gpu::shaders::{shade_acrylic_glyph_cell, shade_acrylic_glyph_cell_clipped};
 use ferrum_hal::gpu::LightingRig;
 
-use crate::graphics::jetbrains_mono_data::{
-    JB_BOLD_CONTOURS, JB_BOLD_GLYPHS, JB_BOLD_POINTS, JB_REGULAR_CONTOURS, JB_REGULAR_GLYPHS,
-    JB_REGULAR_POINTS, JETBRAINS_FIRST_CHAR, JETBRAINS_LAST_CHAR,
-};
+use crate::graphics::block_glyphs;
+use crate::graphics::fgf_cache::{GLOBAL_FONT_SET, STYLE_BOLD, STYLE_REGULAR};
+use crate::mm::sync::IrqSpinLock;
+
+const JETBRAINS_FIRST_CHAR: u8 = 0x20;
+const JETBRAINS_LAST_CHAR: u8 = 0x7E;
+/// 14 fest eingebackene Sonder- & Markenzeichen (`§ ° µ Ä Ö Ü ß ä ö ü € Σ Ω Ϝ`).
+const EXTRA_HOT_CODEPOINTS: [u32; 14] = [
+    0x00A7, 0x00B0, 0x00B5, 0x00C4, 0x00D6, 0x00DC, 0x00DF, 0x00E4, 0x00F6, 0x00FC, 0x20AC, 0x03A3,
+    0x03A9, 0x03DC,
+];
+
+/// Kompaktes On-Demand-LRU-Overlay für alle Unicode-/Nerd-Font-Zeichen außerhalb der `109` Hot-Slots.
+const DYN_OVERLAY_SLOTS: usize = 64;
+
+struct DynGlyphEntry {
+    key: (u32, bool, u16, u16),
+    last_use: u64,
+    slot_w: usize,
+    slot_h: usize,
+    rg8: Vec<[u8; 2]>,
+}
+
+struct DynamicGlyphOverlay {
+    clock: u64,
+    entries: Vec<DynGlyphEntry>,
+}
+
+impl DynamicGlyphOverlay {
+    const fn new() -> Self {
+        Self {
+            clock: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Liefert (oder rastert on-demand aus `GLOBAL_FONT_SET`) das `RG8Unorm`-Slot-Bild für `(ch, bold)`.
+    fn get_or_rasterize(
+        &mut self,
+        ch: char,
+        bold: bool,
+        cell_w: usize,
+        cell_h: usize,
+        gutter_px: usize,
+        scale: f32,
+    ) -> (&[[u8; 2]], usize, usize) {
+        self.clock = self.clock.wrapping_add(1);
+        let key = (ch as u32, bold, cell_w as u16, cell_h as u16);
+        if let Some(pos) = self.entries.iter().position(|e| e.key == key) {
+            self.entries[pos].last_use = self.clock;
+            let e = &self.entries[pos];
+            return (&e.rg8, e.slot_w, e.slot_h);
+        }
+
+        let slot_w = cell_w + gutter_px * 2;
+        let slot_h = cell_h + gutter_px * 2;
+        let ss = if scale >= 1.5 { 2usize } else { 4usize };
+        let style_flags = if bold { STYLE_BOLD } else { STYLE_REGULAR };
+        let mut alpha_buf = vec![0u8; slot_w * slot_h];
+        {
+            let fset = GLOBAL_FONT_SET.lock();
+            let _ = fset.rasterize_glyph_into_slot(
+                ch as u32,
+                style_flags,
+                cell_w,
+                cell_h,
+                gutter_px,
+                ss,
+                &mut alpha_buf,
+            );
+        }
+        let mut rg8 = vec![[0u8, 0u8]; slot_w * slot_h];
+        for i in 0..slot_w * slot_h {
+            rg8[i] = [alpha_buf[i], 0];
+        }
+
+        let target_idx = if self.entries.len() < DYN_OVERLAY_SLOTS {
+            self.entries.push(DynGlyphEntry {
+                key,
+                last_use: self.clock,
+                slot_w,
+                slot_h,
+                rg8,
+            });
+            self.entries.len() - 1
+        } else {
+            let victim = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.last_use)
+                .map_or(0, |(i, _)| i);
+            self.entries[victim] = DynGlyphEntry {
+                key,
+                last_use: self.clock,
+                slot_w,
+                slot_h,
+                rg8,
+            };
+            victim
+        };
+        let e = &self.entries[target_idx];
+        (&e.rg8, e.slot_w, e.slot_h)
+    }
+}
+
+static DYNAMIC_GLYPH_OVERLAY: IrqSpinLock<DynamicGlyphOverlay> =
+    IrqSpinLock::new(DynamicGlyphOverlay::new());
 
 /// Atlas-Dimensionen passend zur Zielauflösung (Abschnitt 6.2).
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
@@ -53,14 +157,12 @@ pub const TOTAL_ROWS: usize = ATLAS_H / SLOT_H;
 pub const MAX_SLOTS: usize = SLOTS_PER_ROW * TOTAL_ROWS;
 /// ASCII `0x20..=0x7E` = 95 Zeichen.
 const ASCII_COUNT: usize = 95;
-/// 11 fest eingebackene deutsche/europäische Sonderzeichen (`§ ° µ Ä Ö Ü ß ä ö ü €`).
-const EXTRA_COUNT: usize = 11;
-/// Gesamtzahl fest eingebackener Glyphen pro Schnitt (`95 + 11 = 106`).
+/// 14 fest eingebackene Sonder- & Markenzeichen (`§ ° µ Ä Ö Ü ß ä ö ü € Σ Ω Ϝ`).
+const EXTRA_COUNT: usize = 14;
+/// Gesamtzahl fest eingebackener Glyphen pro Schnitt (`95 + 14 = 109`).
 pub const TOTAL_BAKED_GLYPHS: usize = ASCII_COUNT + EXTRA_COUNT;
-/// Erster dynamisch vergebener Unicode-Slot hinter den 212 festen Slots (`106 × 2`).
+/// Erster dynamisch vergebener Unicode-Slot hinter den 218 festen Slots (`109 × 2`).
 pub const DYNAMIC_SLOT_START: usize = TOTAL_BAKED_GLYPHS * 2;
-/// JetBrains Mono Monospace-Advance in Font-Einheiten (`EM = 1000`, Advance = `600`).
-const JB_ADVANCE: f32 = 600.0;
 
 /// Berechnet die kontraststärkste Textfarbe (Tiefschwarz vs. Reinweiß) zu einer
 /// Hintergrund-/Cursor-Farbe anhand der relativen sRGB-Luminanz (WCAG-Näherung).
@@ -178,28 +280,6 @@ impl Default for GlyphAtlas {
     }
 }
 
-/// Prüft, ob `ch` ein unterstütztes Unicode-/Nerd-Font-Rahmenzeichen ist.
-#[inline]
-pub const fn is_box_drawing_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '─' | '│'
-            | '┌'
-            | '┐'
-            | '└'
-            | '┘'
-            | '╭'
-            | '╮'
-            | '╰'
-            | '╯'
-            | '├'
-            | '┤'
-            | '┬'
-            | '┴'
-            | '┼'
-    )
-}
-
 /// Rendert ein Unicode-Rahmenzeichen nahtlos Kante-zu-Kante über die volle `cell_w × cell_h`-Zelle
 /// (ohne Lücken zwischen benachbarten Zellen auf `12×26`, `24×52`, `10×22` und `20×44 px`).
 #[allow(clippy::too_many_arguments)]
@@ -251,207 +331,24 @@ fn draw_box_drawing_char_clipped(
     fg_rgb: (u8, u8, u8),
     bold: bool,
 ) -> bool {
-    if !is_box_drawing_char(ch) {
-        return false;
-    }
-    let key_rgb = ferrum_hal::gpu::SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
-    let cw = cell_w as f32;
-    let ch_f = cell_h as f32;
-    let cx = cw * 0.5;
-    let cy = ch_f * 0.5;
-    // Strichstärke proportional zur Zellgröße (~1,2 px Non-Retina / ~2,4 px Retina).
-    let stroke_r = (cw * if bold { 0.095 } else { 0.062 }).max(0.65);
-    let corner_r = (cw * 0.42).max(2.0);
-    let y_start = start_y.max(clip_y_min as i32);
-    let y_end = (start_y + cell_h as i32).min(clip_y_max.min(panel_h) as i32);
-    if y_start >= y_end {
-        return true;
-    }
-    let x_end = (start_x + cell_w).min(panel_w);
-
-    for py_i in y_start..y_end {
-        let py_abs = py_i as usize;
-        let ly = (py_i - start_y) as f32 + 0.5;
-        let row = py_abs * sprite_stride_px;
-        for px_abs in start_x..x_end {
-            let idx = row + px_abs;
-            if idx >= sprite_buf.len() {
-                continue;
-            }
-            let lx = (px_abs - start_x) as f32 + 0.5;
-            let dx = lx - cx;
-            let dy = ly - cy;
-            let adx = if dx < 0.0 { -dx } else { dx };
-            let ady = if dy < 0.0 { -dy } else { dy };
-
-            let dist = match ch {
-                '─' => ady,
-                '│' => adx,
-                '┼' => adx.min(ady),
-                '├' => adx.min(if lx >= cx - stroke_r { ady } else { 999.0 }),
-                '┤' => adx.min(if lx <= cx + stroke_r { ady } else { 999.0 }),
-                '┬' => ady.min(if ly >= cy - stroke_r { adx } else { 999.0 }),
-                '┴' => ady.min(if ly <= cy + stroke_r { adx } else { 999.0 }),
-                '┌' => {
-                    let dh = if lx >= cx - stroke_r { ady } else { 999.0 };
-                    let dv = if ly >= cy - stroke_r { adx } else { 999.0 };
-                    dh.min(dv)
-                }
-                '┐' => {
-                    let dh = if lx <= cx + stroke_r { ady } else { 999.0 };
-                    let dv = if ly >= cy - stroke_r { adx } else { 999.0 };
-                    dh.min(dv)
-                }
-                '└' => {
-                    let dh = if lx >= cx - stroke_r { ady } else { 999.0 };
-                    let dv = if ly <= cy + stroke_r { adx } else { 999.0 };
-                    dh.min(dv)
-                }
-                '┘' => {
-                    let dh = if lx <= cx + stroke_r { ady } else { 999.0 };
-                    let dv = if ly <= cy + stroke_r { adx } else { 999.0 };
-                    dh.min(dv)
-                }
-                // Abgerundete Ecken: Viertelkreisbogen + gerade Verlängerungen bis exakt an den Zellrand!
-                '╭' => {
-                    let ox = cx + corner_r;
-                    let oy = cy + corner_r;
-                    if lx <= ox && ly <= oy {
-                        let rx = lx - ox;
-                        let ry = ly - oy;
-                        let d_arc = sqrt_f32(rx * rx + ry * ry) - corner_r;
-                        if d_arc < 0.0 {
-                            -d_arc
-                        } else {
-                            d_arc
-                        }
-                    } else if lx > ox && ly <= oy {
-                        ady
-                    } else if lx <= ox && ly > oy {
-                        adx
-                    } else {
-                        999.0
-                    }
-                }
-                '╮' => {
-                    let ox = cx - corner_r;
-                    let oy = cy + corner_r;
-                    if lx >= ox && ly <= oy {
-                        let rx = lx - ox;
-                        let ry = ly - oy;
-                        let d_arc = sqrt_f32(rx * rx + ry * ry) - corner_r;
-                        if d_arc < 0.0 {
-                            -d_arc
-                        } else {
-                            d_arc
-                        }
-                    } else if lx < ox && ly <= oy {
-                        ady
-                    } else if lx >= ox && ly > oy {
-                        adx
-                    } else {
-                        999.0
-                    }
-                }
-                '╰' => {
-                    let ox = cx + corner_r;
-                    let oy = cy - corner_r;
-                    if lx <= ox && ly >= oy {
-                        let rx = lx - ox;
-                        let ry = ly - oy;
-                        let d_arc = sqrt_f32(rx * rx + ry * ry) - corner_r;
-                        if d_arc < 0.0 {
-                            -d_arc
-                        } else {
-                            d_arc
-                        }
-                    } else if lx > ox && ly >= oy {
-                        ady
-                    } else if lx <= ox && ly < oy {
-                        adx
-                    } else {
-                        999.0
-                    }
-                }
-                '╯' => {
-                    let ox = cx - corner_r;
-                    let oy = cy - corner_r;
-                    if lx >= ox && ly >= oy {
-                        let rx = lx - ox;
-                        let ry = ly - oy;
-                        let d_arc = sqrt_f32(rx * rx + ry * ry) - corner_r;
-                        if d_arc < 0.0 {
-                            -d_arc
-                        } else {
-                            d_arc
-                        }
-                    } else if lx < ox && ly >= oy {
-                        ady
-                    } else if lx >= ox && ly < oy {
-                        adx
-                    } else {
-                        999.0
-                    }
-                }
-                _ => 999.0,
-            };
-
-            let cov = clamp_f32(stroke_r + 0.5 - dist, 0.0, 1.0);
-            if cov <= 0.01 {
-                continue;
-            }
-            let bg = sprite_buf[idx];
-            let inv = 1.0 - cov;
-            let r = (fg_rgb.0 as f32 * cov + ((bg >> 16) & 0xFF) as f32 * inv + 0.5) as u32;
-            let g = (fg_rgb.1 as f32 * cov + ((bg >> 8) & 0xFF) as f32 * inv + 0.5) as u32;
-            let b = (fg_rgb.2 as f32 * cov + (bg & 0xFF) as f32 * inv + 0.5) as u32;
-            let mut packed = (r.min(255) << 16) | (g.min(255) << 8) | b.min(255);
-            if packed == key_rgb {
-                packed ^= 1;
-            }
-            sprite_buf[idx] = packed;
-        }
-    }
-    true
-}
-
-/// Sammelt alle Even-Odd-Schnittpunkte `x_hit` einer horizontalen Scanline `py`
-/// (nur 1 Division pro schneidender Kante statt pro Pixel/Subsample).
-#[inline]
-fn collect_scanline_hits(
-    py: f32,
-    points: &[[i16; 2]],
-    contours: &[[u32; 2]],
-    c_start: usize,
-    c_len: usize,
-    out: &mut [f32; 48],
-) -> usize {
-    let mut n = 0usize;
-    for &[p_start, p_len] in &contours[c_start..c_start + c_len] {
-        let ps = p_start as usize;
-        let pl = p_len as usize;
-        if pl < 3 {
-            continue;
-        }
-        let mut j = pl - 1;
-        for i in 0..pl {
-            let [x0i, y0i] = points[ps + i];
-            let [x1i, y1i] = points[ps + j];
-            let y0 = y0i as f32;
-            let y1 = y1i as f32;
-            if (y0 > py) != (y1 > py) {
-                let x0 = x0i as f32;
-                let x1 = x1i as f32;
-                let x_hit = x0 + (py - y0) * (x1 - x0) / (y1 - y0);
-                if n < out.len() {
-                    out[n] = x_hit;
-                    n += 1;
-                }
-            }
-            j = i;
-        }
-    }
-    n
+    crate::graphics::box_drawing::draw_box_drawing_char_clipped(
+        sprite_buf,
+        sprite_stride_px,
+        panel_w,
+        panel_h,
+        crate::graphics::box_drawing::BoxGlyphParams {
+            ch,
+            start_x,
+            start_y,
+            clip_y_min,
+            clip_y_max,
+            cell_w,
+            cell_h,
+            fg_rgb,
+            bold,
+            capped_vertical: false,
+        },
+    )
 }
 
 impl GlyphAtlas {
@@ -516,6 +413,9 @@ impl GlyphAtlas {
                 'ö' => Some(ASCII_COUNT + 8),
                 'ü' => Some(ASCII_COUNT + 9),
                 '€' => Some(ASCII_COUNT + 10),
+                'Σ' => Some(ASCII_COUNT + 11),
+                'Ω' => Some(ASCII_COUNT + 12),
+                'Ϝ' => Some(ASCII_COUNT + 13),
                 _ => None,
             }
         }
@@ -557,8 +457,8 @@ impl GlyphAtlas {
     }
 
     /// Rasterisiert alle `106` festen Glyphen (`0x20..=0x7E` + `§ ° µ Ä Ö Ü ß ä ö ü €`)
-    /// aus **JetBrains Mono Regular & Bold** mit SSAA Even-Odd-Fill (Non-Retina 4×4,
-    /// Retina 2×2) und Scanline-Y-Vorfilterung.
+    /// live aus dem geladenen [`GLOBAL_FONT_SET`] (`jetbrains-mono.fgf` → `boot.fgf` → `.notdef`)
+    /// in den `RG8Unorm`-Atlas (`Regular` + `Bold`).
     /// `on_slice` wird regelmäßig aufgerufen, damit der Audio-Ring-DMA auf Retina-Macs
     /// (z. B. A1425) während des Backens niemals leerläuft.
     #[inline(never)]
@@ -570,33 +470,27 @@ impl GlyphAtlas {
         let slot_w = m.slot_w();
         let slot_h = m.slot_h();
         let slots_per_row = m.slots_per_row();
-        // Exakte Monospace-Skalierung: Advance 600 -> cell_w.
-        let px_per_unit = m.cell_w as f32 / JB_ADVANCE;
-        let inv_scale = 1.0 / px_per_unit;
-        let origin_x = m.gutter_px as f32;
-        let baseline_y = m.gutter_px as f32 + m.cell_h as f32 * 0.77;
-        // Auf Retina ist 2×2 SSAA 4× schneller und optisch genauso scharf.
-        let ss = if scale >= 1.5 { 2usize } else { 4usize };
-        let inv_ss = 1.0 / ss as f32;
-        let ss_total = (ss * ss) as u32;
         let bevel_w_px = 1.85 * scale;
+        let flat_bold = AtlasMetrics::use_flat_bold(scale >= 1.5);
+        // Auf Non-Retina 4×4 SSAA (17 Stufen), auf Retina 2×2 SSAA — exakt wie v0.12.
+        let ss = if scale >= 1.5 { 2usize } else { 4usize };
 
         // Temporäre Rasterpuffer auf dem Heap schonen den 16-KiB-Kernel-Stack.
         let mut cov_tmp = vec![0u8; slot_w * slot_h];
         let mut dist_tmp = vec![0u8; slot_w * slot_h];
-        let mut hits_buf = [0.0f32; 48];
+        let fset = GLOBAL_FONT_SET.lock();
 
         for bold in [false, true] {
-            let (points, contours, glyphs) = if bold {
-                (JB_BOLD_POINTS, JB_BOLD_CONTOURS, JB_BOLD_GLYPHS)
-            } else {
-                (JB_REGULAR_POINTS, JB_REGULAR_CONTOURS, JB_REGULAR_GLYPHS)
-            };
-
-            for (g_idx, &[c_start, c_len]) in glyphs.iter().enumerate().take(TOTAL_BAKED_GLYPHS) {
+            let style_flags = if bold { STYLE_BOLD } else { STYLE_REGULAR };
+            for g_idx in 0..TOTAL_BAKED_GLYPHS {
                 if (g_idx & 7) == 0 {
                     on_slice();
                 }
+                let cp = if g_idx < ASCII_COUNT {
+                    JETBRAINS_FIRST_CHAR as u32 + g_idx as u32
+                } else {
+                    EXTRA_HOT_CODEPOINTS[g_idx - ASCII_COUNT]
+                };
                 let slot = if bold {
                     TOTAL_BAKED_GLYPHS + g_idx
                 } else {
@@ -606,55 +500,25 @@ impl GlyphAtlas {
                 let row = slot / slots_per_row;
                 let sx0 = col * slot_w;
                 let sy0 = row * slot_h;
-                if sy0 + slot_h > m.atlas_h || c_len == 0 {
+                if sy0 + slot_h > m.atlas_h || cp == 0x20 {
                     continue;
                 }
 
-                // 1. Scanline-vorgefilterter SSAA Even-Odd-Fill (0 Divisionen in der X-Schleife).
+                // 1. Live-Rasterung aus `jetbrains-mono.fgf` (Fallback `boot.fgf` -> `.notdef`)
+                // direkt in den vollen Slot inkl. Gutter mit 4×4/2×2 SSAA & analytischem Bold.
                 cov_tmp.fill(0);
-                for ly in 0..slot_h {
-                    let row_off = ly * slot_w;
-                    for sy in 0..ss {
-                        let py_px = ly as f32 + (sy as f32 + 0.5) * inv_ss;
-                        let fy = (baseline_y - py_px) * inv_scale;
-                        let n_hits = collect_scanline_hits(
-                            fy,
-                            points,
-                            contours,
-                            c_start as usize,
-                            c_len as usize,
-                            &mut hits_buf,
-                        );
-                        if n_hits == 0 {
-                            continue;
-                        }
-                        let active = &hits_buf[..n_hits];
-                        for lx in 0..slot_w {
-                            let mut row_hits = 0u8;
-                            for sx in 0..ss {
-                                let px_px = lx as f32 + (sx as f32 + 0.5) * inv_ss;
-                                let fx = (px_px - origin_x) * inv_scale;
-                                let mut inside = false;
-                                for &xh in active {
-                                    if fx < xh {
-                                        inside = !inside;
-                                    }
-                                }
-                                if inside {
-                                    row_hits += 1;
-                                }
-                            }
-                            cov_tmp[row_off + lx] = cov_tmp[row_off + lx].saturating_add(row_hits);
-                        }
-                    }
-                    for lx in 0..slot_w {
-                        let h = cov_tmp[row_off + lx] as u32;
-                        cov_tmp[row_off + lx] = ((h * 255) / ss_total) as u8;
-                    }
-                }
+                let _ = fset.rasterize_glyph_into_slot(
+                    cp,
+                    style_flags,
+                    m.cell_w,
+                    m.cell_h,
+                    m.gutter_px,
+                    ss,
+                    &mut cov_tmp,
+                );
 
-                // 2. Für Bold: schnelle 2-Pass-Distanztransformation nach innen für G8-Höhenfeld.
-                if bold {
+                // 2. Für Bold auf Retina: 2-Pass-Distanzfeld für das G8-Acryl-Meniskus-Höhenfeld.
+                if bold && !flat_bold {
                     for i in 0..slot_w * slot_h {
                         dist_tmp[i] = if cov_tmp[i] > 100 { 255 } else { 0 };
                     }
@@ -689,7 +553,6 @@ impl GlyphAtlas {
                 }
 
                 // 3. In den 2-Kanal-RG8Unorm-Atlas übernehmen (Flat-Bold bei Non-Retina `scale < 1.5`).
-                let flat_bold = AtlasMetrics::use_flat_bold(scale >= 1.5);
                 for ly in 0..slot_h {
                     let a_row = (sy0 + ly) * m.atlas_w + sx0;
                     let s_row = ly * slot_w;
@@ -756,6 +619,24 @@ impl GlyphAtlas {
         let y = start_y as i32;
         for ch in text.chars() {
             if x >= 0
+                && block_glyphs::render_block_glyph_clipped(
+                    sprite_buf,
+                    sprite_stride_px,
+                    panel_h,
+                    x as usize,
+                    start_y,
+                    m.cell_w,
+                    m.cell_h,
+                    0,
+                    panel_h,
+                    ch,
+                    fg_rgb,
+                )
+            {
+                x += m.cell_w as i32;
+                continue;
+            }
+            if x >= 0
                 && draw_box_drawing_char(
                     sprite_buf,
                     sprite_stride_px,
@@ -773,27 +654,51 @@ impl GlyphAtlas {
                 x += m.cell_w as i32;
                 continue;
             }
-            let slot = Self::slot_index(ch, bold);
-            let col = slot % slots_per_row;
-            let row = slot / slots_per_row;
-            shade_acrylic_glyph_cell(
-                sprite_buf,
-                sprite_stride_px,
-                panel_w,
-                panel_h,
-                &self.data,
-                m.atlas_w,
-                col * slot_w,
-                row * slot_h,
-                slot_w,
-                slot_h,
-                x - m.gutter_px as i32,
-                y - m.gutter_px as i32,
-                fg_rgb,
-                bold,
-                light,
-                scale,
-            );
+            if Self::glyph_index(ch).is_some() {
+                let slot = Self::slot_index(ch, bold);
+                let col = slot % slots_per_row;
+                let row = slot / slots_per_row;
+                shade_acrylic_glyph_cell(
+                    sprite_buf,
+                    sprite_stride_px,
+                    panel_w,
+                    panel_h,
+                    &self.data,
+                    m.atlas_w,
+                    col * slot_w,
+                    row * slot_h,
+                    slot_w,
+                    slot_h,
+                    x - m.gutter_px as i32,
+                    y - m.gutter_px as i32,
+                    fg_rgb,
+                    bold,
+                    light,
+                    scale,
+                );
+            } else {
+                let mut dyn_cache = DYNAMIC_GLYPH_OVERLAY.lock();
+                let (rg8, dw, dh) =
+                    dyn_cache.get_or_rasterize(ch, bold, m.cell_w, m.cell_h, m.gutter_px, scale);
+                shade_acrylic_glyph_cell(
+                    sprite_buf,
+                    sprite_stride_px,
+                    panel_w,
+                    panel_h,
+                    rg8,
+                    dw,
+                    0,
+                    0,
+                    dw,
+                    dh,
+                    x - m.gutter_px as i32,
+                    y - m.gutter_px as i32,
+                    fg_rgb,
+                    bold,
+                    light,
+                    scale,
+                );
+            }
             x += m.cell_w as i32;
         }
     }
@@ -883,6 +788,23 @@ impl GlyphAtlas {
         if ch == ' ' {
             return;
         }
+        if start_y >= 0
+            && block_glyphs::render_block_glyph_clipped(
+                sprite_buf,
+                sprite_stride_px,
+                panel_h,
+                start_x,
+                start_y as usize,
+                m.cell_w,
+                m.cell_h,
+                clip_y_min,
+                y_max,
+                ch,
+                fg_rgb,
+            )
+        {
+            return;
+        }
         if draw_box_drawing_char_clipped(
             sprite_buf,
             sprite_stride_px,
@@ -900,32 +822,58 @@ impl GlyphAtlas {
         ) {
             return;
         }
-        let slot = Self::slot_index(ch, bold);
-        let slot_w = m.slot_w();
-        let slot_h = m.slot_h();
-        let slots_per_row = m.slots_per_row();
-        let col = slot % slots_per_row;
-        let row = slot / slots_per_row;
-        shade_acrylic_glyph_cell_clipped(
-            sprite_buf,
-            sprite_stride_px,
-            panel_w,
-            panel_h,
-            &self.data,
-            m.atlas_w,
-            col * slot_w,
-            row * slot_h,
-            slot_w,
-            slot_h,
-            start_x as i32 - m.gutter_px as i32,
-            start_y - m.gutter_px as i32,
-            clip_y_min,
-            y_max,
-            fg_rgb,
-            bold,
-            light,
-            scale,
-        );
+        if Self::glyph_index(ch).is_some() {
+            let slot = Self::slot_index(ch, bold);
+            let slot_w = m.slot_w();
+            let slot_h = m.slot_h();
+            let slots_per_row = m.slots_per_row();
+            let col = slot % slots_per_row;
+            let row = slot / slots_per_row;
+            shade_acrylic_glyph_cell_clipped(
+                sprite_buf,
+                sprite_stride_px,
+                panel_w,
+                panel_h,
+                &self.data,
+                m.atlas_w,
+                col * slot_w,
+                row * slot_h,
+                slot_w,
+                slot_h,
+                start_x as i32 - m.gutter_px as i32,
+                start_y - m.gutter_px as i32,
+                clip_y_min,
+                y_max,
+                fg_rgb,
+                bold,
+                light,
+                scale,
+            );
+        } else {
+            let mut dyn_cache = DYNAMIC_GLYPH_OVERLAY.lock();
+            let (rg8, dw, dh) =
+                dyn_cache.get_or_rasterize(ch, bold, m.cell_w, m.cell_h, m.gutter_px, scale);
+            shade_acrylic_glyph_cell_clipped(
+                sprite_buf,
+                sprite_stride_px,
+                panel_w,
+                panel_h,
+                rg8,
+                dw,
+                0,
+                0,
+                dw,
+                dh,
+                start_x as i32 - m.gutter_px as i32,
+                start_y - m.gutter_px as i32,
+                clip_y_min,
+                y_max,
+                fg_rgb,
+                bold,
+                light,
+                scale,
+            );
+        }
     }
 
     /// Zeichnet einen horizontalen Ausschnitt einer ANSI-gestylten [`crate::tty::TtyLine`]
@@ -1020,9 +968,9 @@ mod tests {
     #[test]
     fn dynamic_slot_allocation_preserves_ascii_fastpath() {
         let mut atlas = GlyphAtlas::empty();
-        assert_eq!(TOTAL_BAKED_GLYPHS, 106);
-        assert_eq!(DYNAMIC_SLOT_START, 212);
-        // ASCII 0x20..=0x7E + 11 Sonderzeichen nutzen den direkten O(1)-Bereich 0..212.
+        assert_eq!(TOTAL_BAKED_GLYPHS, 109);
+        assert_eq!(DYNAMIC_SLOT_START, 218);
+        // ASCII 0x20..=0x7E + 14 Sonder-/Markenzeichen nutzen den direkten O(1)-Bereich 0..218.
         assert_eq!(atlas.lookup_or_reserve_slot(' ', false), Some(0));
         assert_eq!(atlas.lookup_or_reserve_slot('A', false), Some(33));
         assert_eq!(atlas.lookup_or_reserve_slot('~', false), Some(94));
@@ -1030,21 +978,25 @@ mod tests {
         assert_eq!(atlas.lookup_or_reserve_slot('ß', false), Some(101));
         assert_eq!(atlas.lookup_or_reserve_slot('ä', false), Some(102));
         assert_eq!(atlas.lookup_or_reserve_slot('€', false), Some(105));
-        assert_eq!(atlas.lookup_or_reserve_slot(' ', true), Some(106));
-        assert_eq!(atlas.lookup_or_reserve_slot('~', true), Some(200));
-        assert_eq!(atlas.lookup_or_reserve_slot('ß', true), Some(207));
-        assert_eq!(atlas.lookup_or_reserve_slot('ä', true), Some(208));
-        assert_eq!(atlas.lookup_or_reserve_slot('€', true), Some(211));
+        assert_eq!(atlas.lookup_or_reserve_slot('Σ', false), Some(106));
+        assert_eq!(atlas.lookup_or_reserve_slot('Ω', false), Some(107));
+        assert_eq!(atlas.lookup_or_reserve_slot('Ϝ', false), Some(108));
+        assert_eq!(atlas.lookup_or_reserve_slot(' ', true), Some(109));
+        assert_eq!(atlas.lookup_or_reserve_slot('~', true), Some(203));
+        assert_eq!(atlas.lookup_or_reserve_slot('ß', true), Some(210));
+        assert_eq!(atlas.lookup_or_reserve_slot('ä', true), Some(211));
+        assert_eq!(atlas.lookup_or_reserve_slot('€', true), Some(214));
+        assert_eq!(atlas.lookup_or_reserve_slot('Ϝ', true), Some(217));
 
-        // Weitere Unicode-Zeichen erhalten dynamische Slots ab DYNAMIC_SLOT_START (212).
-        let s_omega = atlas.lookup_or_reserve_slot('Ω', false);
-        let s_sigma = atlas.lookup_or_reserve_slot('Σ', false);
-        let s_omega_bold = atlas.lookup_or_reserve_slot('Ω', true);
-        assert_eq!(s_omega, Some(DYNAMIC_SLOT_START));
-        assert_eq!(s_sigma, Some(DYNAMIC_SLOT_START + 1));
-        assert_eq!(s_omega_bold, Some(DYNAMIC_SLOT_START + 2));
+        // Weitere Unicode-Zeichen erhalten dynamische Slots ab DYNAMIC_SLOT_START (218).
+        let s_delta = atlas.lookup_or_reserve_slot('Δ', false);
+        let s_pi = atlas.lookup_or_reserve_slot('Π', false);
+        let s_delta_bold = atlas.lookup_or_reserve_slot('Δ', true);
+        assert_eq!(s_delta, Some(DYNAMIC_SLOT_START));
+        assert_eq!(s_pi, Some(DYNAMIC_SLOT_START + 1));
+        assert_eq!(s_delta_bold, Some(DYNAMIC_SLOT_START + 2));
         // Wiederholter Zugriff liefert denselben gecachten Slot.
-        assert_eq!(atlas.lookup_or_reserve_slot('Ω', false), s_omega);
+        assert_eq!(atlas.lookup_or_reserve_slot('Δ', false), s_delta);
     }
 
     #[test]

@@ -25,7 +25,7 @@ Nutzer konkrete Beschleunigungs- sowie UX-Verbesserungsideen vorzuschlagen.
      samt Version/Commit markieren statt still zu löschen).
 2. **Aktuelle Mess- & Planungsbasis sichten:**
    - `docs/roadmap.md` (aktueller Milestone-Scope – niemals eigenmächtig künftige Milestones coden!),
-   - `docs/audio-benchmarks.md` und jüngster `docs/milestone-<N>-abschlussbericht.md` für reale
+   - `docs/audio-benchmarks.md` und jüngster `docs/report/milestone-<N>-abschlussbericht.md` für reale
      MacBook-Bootzeiten (`A1181`..`A1502`), Frame-Zeiten und offene Hardware-Befunde.
 
 ## 2. Evidenzbasiertes Tech-Debt-Audit (FerrumOS-Prüfraster)
@@ -51,8 +51,8 @@ Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezi
    - Core-2-Duo-ISA-Reinheit (`0` AVX/SSE4.1 in `BOOTIA32.EFI` & `kernel.a1181`) und strikte
      `0-B`-Feature-Isolation ausgeschlossener Treiber pro `kernel.<modell>`.
 4. **Doku- & Release-Drift:**
-   - Abweichungen zwischen Implementierung und `README.md`, `docs/architecture.md`,
-     `docs/NVRAM_SPEC.md`, `docs/roadmap.md` oder `.github/workflows/*.yml`.
+   - Abweichungen zwischen Implementierung und `README.md`, `docs/arch/architecture.md`,
+     `docs/spec/NVRAM_SPEC.md`, `docs/roadmap.md` oder `.github/workflows/*.yml`.
 
 ## 3. Backlog-Punkte & `[TD-XX]`-Tickets in `docs/backlog-plan.md` pflegen
 
@@ -85,12 +85,12 @@ Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezi
 
 ## 4. GitHub-Ticket-Format für Planungsdokumente (`<= 4` Sätze, PNG daneben & `<details>`-Vollanhang)
 
-Wenn zu einem Backlog-/Planungsthema (`docs/<slug>-plan.md` bzw. `docs/planning/...`) ein GitHub-Ticket
+Wenn zu einem Backlog-/Planungsthema (`docs/research/<slug>-plan.md` bzw. `docs/planning/...`) ein GitHub-Ticket
 angelegt oder aktualisiert wird (siehe auch Skill `research`), gilt verbindlich folgender Aufbau:
 
 1. **Einzeiliger Tracking-Kopf:**
-   - Verlinkt beidseitig auf `docs/backlog-plan.md` und die gepushte Planungsdatei `docs/<slug>-plan.md`
-     (Permalinks auf den Commit-SHA bzw. Ziel-Branch + Raw-Datei-Link), während `docs/<slug>-plan.md`
+   - Verlinkt beidseitig auf `docs/backlog-plan.md` und die gepushte Planungsdatei `docs/research/<slug>-plan.md`
+     (Permalinks auf den Commit-SHA bzw. Ziel-Branch + Raw-Datei-Link), während `docs/research/<slug>-plan.md`
      und `docs/backlog-plan.md` im Repo auf `[#<N>](https://github.com/stefc/ferrum/issues/<N>)` zeigen.
 2. **Sichtbarer Hauptbereich — strikt 4-Sätze-Regel (+ optionale PNG-Skizze daneben):**
    - Im direkt sichtbaren Teil des GitHub-Tickets steht **nur eine Zusammenfassung des
@@ -120,13 +120,13 @@ angelegt oder aktualisiert wird (siehe auch Skill `research`), gilt verbindlich 
    - Enthält die Planung **keine** PNG-Skizze, steht oben schlicht der 4-Sätze-Absatz ohne Tabelle.
 3. **Planungsdokument in Gänze anhängen (`<details>`):**
    - Da die öffentliche GitHub-CLI/API keine binären `user-attachments`-Uploads an Issues erlaubt, wird
-     das komplette Planungsdokument `docs/<slug>-plan.md` direkt unter der Zusammenfassung **ungekürzt
+     das komplette Planungsdokument `docs/research/<slug>-plan.md` direkt unter der Zusammenfassung **ungekürzt
      in Gänze** in einem eingeklappten `<details>`-Block angehängt (zwingend mit Leerzeile direkt nach
      `</summary>`, damit GitHub Überschriften, Tabellen, Codeblöcke und Mermaid-Diagramme rendert, und
      mit aufgelösten GitHub-`blob/`- bzw. `raw.githubusercontent.com`-URLs statt relativer `../`-Links):
      ```markdown
      <details>
-     <summary><strong>Vollständiges Planungsdokument: <code>docs/&lt;slug&gt;-plan.md</code></strong> (aufklappen)</summary>
+     <summary><strong>Vollständiges Planungsdokument: <code>docs/research/&lt;slug&gt;-plan.md</code></strong> (aufklappen)</summary>
 
      <gesamter Inhalt des Planungsdokuments in Gänze>
 

@@ -16,7 +16,7 @@ es weder vor manipulierten Kernel-Dateien auf der unverschlüsselten ESP (Evil-M
 vertauschten Modell-Kernel (z. B. `kernel.a1502` mit AVX2 umbenannt zu `kernel.a1181` → `#UD`-Crash auf Core 2
 Duo).
 
-Phase 3 setzt Maßnahme **4** aus [`docs/security-hardening-plan.md`](../security-hardening-plan.md) um:
+Phase 3 setzt Maßnahme **4** aus [`docs/research/security-hardening-plan.md`](../research/security-hardening-plan.md) um:
 
 1. **Container-Format `FRLZ4K\x00\x02` (`88 Bytes` Header, Verify-before-Decompress):** Ein manipuliertes oder
    modellfremdes Image wird bereits **vor** dem LZ4-Dekomprimierer und dem ELF64-Loader kryptografisch
@@ -64,7 +64,7 @@ Phase 3 setzt Maßnahme **4** aus [`docs/security-hardening-plan.md`](../securit
 > authentische, zum erkannten MacBook-Modell passende `kernel.<modell>`-Container entpackt und startet. Da
 > Apple EFI 1.10 (`A1181`–`A1502`) kein UEFI Secure Boot für Drittanbieter-EFIs erzwingt, schützt dies die
 > Kernel-Payloads auf der FAT32-ESP, ersetzt aber kein Firmware-Passwort gegen den direkten Austausch der
-> `.efi`-Binärdatei selbst (wird in `docs/architecture.md` explizit dokumentiert).
+> `.efi`-Binärdatei selbst (wird in `docs/arch/architecture.md` explizit dokumentiert).
 
 ---
 

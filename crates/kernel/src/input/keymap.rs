@@ -196,7 +196,7 @@ fn translate_usage_raw(
     match layout {
         KeyboardLayoutKind::DeIso => map_de_iso(eff_usage, mods, false),
         KeyboardLayoutKind::MacDeIso => map_de_iso(eff_usage, mods, true),
-        KeyboardLayoutKind::UsAnsi => map_us_ansi(eff_usage, mods),
+        KeyboardLayoutKind::UsAnsi | KeyboardLayoutKind::MacUsAnsi => map_us_ansi(eff_usage, mods),
     }
 }
 
@@ -226,7 +226,12 @@ fn map_special_key(
         0x4D => DecodedKey::End,
         0x4E => DecodedKey::PageDown,
         0x4F => {
-            if apple_fn || (layout == KeyboardLayoutKind::MacDeIso && mods.gui()) {
+            if apple_fn
+                || (matches!(
+                    layout,
+                    KeyboardLayoutKind::MacDeIso | KeyboardLayoutKind::MacUsAnsi
+                ) && mods.gui())
+            {
                 DecodedKey::End
             } else if mods.alt() && !mods.ctrl() {
                 DecodedKey::WordRight
@@ -235,7 +240,12 @@ fn map_special_key(
             }
         }
         0x50 => {
-            if apple_fn || (layout == KeyboardLayoutKind::MacDeIso && mods.gui()) {
+            if apple_fn
+                || (matches!(
+                    layout,
+                    KeyboardLayoutKind::MacDeIso | KeyboardLayoutKind::MacUsAnsi
+                ) && mods.gui())
+            {
                 DecodedKey::Home
             } else if mods.alt() && !mods.ctrl() {
                 DecodedKey::WordLeft
@@ -650,5 +660,50 @@ mod tests {
         assert_eq!(res.count, 2);
         assert_eq!(res.keys[0], DecodedKey::Unicode('^'));
         assert_eq!(res.keys[1], DecodedKey::Unicode('l'));
+    }
+
+    #[test]
+    fn mac_us_ansi_and_cmd_space_toggle_reset_dead_keys_cleanly() {
+        use super::super::event::{
+            is_cmd_space_toggle, KeyAction, LayoutPolicy, MOD_LEFT_GUI, MOD_LEFT_SHIFT,
+        };
+
+        let mut km = KeymapState::new();
+        let mut policy = LayoutPolicy::AutoDe;
+        assert_eq!(policy.resolve(true), KeyboardLayoutKind::MacDeIso);
+        assert_eq!(policy.badge_str(), "DE");
+
+        // Offenen Dead-Key (`^`, Usage 0x64 auf MacDeIso) anlegen
+        let r0 = km.process_usage(0x64, Modifiers::default(), policy.resolve(true));
+        assert_eq!(r0.count, 0);
+        assert!(km.pending_dead().is_some());
+
+        // Cmd + Space (Press) erkennt Umschalter, wechselt auf AutoUs -> MacUsAnsi und resettet Dead-Key!
+        let cmd = Modifiers::from_raw(MOD_LEFT_GUI);
+        assert!(is_cmd_space_toggle(0x2C, cmd, KeyAction::Press));
+        assert!(!is_cmd_space_toggle(0x2C, cmd, KeyAction::Repeat));
+        policy = policy.toggle_de_us();
+        km.reset();
+        assert_eq!(policy, LayoutPolicy::AutoUs);
+        assert_eq!(policy.resolve(true), KeyboardLayoutKind::MacUsAnsi);
+        assert_eq!(policy.badge_str(), "US");
+        assert!(km.pending_dead().is_none());
+
+        // MacUsAnsi: kein 0x35/0x64-ISO-Swap (`0x35` bleibt Grave/Tilde), QWERTY (`0x1C` = 'y')
+        let mac_us = policy.resolve(true);
+        let y = km.process_usage(0x1C, Modifiers::default(), mac_us);
+        assert_eq!(y.as_slice(), &[DecodedKey::Unicode('y')]);
+        let tilde = km.process_usage(0x35, Modifiers::from_raw(MOD_LEFT_SHIFT), mac_us);
+        assert_eq!(tilde.as_slice(), &[DecodedKey::Unicode('~')]);
+
+        // MacUsAnsi: Cmd + Left/Right -> Home/End
+        assert_eq!(
+            km.process_usage(0x50, cmd, mac_us).as_slice(),
+            &[DecodedKey::Home]
+        );
+        assert_eq!(
+            km.process_usage(0x4F, cmd, mac_us).as_slice(),
+            &[DecodedKey::End]
+        );
     }
 }

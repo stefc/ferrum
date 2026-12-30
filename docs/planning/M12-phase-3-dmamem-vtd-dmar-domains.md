@@ -3,7 +3,7 @@
 ## 1. Zielsetzung
 
 Implementiert die Hardware-DMA-Isolation für Ring-3-Treiber gemäß
-[`docs/PROCESS_IPC_SPEC.md` §10.2](../PROCESS_IPC_SPEC.md), `[TD-31]`
+[`docs/spec/PROCESS_IPC_SPEC.md` §10.2](../spec/PROCESS_IPC_SPEC.md), `[TD-31]`
 ([#54](https://github.com/stefc/ferrum/issues/54)) und `[TD-07]`
 ([#35](https://github.com/stefc/ferrum/issues/35)): vollständiges `DMAR`-(`DRHD` + `RMRR`)-Parsing,
 Ring-0-Intel-`VT-d`-Second-Level-Page-Tables für alle drei Core-i-MacBooks (`A1278`/`A1425` `36b`, `A1502`

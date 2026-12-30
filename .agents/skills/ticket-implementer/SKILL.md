@@ -1,0 +1,118 @@
+---
+name: ticket-implementer
+description: >-
+  Unified implementation workflow for `stefc/ferrum` covering single GitHub issues/features
+  (`#<N>` / `feature/<slug>`), planned milestones (`M<N>`, phased), and release hotfixes
+  (`hotfix/<slug>`): all modes work via Pull Requests with autonomous merge-conflict, CI,
+  and PR/review-comment handling until merge. Modes A and B branch from and PR into `dev`;
+  Hotfix branches from and PRs into `release/vX.Y` with cherry-pick backport to `dev`.
+---
+
+# FerrumOS Einheitlicher Implementierungs-Workflow (`ticket-implementer`)
+
+Konsolidiertes Runbook für **alle** Code-Umsetzungen in `stefc/ferrum`: Einzel-Tickets/Features (`#<N>`),
+Milestones (`M<N>`) und Release-Hotfixes (`hotfix/<slug>`). **Alle Modi arbeiten über Pull Requests** mit
+autonomer Überwachung von CI, Merge-Konflikten und PR-/Review-Kommentaren (§5). Bis auf **`hotfix`**
+(Basis & Ziel `release/vX.Y`) arbeiten alle Modi auf Basis und Ziel **`dev`**.
+
+Rollenteilung: Ein **Implementer-Subagent** (`TypeName: "self"`, Modell laut Nutzerwunsch) erledigt die
+Umsetzung im isolierten Worktree, PR-Erstellung und Überwachung bis zum Merge (§1–§5); der **aufrufende
+Agent** wartet den Merge ab, schließt ggf. das Issue, übernimmt bei Hotfix den Backport nach `dev` und
+räumt auf (§6).
+
+## 0. Modus wählen (Basis-Branch, Worktree & PR-Ziel)
+
+| Modus | Auslöser | Basis & PR-Ziel | Worktree & Branch | Besonderheit |
+| :--- | :--- | :--- | :--- | :--- |
+| **A: Ticket / Feature** | `#<N>` (v. a. bei freier Kapazität im Milestone) oder `feature/<slug>` | `dev` | `.worktrees/feature-<N>` (bzw. `<slug>`) → `feature/<slug>` | PR gegen `dev` (`Refs #<N>`), §5 + §6 |
+| **B: Milestone** | `M<N>` / `docs/planning/M<N>.md` (Phasen `1..n`) | `dev` | `.worktrees/implement` → `implement` (oder `feature/m<N>`) | 1 Commit + Meldung pro Phase, danach PR gegen `dev` (§5 + §6) |
+| **C: Hotfix** | Bug/Regression in bestehendem Release | `origin/release/vX.Y` (alt: `vX.Y.Z`) | `.worktrees/hotfix` → `hotfix/<slug>` | Minimaler Fix + PR gegen `release/vX.Y` (§5 + §6) + Cherry-Pick nach `dev` |
+
+- **Ref-Schutz:** Niemals einen Branch literal `feature` oder `hotfix` anlegen (Kollision mit `feature/*`
+  bzw. `hotfix/*`).
+- **Sandbox & Nightly-`PATH`:** Nur schreibende `git`-Befehle und `gh` mit `BypassSandbox: true`; alle
+  Reads/Edits/Builds/Tests strikt im jeweiligen Worktree mit
+  `export PATH="${HOME}/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin:${PATH}"`.
+
+## 1. Worktree vorbereiten & Vorab-Checks
+
+- **Modus A (Einzel-Ticket / Feature):**
+  - Bei `#<N>` vorab kurz gegen `origin/dev` prüfen (`git log --grep="#<N>"` bzw. betroffene Datei), ob
+    das Ticket bereits gemergt ist (z. B. nach Quota-Abbruch eines früheren Agenten); falls ja, keinen
+    leeren PR erstellen, sondern direkt zum Schließen melden.
+  - `git worktree add -b feature/<slug> <orig>/.worktrees/feature-<N> dev`
+  - Plan aus Issue `#<N>` bzw. `.worktrees/research/docs/research/<slug>-plan.md` lesen (Plan + ggf.
+    `assets/<slug>*.png` in den Worktree übernehmen, damit Backlog-Links auf `dev` gültig bleiben).
+- **Modus B (Milestone `M<N>`):**
+  - Prüfen, ob `docs/planning/M<N>.md` (und ggf. numerisch sortierte `M<N>-phase-*.md`) klare Phasen `1..n`
+    enthält; sonst stoppen und auf `ferrum-milestone-kickoff` verweisen.
+  - `.worktrees/implement` auf frischem `dev` anlegen/zurücksetzen; strikt **Phase `1..n` nacheinander**
+    umsetzen, pro Phase 1 Commit (`feat(m<N>): Phase <k> – <Kurztitel>`) + `send_message` an den Aufrufer.
+- **Modus C (Hotfix `hotfix/<slug>`):**
+  - `git fetch origin release/vX.Y` (kein `git fetch --tags origin`!); Worktree `.worktrees/hotfix` ab
+    `origin/release/vX.Y` anlegen (Datenverlust-Schutz bei bestehendem Worktree: kein blindes
+    `reset --hard` bei uncommitteten Änderungen).
+  - **Minimaler Scope:** Nur Reproduktion vor dem Fix, kleinstmöglicher Fix + Regressionstest — keine
+    Refactorings, keine neuen Features aus `dev`.
+
+## 2. Pflicht-Gates vor jedem Push (keins auslassen!)
+
+1. `cargo fmt --all -- --check`
+2. `make test`
+3. `make clippy` (inkl. `cargo clippy -p ferrum-kernel --lib -- -D warnings`)
+4. `make esp-release` (bei Milestone-Abnahme/Hotfix `make image-release`) +
+   `check-driver-isolation.py --strict` (`0` Ring-0-HAL-Symbole) + `check-stack-sizes.py`
+   (`<= 2.048 B`/Fn, `kernel_main <= 1.536 B`)
+5. `make isa-check` (bzw. `scripts/check-isa-gates.py` / `\b(lzcnt|tzcnt)[bwlq]?\b`)
+6. `make test-qemu-smoke` → **alle Tests grün**; neue/geänderte Kommandos und Fehlerpfade aktiv prüfen
+   (geänderte Marker in `scripts/smoke-test-qemu.py` mitziehen).
+7. `wrap-markdown.py -w 110 --check` + `! rg -n "file://|/home/"` auf geänderte Doku.
+
+## 3. Mit Ziel-Branch synchron bleiben
+
+- Direkt vor dem Push: `git fetch origin <base> && git merge origin/<base>` (`<base>` = `dev` in Modus A/B,
+  `release/vX.Y` in Modus C); bei Konflikten die **neue Struktur von `<base>`** übernehmen und eigene
+  Änderungen dort einpflegen; danach §2 komplett wiederholen.
+
+## 4. Backlog, PR & Meldung (alle Modi)
+
+- Falls ein Backlog-Eintrag in `docs/backlog-plan.md` existiert (Modus A/B), auf `- [x]` setzen.
+- Branch pushen (`git push -u origin <branch>`) und Pull Request gegen `<base>` (`dev` in Modus A/B,
+  `release/vX.Y` in Modus C) öffnen:
+  `gh pr create --base <base> ... --body-file <tmp-Datei>` (Body mit `Refs #<N>` immer per Datei oder ohne
+  Backticks gegen Shell-Quoting-/Permission-Timeouts; **nicht** `Closes`, Issue schließt der Aufrufer).
+- `gh pr checks <PR> --watch` abwarten; erst bei grüner CI an den Aufrufer melden: PR-URL, Commits,
+  gelaufene Gates (ehrlich, inkl. offener Hardware-Tests) und 3–4 Stichpunkte in einfacher Sprache.
+
+## 5. PR bis zum Merge autonom konfliktfrei, grün & auf Kommentare reaktiv halten (alle Modi)
+
+- Nach der PR-Meldung **nicht beenden**, sondern den PR (auch in Modus B und Modus C!) überwachen, bis er
+  `MERGED` oder `CLOSED` ist (Hintergrund-Task, `BypassSandbox: true`):
+  `gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 15m`
+  und direkt nach PR-Erstellung sowie nach jedem Event/Timeout (Exit `8`) prüfen:
+  - `gh pr view <PR> --json state,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews`
+  - `gh api repos/stefc/ferrum/pulls/<PR>/comments`
+- **Bei `mergeable == CONFLICTING`** ohne Rückfrage lösen: `git fetch origin <base> && git merge
+  origin/<base>`, inhaltlich auflösen (neue `<base>`-Struktur gewinnt, kein pauschales `--ours`/`--theirs`,
+  kein `--force`), §2 wiederholen, pushen, `gh pr checks <PR> --watch`, kurz melden.
+- **Bei neuen PR- oder Review-Kommentaren:**
+  - Änderungswunsch/Bug-Hinweis → im Worktree umsetzen, §2 wiederholen, pushen, CI abwarten, mit Commit-Hash
+    antworten (`gh pr comment <PR>` bzw. Review-Reply via `gh api`).
+  - Frage ohne Code-Änderung → sachlich direkt im PR/Review-Thread beantworten.
+- **Bei roter CI ohne Konflikt:** `gh run view <RUN_ID> --log-failed`, fixen, §2, pushen.
+- Nur stoppen und fragen bei fachlicher Entscheidung oder nach 3 erfolglosen Fix-Versuchen derselben
+  CI-Ursache. Bei `MERGED`/`CLOSED` Überwachung beenden und kurz melden.
+
+## 6. Aufrufer: Merge abwarten, abschließen, aufräumen
+
+- Eigener Listener als Absicherung (Hintergrund-Task, `BypassSandbox: true`):
+  `gh pr view <PR> --json state,mergedAt; gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 60m`
+- **Nach `MERGED`:**
+  - **Modus A:** `gh issue close <N> --comment "<Zusammenfassung in einfacher Sprache>"`, danach
+    `git worktree remove <orig>/.worktrees/feature-<N>` und `git branch -D feature/<slug>`.
+  - **Modus B:** `git -C <orig> pull --ff-only origin dev`; auf Wunsch Übergabe an
+    `ferrum-milestone-closeout`.
+  - **Modus C (Hotfix):** Auf Wunsch Patch-Release-Tag `vX.Y.(Z+1)` auf `release/vX.Y` via
+    `ferrum-release-workflow` sowie **Pflicht-Backport** des reinen Fix-Commits nach `dev` per
+    `git -C <orig> cherry-pick -x <fix_commit_sha>` (ohne Patch-Versions-Bump) + Gegenprüfung auf `dev`;
+    Issue `#<N>` schließen und Worktree auf Wunsch entfernen.

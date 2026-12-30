@@ -15,6 +15,7 @@ extern crate alloc;
 #[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
 mod arch;
 mod drivers;
+mod feterm;
 mod fs;
 #[cfg_attr(
     not(all(
@@ -475,6 +476,8 @@ fn init_acpi_and_runtime(
     services::BOOT_STAGE_TIMELINE
         .lock()
         .record(services::BootStage::AcpiIrq, read_tsc());
+    // Boot-Fonts (`jetbrains-mono.fgf`, `boot.fgf`) zwingend VOR dem AP1-Atlas-Prebake laden!
+    let _ = graphics::fgf_cache::ingest_boot_fonts(boot_info);
     if irq_init.ap1_online {
         let scale = if boot_info.framebuffer.height >= 1200 {
             2.0f32
@@ -486,6 +489,9 @@ fn init_acpi_and_runtime(
     log_smp_status(irq_init.ap1_online, irq_init.online_cpus);
     let irq_if_flag = if arch::interrupts_enabled() { 1 } else { 0 };
     proc::init();
+    services::BOOT_STAGE_TIMELINE
+        .lock()
+        .record(services::BootStage::SmpBringup, read_tsc());
     log_acpi_and_irq_init(
         &acpi_info_box,
         reclaimed_acpi_pages,
@@ -496,6 +502,9 @@ fn init_acpi_and_runtime(
     let vtd_summary = mm::vtd::init(&acpi_info_box);
     log_vtd_init_status(&vtd_summary, tty_srv);
     let _boot_mods = proc::supervisor::ingest_boot_modules(boot_info);
+    services::BOOT_STAGE_TIMELINE
+        .lock()
+        .record(services::BootStage::VtdIommu, read_tsc());
     drop(acpi_info_box);
 
     let serial_client = tty::SerialTtyClient::probe();
@@ -613,7 +622,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     {
         let mut tl = services::BOOT_STAGE_TIMELINE.lock();
         tl.init(boot_info.anim.boot_start_tsc, tsc_hz);
-        tl.record(services::BootStage::KernelEntry, handoff_tsc);
+        tl.record(services::BootStage::Bootloader, handoff_tsc);
     }
     let expected_ms = boot_info.anim.expected_duration_ms.max(1);
     let splash_target_ms = expected_ms.saturating_sub(1_050).max(250);
@@ -665,6 +674,9 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
         feature = "target-a1502"
     ))]
     let mut audio_ctx = resume_audio_handoff(boot_info);
+    services::BOOT_STAGE_TIMELINE
+        .lock()
+        .record(services::BootStage::AudioHandoff, read_tsc());
 
     #[cfg(any(
         feature = "target-a1181",

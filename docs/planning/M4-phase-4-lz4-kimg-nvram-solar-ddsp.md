@@ -13,7 +13,7 @@ Verkleinert die Kernel-Images auf dem ESP durch deterministische LZ4-Kompression
     Dateinamen `EFI/BOOT/kernel.<modell>`); `ferrum-boot` prüft CRC-32 und entpackt vor dem
     ELF-Loading.
 - `crates/hal-nvram/` (`lib.rs`, `backend.rs`, `boot_config.rs`, `volume.rs`, `geo.rs`) &
-  `docs/NVRAM_SPEC.md`:
+  `docs/spec/NVRAM_SPEC.md`:
   - Streng feature-getrennt: `default` (rein lesend im Bootloader ohne `alloc`/`SetVariable`/`h3o`,
     inkl. `header_size >= 136`-Guard für fehlendes `QueryVariableInfo` auf Apple EFI `0x0001000A`) vs.
     `write` + `geo` im Kernel.

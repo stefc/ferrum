@@ -1,7 +1,7 @@
 //! `#![forbid(unsafe_code)]`-Verifier für signierte User-`ELF64`-Binaries (`PT_NOTE` `"SIG1"` + `"APP1"`).
 //!
 //! Implementiert die kryptografische und strukturelle Root-of-Trust gemäß
-//! `docs/PROCESS_IPC_SPEC.md` §3:
+//! `docs/spec/PROCESS_IPC_SPEC.md` §3:
 //! - Strikte Header- und `PT_LOAD`-Prüfung (`ET_EXEC` / statisches `ET_DYN`, kein `PT_INTERP`,
 //!   `p_align >= 4096`, `p_offset % 4096 == p_vaddr % 4096`, Überlappungsfreiheit via `checked_add`,
 //!   Adressfenster `0x0000_0000_0040_0000 ..= 0x0000_3FFF_FFFF_FFFF`, striktes **`W^X`**).
@@ -485,7 +485,7 @@ pub fn verify_user_elf64_into(
         return Err(UserElfError::KeyIdMismatch);
     }
 
-    // Kanonische Ed25519-Signaturprüfung gemäß `docs/PROCESS_IPC_SPEC.md` §3.2.
+    // Kanonische Ed25519-Signaturprüfung gemäß `docs/spec/PROCESS_IPC_SPEC.md` §3.2.
     let sig_ok = verify_strict_with(
         trusted_pubkey,
         |hasher| {

@@ -16,39 +16,48 @@ use crate::mm::sync::IrqSpinLock;
 #[repr(usize)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootStage {
-    /// Einstieg in `kernel_main` nach `ExitBootServices()`.
-    KernelEntry = 0,
+    /// UEFI-Bootloader-Zeit von `efi_main` bis zum Eintritt in `kernel_main`.
+    Bootloader = 0,
     /// GDT/TSS/IDT und Stack-Sentinels stehen.
     Protection = 1,
     /// Buddy, 4-Level-Paging (`PAT-WC`) und SLUB aktiv.
     MemoryPatWc = 2,
     /// ACPI, Reclaim, APIC/IOAPIC und 1000-Hz-Timer aktiv.
     AcpiIrq = 3,
+    /// AP1-Atlas-Prebake-Kickoff und Prozess-/SMP-Basis bereit.
+    SmpBringup = 4,
+    /// Intel-VT-d-/IOMMU-Initialisierung und Boot-Module eingelesen.
+    VtdIommu = 5,
+    /// Audio-DMA-Handoff / Ring-3-`audio-drv.elf`-Start abgeschlossen.
+    AudioHandoff = 6,
     /// PCI-/PCIe-Scan (`MCFG`-ECAM + `DMAR`) abgeschlossen.
-    PciScan = 4,
+    PciScan = 7,
     /// USB-Enumeration (`xHCI -> EHCI -> OHCI`) abgeschlossen.
-    UsbEnum = 5,
+    UsbEnum = 8,
     /// Block-Storage (`AHCI`/`NVMe`/`USB-BOT`) abgeschlossen.
-    Storage = 6,
+    Storage = 9,
     /// Deduplizierter VFS-Auto-Mount (`/boot/efi`, `/mnt/data`) abgeschlossen.
-    AutoMount = 7,
+    AutoMount = 10,
     /// Alle Treiber & VFS bereit (`kernel_ready_ms`).
-    KernelReady = 8,
+    KernelReady = 11,
     /// `GlyphAtlas` und erstes Panel im RAM vorgebacken.
-    HudPrebake = 9,
+    HudPrebake = 12,
     /// Nord-Panel magnetisch eingerastet (`ui_settled_ms`).
-    UiSettled = 10,
+    UiSettled = 13,
 }
 
 impl BootStage {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 14;
 
     pub const fn all() -> [Self; Self::COUNT] {
         [
-            Self::KernelEntry,
+            Self::Bootloader,
             Self::Protection,
             Self::MemoryPatWc,
             Self::AcpiIrq,
+            Self::SmpBringup,
+            Self::VtdIommu,
+            Self::AudioHandoff,
             Self::PciScan,
             Self::UsbEnum,
             Self::Storage,
@@ -59,14 +68,56 @@ impl BootStage {
         ]
     }
 
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Bootloader => "BOO",
+            Self::Protection => "IDT",
+            Self::MemoryPatWc => "MEM",
+            Self::AcpiIrq => "IRQ",
+            Self::SmpBringup => "SMP",
+            Self::VtdIommu => "VTD",
+            Self::AudioHandoff => "AUD",
+            Self::PciScan => "PCI",
+            Self::UsbEnum => "USB",
+            Self::Storage => "STO",
+            Self::AutoMount => "VFS",
+            Self::KernelReady => "SYS",
+            Self::HudPrebake => "HUD",
+            Self::UiSettled => "GUI",
+        }
+    }
+
+    /// Paletten-Index in `assets/icons.webp` (`0..14`).
+    pub const fn icon_index(self) -> u8 {
+        match self {
+            Self::Bootloader => 0,
+            Self::Protection => 1,
+            Self::MemoryPatWc => 2,
+            Self::AcpiIrq => 3,
+            Self::SmpBringup => 4,
+            Self::VtdIommu => 5,
+            Self::AudioHandoff => 6,
+            Self::PciScan => 7,
+            Self::UsbEnum => 8,
+            Self::Storage => 9,
+            Self::AutoMount => 10,
+            Self::KernelReady => 11,
+            Self::HudPrebake => 12,
+            Self::UiSettled => 14,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
-            Self::KernelEntry => "Kernel-Entry",
+            Self::Bootloader => "Bootloader",
             Self::Protection => "GDT/IDT/TSS",
             Self::MemoryPatWc => "MM/PAT-WC/SLUB",
             Self::AcpiIrq => "ACPI/APIC/IRQ",
-            Self::PciScan => "PCIe/ECAM/DMAR",
-            Self::UsbEnum => "USB-Enum",
+            Self::SmpBringup => "SMP/AP1-Bringup",
+            Self::VtdIommu => "VT-d/IOMMU-Init",
+            Self::AudioHandoff => "Audio-Handoff",
+            Self::PciScan => "PCIe/ECAM-Scan",
+            Self::UsbEnum => "USB-Stack",
             Self::Storage => "Block-Storage",
             Self::AutoMount => "VFS-AutoMount",
             Self::KernelReady => "Kernel-Ready",
@@ -106,6 +157,16 @@ impl BootStageTimeline {
         if idx < BootStage::COUNT && self.stamps_tsc[idx] == 0 {
             self.stamps_tsc[idx] = now_tsc;
         }
+    }
+
+    /// Liefert die seit `boot_start_tsc` verstrichenen Mikrosekunden für `stage`.
+    pub fn stage_us(&self, stage: BootStage) -> Option<u64> {
+        let ts = self.stamps_tsc[stage as usize];
+        if ts == 0 || self.tsc_hz == 0 {
+            return None;
+        }
+        let ticks = ts.wrapping_sub(self.boot_start_tsc);
+        Some(((ticks as u128).saturating_mul(1_000_000) / self.tsc_hz as u128) as u64)
     }
 
     /// Liefert die seit `boot_start_tsc` verstrichenen Millisekunden für `stage`.
@@ -236,12 +297,13 @@ mod tests {
     fn boot_stage_timeline_records_monotonic_ms() {
         let mut tl = BootStageTimeline::empty();
         tl.init(1_000_000, 1_000_000_000); // 1 GHz = 1.000.000 ticks/ms
-        tl.record(BootStage::KernelEntry, 101_000_000);
+        tl.record(BootStage::Bootloader, 101_000_000);
         tl.record(BootStage::KernelReady, 1_201_000_000);
         // Zweites record überschreibt ersten Zeitstempel nicht.
         tl.record(BootStage::KernelReady, 9_999_000_000);
         tl.record(BootStage::UiSettled, 1_651_000_000);
-        assert_eq!(tl.stage_ms(BootStage::KernelEntry), Some(100));
+        assert_eq!(tl.stage_ms(BootStage::Bootloader), Some(100));
+        assert_eq!(tl.stage_us(BootStage::Bootloader), Some(100_000));
         assert_eq!(tl.kernel_ready_ms(), Some(1_200));
         assert_eq!(tl.ui_settled_ms(), Some(1_650));
         assert_eq!(tl.stage_ms(BootStage::PciScan), None);

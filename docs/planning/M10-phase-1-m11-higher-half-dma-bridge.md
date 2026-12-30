@@ -9,7 +9,7 @@
 
 ## 1. Zielsetzung & Motivation
 
-Bevor Milestone M11 ([`docs/PROCESS_IPC_SPEC.md`](../PROCESS_IPC_SPEC.md)) die untere Adresshälfte
+Bevor Milestone M11 ([`docs/spec/PROCESS_IPC_SPEC.md`](../spec/PROCESS_IPC_SPEC.md)) die untere Adresshälfte
 (`0x0000_0000_0040_0000..0x0000_7FFF_FFFF_EFFF`) für Ring-3-Prozesse freiräumt und den Kernel in die Higher
 Half (`0xFFFF_FFFF_8000_0000`) mit Direct Physical Map (`0xFFFF_8000_0000_0000`) verschiebt, beseitigt Phase 1
 **ohne riskanten Big-Bang** alle impliziten `virt == phys`-Annahmen und Firmware-/IDT-Fallstricke im
