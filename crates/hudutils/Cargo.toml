@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Ed25519-signiertes Multi-Entry Ring-3 Binary hudutils.elf (fps, gpu, light, hud)"
 
+[lib]
+name = "ferrum_hudutils"
+path = "src/lib.rs"
+
 [[bin]]
 name = "hudutils"
 path = "src/main.rs"

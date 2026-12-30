@@ -116,13 +116,25 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   vgl. `[PERF-08]` [#60](https://github.com/stefc/ferrum/issues/60)). *Ziel:* Gedrosselte
   Dirty-Rect-Splash-Updates auf Retina (`2560×1600`) und Per-Port-USB-Timing-Trace auf `A1425` zur
   Ursachenbehebung.
-- [ ] **`[TD-38]` Monolithische Ring-3-Treiber-`main.rs` (`storage-drv` `1.521`, `vfs-server` `1.286`,
+- [x] **`[TD-38]` Monolithische Ring-3-Treiber-`main.rs` (`storage-drv` `1.521`, `vfs-server` `1.286`,
   `usb-drv` `1.173 LOC`) & Treiber-Host-Tests (`Priority: Medium`):**
-  Durch den `0`-Symbol-Rückbau bündeln [`crates/storage-drv/src/main.rs`](../crates/storage-drv/src/main.rs),
-  [`crates/vfs-server/src/main.rs`](../crates/vfs-server/src/main.rs) und
-  [`crates/usb-drv/src/main.rs`](../crates/usb-drv/src/main.rs) RPC-Wire-Code, Controller-Bindung und
-  Zustandsautomaten in je einer `#![no_main]`-Datei ohne eigene `--lib`-Host-Tests. *Ziel:* In kleine
-  Teilmodule (`rpc.rs`, `bus.rs`, `state.rs`) aufteilen und Kern-State-Machines per Host-Unit-Tests absichern.
+  *Umgesetzt in [#66](https://github.com/stefc/ferrum/issues/66) (`[TD-40]`, QEMU verifiziert; echte
+  MacBook-Hardware offen):* Alle 4 Ring-3-Treiber-Server (`storage-drv`, `vfs-server`, `usb-drv`,
+  `audio-drv`) wurden in fokussierte Teilmodule (`rpc.rs`, `state.rs`, `disk.rs`/`usb_bot.rs`,
+  `hc.rs`/`hid.rs`/`bot.rs`, `mount.rs`/`path.rs`/`storage_io.rs`) zerlegt und über `--lib`-Host-Tests
+  (`cargo test --lib`) abgesichert.
+- [x] **`[TD-40]` Refactoring: Ring-3-Utilities pro Applet separieren (`src/applets/<name>.rs`) &
+  Treiber-Server (`-drv`/`vfs-server`) modularisieren (`Priority: Medium`, Aufwand `M`):**
+  ([#66](https://github.com/stefc/ferrum/issues/66))
+  *Umgesetzt in #66 (QEMU verifiziert; echte MacBook-Hardware offen):* Alle 8 Ring-3-Utilities (`60` Applets
+  in `coreutils`, `fsutils` inkl. getrennter `cp.rs`/`mv.rs`, `shellutils`, `hudutils`, `hwutils`,
+  `procutils`, `cpuutils`, `kbdutils`) nutzen jetzt 1 Quelldatei pro Applet unter `src/applets/<name>.rs`
+  samt schlankem `main.rs`-Harness (`<= 55 LOC`), `discovery.rs` und `common.rs`, während alle 4
+  Treiber-Server (`storage-drv`, `vfs-server`, `usb-drv`, `audio-drv`) modularisiert wurden (erledigt
+  zugleich `[TD-38]`). Alle `12` signierten ELFs, Capabilities, `0` Treibersymbole im Kernel sowie die
+  Core-2-Duo-ISA-Reinheit blieben unverändert, und reine Parser-/Formatier-/Pfad-Logik ist über `--lib` in
+  `make test`/`make clippy` host-getestet (inkl. Fix eines CSI-Escape-Bugs in `shellutils::strip_ansi_into`;
+  Detailplan: [`docs/research/userland-modularization-plan.md`](research/userland-modularization-plan.md)).
 - [ ] **`[TD-34]` Verwaiste M3-Stubs (`audio/`, `terminal/`, `lib.rs::init`), `--lib`-Host-Testlücke &
   Atlas-Entkopplung für `FeTerm` (`Priority: Medium` →
   [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
