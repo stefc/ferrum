@@ -5,9 +5,10 @@ description: >-
   `stefc/ferrum` autonomously in a subagent with its own worktree and a pull request back
   to `dev`: worktree `.worktrees/feature-<N>` on `feature/<slug>`, full quality gates,
   ticking the backlog entry, opening the PR with `Refs #<N>`, notifying the caller,
-  autonomously resolving merge conflicts and red CI until the PR is merged, waiting for
-  the merge via `gh event listen`, closing the issue with a plain-language summary, and
-  removing the worktree.
+  autonomously resolving merge conflicts, red CI, and new PR/review comments (implementing
+  requested changes or replying) until the PR is merged, waiting for the merge via
+  `gh event listen`, closing the issue with a plain-language summary, and removing the
+  worktree.
 ---
 
 # FerrumOS Ticket-Implementierung per Pull Request (`ticket-implementer`)
@@ -47,14 +48,17 @@ der **aufrufende Agent** erledigt §6 (Merge abwarten, Issue schließen, aufräu
   PR-URL, Commits, gelaufene Gates (ehrlich, inkl. offener Hardware-Tests) und 3–4
   Stichpunkte in einfacher Sprache.
 
-## 5. PR bis zum Merge autonom konfliktfrei & grün halten
+## 5. PR bis zum Merge autonom konfliktfrei, grün & auf Kommentare reaktiv halten
 - Nach der Meldung **nicht beenden**, sondern den PR überwachen, bis er `MERGED` oder
   `CLOSED` ist (Hintergrund-Task, `BypassSandbox: true`):
   `gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 15m`
-  und nach jedem Event bzw. Timeout (Exit `8`):
-  `gh pr view <PR> --json state,mergeable,mergeStateStatus,statusCheckRollup`.
-  Konflikte entstehen durch Merges anderer PRs nach `dev` und lösen kein PR-Event aus —
-  daher den kurzen Timeout als Prüfintervall nutzen.
+  und nach jedem Event bzw. Timeout (Exit `8`) prüfen:
+  - Status & Konflikte:
+    `gh pr view <PR> --json state,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews`
+  - Inline-Review-Kommentare: `gh api repos/stefc/ferrum/pulls/<PR>/comments`
+  Konflikte (durch Merges anderer PRs nach `dev`) und neue Kommentare lösen kein
+  `state.changed`-Event aus — daher den 15-Min.-Timeout als Prüfintervall nutzen (und
+  direkt nach dem PR-Erstellen einmalig sofort prüfen).
 - Bei `mergeable == CONFLICTING` **ohne Rückfrage** lösen:
   1. `git fetch origin dev && git merge origin/dev` im Worktree `.worktrees/feature-<N>`.
   2. Konflikte inhaltlich auflösen: neue Struktur von `dev` gewinnt, eigene Änderungen
@@ -63,11 +67,19 @@ der **aufrufende Agent** erledigt §6 (Merge abwarten, Issue schließen, aufräu
      pauschal auf ganze Dateien anwenden und niemals `git push --force`.
   3. §2 komplett wiederholen, Merge-Commit pushen, `gh pr checks <PR> --watch` abwarten.
   4. Kurze Meldung an den Aufrufer: welche Dateien kollidierten, wie gelöst, CI-Status.
+- Bei **neuen PR- oder Review-Kommentaren** (noch nicht beantwortet/bearbeitet):
+  1. **Änderungswunsch / Bug-Hinweis:** Im Worktree `.worktrees/feature-<N>` umsetzen, §2
+     komplett wiederholen, committen, pushen, `gh pr checks <PR> --watch` abwarten und auf
+     den Kommentar mit Commit-Hash + kurzer Erklärung antworten (`gh pr comment <PR>` bzw.
+     Review-Reply via `gh api`).
+  2. **Frage / Klärung ohne Code-Änderung:** Direkt sachlich und knapp im PR bzw.
+     Review-Thread beantworten.
+  3. Kurze Meldung an den Aufrufer, welche Kommentare bearbeitet oder beantwortet wurden.
 - Bei roter CI ohne Konflikt ebenso autonom: `gh run view <RUN_ID> --log-failed`, fixen,
   §2, pushen.
-- Nur stoppen und den Aufrufer fragen, wenn ein Konflikt eine **fachliche Entscheidung**
-  erfordert (zwei Features ändern dasselbe Verhalten widersprüchlich) oder dieselbe
-  CI-Ursache nach 3 Fix-Versuchen bestehen bleibt.
+- Nur stoppen und den Aufrufer fragen, wenn ein Konflikt oder Kommentar eine **fachliche
+  Entscheidung** erfordert (z. B. widersprüchliche Anforderungen) oder dieselbe CI-Ursache
+  nach 3 Fix-Versuchen bestehen bleibt.
 - Bei `MERGED`/`CLOSED`: Überwachung beenden und dem Aufrufer kurz melden.
 
 ## 6. Aufrufer: Merge abwarten, schließen, aufräumen

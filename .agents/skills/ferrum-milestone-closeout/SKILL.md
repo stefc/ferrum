@@ -1,18 +1,31 @@
 ---
 name: ferrum-milestone-closeout
 description: >-
-  Use this skill when finishing and closing out a FerrumOS milestone (M8+): running all
-  quality, stack-size, ISA, and QEMU verification gates, running a Top-5 tech debt audit
-  into `docs/backlog-plan.md`, writing `docs/report/milestone-<N>-abschlussbericht.md`, documenting the
-  sprint's top 3 technical topics with code snippets in `docs/topics/vX.Y.Z.md`, updating
-  `docs/roadmap.md` and project docs, recording honest hardware test status, committing
-  cleanly on `dev`, verifying a green CI run on `dev`, and handing off to `ferrum-release-workflow`.
+  Use this skill when finishing and closing out a FerrumOS milestone (M8+) via a dedicated
+  `Claude Sonnet (Low)` subagent: running all quality, stack-size, ISA, and QEMU verification
+  gates, running a Top-5 tech debt audit while removing all completed items from
+  `docs/backlog-plan.md` without replacement, writing `docs/report/milestone-<N>-abschlussbericht.md`,
+  documenting the sprint's top 3 technical topics with code snippets in `docs/topics/vX.Y.Z.md`,
+  updating `docs/roadmap.md` and project docs, setting today's end date (`due_on`) on the
+  GitHub milestone, recording honest hardware test status, committing cleanly on `dev`,
+  verifying a green CI run on `dev`, and handing off to `ferrum-release-workflow`.
 ---
 
 # FerrumOS Milestone-Abschluss (Closeout-Workflow)
 
 Verbindliche Checkliste, um einen FerrumOS-Milestone auf `dev` vollständig, ehrlich verifiziert
 und dokumentiert abzuschließen, bevor das GitHub-Release über `ferrum-release-workflow` erfolgt.
+
+## 0. Delegation (verbindlich)
+
+Der komplette Milestone-Closeout läuft **immer** in einem Subagenten mit dem Modell
+**Claude Sonnet (Low)**, nie direkt im Hauptagenten:
+
+1. Subagent per `invoke_subagent` starten (`TypeName: "self"`, Modell **Claude Sonnet (Low)** bzw.
+   `Model: "inherit"`, sofern die Sitzung bereits auf Claude Sonnet (Low) steht). Ist Claude Sonnet (Low)
+   nicht verfügbar, kurz beim Nutzer nachfragen.
+2. Der Subagent führt alle Schritte (§1–§6) auf `dev` vollständig aus und meldet am Ende den
+   Abschlussbericht, Commit-Hash, CI-Status und GitHub-Milestone-Status per `send_message` zurück.
 
 ## 1. Qualitäts-, Build- & Verifikations-Gates auf `dev`
 
@@ -83,20 +96,27 @@ Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulde
 1. **Top 5 Tech Debts identifizieren & priorisieren:**
    - Genau die **5 wirkungsvollsten / riskantesten** offenen Tech Debts auswählen (mit kurzer
      Begründung, betroffenen Dateien/Crates und grobem Nutzen/Risiko).
-2. **In `docs/backlog-plan.md` eintragen:**
-   - Erledigte Backlog-Pakete des aktuellen Milestones als abgeschlossen markieren.
+2. **In `docs/backlog-plan.md` aufräumen & eintragen:**
+   - **Alle erledigten Einträge (`- [x]` sowie sämtliche abgeschlossenen Pakete des aktuellen Milestones)
+     ersatzlos aus `docs/backlog-plan.md` streichen** (keine erledigten Einträge im Backlog behalten).
    - Die neu identifizierten **Top 5 Tech Debts** sauber strukturiert und priorisiert in
      `docs/backlog-plan.md` aufnehmen (ohne Duplikate zu bereits offenen Einträgen), sodass sie beim
      nächsten `ferrum-milestone-kickoff` direkt als Kandidaten vorliegen.
 
-## 4. Projekt-Dokumentation & Wissen abgleichen
+## 4. Projekt-Dokumentation, GitHub-Milestone & Wissen abgleichen
 
 1. **`docs/roadmap.md` aktualisieren:**
    - In der Übersichtstabelle den Milestone-Eintrag aktualisieren (`✅` nur bei erfülltem Milestone-Ziel)
      und eine knappe Stichwort-Zusammenfassung ergänzen.
    - Im zugehörigen Sprint-Abschnitt erledigte Punkte abhaken (`[x]`), offene Hardware- oder
-     Follow-up-Punkte ehrlich offen lassen (`[ ]`) und `docs/report/milestone-<N>-abschlussbericht.md` verlinken.
-2. **Optionale Begleit-Doku prüfen (nur bei Bedarf):**
+     Follow-up-Punkte ehrlich offen lassen (`[ ]`) und `docs/report/milestone-<N>-abschlussbericht.md`
+     verlinken.
+2. **GitHub-Milestone mit heutigem Enddatum abschließen:**
+   - Den zugehörigen Milestone `M<N>` in `stefc/ferrum` per
+     `gh api repos/stefc/ferrum/milestones/<M_NR> -X PATCH` (`BypassSandbox: true`) auf das **heutige Datum**
+     als Enddatum (`due_on: "<YYYY-MM-DD>T00:00:00Z"`) sowie `state: "closed"` setzen (und das Enddatum
+     ggf. in der Milestone-Beschreibung ergänzen).
+3. **Optionale Begleit-Doku prüfen (nur bei Bedarf):**
    - `docs/audio-benchmarks.md`: neue Hardware-Messwerte ohne lokale Benutzerpfade fortschreiben.
    - `AGENTS.md` / `.agents/skills/ferrum-hardware-bringup/SKILL.md`: neu entdeckte, dauerhaft
      relevante Hardware-Quirks oder Architektur-Invarianten kompakt ergänzen.
@@ -124,7 +144,8 @@ Schwerpunkte** des Sprints an:
    - Keine Build-Artefakte (`target/`, `dist/`, `*.efi`, `*.img`, `*.icns`) im Commit.
    - Keine lokalen Benutzerpfade (`/home/...`) in Repo-Dateien.
    - Keine vergessenen Debug-Logs oder temporären Test-Änderungen.
-   - Alle neu geschriebenen bzw. bearbeiteten Markdown-Dokumente (`docs/report/milestone-<N>-abschlussbericht.md`,
+   - Alle neu geschriebenen bzw. bearbeiteten Markdown-Dokumente
+     (`docs/report/milestone-<N>-abschlussbericht.md`,
      `docs/topics/vX.Y.Z.md`, `docs/backlog-plan.md`, `docs/roadmap.md`) per
      `python3 scripts/wrap-markdown.py -w 110 <pfade>` sauber umbrechen und mit `--check` prüfen.
 2. Gezielt stagen (`git add <pfade>`, kein blindes `git add -A`), mit klarer deutscher/englischer
