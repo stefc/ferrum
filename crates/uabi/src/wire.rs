@@ -555,34 +555,59 @@ impl TimerIrqWire {
     }
 }
 
-/// Einzelne Boot-Phase für `bootchart` (`24 B`).
+/// Maximale Anzahl serialisierbarer Boot-Phasen in `BootchartWire`.
+pub const MAX_BOOTCHART_STAGES: usize = 16;
+
+/// Einzelne Boot-Phase für `bootchart` (`32 B`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BootStageItemWire {
-    pub ms: u64,
+    pub end_us: u64,
+    pub code: [u8; 4],
+    pub icon_idx: u8,
+    pub _pad: [u8; 3],
     pub label: [u8; 16],
 }
 
-/// Kompletter `BootStageTimeline`-Snapshot für `bootchart` (`288 B`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Kompletter `BootStageTimeline`-Snapshot für `bootchart` (`536 B`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootchartWire {
-    pub kernel_ready_ms: i64,
-    pub ui_settled_ms: i64,
+    pub bootloader_us: i64,
+    pub kernel_ready_us: i64,
+    pub ui_settled_us: i64,
     pub count: u32,
-    pub items: [BootStageItemWire; 11],
+    pub items: [BootStageItemWire; MAX_BOOTCHART_STAGES],
+}
+
+impl Default for BootchartWire {
+    fn default() -> Self {
+        Self {
+            bootloader_us: -1,
+            kernel_ready_us: -1,
+            ui_settled_us: -1,
+            count: 0,
+            items: [BootStageItemWire::default(); MAX_BOOTCHART_STAGES],
+        }
+    }
 }
 
 impl BootchartWire {
-    pub const SIZE: usize = 288;
+    pub const HEADER_SIZE: usize = 28;
+    pub const ITEM_SIZE: usize = 32;
+    pub const SIZE: usize = Self::HEADER_SIZE + MAX_BOOTCHART_STAGES * Self::ITEM_SIZE; // 540 B
 
     pub fn to_bytes(&self) -> [u8; Self::SIZE] {
         let mut out = [0u8; Self::SIZE];
-        put_i64(&mut out, 0, self.kernel_ready_ms);
-        put_i64(&mut out, 8, self.ui_settled_ms);
-        put_u32(&mut out, 16, self.count);
+        put_i64(&mut out, 0, self.bootloader_us);
+        put_i64(&mut out, 8, self.kernel_ready_us);
+        put_i64(&mut out, 16, self.ui_settled_us);
+        put_u32(&mut out, 24, self.count);
         for (i, item) in self.items.iter().enumerate() {
-            let base = 24 + i * 24;
-            put_u64(&mut out, base, item.ms);
-            out[base + 8..base + 24].copy_from_slice(&item.label);
+            let base = Self::HEADER_SIZE + i * Self::ITEM_SIZE;
+            put_u64(&mut out, base, item.end_us);
+            out[base + 8..base + 12].copy_from_slice(&item.code);
+            out[base + 12] = item.icon_idx;
+            out[base + 13..base + 16].copy_from_slice(&item._pad);
+            out[base + 16..base + 32].copy_from_slice(&item.label);
         }
         out
     }
@@ -591,16 +616,20 @@ impl BootchartWire {
         if b.len() < Self::SIZE {
             return None;
         }
-        let mut items = [BootStageItemWire::default(); 11];
+        let mut items = [BootStageItemWire::default(); MAX_BOOTCHART_STAGES];
         for (i, item) in items.iter_mut().enumerate() {
-            let base = 24 + i * 24;
-            item.ms = get_u64(b, base);
-            item.label.copy_from_slice(&b[base + 8..base + 24]);
+            let base = Self::HEADER_SIZE + i * Self::ITEM_SIZE;
+            item.end_us = get_u64(b, base);
+            item.code.copy_from_slice(&b[base + 8..base + 12]);
+            item.icon_idx = b[base + 12];
+            item._pad.copy_from_slice(&b[base + 13..base + 16]);
+            item.label.copy_from_slice(&b[base + 16..base + 32]);
         }
         Some(Self {
-            kernel_ready_ms: get_i64(b, 0),
-            ui_settled_ms: get_i64(b, 8),
-            count: get_u32(b, 16),
+            bootloader_us: get_i64(b, 0),
+            kernel_ready_us: get_i64(b, 8),
+            ui_settled_us: get_i64(b, 16),
+            count: get_u32(b, 24),
             items,
         })
     }

@@ -166,7 +166,7 @@ mod tests {
     fn bootchart_formats_monotonic_phase_bars_within_94_cols() {
         let mut tl = BootStageTimeline::empty();
         tl.init(0, 1_000_000);
-        tl.record(BootStage::KernelEntry, 200_000);
+        tl.record(BootStage::Bootloader, 200_000);
         tl.record(BootStage::Protection, 260_000);
         tl.record(BootStage::MemoryPatWc, 420_000);
         tl.record(BootStage::AcpiIrq, 510_000);
@@ -197,7 +197,7 @@ mod tests {
     fn formats_320_step_unicode_and_ascii_fallback_within_94_cols() {
         let mut tl = BootStageTimeline::empty();
         tl.init(0, 1_000_000);
-        tl.record(BootStage::KernelEntry, 1_000); // 1-ms-Phase -> Mindest-Sichtbarkeit `▏`
+        tl.record(BootStage::Bootloader, 1_000); // 1-ms-Phase -> Mindest-Sichtbarkeit `▏`
         tl.record(BootStage::MemoryPatWc, 150_000); // 149ms -> Amber 221
         tl.record(BootStage::UsbEnum, 500_000); // 350ms -> Ember 208
         tl.record(BootStage::KernelReady, 550_000); // 50ms -> Cyan 81

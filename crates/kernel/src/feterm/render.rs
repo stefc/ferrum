@@ -177,14 +177,15 @@ fn render_single_cell(
         fg_rgb = best_contrast_ink_rgb(EMBER_CURSOR_RGB);
     }
 
-    // 1. Zellhintergrund füllen (optional mit OKLab-Gradient oder HEX_CELL_MASK)
+    // 1. Zellhintergrund füllen (optional mit Linear-/OKLab-Gradient oder HEX_CELL_MASK)
     let grad_bg = !is_cursor && style.bg_fill == FILL_GRAD_OKLAB;
+    let linear_cell_grad = grad_bg && style.grad_mode == 1;
     for ly in 0..ch {
         let py = py0 + ly;
         if py >= dst_h {
             break;
         }
-        let row_bg = if grad_bg {
+        let row_bg = if grad_bg && !linear_cell_grad {
             let t = ly as f32 / ch.max(1) as f32;
             let c = lerp_oklab_rgba(style.bg0, style.bg1, t);
             sanitize_sprite_rgb(((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32)
@@ -200,12 +201,24 @@ fn render_single_cell(
             }
             let idx = row + px0 + lx;
             if idx < dst_ram.len() {
-                dst_ram[idx] = row_bg;
+                dst_ram[idx] = if linear_cell_grad {
+                    let c = crate::graphics::box_drawing::cell_gradient_rgb(
+                        (style.bg0.r, style.bg0.g, style.bg0.b),
+                        (style.bg1.r, style.bg1.g, style.bg1.b),
+                        lx,
+                        ly,
+                        cw,
+                        ch,
+                    );
+                    sanitize_sprite_rgb(((c.0 as u32) << 16) | ((c.1 as u32) << 8) | c.2 as u32)
+                } else {
+                    row_bg
+                };
             }
         }
     }
 
-    // 2. Zeichen / Block-Glyphe / FGF-Glyphe zeichnen
+    // 2. Zeichen / Block-Glyphe / Box-Drawing / FGF-Glyphe zeichnen
     let cp = cell.ch_or_vgid;
     if cp == 0 || cp == b' ' as u32 {
         return;
@@ -224,6 +237,27 @@ fn render_single_cell(
                 py0 + ch,
                 c_char,
                 fg_rgb,
+            );
+            return;
+        }
+        if crate::graphics::box_drawing::is_box_drawing_char(c_char) {
+            let _ = crate::graphics::box_drawing::draw_box_drawing_char_clipped(
+                dst_ram,
+                dst_stride,
+                dst_stride,
+                dst_h,
+                crate::graphics::box_drawing::BoxGlyphParams {
+                    ch: c_char,
+                    start_x: px0,
+                    start_y: py0 as i32,
+                    clip_y_min: py0,
+                    clip_y_max: py0 + ch,
+                    cell_w: cw,
+                    cell_h: ch,
+                    fg_rgb,
+                    bold: (style.attrs & ATTR_BOLD) != 0,
+                    capped_vertical: (style.attrs & crate::feterm::ATTR_OVERLINE) != 0,
+                },
             );
             return;
         }
