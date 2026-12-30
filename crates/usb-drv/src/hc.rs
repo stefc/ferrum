@@ -1,7 +1,6 @@
 //! Host-Controller-Abstraktion (`ActiveHc`, `HcEntry`), PCI-D0-Wakeup, Box-In-Place-Init und Routen-Formatierung.
 
 use alloc::boxed::Box;
-use core::fmt::Write;
 
 use ferrum_common::drv_ipc::UsbCtrlSpecWire;
 use ferrum_common::{HalPlatform, PciConfigBus};
@@ -9,13 +8,11 @@ use ferrum_hal_usb::ehci::EhciController;
 use ferrum_hal_usb::enum_core::UsbBusInventory;
 use ferrum_hal_usb::ohci::OhciController;
 use ferrum_hal_usb::xhci::XhciController;
-use ferrum_hal_usb::{UsbControllerKind, UsbHostController, UsbRouteInfo};
+use ferrum_hal_usb::{UsbControllerKind, UsbHostController};
 use ferrum_user_rt::hal_plat::UserHalPlatform;
 use ferrum_user_rt::pci_proxy::UserPciBus;
 
-pub const PROGIF_OHCI: u8 = 0x10;
-pub const PROGIF_EHCI: u8 = 0x20;
-pub const PROGIF_XHCI: u8 = 0x30;
+pub use ferrum_usb_drv::{format_route_path, PROGIF_EHCI, PROGIF_OHCI, PROGIF_XHCI};
 
 pub enum ActiveHc {
     Xhci(Box<XhciController>),
@@ -104,31 +101,4 @@ pub fn alloc_inventory_boxed(kind: UsbControllerKind) -> Box<UsbBusInventory> {
     let mut b = unsafe { Box::from_raw(raw) };
     b.reset(kind);
     b
-}
-
-pub fn format_route_path(route: UsbRouteInfo, buf: &mut [u8; 24]) -> &str {
-    struct Fixed<'a> {
-        b: &'a mut [u8],
-        n: usize,
-    }
-    impl Write for Fixed<'_> {
-        fn write_str(&mut self, s: &str) -> core::fmt::Result {
-            let bytes = s.as_bytes();
-            let avail = self.b.len().saturating_sub(self.n);
-            let k = bytes.len().min(avail);
-            self.b[self.n..self.n + k].copy_from_slice(&bytes[..k]);
-            self.n += k;
-            Ok(())
-        }
-    }
-    let mut f = Fixed { b: buf, n: 0 };
-    let _ = write!(f, "P{}", route.root_port);
-    for tier in 0..route.depth.min(4) {
-        let port = ((route.route_string >> (tier * 4)) & 0xF) as u8;
-        if port != 0 {
-            let _ = write!(f, ".{}", port);
-        }
-    }
-    let written = f.n;
-    core::str::from_utf8(&buf[..written]).unwrap_or("P?")
 }

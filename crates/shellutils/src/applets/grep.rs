@@ -2,61 +2,10 @@
 
 use core::fmt::Write;
 
+use ferrum_shellutils::{contains_bytes, strip_ansi_into};
 use ferrum_user_rt::args::ExecArgsBuf;
 use ferrum_user_rt::io::BufWriter;
 use ferrum_user_rt::syscall::{read_stdin_chunk, sys_exit};
-
-fn strip_ansi_into(src: &[u8], dst: &mut [u8]) -> usize {
-    let mut out_len = 0usize;
-    let mut in_esc = false;
-    for &b in src {
-        if in_esc {
-            if (b'@'..=b'~').contains(&b) {
-                in_esc = false;
-            }
-            continue;
-        }
-        if b == 0x1B {
-            in_esc = true;
-            continue;
-        }
-        if out_len < dst.len() {
-            dst[out_len] = b;
-            out_len += 1;
-        }
-    }
-    out_len
-}
-
-fn contains_bytes(haystack: &[u8], needle: &[u8], case_insensitive: bool) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    if needle.len() > haystack.len() {
-        return false;
-    }
-    let max_start = haystack.len() - needle.len();
-    for start in 0..=max_start {
-        let mut ok = true;
-        for j in 0..needle.len() {
-            let a = haystack[start + j];
-            let b = needle[j];
-            let eq = if case_insensitive {
-                a.eq_ignore_ascii_case(&b)
-            } else {
-                a == b
-            };
-            if !eq {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            return true;
-        }
-    }
-    false
-}
 
 /// Applet `6 = "grep"`: Ring-3-Stream-Filter (`grep [-i|-v|-iv] <pattern>`) über `OP_EXEC_READ_STDIN`.
 #[no_mangle]

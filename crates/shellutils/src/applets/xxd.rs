@@ -11,30 +11,7 @@ use ferrum_user_rt::syscall::{
 use ferrum_user_rt::uabi::{OP_CPU_XXD_PHYS, OP_VFS_READ_RANGE};
 
 use crate::common::stream_text_gateway;
-
-fn parse_hex_or_dec_u64(s: &str) -> Option<u64> {
-    let t = s.trim();
-    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        let mut acc = 0u64;
-        let mut any = false;
-        for b in hex.bytes() {
-            if b == b'_' {
-                continue;
-            }
-            let d = match b {
-                b'0'..=b'9' => (b - b'0') as u64,
-                b'a'..=b'f' => (b - b'a' + 10) as u64,
-                b'A'..=b'F' => (b - b'A' + 10) as u64,
-                _ => return None,
-            };
-            acc = acc.checked_mul(16)?.checked_add(d)?;
-            any = true;
-        }
-        any.then_some(acc)
-    } else {
-        t.parse::<u64>().ok()
-    }
-}
+use ferrum_shellutils::parse_hex_or_dec_u64;
 
 fn format_xxd_colored(base_addr: u64, bytes: &[u8], out: &mut BufWriter<512>) {
     for (row, chunk) in bytes.chunks(16).enumerate() {

@@ -14,7 +14,6 @@
 extern crate alloc;
 
 mod mount;
-mod path;
 mod rpc;
 mod state;
 mod storage_io;

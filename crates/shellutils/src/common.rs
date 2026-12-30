@@ -3,6 +3,8 @@
 use ferrum_user_rt::io::BufWriter;
 use ferrum_user_rt::syscall::{sys_call_leases, LeaseDesc, LEASE_WRITE};
 
+pub use ferrum_shellutils::parse_line_count_arg;
+
 pub fn call_read_struct(handle: u32, op: u16, buf: &mut [u8], words: [u64; 4]) -> i64 {
     let lease = [LeaseDesc {
         user_vaddr: buf.as_mut_ptr() as u64,
@@ -46,16 +48,4 @@ pub fn stream_text_gateway(handle: u32, op: u16, words_prefix: [u64; 3], off_slo
     }
     let _ = out.flush_stdout();
     0
-}
-
-pub fn parse_line_count_arg(arg_str: &str, default_n: usize) -> usize {
-    for tok in arg_str.split_whitespace() {
-        if tok == "-n" {
-            continue;
-        }
-        if let Ok(v) = tok.trim_start_matches('-').parse::<usize>() {
-            return v;
-        }
-    }
-    default_n
 }

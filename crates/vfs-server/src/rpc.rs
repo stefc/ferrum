@@ -17,8 +17,8 @@ use ferrum_common::uabi_wire::{VfsEntryWire, VfsMountWire};
 use ferrum_user_rt::syscall::{sys_mem_map, sys_recv, sys_reply, MEM_MAP_FLAG_WRITE};
 
 use crate::mount::{MountMode, MAX_MOUNTS};
-use crate::path::{dir_entry_to_wire, map_fs_error, resolve_canonical_path};
 use crate::state::VfsServerState;
+use ferrum_vfs_server::path::{dir_entry_to_wire, map_fs_error, resolve_canonical_path};
 
 /// Legacy-Ping-Opcodes.
 const OP_VFS_PING: u16 = 0x0001;

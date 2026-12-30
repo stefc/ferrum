@@ -16,8 +16,10 @@ use ferrum_hal_fs::{
 };
 
 use crate::mount::{classify_esp_candidate, EspMatchTier, MountEntry, MountMode, MAX_MOUNTS};
-use crate::path::{immediate_virtual_child, resolve_canonical_path, strip_mount_prefix};
 use crate::storage_io::{query_storage_parts, unlock_storage_part_rw, StorageIpcPartitionIo};
+use ferrum_vfs_server::path::{
+    immediate_virtual_child, resolve_canonical_path, strip_mount_prefix,
+};
 
 /// Maximale Dateigröße für `OP_VFS_SRV_COPY_MOVE` (`8 MiB`).
 const COPY_MAX_BYTES: u64 = 8 * 1024 * 1024;

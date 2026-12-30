@@ -117,12 +117,7 @@ impl UsbServerState {
 
         // Strikte Reihenfolge erzwingen: xHCI -> EHCI -> OHCI!
         let mut sorted: Vec<UsbCtrlSpecWire> = specs.to_vec();
-        sorted.sort_unstable_by_key(|s| match s.prog_if {
-            PROGIF_XHCI => 0u8,
-            PROGIF_EHCI => 1u8,
-            PROGIF_OHCI => 2u8,
-            _ => 3u8,
-        });
+        sorted.sort_unstable_by_key(|s| ferrum_usb_drv::controller_init_order_key(s.prog_if));
 
         for spec in sorted {
             let Some(bar_va) = plat.map_and_register_mmio_bar(
@@ -395,19 +390,7 @@ impl UsbServerState {
             device_count: self.total_devices() as u16,
             keyboard_count: self.keyboards.len().min(255) as u8,
             bind_fail_count: self.bind_fail_count,
-            last_bind_err_code: match self.last_bind_err {
-                None => 0,
-                Some(UsbError::Timeout) => 1,
-                Some(UsbError::Stall) => 2,
-                Some(UsbError::Babble) => 3,
-                Some(UsbError::TransactionError) => 4,
-                Some(UsbError::DmaAllocFailed) => 5,
-                Some(UsbError::NoSlots) => 6,
-                Some(UsbError::ProtocolError) => 7,
-                Some(UsbError::ControllerHalted) => 8,
-                Some(UsbError::Unsupported) => 9,
-                Some(_) => 7,
-            },
+            last_bind_err_code: ferrum_usb_drv::usb_error_to_diag_code(self.last_bind_err),
             kbd_report_count: self.keyboards.iter().map(|k| k.report_count).sum(),
             ctrl_kinds: [0; 4],
             ctrl_devs: [0; 4],

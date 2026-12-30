@@ -8,19 +8,7 @@ use ferrum_user_rt::syscall::sys_exit;
 use ferrum_user_rt::uabi::{OP_HW_PCI, OP_HW_PCI_DUMP};
 
 use crate::common::stream_hw_text;
-
-fn parse_bdf(s: &str) -> Option<(u8, u8, u8)> {
-    let (bus_s, rest) = s.trim().split_once(':')?;
-    let (dev_s, func_s) = rest.split_once('.')?;
-    let bus = u8::from_str_radix(bus_s, 16).ok()?;
-    let dev = u8::from_str_radix(dev_s, 16).ok()?;
-    let func = u8::from_str_radix(func_s, 16).ok()?;
-    if dev < 32 && func < 8 {
-        Some((bus, dev, func))
-    } else {
-        None
-    }
-}
+use ferrum_hwutils::parse_bdf;
 
 /// Applet `1 = "pci"` (`pci`, `lspci`): Liste, `-v` und `--dump <bb:dd.f> [--ext]`.
 #[no_mangle]

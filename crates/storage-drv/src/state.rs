@@ -73,16 +73,10 @@ impl StorageServerState {
         if let Some(idx) = self.disks.iter().position(|d| d.name_str() == spec) {
             return Some((idx, None));
         }
-        if let Some(p_pos) = spec.rfind('p') {
-            let base = &spec[..p_pos];
-            let num_str = &spec[p_pos + 1..];
-            if let Ok(pnum) = num_str.parse::<usize>() {
-                if pnum >= 1 {
-                    if let Some(didx) = self.disks.iter().position(|d| d.name_str() == base) {
-                        if pnum <= self.disks[didx].layout.count {
-                            return Some((didx, Some(pnum - 1)));
-                        }
-                    }
+        if let Some((base, pidx)) = ferrum_storage_drv::parse_part_spec(spec) {
+            if let Some(didx) = self.disks.iter().position(|d| d.name_str() == base) {
+                if pidx < self.disks[didx].layout.count {
+                    return Some((didx, Some(pidx)));
                 }
             }
         }
