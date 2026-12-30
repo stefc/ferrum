@@ -59,7 +59,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release user-signing-key fonts fonts-release coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check driver-isolation-check isa-check esp esp-release image image-release run run-debug test-qemu-smoke test check fmt clippy clean
+.PHONY: help build release user-signing-key fonts fonts-release coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check driver-isolation-check isa-check esp esp-release image image-release run run-debug test-qemu-smoke test-qemu-tamper test check fmt clippy clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -73,7 +73,8 @@ help:
 	@echo "  make image-release   - Erstellt bootfähiges GPT/FAT32-Image (release)"
 	@echo "  make run             - Baut (release) und startet FerrumOS in QEMU mit OVMF & NVRAM"
 	@echo "  make run-debug       - Baut (debug) und startet FerrumOS in QEMU mit OVMF & NVRAM"
-	@echo "  make test-qemu-smoke - Führt die automatisierte Multi-Target-QEMU-Smoke-Matrix aus (-smp 1 & -smp 2)"
+	@echo "  make test-qemu-smoke  - Führt die automatisierte Multi-Target-QEMU-Smoke-Matrix aus (-smp 1 & -smp 2)"
+	@echo "  make test-qemu-tamper - Führt isoliert den Ed25519-Ring-3-ELF-Tamper-Negativtest in QEMU aus"
 	@echo "  make test            - Führt Host-Unit-Tests aus"
 	@echo "  make check           - Prüft Formatierung und Workspace-Builds"
 	@echo "  make fmt             - Formatiert den Code mit rustfmt"
@@ -226,6 +227,9 @@ run-debug: esp
 
 test-qemu-smoke: image-release
 	python3 scripts/smoke-test-qemu.py --image $(IMG_OUT)
+
+test-qemu-tamper: image-release
+	python3 scripts/smoke-test-qemu.py --image $(IMG_OUT) --filter tamper
 
 test:
 	cargo test -p ferrum-font --no-default-features --features tier1

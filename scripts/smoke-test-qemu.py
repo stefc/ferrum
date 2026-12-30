@@ -13,6 +13,7 @@ import argparse
 import os
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -99,6 +100,142 @@ def make_dual_fat_exfat_usb(base_img: Path, out_img: Path) -> bool:
             dst.seek(2048 * 512)
             shutil.copyfileobj(src, dst)
     return True
+
+
+def read_gpt_esp_offset(img_path: Path) -> int:
+    """Liest den Byte-Offset der ersten GPT-Partition (FAT32-ESP) aus dem Image."""
+    with open(img_path, "rb") as f:
+        f.seek(512)
+        hdr = f.read(92)
+        if len(hdr) < 92 or hdr[:8] != b"EFI PART":
+            raise RuntimeError(f"Kein gültiger GPT-Header in {img_path}")
+        part_lba = struct.unpack_from("<Q", hdr, 72)[0]
+        entry_size = struct.unpack_from("<I", hdr, 84)[0]
+        if entry_size < 56:
+            raise RuntimeError(f"Ungültige GPT-Entry-Größe: {entry_size}")
+        f.seek(part_lba * 512)
+        entry = f.read(entry_size)
+        if len(entry) < 56:
+            raise RuntimeError(f"GPT-Partitionseintrag unvollständig in {img_path}")
+        first_lba = struct.unpack_from("<Q", entry, 32)[0]
+        if first_lba == 0:
+            raise RuntimeError(f"GPT-ESP first_lba == 0 in {img_path}")
+        return first_lba * 512
+
+
+def _iter_ferrum_notes(data: bytes) -> list[tuple[int, int, int]]:
+    """Liefert `(note_type, desc_off, descsz)` für alle `FERRUM\\0\\0`-Notes in `PT_NOTE`."""
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        raise RuntimeError("Ungültiger ELF64-LE-Header")
+    e_phoff = struct.unpack_from("<Q", data, 32)[0]
+    e_phentsize = struct.unpack_from("<H", data, 54)[0]
+    e_phnum = struct.unpack_from("<H", data, 56)[0]
+    notes: list[tuple[int, int, int]] = []
+    for i in range(e_phnum):
+        ph_off = e_phoff + i * e_phentsize
+        p_type, _p_flags, p_offset, _v, _p, p_filesz, _m, _a = struct.unpack_from(
+            "<IIQQQQQQ", data, ph_off
+        )
+        if p_type != 4:  # PT_NOTE
+            continue
+        pos = p_offset
+        end = p_offset + p_filesz
+        while pos + 12 <= end:
+            namesz, descsz, note_type = struct.unpack_from("<III", data, pos)
+            name_off = pos + 12
+            desc_off = name_off + ((namesz + 3) & ~3)
+            next_pos = desc_off + ((descsz + 3) & ~3)
+            if next_pos > end:
+                break
+            name = data[name_off : name_off + namesz]
+            if name == b"FERRUM\x00\x00":
+                notes.append((note_type, desc_off, descsz))
+            pos = next_pos
+    return notes
+
+
+def tamper_elf_pt_load_mid(data: bytes) -> tuple[bytes, int]:
+    """Kippt genau 1 Bit in der Mitte des ersten ausführbaren `PT_LOAD`-Segments."""
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        raise RuntimeError("Ungültiger ELF64-LE-Header")
+    e_phoff = struct.unpack_from("<Q", data, 32)[0]
+    e_phentsize = struct.unpack_from("<H", data, 54)[0]
+    e_phnum = struct.unpack_from("<H", data, 56)[0]
+    for i in range(e_phnum):
+        ph_off = e_phoff + i * e_phentsize
+        p_type, p_flags, p_offset, _v, _p, p_filesz, _m, _a = struct.unpack_from(
+            "<IIQQQQQQ", data, ph_off
+        )
+        if p_type == 1 and (p_flags & 0x5) == 0x5 and p_filesz > 0:
+            flip_off = p_offset + (p_filesz // 2)
+            buf = bytearray(data)
+            buf[flip_off] ^= 0x01
+            return bytes(buf), flip_off
+    raise RuntimeError("Kein ausführbares PT_LOAD-Segment gefunden")
+
+
+def tamper_elf_sig1_byte(data: bytes) -> tuple[bytes, int]:
+    """Kippt genau 1 Bit im 64-Byte-Ed25519-Signaturfeld der `SIG1`-Note."""
+    for note_type, desc_off, descsz in _iter_ferrum_notes(data):
+        if note_type == 0x5349_4731 and descsz == 72:  # "SIG1"
+            flip_off = desc_off + 8 + 31
+            buf = bytearray(data)
+            buf[flip_off] ^= 0x01
+            return bytes(buf), flip_off
+    raise RuntimeError("Keine gültige FERRUM SIG1-Note gefunden")
+
+
+def tamper_elf_app1_caps(data: bytes) -> tuple[bytes, int]:
+    """Eskaliert `required_caps` um `CAP_BIT_POWER_CTRL` (`0x2000`) im ersten regulären `APP1`-Applet."""
+    for note_type, desc_off, descsz in _iter_ferrum_notes(data):
+        if note_type == 0x4150_5031 and descsz >= 32 and (descsz % 32) == 0:  # "APP1"
+            for entry_off in range(desc_off, desc_off + descsz, 32):
+                name = data[entry_off : entry_off + 16].split(b"\x00", 1)[0]
+                if name != b"__discover":
+                    caps_off = entry_off + 24
+                    buf = bytearray(data)
+                    caps = struct.unpack_from("<I", buf, caps_off)[0]
+                    struct.pack_into("<I", buf, caps_off, caps ^ 0x2000)
+                    return bytes(buf), caps_off
+    raise RuntimeError("Kein reguläres Applet in FERRUM APP1-Note gefunden")
+
+
+def prepare_tampered_boot_image(src_img: Path, dst_img: Path) -> None:
+    """Kopiert `src_img` nach `dst_img` und injiziert 3 gezielte 1-Bit-Tamper in `::/EFI/FERRUM/`."""
+    mcopy = shutil.which("mcopy")
+    if not mcopy:
+        raise RuntimeError("mcopy (mtools) fehlt — Tamper-Negativtest kann nicht ausgeführt werden")
+    shutil.copy2(src_img, dst_img)
+    esp_off = read_gpt_esp_offset(dst_img)
+    part_spec = f"{dst_img}@@{esp_off}"
+
+    with tempfile.TemporaryDirectory(prefix="ferrum-tamper-") as td:
+        tdir = Path(td)
+        orig_elf = tdir / "coreutils.orig.elf"
+        subprocess.run(
+            [mcopy, "-n", "-i", part_spec, "::/EFI/FERRUM/coreutils.elf", str(orig_elf)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        raw = orig_elf.read_bytes()
+        tampered_code, _ = tamper_elf_pt_load_mid(raw)
+        tampered_sig, _ = tamper_elf_sig1_byte(raw)
+        tampered_cap, _ = tamper_elf_app1_caps(raw)
+
+        files = [
+            (tdir / "coreutils.tampered.elf", tampered_code, "::/EFI/FERRUM/coreutils.elf"),
+            (tdir / "zz_badsig.elf", tampered_sig, "::/EFI/FERRUM/zz_badsig.elf"),
+            (tdir / "zz_badcap.elf", tampered_cap, "::/EFI/FERRUM/zz_badcap.elf"),
+        ]
+        for local_path, payload, fat_dest in files:
+            local_path.write_bytes(payload)
+            subprocess.run(
+                [mcopy, "-o", "-i", part_spec, str(local_path), fat_dest],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
 
 def run_case(
@@ -221,6 +358,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="FerrumOS Multi-Target QEMU Smoke Matrix")
     parser.add_argument("--image", default="target/ferrumos.img", help="Pfad zum GPT/FAT32-Image")
     parser.add_argument("--timeout", type=float, default=18.0, help="Timeout pro Lauf in Sekunden")
+    parser.add_argument(
+        "--filter",
+        default=None,
+        help="Nur Smoke-Cases ausführen, deren Name diesen Substring (case-insensitiv) enthält",
+    )
     args = parser.parse_args()
 
     img = Path(args.image)
@@ -777,6 +919,91 @@ def main() -> int:
                 drvkill_cmds,
             )
         )
+
+        # 6) A1278 Ed25519-Tamper-Negativtest (`[TD-27]` / #50):
+        #    Prüft auf einer isolierten Image-Kopie 1-Bit-Manipulationen an `PT_LOAD` (`coreutils.elf`),
+        #    `SIG1` (`zz_badsig.elf`) und `APP1` (`zz_badcap.elf`) Ende-zu-Ende über den Boot-Stack.
+        v_tamper = tmp / "vars-a1278-tamper.fd"
+        b_tamper = tmp / "boot-a1278-tamper.img"
+        shutil.copy2(ovmf_vars_src, v_tamper)
+        tamper_case_name = "a1278_elf_tamper (Ed25519 1-Bit-Tamper PT_LOAD + SIG1 + APP1) -smp 2"
+        if args.filter is None or args.filter.lower() in tamper_case_name.lower():
+            prepare_tampered_boot_image(img, b_tamper)
+        c_tamper = base_cmd(v_tamper, b_tamper, 2, kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+        ]
+        tamper_required = [
+            "[KERNEL]",
+            "[USB]",
+            "/boot/efi",
+            "[PROC-ERR] coreutils.elf Signatur-/W^X-Verifikation fehlgeschlagen: Ed25519 signature verification failed",
+            "[PROC-ERR] zz_badcap.elf Signatur-/W^X-Verifikation fehlgeschlagen: Ed25519 signature verification failed",
+            "[PROC-ERR] zz_badsig.elf Signatur-/W^X-Verifikation fehlgeschlagen: Ed25519 signature verification failed",
+            "[PROC] cpuutils.elf verified",
+            "[PROC] fsutils.elf verified",
+            "[PROC] hudutils.elf verified",
+            "[PROC] hwutils.elf verified",
+            "[PROC] kbdutils.elf verified",
+            "[PROC] procutils.elf verified",
+            "[PROC] shellutils.elf verified",
+            "[PROC] discovered 7 utilities",
+            "[PROC-ERR] coreutils.elf nicht geladen",
+            "Ring-3-Selbsttest uebersprungen",
+            "[SHELL] Ready on COM1",
+        ]
+        tamper_forbidden = [
+            "[PROC] coreutils.elf verified",
+            "[PROC] zz_badcap.elf verified",
+            "[PROC] zz_badsig.elf verified",
+            "[PROC] discovered 8 utilities",
+            "[PROC] discovered 9 utilities",
+            "[PROC] discovered 10 utilities",
+            "[RING3 mem]",
+            "[RING3 date]",
+            "[PROC] ring3 selftest OK",
+            "[PROC-ERR] cpuutils.elf",
+            "[PROC-ERR] fsutils.elf",
+            "[PROC-ERR] hudutils.elf",
+            "[PROC-ERR] hwutils.elf",
+            "[PROC-ERR] kbdutils.elf",
+            "[PROC-ERR] procutils.elf",
+            "[PROC-ERR] shellutils.elf",
+        ]
+        tamper_cmds: list[tuple[str, list[str]]] = [
+            ("utils", ["[UTILS] 7 Ring-3 Utility-ELFs", "cpuutils", "fsutils", "shellutils"]),
+            ("mem", ["[ERR] Unknown command: 'mem'"]),
+            ("run mem", ["[PROC] run 'mem': coreutils.elf nicht verifiziert/geladen"]),
+            (
+                "elfinfo /boot/efi/EFI/FERRUM/coreutils.elf",
+                [
+                    "[ELF-ERR] /boot/efi/EFI/FERRUM/coreutils.elf: "
+                    "Ed25519 signature verification failed"
+                ],
+            ),
+            ("ls /boot/efi/EFI/FERRUM | grep coreutils", ["coreutils.elf"]),
+        ]
+        cases.append(
+            (
+                tamper_case_name,
+                c_tamper,
+                tamper_required,
+                args.timeout,
+                tamper_forbidden,
+                tamper_cmds,
+            )
+        )
+
+        if args.filter is not None:
+            flt = args.filter.lower()
+            cases = [c for c in cases if flt in c[0].lower()]
+            if not cases:
+                print(f"Fehler: --filter '{args.filter}' traf keinen Smoke-Case.", file=sys.stderr)
+                return 1
 
         failed = 0
         for name, cmd, markers, to_s, forbidden, interactive in cases:
