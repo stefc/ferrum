@@ -147,21 +147,25 @@ mod tests {
     }
 
     fn load_repo_font(rel: &str) -> Vec<u8> {
+        static BUILD_ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(rel);
-        std::fs::read(&p).unwrap_or_else(|_| {
-            // Falls target/fonts noch nicht erzeugt wurde, on-the-fly erzeugen
-            let status = std::process::Command::new("python3")
-                .arg(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../scripts/build-fgf-fonts.py"),
-                )
-                .status()
-                .expect("build-fgf-fonts.py konnte nicht gestartet werden");
-            assert!(status.success(), "build-fgf-fonts.py fehlgeschlagen");
-            std::fs::read(&p).expect("generierte Font-Datei nicht lesbar")
-        })
+        // Genau einmal serialisiert prüfen/erzeugen (verhindert parallele Schreib-Races
+        // zwischen Host-Tests, wenn `target/fonts/` auf CI-Runnern noch leer ist).
+        BUILD_ONCE.get_or_init(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let boot = root.join("target/fonts/boot.fgf");
+            let jb = root.join("target/fonts/jetbrains-mono.fgf");
+            if !boot.exists() || !jb.exists() {
+                let status = std::process::Command::new("python3")
+                    .arg(root.join("scripts/build-fgf-fonts.py"))
+                    .status()
+                    .expect("build-fgf-fonts.py konnte nicht gestartet werden");
+                assert!(status.success(), "build-fgf-fonts.py fehlgeschlagen");
+            }
+        });
+        std::fs::read(&p).expect("generierte Font-Datei nicht lesbar")
     }
 
     #[test]
