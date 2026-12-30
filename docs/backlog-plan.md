@@ -358,27 +358,17 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   absichern (Detailplan: [`docs/research/kernel-bootlog-plan.md`](research/kernel-bootlog-plan.md),
   Visualisierung:
   [`assets/kernel-bootlog-sequence.png`](../assets/kernel-bootlog-sequence.png)).
-- [ ] **`[UX-13]` `bootchart` mit Unicode-Block-Glyphen (`U+2580..=U+2595`) & prozeduralem Zell-Renderer
-  (Aufwand `S`):** ([#59](https://github.com/stefc/ferrum/issues/59))
-  Aktuell zeichnet `applet_bootchart` in [`crates/coreutils/src/main.rs`](../crates/coreutils/src/main.rs)
-  (sowie [`crates/kernel/src/shell/bootchart.rs`](../crates/kernel/src/shell/bootchart.rs)) die
-  40-Spalten-Phasenbalken grob mit ASCII-`#`- und `.`-Zeichen, während
-  [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) neben `106` Spline-Glyphen
-  bisher nur 15 prozedurale Box-Drawing-Zeichen (`draw_box_drawing_char_clipped`) kennt und
-  Unicode-Block-Elemente auf Leerzeichen abbildet. *Ziel:* Ein neues, host-testbares Teilmodul
-  `crates/kernel/src/graphics/block_glyphs.rs` (`~120 LOC`, entlastet `atlas.rs` gemäß `[TD-12]`) rendert
-  Unicode-Block-Elemente (`U+2580..=U+2595`: horizontale/vertikale Achtel-Blöcke `▏..█`/`▁..▇`, `▀`, `▐` sowie
-  Track-Schattierungen `░`/`▒`/`▓`) pixelgenau Kante-zu-Kante über die volle `cell_w × cell_h`-Zelle mit
-  vollem Subpixel-Scroll-Clipping, `0 B` zusätzlichem Atlas-RAM und `0 ms` Boot-Prebake-Overhead.
-  `applet_bootchart` (und `format_bootchart`) nutzt diese Block-Glyphen für `8×` feinere Sub-Cell-Balken
-  (`40 × 8 = 320` Stufen, eingerahmt von `│...│`, `<= 94` sichtbare Spalten) mit einem `░`-Track und
-  dauerabhängiger ANSI-256-Farbskala (`< 100 ms` Cyan, `100–249 ms` Amber, `>= 250 ms` Ember) sowie einem
-  `--ascii`-Fallback für Pipes und reine ASCII-Logs (ergänzt `[UX-12]` /
-  [#58](https://github.com/stefc/ferrum/issues/58) und `M13` `FeTerm` /
-  [#26](https://github.com/stefc/ferrum/issues/26)). Host-Unit-Tests sowie die QEMU-Smoke-Matrix sichern das
-  Rendering samt `bootchart --ascii` ohne Regression auf `A1181`–`A1502` ab (Detailplan:
-  [`docs/research/bootchart-block-glyphs-plan.md`](research/bootchart-block-glyphs-plan.md), Visualisierung:
-  [`assets/bootchart-block-glyphs-blueprint.png`](../assets/bootchart-block-glyphs-blueprint.png)).
+- [x] **`[UX-13]` Erweitertes `bootchart`-Applet (runder Rahmen, `│`/`├┤`/`├─┤`-Balken, Gradienten-Badges,
+  `1,0 s`-Zeitachse, Komma-Format, Bootloader-Zeit & `--json`/`--yaml`, Aufwand `S`):**
+  ([#59](https://github.com/stefc/ferrum/issues/59))
+  *Umgesetzt in #59 (`feature/bootchart-ui`):* `BootStageTimeline` umfasst jetzt alle `14` Bootphasen ab
+  `[BOO] Bootloader` (`end_us: u64` in `BootchartWire` `540 B`), der prozedurale Box-Drawing-Renderer liegt
+  geteilt in `graphics/box_drawing.rs` (inkl. `SGR 53` `capped_vertical` und `SGR 48:8:1:...`
+  Pixel-Gradienten in `atlas.rs` und `feterm/render.rs`), und `applet_bootchart` liefert eine
+  `92`-Spalten-Karte mit `[BOO]`..`[GUI]`-Badges, `1,0 s`-Raster, Komma-Format sowie Plain-`--json`/`--yaml`
+  und `--ascii` (Detailplan:
+  [`docs/research/bootchart-block-glyphs-plan.md`](research/bootchart-block-glyphs-plan.md), Mock:
+  [`assets/bootchart-mock.png`](../assets/bootchart-mock.png)).
 - [ ] **`[UX-09]` Cleanroom-Shell-Befehl `uname` (`-a`/`-A`/`-s`/`-r`/`-v`/`-m`/`-p`/`-i`/`-o`) &
   `ϜerrumΩΣ`-Glyphen im Terminal-`GlyphAtlas` (Aufwand `S`):**
   ([#11](https://github.com/stefc/ferrum/issues/11))

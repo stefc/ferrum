@@ -387,8 +387,22 @@ def main() -> int:
                     "MacBookPro9,2",
                 ],
             ),
-            ("bootchart", ["Kernel-Ready", "HUD/Atlas-Bake", "UI-Settled"]),
-            ("bootchart --ascii", ["Kernel-Ready", "HUD/Atlas-Bake", "UI-Settled"]),
+            (
+                "bootchart",
+                ["Bootloader", "HUD/Atlas-Bake", "UI-Settled", "0,0 s"],
+            ),
+            (
+                "bootchart --ascii",
+                ["[BOO]", "Bootloader", "Kernel-Ready", "HUD/Atlas-Bake", "UI-Settled", "0,0 s"],
+            ),
+            (
+                "bootchart --json",
+                ['"schema_version": 1', '"code": "BOO"', '"name": "Kernel-Ready"'],
+            ),
+            (
+                "bootchart --yaml",
+                ["schema_version: 1", "code: BOO", "name: Kernel-Ready"],
+            ),
             ("cat /boot/efi/EFI/FERRUM/FONTS/jetbrains-mono.fgf | xxd | head 2", ["00000000:"]),
             ("cat /boot/efi/EFI/BOOT/kernel.a1278 | xxd | head 2", ["00000000:"]),
             (

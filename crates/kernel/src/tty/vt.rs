@@ -5,12 +5,14 @@
 /// RGB-Farbtripel `(R, G, B)`.
 pub type Rgb = (u8, u8, u8);
 
-/// Aufgelöster Darstellungsstil `(fg, bg, bold)`.
+/// Aufgelöster Darstellungsstil `(fg, bg, bg_grad_end, bold, overline)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedStyle {
     pub fg: Rgb,
     pub bg: Option<Rgb>,
+    pub bg_grad_end: Option<Rgb>,
     pub bold: bool,
+    pub overline: bool,
 }
 
 /// Aktiver Zeichenstil aus dem ANSI-SGR-Zustand.
@@ -18,9 +20,11 @@ pub struct ResolvedStyle {
 pub struct TtyStyle {
     pub fg: Rgb,
     pub bg: Option<Rgb>,
+    pub bg_grad_end: Option<Rgb>,
     pub bold: bool,
     pub dim: bool,
     pub inverse: bool,
+    pub overline: bool,
 }
 
 /// Standard-Vordergrundfarbe im Smoked-Paper-Glass-Terminal.
@@ -33,18 +37,21 @@ impl TtyStyle {
         Self {
             fg: DEFAULT_FG_RGB,
             bg: None,
+            bg_grad_end: None,
             bold: false,
             dim: false,
             inverse: false,
+            overline: false,
         }
     }
 
-    /// Liefert die effektiv zu rendernde `(fg, bg, bold)`-Kombination unter
+    /// Liefert die effektiv zu rendernde `(fg, bg, bg_grad_end, bold, overline)`-Kombination unter
     /// Berücksichtigung von `dim` und `inverse`.
     #[inline]
     pub const fn resolve(self) -> ResolvedStyle {
         let mut fg = self.fg;
         let mut bg = self.bg;
+        let mut bg_grad_end = self.bg_grad_end;
         if self.dim {
             fg = (
                 ((fg.0 as u16 * 62) / 100) as u8,
@@ -58,12 +65,15 @@ impl TtyStyle {
                 None => DEFAULT_BG_RGB,
             };
             bg = Some(fg);
+            bg_grad_end = None;
             fg = old_bg;
         }
         ResolvedStyle {
             fg,
             bg,
+            bg_grad_end,
             bold: self.bold,
+            overline: self.overline,
         }
     }
 }
@@ -289,11 +299,11 @@ impl VtParser {
                     self.csi_has_digit = true;
                     VtEvent::None
                 }
-                b';' => {
+                b';' | b':' => {
                     self.push_csi_param();
                     VtEvent::None
                 }
-                b':' | b'?' => VtEvent::None,
+                b'?' => VtEvent::None,
                 0x40..=0x7E => {
                     if self.csi_has_digit || self.csi_count > 0 {
                         self.push_csi_param();
@@ -361,10 +371,21 @@ impl VtParser {
                 27 => self.style.inverse = false,
                 30..=37 => self.style.fg = ansi_16_rgb((p - 30) as u8),
                 39 => self.style.fg = DEFAULT_FG_RGB,
-                40..=47 => self.style.bg = Some(ansi_16_rgb((p - 40) as u8)),
-                49 => self.style.bg = None,
+                40..=47 => {
+                    self.style.bg = Some(ansi_16_rgb((p - 40) as u8));
+                    self.style.bg_grad_end = None;
+                }
+                49 => {
+                    self.style.bg = None;
+                    self.style.bg_grad_end = None;
+                }
+                53 => self.style.overline = true,
+                55 => self.style.overline = false,
                 90..=97 => self.style.fg = ansi_16_rgb((p - 90 + 8) as u8),
-                100..=107 => self.style.bg = Some(ansi_16_rgb((p - 100 + 8) as u8)),
+                100..=107 => {
+                    self.style.bg = Some(ansi_16_rgb((p - 100 + 8) as u8));
+                    self.style.bg_grad_end = None;
+                }
                 38 | 48 => {
                     let is_fg = p == 38;
                     if i + 2 < self.csi_count && self.csi_params[i + 1] == 5 {
@@ -373,6 +394,7 @@ impl VtParser {
                             self.style.fg = rgb;
                         } else {
                             self.style.bg = Some(rgb);
+                            self.style.bg_grad_end = None;
                         }
                         i += 2;
                     } else if i + 4 < self.csi_count && self.csi_params[i + 1] == 2 {
@@ -385,8 +407,28 @@ impl VtParser {
                             self.style.fg = rgb;
                         } else {
                             self.style.bg = Some(rgb);
+                            self.style.bg_grad_end = None;
                         }
                         i += 4;
+                    } else if !is_fg
+                        && i + 8 < self.csi_count
+                        && self.csi_params[i + 1] == 8
+                        && self.csi_params[i + 2] == 1
+                    {
+                        // Ferrum-Erweiterung: `48:8:1:r0:g0:b0:r1:g1:b1` (zellsegmentierter Pixel-Gradient).
+                        let c0 = (
+                            self.csi_params[i + 3].min(255) as u8,
+                            self.csi_params[i + 4].min(255) as u8,
+                            self.csi_params[i + 5].min(255) as u8,
+                        );
+                        let c1 = (
+                            self.csi_params[i + 6].min(255) as u8,
+                            self.csi_params[i + 7].min(255) as u8,
+                            self.csi_params[i + 8].min(255) as u8,
+                        );
+                        self.style.bg = Some(c0);
+                        self.style.bg_grad_end = Some(c1);
+                        i += 8;
                     }
                 }
                 _ => {}

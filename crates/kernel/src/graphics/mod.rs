@@ -8,6 +8,7 @@
 ))]
 pub mod atlas;
 pub mod block_glyphs;
+pub mod box_drawing;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod diag;
 pub mod fgf_cache;

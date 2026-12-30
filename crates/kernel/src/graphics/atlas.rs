@@ -280,28 +280,6 @@ impl Default for GlyphAtlas {
     }
 }
 
-/// Prüft, ob `ch` ein unterstütztes Unicode-/Nerd-Font-Rahmenzeichen ist.
-#[inline]
-pub const fn is_box_drawing_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '─' | '│'
-            | '┌'
-            | '┐'
-            | '└'
-            | '┘'
-            | '╭'
-            | '╮'
-            | '╰'
-            | '╯'
-            | '├'
-            | '┤'
-            | '┬'
-            | '┴'
-            | '┼'
-    )
-}
-
 /// Rendert ein Unicode-Rahmenzeichen nahtlos Kante-zu-Kante über die volle `cell_w × cell_h`-Zelle
 /// (ohne Lücken zwischen benachbarten Zellen auf `12×26`, `24×52`, `10×22` und `20×44 px`).
 #[allow(clippy::too_many_arguments)]
@@ -353,168 +331,24 @@ fn draw_box_drawing_char_clipped(
     fg_rgb: (u8, u8, u8),
     bold: bool,
 ) -> bool {
-    if !is_box_drawing_char(ch) {
-        return false;
-    }
-    let key_rgb = ferrum_hal::gpu::SPRITE_DEFAULT_COLOR_KEY & 0x00FF_FFFF;
-    let cw = cell_w as f32;
-    let ch_f = cell_h as f32;
-    let cx = cw * 0.5;
-    let cy = ch_f * 0.5;
-    // Strichstärke proportional zur Zellgröße (~1,2 px Non-Retina / ~2,4 px Retina).
-    let stroke_r = (cw * if bold { 0.095 } else { 0.062 }).max(0.65);
-    let corner_r = (cw * 0.42).max(2.0);
-    let y_start = start_y.max(clip_y_min as i32);
-    let y_end = (start_y + cell_h as i32).min(clip_y_max.min(panel_h) as i32);
-    if y_start >= y_end {
-        return true;
-    }
-    let x_end = (start_x + cell_w).min(panel_w);
-
-    for py_i in y_start..y_end {
-        let py_abs = py_i as usize;
-        let ly = (py_i - start_y) as f32 + 0.5;
-        let row = py_abs * sprite_stride_px;
-        for px_abs in start_x..x_end {
-            let idx = row + px_abs;
-            if idx >= sprite_buf.len() {
-                continue;
-            }
-            let lx = (px_abs - start_x) as f32 + 0.5;
-            let dx = lx - cx;
-            let dy = ly - cy;
-            let adx = if dx < 0.0 { -dx } else { dx };
-            let ady = if dy < 0.0 { -dy } else { dy };
-
-            let dist = match ch {
-                '─' => ady,
-                '│' => adx,
-                '┼' => adx.min(ady),
-                '├' => adx.min(if lx >= cx - stroke_r { ady } else { 999.0 }),
-                '┤' => adx.min(if lx <= cx + stroke_r { ady } else { 999.0 }),
-                '┬' => ady.min(if ly >= cy - stroke_r { adx } else { 999.0 }),
-                '┴' => ady.min(if ly <= cy + stroke_r { adx } else { 999.0 }),
-                '┌' => {
-                    let dh = if lx >= cx - stroke_r { ady } else { 999.0 };
-                    let dv = if ly >= cy - stroke_r { adx } else { 999.0 };
-                    dh.min(dv)
-                }
-                '┐' => {
-                    let dh = if lx <= cx + stroke_r { ady } else { 999.0 };
-                    let dv = if ly >= cy - stroke_r { adx } else { 999.0 };
-                    dh.min(dv)
-                }
-                '└' => {
-                    let dh = if lx >= cx - stroke_r { ady } else { 999.0 };
-                    let dv = if ly <= cy + stroke_r { adx } else { 999.0 };
-                    dh.min(dv)
-                }
-                '┘' => {
-                    let dh = if lx <= cx + stroke_r { ady } else { 999.0 };
-                    let dv = if ly <= cy + stroke_r { adx } else { 999.0 };
-                    dh.min(dv)
-                }
-                // Abgerundete Ecken: Viertelkreisbogen + gerade Verlängerungen bis exakt an den Zellrand!
-                '╭' => {
-                    let ox = cx + corner_r;
-                    let oy = cy + corner_r;
-                    if lx <= ox && ly <= oy {
-                        let rx = lx - ox;
-                        let ry = ly - oy;
-                        let d_arc = sqrt_f32(rx * rx + ry * ry) - corner_r;
-                        if d_arc < 0.0 {
-                            -d_arc
-                        } else {
-                            d_arc
-                        }
-                    } else if lx > ox && ly <= oy {
-                        ady
-                    } else if lx <= ox && ly > oy {
-                        adx
-                    } else {
-                        999.0
-                    }
-                }
-                '╮' => {
-                    let ox = cx - corner_r;
-                    let oy = cy + corner_r;
-                    if lx >= ox && ly <= oy {
-                        let rx = lx - ox;
-                        let ry = ly - oy;
-                        let d_arc = sqrt_f32(rx * rx + ry * ry) - corner_r;
-                        if d_arc < 0.0 {
-                            -d_arc
-                        } else {
-                            d_arc
-                        }
-                    } else if lx < ox && ly <= oy {
-                        ady
-                    } else if lx >= ox && ly > oy {
-                        adx
-                    } else {
-                        999.0
-                    }
-                }
-                '╰' => {
-                    let ox = cx + corner_r;
-                    let oy = cy - corner_r;
-                    if lx <= ox && ly >= oy {
-                        let rx = lx - ox;
-                        let ry = ly - oy;
-                        let d_arc = sqrt_f32(rx * rx + ry * ry) - corner_r;
-                        if d_arc < 0.0 {
-                            -d_arc
-                        } else {
-                            d_arc
-                        }
-                    } else if lx > ox && ly >= oy {
-                        ady
-                    } else if lx <= ox && ly < oy {
-                        adx
-                    } else {
-                        999.0
-                    }
-                }
-                '╯' => {
-                    let ox = cx - corner_r;
-                    let oy = cy - corner_r;
-                    if lx >= ox && ly >= oy {
-                        let rx = lx - ox;
-                        let ry = ly - oy;
-                        let d_arc = sqrt_f32(rx * rx + ry * ry) - corner_r;
-                        if d_arc < 0.0 {
-                            -d_arc
-                        } else {
-                            d_arc
-                        }
-                    } else if lx < ox && ly >= oy {
-                        ady
-                    } else if lx >= ox && ly < oy {
-                        adx
-                    } else {
-                        999.0
-                    }
-                }
-                _ => 999.0,
-            };
-
-            let cov = clamp_f32(stroke_r + 0.5 - dist, 0.0, 1.0);
-            if cov <= 0.01 {
-                continue;
-            }
-            let bg = sprite_buf[idx];
-            let inv = 1.0 - cov;
-            let r = (fg_rgb.0 as f32 * cov + ((bg >> 16) & 0xFF) as f32 * inv + 0.5) as u32;
-            let g = (fg_rgb.1 as f32 * cov + ((bg >> 8) & 0xFF) as f32 * inv + 0.5) as u32;
-            let b = (fg_rgb.2 as f32 * cov + (bg & 0xFF) as f32 * inv + 0.5) as u32;
-            let mut packed = (r.min(255) << 16) | (g.min(255) << 8) | b.min(255);
-            if packed == key_rgb {
-                packed ^= 1;
-            }
-            sprite_buf[idx] = packed;
-        }
-    }
-    true
+    crate::graphics::box_drawing::draw_box_drawing_char_clipped(
+        sprite_buf,
+        sprite_stride_px,
+        panel_w,
+        panel_h,
+        crate::graphics::box_drawing::BoxGlyphParams {
+            ch,
+            start_x,
+            start_y,
+            clip_y_min,
+            clip_y_max,
+            cell_w,
+            cell_h,
+            fg_rgb,
+            bold,
+            capped_vertical: false,
+        },
+    )
 }
 
 impl GlyphAtlas {
