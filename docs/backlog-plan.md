@@ -130,25 +130,16 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   ausgenommen und dauerhaft `R+X` in `KERNEL_EFI_PML4` gemappt. *Ziel:* Gezielter `nvram`-Schreibtest nach
   Stufe-B-Reclaim auf `A1278`/`A1425`/`A1502` sowie optionale `#PF`-Recovery innerhalb `EfiRuntimeCallGuard`
   für fehlerhafte Firmware-Aufrufe.
-- [ ] **`[TD-27]` Automatisierter QEMU-Tamper-Negativtest für Ed25519-signierte Ring-3-Utilities
+- [x] **`[TD-27]` Automatisierter QEMU-Tamper-Negativtest für Ed25519-signierte Ring-3-Utilities
   (`EFI/FERRUM/*.elf`):** ([#50](https://github.com/stefc/ferrum/issues/50))
-  Die Ed25519- und `W^X`-Prüfung signierter Ring-3-Binaries (`PT_NOTE` `SIG1`/`APP1`) ist in
-  [`crates/common/src/uelf.rs`](../crates/common/src/uelf.rs) und
-  [`crates/kernel/src/proc/elf_cache.rs`](../crates/kernel/src/proc/elf_cache.rs) zwar immer aktiv und per
-  Host-Unit-Test abgesichert, doch [`scripts/smoke-test-qemu.py`](../scripts/smoke-test-qemu.py) prüft beim
-  Boot über `/boot/efi/EFI/FERRUM/*.elf` bislang ausschließlich den Gut-Fall (`8` gültig signierte Utilities).
-  *Ziel:* Ein isolierter QEMU-Negativtest-Case (`a1278_elf_tamper`) kopiert das GPT/FAT32-Boot-Image in ein
-  temporäres Arbeitsverzeichnis und injiziert per `mcopy` gezielte 1-Bit-Flips (`^= 0x01`) in das
-  `.text`-`PT_LOAD`-Segment von `coreutils.elf` sowie in `SIG1`-Signatur- und `APP1`-Capability-Felder
-  zusätzlicher Test-ELFs, ohne `target/esp/` oder `target/ferrumos.img` zu verändern.
-  [`boot_discover_and_selftest_utilities`](../crates/kernel/src/shell/proc_cmds.rs) muss die manipulierten
-  Binaries deterministisch mit `Ed25519 signature verification failed` (`UserElfError::InvalidSignature`) vor
-  jeder Ring-3-Ausführung abweisen, den `coreutils`-Selbsttest kontrolliert überspringen und mit den übrigen
-  `7` intakten Utilities panic-frei bis ins Forge-Glass-HUD booten. Interaktive `COM1`-Assertions (`utils`,
-  `mem`, `run mem`, `elfinfo /boot/efi/EFI/FERRUM/coreutils.elf`) sichern Ende-zu-Ende ab, dass keine
-  manipulierten Befehle in `CommandRegistry` gelangen (ergänzt Kernel-`PT_NOTE`
-  [#38](https://github.com/stefc/ferrum/issues/38) und PE-Bootloader-Signatur
-  [#10](https://github.com/stefc/ferrum/issues/10); Detailplan:
+  *Umgesetzt in #50 (`feature/td-27-qemu-tamper-test`):*
+  [`scripts/smoke-test-qemu.py`](../scripts/smoke-test-qemu.py) enthält den neuen Negativtest-Case
+  `a1278_elf_tamper` samt `--filter`-Option und `Makefile`-Target `make test-qemu-tamper`. Auf einer
+  isolierten Image-Kopie im `TemporaryDirectory` injiziert `prepare_tampered_boot_image` per `mcopy` drei
+  1-Bit-Flips (`PT_LOAD` in `coreutils.elf`, `SIG1` in `zz_badsig.elf`, `APP1`-Capabilities in
+  `zz_badcap.elf`) und verifiziert Ende-zu-Ende über `COM1`, dass alle drei manipulierten ELFs vor jeder
+  Ring-3-Ausführung mit `Ed25519 signature verification failed` abgelehnt werden, die übrigen `7` Utilities
+  panic-frei laden und `utils`/`mem`/`run mem`/`elfinfo`/`ls | grep` bestehen (Detailplan:
   [`docs/research/user-elf-tamper-test-plan.md`](research/user-elf-tamper-test-plan.md)).
 - [ ] **`[TD-20]` `x2APIC`- & Broadwell-`INTR_REMAP`-Support (`A1502`/`A1708`):**
   ([#44](https://github.com/stefc/ferrum/issues/44))

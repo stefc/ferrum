@@ -157,6 +157,14 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.txt | head -n 40
   `mcopy -i /tmp/tampered.img@@1048576 ::/EFI/BOOT/kernel.a1278 /tmp/k`, Byte `120` (im
   LZ4-Payload nach dem 88-B-Header) mit `^= 0x01` kippen, zurückkopieren und QEMU starten → es
   darf **kein** `K`-Byte auf `COM1` erscheinen (Abbruch vor dem Entpacken).
+- **Automatisierter Ring-3-Utility-Tamper-Negativtest (`EFI/FERRUM/*.elf`, `[TD-27]`):**
+  `make test-qemu-tamper` (bzw.
+  `python3 scripts/smoke-test-qemu.py --image target/ferrumos.img --filter tamper`, auch Teil von
+  `make test-qemu-smoke`) kopiert `target/ferrumos.img` isoliert in ein temporäres Verzeichnis,
+  injiziert per `mcopy` drei 1-Bit-Flips (`PT_LOAD` in `coreutils.elf`, `SIG1` in `zz_badsig.elf`,
+  `APP1`-Capabilities in `zz_badcap.elf`) und verifiziert Ende-zu-Ende über `COM1`, dass alle drei
+  ELFs mit `Ed25519 signature verification failed` abgelehnt werden, während die übrigen `7`
+  Utilities sauber ins HUD starten.
 
 ## 7. Dual-Partition-`FAT32`+`exFAT`-USB-Test in QEMU (ohne Root)
 
