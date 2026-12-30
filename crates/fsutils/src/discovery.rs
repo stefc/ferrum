@@ -1,0 +1,170 @@
+//! Discovery-Tabelle (`__discover`) aller `fsutils`-Dateisystem-Befehle.
+
+use ferrum_user_rt::discovery::publish_and_exit;
+use ferrum_user_rt::uabi::{
+    CommandCategory, CommandDescriptor, CompletionKind, CAP_BIT_TTY_OUT, CAP_BIT_VFS_ADMIN,
+    CAP_BIT_VFS_CHDIR, CAP_BIT_VFS_RO, CAP_BIT_VFS_RW,
+};
+
+const CAPS_RO: u32 = CAP_BIT_TTY_OUT | CAP_BIT_VFS_RO;
+const CAPS_CHDIR: u32 = CAP_BIT_TTY_OUT | CAP_BIT_VFS_RO | CAP_BIT_VFS_CHDIR;
+const CAPS_RW: u32 = CAP_BIT_TTY_OUT | CAP_BIT_VFS_RO | CAP_BIT_VFS_RW;
+const CAPS_ADMIN: u32 = CAP_BIT_TTY_OUT | CAP_BIT_VFS_RO | CAP_BIT_VFS_ADMIN;
+
+static FS_COMMANDS: &[CommandDescriptor] = &[
+    CommandDescriptor::new(
+        "pwd",
+        1,
+        CommandCategory::Fs,
+        CompletionKind::None,
+        0,
+        CAPS_RO,
+        "pwd",
+        "",
+    ),
+    CommandDescriptor::new(
+        "cd",
+        2,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_CHDIR,
+        "cd [path|-]",
+        "",
+    ),
+    CommandDescriptor::new(
+        "ls",
+        3,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RO,
+        "ls [-l|-a] [path]",
+        "",
+    ),
+    CommandDescriptor::new(
+        "cat",
+        4,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RO,
+        "cat <file> [-n] [--head N] [--hex]",
+        "",
+    ),
+    CommandDescriptor::new(
+        "stat",
+        5,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RO,
+        "stat <path>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "df",
+        6,
+        CommandCategory::Fs,
+        CompletionKind::None,
+        0,
+        CAPS_RO,
+        "df",
+        "",
+    ),
+    CommandDescriptor::new(
+        "mount",
+        7,
+        CommandCategory::Fs,
+        CompletionKind::BlockDevice,
+        0,
+        CAPS_ADMIN,
+        "mount [--ro|--rw] <part> <mp>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "umount",
+        8,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_ADMIN,
+        "umount <mp>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "cp",
+        9,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RW,
+        "cp <src> <dst>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "mv",
+        10,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RW,
+        "mv <src> <dst>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "mkdir",
+        11,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RW,
+        "mkdir <dir>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "touch",
+        12,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RW,
+        "touch <file>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "write",
+        13,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RW,
+        "write <file> <txt>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "rm",
+        14,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RW,
+        "rm <file>",
+        "",
+    ),
+    CommandDescriptor::new(
+        "rmdir",
+        15,
+        CommandCategory::Fs,
+        CompletionKind::VfsPath,
+        0,
+        CAPS_RW,
+        "rmdir <dir>",
+        "",
+    ),
+];
+
+#[no_mangle]
+pub extern "C" fn applet_discover() -> ! {
+    publish_and_exit(FS_COMMANDS)
+}

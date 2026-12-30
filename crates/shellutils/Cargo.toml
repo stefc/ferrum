@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Ed25519-signiertes Multi-Entry Ring-3 Binary shellutils.elf (help, clear, tty, history, utils, grep, head, tail, wc, xxd)"
 
+[lib]
+name = "ferrum_shellutils"
+path = "src/lib.rs"
+
 [[bin]]
 name = "shellutils"
 path = "src/main.rs"
