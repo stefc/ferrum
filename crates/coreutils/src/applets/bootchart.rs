@@ -493,26 +493,15 @@ pub extern "C" fn applet_bootchart() -> ! {
                 }
             }
             badge[4] = b']';
+            let _ = write!(out, "\x1b[1;38;2;{};{};{}m", fg.0, fg.1, fg.2);
             for (k, &ch_b) in badge.iter().enumerate() {
                 let s0 = lerp_rgb(c0, c1, k, 5);
                 let s1 = lerp_rgb(c0, c1, k + 1, 5);
                 let sm = lerp_rgb(c0, c1, k * 2 + 1, 10);
                 let _ = write!(
                     out,
-                    "\x1b[1;38;2;{};{};{};48;2;{};{};{};48:8:1:{}:{}:{}:{}:{}:{}m{}",
-                    fg.0,
-                    fg.1,
-                    fg.2,
-                    sm.0,
-                    sm.1,
-                    sm.2,
-                    s0.0,
-                    s0.1,
-                    s0.2,
-                    s1.0,
-                    s1.1,
-                    s1.2,
-                    ch_b as char
+                    "\x1b[48;2;{};{};{}m\x1b[48:8:1:{}:{}:{}:{}:{}:{}m{}",
+                    sm.0, sm.1, sm.2, s0.0, s0.1, s0.2, s1.0, s1.1, s1.2, ch_b as char
                 );
             }
             let _ = write!(
@@ -541,9 +530,9 @@ pub extern "C" fn applet_bootchart() -> ! {
         prev_us = end_us;
     }
 
-    // Footer-Zeile 1: Legende + Achsenlinie mit 1,0-s-Ticks
+    // Footer-Zeile 1: Achsenlinie mit 1s-Ticks (40 Leerzeichen + 48 Plot-Spalten -> exakt 92 Spalten)
     if ascii {
-        let _ = write!(out, "| Dauer: | <67ms ++ <133ms +-+ Spanne    ");
+        let _ = write!(out, "|                                         ");
         for i in 0..PLOT_W {
             if i == 0 || (cols_per_sec > 0 && i % cols_per_sec == 0) {
                 let _ = write!(out, "+");
@@ -555,7 +544,7 @@ pub extern "C" fn applet_bootchart() -> ! {
     } else {
         let _ = write!(
             out,
-            "\x1b[38;5;173m│\x1b[0m \x1b[38;2;150;162;182mDauer: \x1b[53m│\x1b[55m <67ms \x1b[53m├┤\x1b[55m <133ms \x1b[53m├─┤\x1b[55m Spanne\x1b[0m    "
+            "\x1b[38;5;173m│\x1b[0m                                         "
         );
         for i in 0..PLOT_W {
             if i == 0 {
@@ -568,8 +557,9 @@ pub extern "C" fn applet_bootchart() -> ! {
         }
         let _ = writeln!(out, "\x1b[0m \x1b[38;5;173m│\x1b[0m");
     }
+    let _ = out.flush_stdout();
 
-    // Footer-Zeile 2: Zeitachsen-Labels (`0,0 s`, `1,0 s`, ...)
+    // Footer-Zeile 2: Zeitachsen-Labels (`0s`, `1s`, `2s`, ...)
     let mut axis_lbl = [b' '; PLOT_W];
     let max_sec = axis_max_us / 1_000_000;
     let mut s = 0u64;
@@ -581,7 +571,7 @@ pub extern "C" fn applet_bootchart() -> ! {
                 buf: &mut lbuf,
                 len: 0,
             };
-            let _ = write!(lf, "{},0 s", s);
+            let _ = write!(lf, "{}s", s);
             let len = lf.len;
             if pos + len <= PLOT_W {
                 axis_lbl[pos..pos + len].copy_from_slice(&lbuf[..len]);
@@ -593,7 +583,7 @@ pub extern "C" fn applet_bootchart() -> ! {
     if ascii {
         let _ = writeln!(
             out,
-            "| Zeitachse (RDTSC | 1,0 s Raster)       {} |",
+            "| Zeitachse (RDTSC | 1s Raster)           {} |",
             axis_str
         );
         let _ = write!(out, "+");
@@ -604,7 +594,7 @@ pub extern "C" fn applet_bootchart() -> ! {
     } else {
         let _ = writeln!(
             out,
-            "\x1b[38;5;173m│\x1b[0m \x1b[38;2;150;162;182mZeitachse (RDTSC · 1,0 s Raster)\x1b[0m       \x1b[38;5;222m{}\x1b[0m \x1b[38;5;173m│\x1b[0m",
+            "\x1b[38;5;173m│\x1b[0m \x1b[38;2;150;162;182mZeitachse (RDTSC · 1s Raster)\x1b[0m           \x1b[38;5;222m{}\x1b[0m \x1b[38;5;173m│\x1b[0m",
             axis_str
         );
         let _ = write!(out, "\x1b[38;5;173m╰");

@@ -531,11 +531,11 @@ def main() -> int:
             ),
             (
                 "bootchart",
-                ["Bootloader", "HUD/Atlas-Bake", "UI-Settled", "0,0 s"],
+                ["Bootloader", "HUD/Atlas-Bake", "UI-Settled", "0s"],
             ),
             (
                 "bootchart --ascii",
-                ["[BOO]", "Bootloader", "Kernel-Ready", "HUD/Atlas-Bake", "UI-Settled", "0,0 s"],
+                ["[BOO]", "Bootloader", "Kernel-Ready", "HUD/Atlas-Bake", "UI-Settled", "0s"],
             ),
             (
                 "bootchart --json",
