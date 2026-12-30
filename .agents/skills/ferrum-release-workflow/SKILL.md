@@ -251,7 +251,9 @@ Zurück auf Branch `dev`:
      (`magick assets/ferrum.png -modulate 100,100,<hue_faktor> /tmp/ferrum-next.png`), visuell + per HSL
      gegen Vorgänger und `assets/icons.webp` prüfen und erst dann nach `assets/ferrum.png` übernehmen.
 3. **Gezielt committen & pushen:** Nur `Cargo.toml`, `Cargo.lock`, `scripts/make-usb-img.sh`,
-   `scripts/update-usb-efi.sh` und `assets/ferrum.png` stagen, committen und auf `dev` pushen.
+   `scripts/update-usb-efi.sh` und `assets/ferrum.png` stagen, committen und auf `dev` pushen. Dabei
+   `git add`, `git commit` und `git push` als **getrennte, prefix-matchbare Befehle** (ohne `&&`-Kette)
+   ausführen, damit Auto-Approval greift und kein Permission-Timeout entsteht.
    - Bei parallelen lokalen Commits/Edits auf `dev` den 5-Datei-Bump in einem losgelösten Worktree
      (`git worktree add --detach /tmp/ferrum-bump origin/dev`) committen, direkt nach `origin/dev`
      pushen und das Worktree danach mit `git worktree remove --force /tmp/ferrum-bump` aufräumen.

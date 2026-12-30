@@ -48,6 +48,10 @@ Helium-Modell und Titel (z. B. `#76 [Medium/Low · Helium (Low)] ipcbench-Ausgab
 vielen offenen `ready`-Issues (z. B. > 20) sortiere die neuesten bzw. höchstpriorisierten zuerst oder frage
 in übersichtlichen Blöcken. Beginne erst nach der Auswahl mit der Planung.
 
+*(Falls der Nutzer bereits konkrete Issue-Nummern nennt, z. B. `refine #17, #64`, direkt diese prüfen:
+Tickets, die bereits `Refined` sind, nicht überschreiben sondern melden, und nur die verbleibenden
+`ready`-Tickets ohne erneute Rückfrage planen.)*
+
 ## 3. Planung per Gemini-Helium-Subagent (Effort-Mapping)
 
 Für jedes vom Nutzer bestätigte Ticket wird ein Subagent über `invoke_subagent` gestartet (`TypeName:

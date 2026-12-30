@@ -488,6 +488,11 @@ Buchthemen: [`docs/topics/v0.13.0.md`](topics/v0.13.0.md), Top-5-Tech-Debts als 
 - [ ] Eingebaute Befehle nach `uutils`-Vorbild (Optionen und Ausgabeformat): `ls`, `cat`, `cd`, `pwd`, `echo`,
   `cp`, `mv`, `rm`, `mkdir`, `touch`, `clear`
 - [ ] Zusatz: `help`, `reboot`, `poweroff` (über ACPI)
+- [ ] SSD-Installationsvorbereitung via `gpt`-Tool (`-p`/`-v`/`-n`/`-d`/`-c`/`-t`, `sgdisk`-analog,
+  `WPROT`-geschützt; **`[UX-16]`** [#65](https://github.com/stefc/ferrum/issues/65)) & `mkfs.exfat`-Applet
+  (`mkfs.exfat -L <label> <partition>` samt minimaler POSIX-Ordnerstruktur &
+  `docs/arch/filesystem-hierarchy.md`;
+  **`[UX-15]`** [#64](https://github.com/stefc/ferrum/issues/64))
 - [ ] USB-exklusives `install`-Applet (`install <blockdev>`): Installation auf ein anderes Ziellaufwerk mit
   ESP-Backup + `/EFI/FerrumOS/` (Bootloader, Kernel, `boot.fgf` & `jetbrains-mono.fgf`, Utilities & Treiber
   ohne `install.elf`), `1-GiB`-`exFAT`-Root-Mount `/` (`FerrumOS`) und Setzen der Apple-EFI-NVRAM-Boot-GUID
