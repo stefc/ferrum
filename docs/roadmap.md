@@ -31,7 +31,7 @@ FAT32/exFAT.
 | **M10** | Architektur- & TechDebt-Bereinigung (M11-DMA-/Higher-Half-/Ring-3-Brücke, `hud`-Split, Stack-Sentinel), Bootzeit-Offensive (`3,0–3,9×` schnellerer Single-Pass-Splash, `AMP light` `AP1`), Nerd-TTY-Cockpit (Vim-Normal-Mode, `RPROMPT`, Pipes, `watch`, `:vsplit`, Bare-Metal-Inspektor, SMC/`battery`) & `9/9`-QEMU-Smoke-Matrix *(QEMU `9/9` inkl. `5G`-SMP + `A1181` auf `v0.11.147+` verifiziert; Gegentest auf `A1278`/`A1425`/`A1502` offen)* | 10 ✅ |
 | **M11** | Prozessmodell, Higher-Half-Kernel + Direct Physical Map, `SYSCALL`/`SYSRET`, Ed25519-signiertes Ring-3-`ELF64` (`PT_NOTE` `SIG1`/`APP1`), Capability-IPC + `ClockPage`, 8 Ring-3-Utilities (`65` Applets per `__discover`) & Smooth-Scrolling ([`PROCESS_IPC_SPEC.md`](spec/PROCESS_IPC_SPEC.md); *QEMU `9/9` **und alle 4 Ziel-MacBooks `A1181`/`A1278`/`A1425`/`A1502`** auf `v0.11.1` inkl. `ipcbench` verifiziert*) | 11 ✅ |
 | **M12** | Microkernel `Phase B`: Hardware-, Bus- & DMA-Treiber in Ring 3 (`BootInfo v8`, `MMIO`/`IRQ`-Pulses/`DmaMem`/`VT-d`, präemptiver HT-SMP-Scheduler, `0`-Symbol-Ring-0-HAL-Rückbau & Supervisor-Restart `drvkill`; *QEMU `12/12` + `v0.12.175` auf allen 4 MacBooks `A1181`–`A1502` inkl. `bootchart`/`ipcbench` verifiziert; Hardware-Nachtest `0`-Symbol-Stand offen*) | 12 ✅ |
-| **M13** | Nerd-Font-Terminalemulator mit Font-Rendering, `vte`-Escape-Sequenzen, Truecolor & Shell-Prompt | 13 |
+| **M13** | Nerd-Font-Terminalemulator (`FeTerm`) mit zweistufiger `FGF`-Font-Pipeline (`boot.fgf` + `jetbrains-mono.fgf`), `ECMA-48`, Truecolor/OKLab, `bootchart` (`14` Phasen + JSON/YAML), `uname` & Nerd-Font-Shell-Prompt *(QEMU-Matrix verifiziert; echte MacBook-Hardware `A1181`–`A1502` als `[TD-43]` offen)* | 13 ✅ |
 | **M14** | Shell mit Basis-Befehlen, stabiler Release **v1.0** | 14 |
 
 ---
@@ -430,42 +430,51 @@ offen)* – Abschlussbericht:
 Buchthemen: [`docs/topics/v0.12.0.md`](topics/v0.12.0.md), Top-5-Tech-Debts `[TD-35]`–`[TD-39]` + `[PERF-08]`
 ([#60](https://github.com/stefc/ferrum/issues/60)) in [`docs/backlog-plan.md`](backlog-plan.md).
 
-## Sprint 13 – Font-Rendering, Nerd-Font-Terminal & Shell-Gerüst (Woche 37–39)
+## Sprint 13 – Font-Rendering, Nerd-Font-Terminal & Shell-Gerüst (Woche 37–39, `v0.13.0` auf `dev`) ✅
 
 **Ziel:** Vollwertiger Nerd-Font-Terminalemulator (`FeTerm`) im Zellraster mit zweistufiger
 `FGF`-Font-Pipeline, ANSI-/Escape-Sequenzen, Farben, Streaming-Pipes und farbigem Shell-Prompt (Detailplan:
 [`docs/planning/M13.md`](planning/M13.md)).
 
-- [ ] Build- & CI-Fundament für M13: `make image-release` um `3–4×` beschleunigen (**`[PERF-07]`**
+- [x] Build- & CI-Fundament für M13: `make image-release` beschleunigt (**`[PERF-07]`**
   [#19](https://github.com/stefc/ferrum/issues/19)), Worktree-sichere Git-Rerun-Trigger in
-  `crates/common/build.rs` & automatisiertes Core-2-Duo-/Ivy-Bridge-ISA-Gate in `ci.yml` (**`[TD-32]`**
-  [#55](https://github.com/stefc/ferrum/issues/55))
-- [ ] Font-Rendering & `FGF`-Nerd-Font laden ([`docs/spec/FGF_SPEC.md`](spec/FGF_SPEC.md): Glyphen inkl.
-  Private-Use-Icons rastern und per LRU cachen, doppelt breite Zeichen, Font-Fallback; `.fgf`-Dateien lassen
-  sich sowohl im Bootloader als auch im Kernel laden, wobei der Kernel höhere `FGF`-Conformance-Tiers
-  `Tier 2/3` unterstützt als der schlanke, heapfreie `Tier-1`-Bootloader-Renderer mit $O(1)$-Tier-Skipping;
-  das fertige Image enthält unter `\EFI\FERRUM\FONTS\` die beiden per `BootModuleTable` vorgeladenen
-  Font-Dateien **`boot.fgf`** und **`jetbrains-mono.fgf`**)
-- [ ] Zellraster (`FeTerm`), Cursor, Scrolling & Dirty-Cell-Rendering
-  ([`docs/spec/FeTerm_SPEC.md`](spec/FeTerm_SPEC.md), [#26](https://github.com/stefc/ferrum/issues/26):
-  `32-B`-`FeTermStyle`, nur geänderte Zellen neu zeichnen, Rechteck-Default + `:hex`-Honeycomb; inkl. Rückbau
-  verwaister M3-`terminal/`-/`audio/`-Stubs, `--lib`-Host-Testbarkeit & Atlas-Entkopplung aus **`[TD-34]`**
-  [#57](https://github.com/stefc/ferrum/issues/57), `tty/`-/`hud/`-Lint-Bereinigung aus **`[TD-14]`**
-  [#41](https://github.com/stefc/ferrum/issues/41) sowie prozeduraler Unicode-Block-Glyphen `U+2580..=U+259F`
-  & `320`-Stufen-`bootchart` aus **`[UX-13]`** [#59](https://github.com/stefc/ferrum/issues/59))
-- [ ] Escape-Sequenzen (7-Bit-`ECMA-48`: Cursor-Bewegung, Löschen, `DECSTBM`, `?1049h` Alt-Screen, `?2026h`
+  `crates/common/build.rs` & automatisiertes Core-2-Duo-/Ivy-Bridge-ISA-Gate (`18` Binaries) in
+  `ci.yml`/`release.yml` (**`[TD-32]`** [#55](https://github.com/stefc/ferrum/issues/55))
+- [x] Font-Rendering & `FGF`-Nerd-Font laden ([`docs/spec/FGF_SPEC.md`](spec/FGF_SPEC.md)): eigenständiges
+  `ferrum-font`-Crate (`tier0..tier3`), Glyphen inkl. Private-Use-Icons rastern und per LRU cachen, doppelt
+  breite Zeichen, Font-Fallback; zweistufige `FGF v1.0`-Dateien **`boot.fgf`** (`2.507 B`, `Tier 1`, `0 B`
+  Heap + $O(1)$-Tier-Skip im Bootloader) und **`jetbrains-mono.fgf`** (`20.576 B`, `Tier 2/3`) unter
+  `\EFI\FERRUM\FONTS\` per `BootModuleTable` vorgeladen
+- [x] Zellraster (`FeTerm`), Cursor, Scrolling & Dirty-Cell-Rendering
+  ([`docs/spec/FeTerm_SPEC.md`](spec/FeTerm_SPEC.md), [#26](https://github.com/stefc/ferrum/issues/26)):
+  `32-B`-`FeTermStyle` (`alloc_zeroed`-sicher), `[u64; 4]`-Dirty-Cell-Bitsets, Rechteck-Default +
+  `:hex`-Honeycomb; Rückbau verwaister M3-`terminal/`-/`audio/`-Stubs & `--lib`-Host-Testbarkeit
+  (**`[TD-34]`** [#57](https://github.com/stefc/ferrum/issues/57)), prozedurale `0-B`-Block-Glyphen
+  `U+2580..=U+259F` & `14`-Phasen-`bootchart` mit rundem Kupfer-Rahmen, Gradienten & JSON/YAML-Export
+  (**`[UX-13]`** [#59](https://github.com/stefc/ferrum/issues/59), Bugfix `#73`)
+- [x] Escape-Sequenzen (7-Bit-`ECMA-48`: Cursor-Bewegung, Löschen, `DECSTBM`, `?1049h` Alt-Screen, `?2026h`
   Sync-Output), `16`/`256`-Farben, Truecolor, OKLab-Zellgradienten und Textattribute (`Bold`, `Italic`,
   Curly-`Underline`, `Inverse`)
-- [ ] Scrollback-Puffer, Tastatureingabe ins Terminal (`DECCKM`, `?2004h`, `CSI-u`), vollständiger
+- [x] Scrollback-Puffer, Tastatureingabe ins Terminal (`DECCKM`, `?2004h`, `CSI-u`), vollständiger
   US-Tastatur-Support (`MacUsAnsi`/`AutoUs`) mit `Cmd + Space`-Live-Toggle `DE <-> US`
-  ([#29](https://github.com/stefc/ferrum/issues/29)) sowie Streaming-fähige `SharedMem`-/`Lease`-Pipes ohne
-  `64-KiB`-Stdin-Limit (**`[TD-28]`** [#51](https://github.com/stefc/ferrum/issues/51))
-- [ ] Shell-Schleife: farbiger Nerd-Font-Prompt mit Icons, Zeileneingabe, Historie,
+  ([#29](https://github.com/stefc/ferrum/issues/29)) sowie `pipe_stream`-Grundlage
+  (`crates/kernel/src/ipc/pipe_stream.rs`, Rest-Verdrahtung in **`[TD-28]`**
+  [#51](https://github.com/stefc/ferrum/issues/51))
+- [x] Shell-Schleife & Modularisierung: farbiger Nerd-Font-Prompt mit Icons, Zeileneingabe, Historie,
   Quoting-/Variablen-Befehlsparser, Cleanroom-`uname` mit `ϜerrumΩΣ`-Ausgabe (**`[UX-09]`**
-  [#11](https://github.com/stefc/ferrum/issues/11)) & `fonts`-Diagnose-Applet
+  [#11](https://github.com/stefc/ferrum/issues/11)), `fonts`-Diagnose-Applet, Auslagerung von
+  `ferrum-uabi`, Ring-3-Applet-Separierung (**`[TD-40]`** [#66](https://github.com/stefc/ferrum/issues/66))
+  sowie Ed25519-Tamper-Negativtest (**`[TD-27]`** [#50](https://github.com/stefc/ferrum/issues/50))
+- [ ] **Echter MacBook-Hardware-Gegentest (`A1181`–`A1502`, `[TD-43]`):**
+  `boot.fgf`-/Retina-`4×4`-SSAA-Timing,
+  `FeTerm`-`120-Hz`-Rendering, `bootchart`-Farbdarstellung und `Cmd+Space` auf echter Hardware prüfen
 
-**Milestone M13:** Nerd-Font-Terminal (`FeTerm`) mit `boot.fgf` + `jetbrains-mono.fgf`, Fließtext, Cursor,
-Farben, Icons, Streaming-Pipes und Shell-Prompt läuft flüssig.
+**Milestone M13:** ✅ **Erreicht (`v0.13.0`)** – Nerd-Font-Terminal (`FeTerm`) mit `boot.fgf` +
+`jetbrains-mono.fgf`, Fließtext, Cursor, Farben, Icons, `14`-Phasen-`bootchart`, `uname` und Shell-Prompt
+läuft flüssig *(in QEMU/OVMF verifiziert; echte MacBook-Hardware `A1181`–`A1502` als `[TD-43]` offen)* –
+Abschlussbericht: [`docs/report/milestone-13-abschlussbericht.md`](report/milestone-13-abschlussbericht.md),
+Buchthemen: [`docs/topics/v0.13.0.md`](topics/v0.13.0.md), Top-5-Tech-Debts `[TD-42]`–`[TD-46]` in
+[`docs/backlog-plan.md`](backlog-plan.md).
 
 ## Sprint 14 – Basis-Befehle und Release v1.0 (Woche 40–42)
 

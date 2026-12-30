@@ -1,11 +1,10 @@
 # Backlog-Plan: Offene Aufgaben nach Bereich & Priorität
 
-Bereinigter Stand nach Entfernung aller **39 erledigten `[x]`-Aufgaben** (zuletzt
-`[TD-29]`/[#52](https://github.com/stefc/ferrum/issues/52) auf allen 4 Ziel-MacBooks; Historie siehe
-`docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchmarks.md` und Git-Log).
-Alle **39 offenen GitHub-Tickets** (inkl. der Top-5-Tech-Debt-/Architektur-Gap-Analyse `[TD-30]`–`[TD-34]`)
-sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Urgent`/`P1` hoch → `P2` mittel →
-`P3` niedrig / optional**, gemäß Risiko × Hebel) sortiert.
+Bereinigter Stand nach **Milestone M13 (`v0.13.0`)**: Alle erledigten `[x]`-Aufgaben sowie die in M13
+abgeschlossenen Pakete (`[TD-30]`, `[TD-31]`, `[TD-32]`, `[TD-33]`, `[TD-34]`, `[TD-38]`, `[TD-40]`,
+`[TD-01]`, `[TD-27]`, `[PERF-07]`, `[UX-09]`, `[UX-13]`, `#26`, `#29`) wurden ersatzlos entfernt; neu
+hinzugekommen sind die Top-5-Tech-Debts aus dem M13-Audit (**`[TD-42]`–`[TD-46]`**).
+Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchmarks.md` und Git-Log.
 
 *(Hinweis zur ID-Trennung: Nach dem Merge von Branch `research` nach `dev` liegen sämtliche Planungsdokumente
 (`docs/*-plan.md`) und Blueprints (`assets/*.png`) direkt auf `dev`. Die Sicherheits-Konzepttickets `#10` und
@@ -16,7 +15,13 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
 
 ## 1. `[TD]` Technische Schulden & Architektur-Hardening
 
-### `P1` – Sicherheit, Speicher, DMA, Ring-3-SMP & Release-Gates
+### `P1` – Sicherheit, Speicher, DMA, Ring-3-SMP & Hardware-Nachtests
+- [ ] **`[TD-43]` Echter MacBook-Hardware-Gegentest für M13 (`boot.fgf`/`jetbrains-mono.fgf`, `FeTerm`,
+  `bootchart`, `uname`, `Cmd+Space`, `A1181`–`A1502`, `Priority: High`):**
+  Alle M13-Änderungen (`0387866`..`33dfe14`) sind in QEMU/OVMF verifiziert, stehen aber auf allen vier
+  physischen MacBooks (`A1181`, `A1278`, `A1425`, `A1502`) noch aus — insbesondere Retina-`4×4`-SSAA-Kosten,
+  `boot.fgf`-GOP-Splash-Timing, `FeTerm`-`120-Hz`-Dirty-Cell-Rendering, `bootchart`-14-Phasen-Farben und
+  `Cmd+Space` `DE <-> US` auf Apple-Topcases.
 - [ ] **`[TD-35]` `VT-d` Hardware-Root-Table-Commit (`RTADDR`/`GCMD_SRTP`/`GCMD_TE`) &
   `FSTS`/`FRCD`-Fault-Handler (`Priority: High`):**
   [`crates/kernel/src/mm/vtd.rs`](../crates/kernel/src/mm/vtd.rs) (`767 LOC`, `#![allow(dead_code)]`) baut
@@ -32,90 +37,6 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   anschließende vollständige `0`-Symbol-Rückbau (`d2c1ad6`, alle 4 Treiber-ELFs live in Ring 3) lief bisher
   nur in QEMU `12/12`. *Ziel:* USB-Stick-Gegentest von `d2c1ad6` auf allen 4 MacBooks inkl. Tastatur,
   AHCI/NVMe/exFAT, Audio-One-Shot, `drvkill` und `bootchart`/`ipcbench`-Abgleich.
-- [x] **`[TD-30]` Per-CPU-Entkopplung des Ring-3-Laufzeitpfads & präemptive `PerCpuRunQueue`-Anbindung
-  (`Priority: Urgent` →
-  [`M12`](roadmap.md#sprint-12--microkernel-phase-b-hardware--bus---dma-treiber-in-ring-3-woche-3436)):**
-  ([#53](https://github.com/stefc/ferrum/issues/53))
-  Die Kernarchitektur von `[TD-30]` wurde in M12 Phase 1 bereits auf `dev` umgesetzt:
-  [`crates/kernel/src/proc/sched_proc.rs`](../crates/kernel/src/proc/sched_proc.rs) isoliert
-  `ring0_return_ctx`, `idle_kernel_rsp`, `nest_depth`, `last_fault_*` und `KERNEL_FPU_SAVE` Cacheline-getrennt
-  (`align(64)`) in `PerCpuRing3Slot`, [`crates/kernel/src/arch/smp.rs`](../crates/kernel/src/arch/smp.rs)
-  registriert pro AP einen eigenen `TSS.rsp0`-Idle-Stack, und `0x30`-Preemption sowie
-  `SYS_YIELD`/`SYS_CALL`/`SYS_RECV`/`SYS_PULSE` nutzen `PerCpuRunQueue` (`VEC_IPI_RESCHED`). *Offenes
-  Rest-Delta:* Für echte Multi-Prozess-Pipelines (`[TD-28]` /
-  [#51](https://github.com/stefc/ferrum/issues/51), `[PERF-09]` /
-  [#63](https://github.com/stefc/ferrum/issues/63)) wird ein `running_on_cpu`-Exklusivitäts-Guard im PCB
-  ergänzt und der lineare `.or_else(|| pick_next_ready())`-Fallback entfernt. Zusätzlich erweitert ein
-  paralleler 4-Kern-`XMM`-Integritätslauf `run schedtest` um gleichzeitige Ring-3-Worker auf `BSP + AP1..AP3`
-  unter Wahrung aller `A1181`-Core-2-Duo-Invarianten (`fxsave64`, `BSR`/`BSF`, `C1` `sti; hlt`). *Abnahme:*
-  Host-Work-Stealing-Tests, Stack-/ISA-Gates, `[SCHED-TEST] PASS` in der QEMU-SMP-Matrix sowie der reale
-  USB-Stick-Nachtest auf `A1181`–`A1502` gemäß `[TD-36]` (Detailplan:
-  [`docs/research/per-cpu-ring3-runqueue-plan.md`](research/per-cpu-ring3-runqueue-plan.md)).
-- [x] **`[TD-31]` Microkernel-Phase-B-Capability-Lücke: `DeviceMmio` (`UC`/`WC`), `IrqControl`-Pulses &
-  `DmaMem`/`VT-d`-Domänen (`Priority: High` →
-  [`M12`](roadmap.md#sprint-12--microkernel-phase-b-hardware--bus---dma-treiber-in-ring-3-woche-3436)):**
-  ([#54](https://github.com/stefc/ferrum/issues/54))
-  Das Phase-B-Capability-Fundament für den `0`-Symbol-Microkernel ist seit M12 Phase 2–4 auf `dev` realisiert:
-  [`crates/kernel/src/proc/handle.rs`](../crates/kernel/src/proc/handle.rs),
-  [`crates/kernel/src/ipc/shmem.rs`](../crates/kernel/src/ipc/shmem.rs),
-  [`crates/kernel/src/ipc/pci_cap.rs`](../crates/kernel/src/ipc/pci_cap.rs),
-  [`crates/kernel/src/ipc/irq_ctrl.rs`](../crates/kernel/src/ipc/irq_ctrl.rs) und
-  [`crates/kernel/src/ipc/dma_mem.rs`](../crates/kernel/src/ipc/dma_mem.rs) stellen `DeviceMmio`
-  (`UC`/`PAT-WC`), BDF-isoliertes `PciDevice`, Zero-SIMD-`IrqControl`-Pulses (`0x40..=0x4F`), `HeapPool` sowie
-  `DmaPool`/`DmaMem` bereit. Parallel verwaltet
-  [`crates/kernel/src/mm/vtd.rs`](../crates/kernel/src/mm/vtd.rs) Second-Level-`VT-d`-Domänen (`DRHD #1`,
-  `RMRR`-1:1, `GSTS.IRES`-Schutz, `ECAP.C`-`clflush`, `A1181`-Bypass) mit der Teardown-Kette
-  `BME=0 -> VT-d-Unmap + IOTLB-Flush -> User-Unmap -> ZoneDma32-Free` (scharfer `RTADDR_REG`-Commit folgt in
-  `[TD-35]`). *Restarbeit:* `drain_pending_pci_irqs_to_pulses()` wird aktiv in den Haupt- und Treiber-RPC-Tick
-  eingehängt, sodass asynchrone PCI-IRQ-Pulses für `[TD-08]`
-  ([#36](https://github.com/stefc/ferrum/issues/36)) unmittelbar live laufen. *Abnahme:*
-  `check-driver-isolation.py --strict`, Host-Teardown-Tests, QEMU `a1502_vtd` + `drvkill` sowie der physische
-  4-MacBook-Nachtest (`A1181`–`A1502`) aus `[TD-36]` (Detailplan:
-  [`docs/research/phase-b-driver-capabilities-plan.md`](research/phase-b-driver-capabilities-plan.md)).
-- [ ] **`[TD-32]` Release- & CI-Pipeline-Drift: `release/vX.Y`-SemVer-Tagging, Worktree-`build.rs` & fehlendes
-  CI-ISA-Gate (`Priority: High` →
-  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
-  ([#55](https://github.com/stefc/ferrum/issues/55))
-  *Teilweise erledigt (`eb96de2` / `0387866` auf `dev`):*
-  [`.github/workflows/release.yml`](../.github/workflows/release.yml) liest den dreistelligen SemVer-Tag seit
-  `v0.12.0` aus [`Cargo.toml`](../Cargo.toml), prüft aber noch keine Präfix-Übereinstimmung gegen
-  `release/vX.Y`, während [`crates/common/build.rs`](../crates/common/build.rs) noch kein Worktree-lokales
-  `logs/HEAD`-Reflog (Packed-zu-Loose-Ref-Übergang in `.worktrees/*`) sowie Tarball-Overrides überwacht.
-  Gleichzeitig lässt die Erstfassung von `scripts/check-isa-gates.py` SSE4.2 (`crc32`/`popcnt`/`pcmp*str*`),
-  VEX-BMI1/2, `XSAVE*`, Legacy-SSE4.* in `BOOTX64.EFI`, `256-Bit`-Integer-AVX2 (`vp*` auf `%ymm`) auf Ivy
-  Bridge, AVX-512 auf Broadwell sowie das Zero-SIMD-IRQ-Gate (`22` `irq_stub_*`-Symbole) noch ungeprüft, und
-  [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) installiert noch kein `llvm-tools-preview`.
-  *Ziel:* `build.rs` überwacht über `git -C <manifest_dir> rev-parse --git-path` deterministisch `HEAD`,
-  `logs/HEAD`, `symbolic-ref HEAD` und `packed-refs`, während `release.yml` per `tomllib`-Guard Fehlläufe
-  zwischen `release/vX.Y` und `Cargo.toml` blockiert. Ein dreistufiges, paralleles
-  `scripts/check-isa-gates.py` (`targets/*.json`-Audit, `18` Release-Binaries kompatibel mit `[TD-41]` /
-  [#67](https://github.com/stefc/ferrum/issues/67) und `[PERF-07]` /
-  [#19](https://github.com/stefc/ferrum/issues/19), `22` Zero-SIMD-IRQ-Stubs + `--self-test`-Negativsuite)
-  wird
-  fest in [`Makefile`](../Makefile), `ci.yml` und `release.yml` verankert (Detailplan:
-  [`docs/research/ci-worktree-isa-gate-plan.md`](research/ci-worktree-isa-gate-plan.md)).
-- [x] **`[TD-33]` Kritischer `8-B`-Stack-Headroom (`init_acpi_and_runtime` `2.040 / 2.048 B`), AP-`IST1`-Guard
-  & sequenzielles Multi-AP-Boot (`Priority: High` →
-  [`M12`](roadmap.md#sprint-12--microkernel-phase-b-hardware--bus---dma-treiber-in-ring-3-woche-3436)):**
-  ([#56](https://github.com/stefc/ferrum/issues/56))
-  Alle vier Kernziele von `[TD-33]` sind seit M12 Phase 1 auf `dev` umgesetzt: Durch `init_acpi_boxed` in
-  [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs) sank `init_acpi_and_runtime` von `2.040 B` auf
-  **`936 B`** (`ivy`/`broadwell`) bzw. **`968 B`** (`core2`, `kernel_main = 232–248 B`). In
-  [`crates/kernel/src/arch/smp.rs`](../crates/kernel/src/arch/smp.rs) schützt `alloc_ap_stacks_with` sowohl
-  den `16-KiB`-Kernel-Stack als auch den `32-KiB`-`IST1`-Stack jedes APs mit ungemappten `4-KiB`-Guard-Pages
-  samt OOM-Rollback, `begin_ap1_init` sendet parallele `INIT`-IPIs an alle MADT-APs, und
-  [`crates/kernel/src/mm/stack_probe.rs`](../crates/kernel/src/mm/stack_probe.rs) überwacht alle Online-APs.
-  *Offenes Abschluss-Delta:* `scan_ap_stack_watermark` wird über `MemDetailWire` im Ring-3-Befehl `mem`
-  sichtbar gemacht und `build_renderer_boxed` (`2.048 B`) per Heap-In-Place-Init unter `1.600 B` gedrückt.
-  *Abnahme:* [`scripts/check-stack-sizes.py`](../scripts/check-stack-sizes.py), Host-Rollback-Tests,
-  QEMU-`-smp 4`-Prüfung und `mem`-High-Watermark-Ablesung auf `A1181`–`A1502` (Detailplan:
-  [`docs/research/stack-headroom-ap-ist1-guard-plan.md`](research/stack-headroom-ap-ist1-guard-plan.md)).
-- [x] **`[TD-01]` `xHCI`-Endpoint- & Slot-Lifecycle bei Hotplug/Rescan (`STOP_ENDPOINT`, `DISABLE_SLOT` &
-  DMA-Freigabe):** ([#34](https://github.com/stefc/ferrum/issues/34))
-  *Umgesetzt in M12 Phase 4 (Host-100-Zyklen-Test & QEMU `11/11` verifiziert; echte MacBook-Hardware offen):*
-  `XhciController::close_interrupt_pipe` und `teardown_slot_and_free_dma`
-  ([`crates/hal-usb/src/xhci.rs`](../crates/hal-usb/src/xhci.rs)) senden `STOP_ENDPOINT` (`TRB 15`) und
-  `DISABLE_SLOT` (`TRB 10`), nullen `DCBAA[slot_id]` und geben alle `ZoneDma32`-Seiten mit `0` Leaks frei.
 - [ ] **`[TD-07]` VT-d-/IOMMU-Pfade & Apple-NVMe-`FLUSH`/`FLR`-Hardening auf `A1502` (`MacBookPro12,1`):**
   ([#35](https://github.com/stefc/ferrum/issues/35))
   *Umgesetzt in M9 & M12 (QEMU `a1502_vtd` `intel-iommu` mit `storage-drv.elf`/`vfs-server.elf` live in Ring
@@ -130,17 +51,6 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   ausgenommen und dauerhaft `R+X` in `KERNEL_EFI_PML4` gemappt. *Ziel:* Gezielter `nvram`-Schreibtest nach
   Stufe-B-Reclaim auf `A1278`/`A1425`/`A1502` sowie optionale `#PF`-Recovery innerhalb `EfiRuntimeCallGuard`
   für fehlerhafte Firmware-Aufrufe.
-- [x] **`[TD-27]` Automatisierter QEMU-Tamper-Negativtest für Ed25519-signierte Ring-3-Utilities
-  (`EFI/FERRUM/*.elf`):** ([#50](https://github.com/stefc/ferrum/issues/50))
-  *Umgesetzt in #50 (`feature/td-27-qemu-tamper-test`):*
-  [`scripts/smoke-test-qemu.py`](../scripts/smoke-test-qemu.py) enthält den neuen Negativtest-Case
-  `a1278_elf_tamper` samt `--filter`-Option und `Makefile`-Target `make test-qemu-tamper`. Auf einer
-  isolierten Image-Kopie im `TemporaryDirectory` injiziert `prepare_tampered_boot_image` per `mcopy` drei
-  1-Bit-Flips (`PT_LOAD` in `coreutils.elf`, `SIG1` in `zz_badsig.elf`, `APP1`-Capabilities in
-  `zz_badcap.elf`) und verifiziert Ende-zu-Ende über `COM1`, dass alle drei manipulierten ELFs vor jeder
-  Ring-3-Ausführung mit `Ed25519 signature verification failed` abgelehnt werden, die übrigen `7` Utilities
-  panic-frei laden und `utils`/`mem`/`run mem`/`elfinfo`/`ls | grep` bestehen (Detailplan:
-  [`docs/research/user-elf-tamper-test-plan.md`](research/user-elf-tamper-test-plan.md)).
 - [ ] **`[TD-20]` `x2APIC`- & Broadwell-`INTR_REMAP`-Support (`A1502`/`A1708`):**
   ([#44](https://github.com/stefc/ferrum/issues/44))
   *Teilweise in `[PERF-06]` ([#16](https://github.com/stefc/ferrum/issues/16)) umgesetzt:* Der MSR-basierte
@@ -150,6 +60,21 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   stromsparendes `1000-Hz`-`hlt`-Pacing *(getrennt von `#10` auf Branch `research`)*.
 
 ### `P2` – Laufzeit, IPC, Storage-Interrupts, SMP & Host-Testbarkeit
+- [ ] **`[TD-42]` Monolithische `ferrum-font` (`tier3.rs` `1.392 LOC`) & `ferrum-uabi` (`wire.rs` `1.365 LOC`)
+  aufteilen sowie `clippy::too_many_arguments`-Signaturen bereinigen (`Priority: Medium`):**
+  Beide in M13 ausgelagerten Crates überschreiten bereits `1.350 LOC` in Einzeldateien
+  ([`crates/font/src/tier3.rs`](../crates/font/src/tier3.rs),
+  [`crates/uabi/src/wire.rs`](../crates/uabi/src/wire.rs)) und tragen zusammen `10`
+  `#[allow(clippy::too_many_arguments)]`- bzw. `#[allow(dead_code)]`-Attribute. *Ziel:* In fokussierte
+  Teilmodule und kompakte Parameter-Structs ohne ABI- oder Tier-Änderung schneiden.
+- [ ] **`[TD-44]` `fgf_cache.rs`-`#![allow(dead_code)]` & Alt-`atlas.rs`-Duplikat abbauen
+  (`Priority: Medium`):**
+  [`crates/kernel/src/graphics/fgf_cache.rs`](../crates/kernel/src/graphics/fgf_cache.rs) trägt ein
+  dateiweites `#![cfg_attr(all(target_arch = "x86_64", target_os = "none"), allow(dead_code))]`, während
+  [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) (`998 LOC`) weiterhin
+  `8` `#[allow(dead_code)]`- und `6` `#[allow(clippy::too_many_arguments)]`-Attribute neben dem neuen
+  `FGF`-Cache-Pfad hält. *Ziel:* Produktiven `FgfGlyphCache`-Pfad vereinheitlichen und verwaiste
+  Alt-Atlas-Helfer entfernen.
 - [ ] **`[TD-37]` Retina-Splash-Step-Overhead (`~350–400 ms` auf `A1425`/`A1502`) &
   `A1425`-`USB-Enum`-Ausreißer (`+2.085 ms`, `Priority: Medium`):**
   Die realen `v0.12.175+5deda6d`-Bootcharts ([`docs/audio-benchmarks.md` §7](audio-benchmarks.md)) zeigen auf
@@ -158,35 +83,6 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   vgl. `[PERF-08]` [#60](https://github.com/stefc/ferrum/issues/60)). *Ziel:* Gedrosselte
   Dirty-Rect-Splash-Updates auf Retina (`2560×1600`) und Per-Port-USB-Timing-Trace auf `A1425` zur
   Ursachenbehebung.
-- [ ] **`[TD-38]` Monolithische Ring-3-Treiber-`main.rs` (`storage-drv` `1.521`, `vfs-server` `1.286`,
-  `usb-drv` `1.173 LOC`) & Treiber-Host-Tests (`Priority: Medium`):**
-  Durch den `0`-Symbol-Rückbau bündeln [`crates/storage-drv/src/main.rs`](../crates/storage-drv/src/main.rs),
-  [`crates/vfs-server/src/main.rs`](../crates/vfs-server/src/main.rs) und
-  [`crates/usb-drv/src/main.rs`](../crates/usb-drv/src/main.rs) RPC-Wire-Code, Controller-Bindung und
-  Zustandsautomaten in je einer `#![no_main]`-Datei ohne eigene `--lib`-Host-Tests. *Ziel:* In kleine
-  Teilmodule (`rpc.rs`, `bus.rs`, `state.rs`) aufteilen und Kern-State-Machines per Host-Unit-Tests absichern
-  *(erweitert & gebündelt in `[TD-40]` / [#66](https://github.com/stefc/ferrum/issues/66))*.
-- [ ] **`[TD-40]` Refactoring: Ring-3-Utilities pro Applet separieren (`src/applets/<name>.rs`) &
-  Treiber-Server (`-drv`/`vfs-server`) modularisieren (`Priority: Medium`, Aufwand `M`):**
-  ([#66](https://github.com/stefc/ferrum/issues/66))
-  Aktuell bündeln alle `8` Ring-3-Utilities (`4.728 LOC`, `60` Applets in je einer einzigen `main.rs` — u. a.
-  `coreutils` `1.152`, `fsutils` `1.103`, `shellutils` `840 LOC`) sowie die `4` Ring-3-Treiber-Server
-  (`4.172 LOC` in `main.rs` — `storage-drv` `1.521`, `vfs-server` `1.286`, `usb-drv` `1.173`, `audio-drv`
-  `192 LOC`) sämtliche Befehle, RPC-Dispatcher und Zustandsautomaten monolithisch. *Ziel:* Alle `8`
-  Utility-Crates werden strukturell so aufgeteilt, dass jedes Applet eine eigene Quelldatei unter
-  `src/applets/<applet>.rs` (z. B. `crates/coreutils/src/applets/uptime.rs`) erhält und `main.rs` auf einen
-  schlanken Entry-Harness (`<= 90 LOC`) samt `discovery.rs` und `common.rs` schrumpft, während die `4`
-  Treiber-Server (erweitert `[TD-38]`) ihre `main.rs` in logische Module (`rpc.rs`, `state.rs`,
-  `disk.rs`/`usb_bot.rs` bzw. `hc.rs`/`hid.rs`/`bot.rs` bzw. `mount.rs`/`path.rs`/`storage_io.rs`) zerlegen.
-  Da [`scripts/sign-user-elf.py`](../scripts/sign-user-elf.py) die Applet-Symbole aus der `.symtab` des
-  fertig gelinkten Multi-Entry-ELFs auflöst und `APPLET_ENTRY_KEEP` (`.rodata.applets_keep`) alle
-  Einstiegspunkte vor LTO/`--gc-sections` schützt, bleiben alle `12` signierten Binaries,
-  `applets.txt`-Manifeste, Capabilities, Bootzeiten und die Core-2-Duo-ISA-Reinheit zu `100 %` unverändert.
-  Gleichzeitig öffnet die Modularisierung reine Parser-, Formatier- und State-Machine-Logik über `lib.rs` für
-  Host-Unit-Tests (`cargo test --lib`) und schafft eine saubere Basis für kommende Applets wie `mkfs.exfat`
-  (`[UX-15]` / [#64](https://github.com/stefc/ferrum/issues/64)) und `gpt`-Editierung (`[UX-16]` /
-  [#65](https://github.com/stefc/ferrum/issues/65)) (Detailplan:
-  [`docs/research/userland-modularization-plan.md`](research/userland-modularization-plan.md)).
 - [ ] **`[TD-41]` Kernel-Konsolidierung: 4 Modell-Kernel auf 3 Plattform-Kernel reduzieren (`kernel.core2`,
   `kernel.ivy`, `kernel.broadwell`, `Priority: Medium`, Aufwand `M`):**
   ([#67](https://github.com/stefc/ferrum/issues/67))
@@ -210,25 +106,6 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   während alle Core-2-Duo-/Ivy-Bridge-/Broadwell-ISA-Grenzen, Stack-Limits und Ed25519-`FRLZ4K v2`-Signaturen
   strikt erhalten bleiben (Detailplan:
   [`docs/research/platform-kernels-plan.md`](research/platform-kernels-plan.md)).
-- [ ] **`[TD-34]` Verwaiste M3-Stubs (`audio/`, `terminal/`, `lib.rs::init`), `--lib`-Host-Testlücke &
-  Atlas-Entkopplung für `FeTerm` (`Priority: Medium` →
-  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
-  ([#57](https://github.com/stefc/ferrum/issues/57))
-  [`crates/kernel/src/lib.rs`](../crates/kernel/src/lib.rs) exportiert noch tote Sprint-3-Stubs
-  ([`crates/kernel/src/audio/mod.rs`](../crates/kernel/src/audio/mod.rs) `94 LOC`,
-  [`crates/kernel/src/terminal/mod.rs`](../crates/kernel/src/terminal/mod.rs) `7 LOC`, leeres `lib.rs::init`),
-  die in [`crates/kernel/src/main.rs`](../crates/kernel/src/main.rs) gar nicht eingebunden sind. Umgekehrt
-  schließt `lib.rs` [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs) (`1.228 LOC`) und
-  `panic.rs` per `target_os = "none"` komplett aus Host-`--lib`-Tests/Clippy aus, während `main.rs` pauschales
-  `#[allow(dead_code)]` auf `mod ipc`/`mod proc` nutzt (vgl.
-  `[TD-14]`/[#41](https://github.com/stefc/ferrum/issues/41)). Gleichzeitig koppelt `runtime.rs` rund
-  `540 KiB` `static mut`-Puffer (`TTY_SERVER`, `GLYPH_ATLAS*`, `CURSOR_PLANE_BUF`, `ROW_SCRATCH_BUF`) fest an
-  das statische `106`-Glyphen-Layout statt an eine saubere Zellraster-/Cache-Grenze gemäß
-  [`docs/spec/FeTerm_SPEC.md`](spec/FeTerm_SPEC.md). *Ziel:* Verwaiste M3-Stubs und pauschale `allow`-Gates
-  entfernen,
-  reine Datenlogik aus `runtime.rs`/`panic.rs` für `--lib` öffnen und die Atlas-/Zellraster-Schnittstelle für
-  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)
-  ([#26](https://github.com/stefc/ferrum/issues/26)) entkoppeln.
 - [ ] **`[TD-08]` AHCI-/NVMe-Completion per IRQ/MSI-X & Multi-Sector-PRDT-/PRP-Chaining:**
   ([#36](https://github.com/stefc/ferrum/issues/36))
   [`crates/hal-storage/src/ahci/port.rs`](../crates/hal-storage/src/ahci/port.rs) und
@@ -277,6 +154,18 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   Doku-Abgleich.
 
 ### `P3` – Modularisierung, Stack-Headroom & Lint-Bereinigung
+- [ ] **`[TD-45]` `scripts/build-fgf-fonts.py` (`864 LOC`) CI-Unit-Tests & `FGF`-`CRC-32`-Negativtest
+  (`Priority: Low`):**
+  [`scripts/build-fgf-fonts.py`](../scripts/build-fgf-fonts.py) erzeugt `boot.fgf` und `jetbrains-mono.fgf`
+  offline ohne dedizierte Python-Unit-Tests in der CI; zudem fehlt analog zu `a1278_elf_tamper` ein
+  automatisierter QEMU-Negativtest für den `[FGF-ERR] ... fallback=boot.fgf`-Pfad bei manipulierter
+  `.fgf`-CRC.
+- [ ] **`[TD-46]` Gemeinsamer `ClipSurface`-Kontext für `block_glyphs.rs`, `box_drawing.rs` &
+  `feterm/render.rs` (`Priority: Low`):**
+  Die drei Module duplizieren Pixel-Clipping und `SPRITE_DEFAULT_COLOR_KEY`-Bereinigung mit
+  `#[allow(clippy::too_many_arguments)]`-Signaturen. *Ziel:* Kompakten `&mut ClipSurface<'_>`-Kontext
+  extrahieren und den Stack-Headroom von `build_renderer_boxed` (`2.048 B`) / `dispatch_sysinfo_ro`
+  (`2.024 B`) weiter entspannen.
 - [ ] **`[TD-39]` Asynchrone Multi-Core-Treiber-RPC-Queues (`driver_rpc.rs`) & `ferrum-hal`-Feature-Cleanup
   (`Priority: Low`):**
   [`crates/kernel/src/ipc/driver_rpc.rs`](../crates/kernel/src/ipc/driver_rpc.rs) (`165 LOC`) bedient alle 4
@@ -332,18 +221,6 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
 ## 2. `[PERF]` Build- & Laufzeit-Beschleunigung
 
 ### `P1` – Schnelle Release- & Iterations-Zyklen
-- [ ] **`[PERF-07]` Build-Pipeline beschleunigen: `make image-release` um `3–4×` verkürzen (Aufwand `S–M` `→`
-  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
-  ([#19](https://github.com/stefc/ferrum/issues/19))
-  Aktuell dauert `make image-release` im [`Makefile`](../Makefile) `~3 min`, weil `kernel.a1278` und
-  `kernel.a1425` per Feature-Toggle auf demselben `ivy`-Target-Pfad doppelt kompilieren (`~80 s` Verlust),
-  alle 8 `userutils` seriell in 8 separaten `cargo build`-Aufrufen laufen und sämtliche Kernel- sowie
-  Asset-Schritte nacheinander erfolgen. *Ziel:* Durch Entdoppeln von `a1278`/`a1425`, Bündeln der 8
-  `userutils` in einem `cargo build`-Aufruf, paralleles Bauen von `core2`/`ivy`/`broadwell` + Dual-EFI via
-  `make -j`, Caching von `.VolumeIcon.icns`/`.disk_label*` in `target/assets/` und optionales lokales
-  `release-fast`-Profil (`lto = "thin"`, `codegen-units = 16`) samt `sccache` sinkt die Bauzeit auf `~45 s`.
-  Strikte Release-Optimierungen (`lto`/`codegen-units = 1`, `REQUIRE_SIGNED=1`) bleiben in
-  [`.github/workflows/release.yml`](../.github/workflows/release.yml) unverändert.
 - [ ] **`[PERF-08]` A1502 `Block-Storage`-Init (`+1.097 ms`, `23×` langsamer als `A1278`) analysieren &
   beschleunigen (`Priority: High` `→`
   [`M14`](roadmap.md#sprint-14--basis-befehle-und-release-v10-woche-4042)):**
@@ -471,36 +348,6 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   absichern (Detailplan: [`docs/research/kernel-bootlog-plan.md`](research/kernel-bootlog-plan.md),
   Visualisierung:
   [`assets/kernel-bootlog-sequence.png`](../assets/kernel-bootlog-sequence.png)).
-- [ ] **`[UX-13]` `bootchart` mit rundem Rahmen, `│`/`├┤`/`├─┤`-Balken, `[BOO]`..`[GUI]`-Gradienten,
-  `1,0 s`-Zeitachse & JSON/YAML-Export (Aufwand `M`):** ([#59](https://github.com/stefc/ferrum/issues/59))
-  Aktuell rendert `applet_bootchart` in [`crates/coreutils/src/main.rs`](../crates/coreutils/src/main.rs)
-  (sowie [`crates/kernel/src/shell/bootchart.rs`](../crates/kernel/src/shell/bootchart.rs), vgl. `[UX-03]`)
-  nur 11 Stufen ab `KernelEntry` mit `40`-Zellen-Achtelbalken auf `░`-Track und ganzen `ms`-Werten ohne
-  Rahmen, Zeitachse oder JSON/YAML-Export, während `feterm/render.rs` noch keinen Box-Drawing-Fastpath
-  besitzt. *Ziel:* Der erweiterte `bootchart`-Ausbau umfasst alle `14` realen Phasen ab `[BOO] Bootloader`
-  (`0,00 s`) bis `[GUI] UI-Settled` in einer `92`-Spalten-Box mit rundem Copper-Rahmen (`╭───╮`, `│ ... │`,
-  `╰───╯`), lückenlosen `│`/`├┤`/`├─┤`-Spannweiten (`SGR 53` via geteiltem `box_drawing.rs`),
-  `[XYZ]`-Pixelgradienten (`SGR 48:8:1` + `48;2`-Fallback) aus `assets/icons.webp` sowie einer adaptiven
-  `1,0 s`-Zeitachse und deutscher Komma-Zahlenformatierung. Für Automatisierung und Pipes ergänzen
-  `--json`/`-j` und `--yaml`/`-y` (punktgetrennte Zahlen, Konflikt-Exit `2`) den bestehenden
-  `--ascii`/`-a`-Fallback (ergänzt `[UX-12]` / [#58](https://github.com/stefc/ferrum/issues/58) und `FeTerm`
-  / [#26](https://github.com/stefc/ferrum/issues/26)). Host-Unit-Tests (`92`-Spalten-Invariante,
-  Lückenfreiheit in `box_drawing.rs`, Skalen-/Schema-Checks) und die `12/12`-QEMU-Smoke-Matrix sichern alle
-  Ausgabemodi samt `bootchart --json`/`--yaml` ab (Detailplan:
-  [`docs/research/bootchart-block-glyphs-plan.md`](research/bootchart-block-glyphs-plan.md), Mock:
-  [`assets/bootchart-mock.png`](../assets/bootchart-mock.png)).
-- [ ] **`[UX-09]` Cleanroom-Shell-Befehl `uname` (`-a`/`-A`/`-s`/`-r`/`-v`/`-m`/`-p`/`-i`/`-o`) &
-  `ϜerrumΩΣ`-Glyphen im Terminal-`GlyphAtlas` (Aufwand `S`):**
-  ([#11](https://github.com/stefc/ferrum/issues/11))
-  Bislang besitzt die Shell neben `version` noch keinen standardisierten `uname`-Befehl zur gezielten Abfrage
-  einzelner Systemfelder, und der Terminal-`GlyphAtlas` in
-  [`crates/kernel/src/graphics/atlas.rs`](../crates/kernel/src/graphics/atlas.rs) bildet die drei griechischen
-  Marken-Lettern von `ϜerrumΩΣ` (`U+03DC`, `U+03A9`, `U+03A3`) noch auf Leerzeichen ab. *Ziel:* Ein
-  host-testbares Cleanroom-Modul gibt die Felder einzeilig oder beschriftet (`-A`) aus und transliteriert
-  `ϜerrumΩΣ` auf dem seriellen `COM1`-Spiegelpfad zu ASCII `FerrumOS`. Parallel wird `GlyphAtlas` über
-  [`scripts/gen-jetbrains-spline-font.py`](../scripts/gen-jetbrains-spline-font.py) von `106` auf `109` fest
-  gebackene Glyphen (`Σ`, `Ω`, `Ϝ`) erweitert. Vollständiger Detailplan:
-  [`docs/research/uname-plan.md`](research/uname-plan.md).
 - [ ] **`[UX-10]` ZIP-basiertes `.App`-Containerformat im VFS (`Magic-Probe`, Cleanroom RFC-1951-Inflate &
   Read-Only-Ordner, Aufwand `M`):** ([#14](https://github.com/stefc/ferrum/issues/14))
   Bislang behandelt das VFS sämtliche Dateien auf dem Bootlaufwerk (`/boot/efi`, `FAT32 ro`) flach als
@@ -575,9 +422,6 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   SSD-Installer (`[UX-14]` / [#62](https://github.com/stefc/ferrum/issues/62)), abgesichert durch
   Host-Unit-Tests für `512 B`/`4Kn`, `WPROT`-Negativtests sowie QEMU-Roundtrip-Prüfungen mit `sgdisk -v`
   (Detailplan: [`docs/research/gpt-partition-edit-plan.md`](research/gpt-partition-edit-plan.md)).
-- [ ] **Vollständiges Terminal (`M13`):** ([#26](https://github.com/stefc/ferrum/issues/26))
-  VT100-/ANSI-Escape-Sequenzen (`vte`), Truecolor, Attribute und Nerd-Font-Private-Use-Glyphen jenseits von
-  ASCII `0x20..=0x7E` samt Dirty-Cell-Rendering integrieren.
 - [ ] **Echter Hardware-3-Plane-Display-Flip:** ([#25](https://github.com/stefc/ferrum/issues/25))
   Direkte Intel-Gen7-/Gen9-Display-Plane-Programmierung (`Primary` / `SpriteOverlay` / `Cursor`) statt reinem
   `SoftPipe`-Compositing (später `ARGB8888` Universal Planes auf `A1708`).
@@ -604,13 +448,6 @@ sind nach Bereich geclustert und innerhalb jedes Clusters nach Priorität (**`Ur
   `PM1a/b_STS.PWRBTN_STS` (strikt `RW1C`!) und HID-Power-Usages mit `apple_fn` verknüpfen, damit kurzes Tippen
   auf `Power` nicht versehentlich abschaltet und gehaltenes `Fn + PowerOn` Audio stoppt, NVRAM flusht und
   [`arch::power::poweroff`](../crates/kernel/src/arch/power.rs) ausführt.
-- [ ] **Vollständiger US-Tastatur-Support (`UsAnsi` / `MacUsAnsi`) & Live-Toggle `US <-> DE` per
-  `Cmd + Space` (`→`
-  [`M13`](roadmap.md#sprint-13--font-rendering-nerd-font-terminal--shell-gerüst-woche-3739)):**
-  ([#29](https://github.com/stefc/ferrum/issues/29))
-  `MacUsAnsi` / `LayoutPolicy::AutoUs` (inkl. `Cmd + Left/Right` → `Home`/`End`) sowie globalen
-  `Cmd + Space`-Umschalter (`DE <-> US`, `KeymapState::reset()`, HUD-Update und gedebounctes NVRAM-Save) in
-  [`crates/kernel/src/input/keymap.rs`](../crates/kernel/src/input/keymap.rs) ergänzen.
 - [ ] **`NVRAM_SPEC.md` `v1.2` um persistentes `KeyboardLayout` (`1 B`) erweitern + historische
   Layout-ID-Tabelle:** ([#30](https://github.com/stefc/ferrum/issues/30))
   Da Apple-Topcases (`05AC:*`) für fast alle europäischen ISO-Tastaturen pauschal `bCountryCode = 13` melden,
