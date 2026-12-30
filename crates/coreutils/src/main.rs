@@ -892,9 +892,12 @@ pub extern "C" fn applet_uptime() -> ! {
     sys_exit(1)
 }
 
+type Rgb = (u8, u8, u8);
+type BadgePalette = (Rgb, Rgb, Rgb, Rgb);
+
 /// Farbpalette für `[XYZ]`-Badges gemäß `assets/icons.webp` (`01`..`15`).
 /// `(c0, c1, text_rgb, bar_accent_rgb)` — alle Zellen erfüllen WCAG >= 4,5:1.
-const ICON_BADGE_PALETTE: [((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)); 15] = [
+const ICON_BADGE_PALETTE: [BadgePalette; 15] = [
     (
         (0x2C, 0x17, 0x50),
         (0x76, 0x24, 0xB5),
@@ -1453,7 +1456,7 @@ pub extern "C" fn applet_bootchart() -> ! {
     let max_sec = axis_max_us / 1_000_000;
     let mut s = 0u64;
     while s <= max_sec {
-        if s % label_step == 0 {
+        if s.is_multiple_of(label_step) {
             let pos = (s as usize).saturating_mul(cols_per_sec);
             let mut lbuf = [0u8; 8];
             let mut lf = StackFmt::<8> {
