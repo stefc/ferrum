@@ -183,7 +183,7 @@ enum ParserState {
     Osc,
 }
 
-const MAX_CSI_PARAMS: usize = 16;
+const MAX_CSI_PARAMS: usize = 24;
 
 /// Minimaler VT/ANSI/OSC-Zustandsautomat ohne Heap.
 pub struct VtParser {
