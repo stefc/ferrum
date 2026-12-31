@@ -1242,8 +1242,12 @@ pub fn run_process_sync(_pid: ProcessId) -> Ring3RunOutcome {
 mod tests {
     use super::*;
 
+    static SCHED_PROC_TEST_GUARD: crate::mm::sync::IrqSpinLock<()> =
+        crate::mm::sync::IrqSpinLock::new(());
+
     #[test]
     fn nested_ring3_snapshot_preserves_outer_context_on_exit_and_fault() {
+        let _guard = SCHED_PROC_TEST_GUARD.lock();
         // Äußeren Ring-3-Prozess (`procutils`) simulieren.
         let outer_pid = ProcessId::new(4, 9);
         let outer_ctx = Ring0ReturnCtx {
@@ -1312,6 +1316,7 @@ mod tests {
 
     #[test]
     fn per_cpu_ring3_contexts_isolate_concurrent_cores_and_nested_calls() {
+        let _guard = SCHED_PROC_TEST_GUARD.lock();
         // Cacheline-Alignment (64 B) garantiert 0 False Sharing zwischen Kernen.
         assert_eq!(core::mem::align_of::<PerCpuRing3Slot>(), 64);
 
