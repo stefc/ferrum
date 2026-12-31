@@ -263,7 +263,7 @@ fn vfs_read_file_all(path: &str) -> Option<Vec<u8>> {
     let mut out = vec![0u8; meta.size as usize];
     let mut off = 0usize;
     while off < out.len() {
-        let want = (out.len() - off).min(16 * 1024);
+        let want = (out.len() - off).min(64 * 1024);
         let rl = [
             LeaseDesc {
                 user_vaddr: path.as_ptr() as u64,
@@ -664,8 +664,25 @@ pub extern "C" fn applet_install() -> ! {
         }
 
         // Kernels nach /EFI/FerrumOS/ kopieren
-        let _ = w.mkdir_p("/EFI/FerrumOS/DRV");
-        let _ = w.mkdir_p("/EFI/FerrumOS/FONTS");
+        if let Err(e) = w.mkdir_p("/EFI/FerrumOS/DRV") {
+            let _ = writeln!(
+                out,
+                "[INSTALL] mkdir /EFI/FerrumOS/DRV failed: {}",
+                e.as_str()
+            );
+            let _ = out.flush_stdout();
+            sys_exit(1)
+        }
+        if let Err(e) = w.mkdir_p("/EFI/FerrumOS/FONTS") {
+            let _ = writeln!(
+                out,
+                "[INSTALL] mkdir /EFI/FerrumOS/FONTS failed: {}",
+                e.as_str()
+            );
+            let _ = out.flush_stdout();
+            sys_exit(1)
+        }
+        let mut copied_kernels = 0usize;
         for kname in [
             "kernel.a1181",
             "kernel.a1278",
@@ -680,24 +697,45 @@ pub extern "C" fn applet_install() -> ! {
                     let _ = out.flush_stdout();
                     sys_exit(1)
                 }
+                copied_kernels += 1;
             }
+        }
+        if copied_kernels == 0 {
+            let _ = writeln!(
+                out,
+                "[INSTALL] no kernel images found under /boot/efi/EFI/BOOT/"
+            );
+            let _ = out.flush_stdout();
+            sys_exit(1)
         }
 
         // Fonts nach /EFI/FerrumOS/FONTS/
+        let mut copied_fonts = 0usize;
         for f in vfs_list_files("/boot/efi/EFI/FERRUM/FONTS") {
             let src = alloc::format!("/boot/efi/EFI/FERRUM/FONTS/{}", f);
             if let Some(data) = vfs_read_file_all(&src) {
                 let dst = alloc::format!("/EFI/FerrumOS/FONTS/{}", f);
-                let _ = w.write_file(&dst, &data);
+                if let Err(e) = w.write_file(&dst, &data) {
+                    let _ = writeln!(out, "[INSTALL] write {} failed: {}", dst, e.as_str());
+                    let _ = out.flush_stdout();
+                    sys_exit(1)
+                }
+                copied_fonts += 1;
             }
         }
 
         // Treiber nach /EFI/FerrumOS/DRV/
+        let mut copied_drvs = 0usize;
         for d in vfs_list_files("/boot/efi/EFI/FERRUM/DRV") {
             let src = alloc::format!("/boot/efi/EFI/FERRUM/DRV/{}", d);
             if let Some(data) = vfs_read_file_all(&src) {
                 let dst = alloc::format!("/EFI/FerrumOS/DRV/{}", d);
-                let _ = w.write_file(&dst, &data);
+                if let Err(e) = w.write_file(&dst, &data) {
+                    let _ = writeln!(out, "[INSTALL] write {} failed: {}", dst, e.as_str());
+                    let _ = out.flush_stdout();
+                    sys_exit(1)
+                }
+                copied_drvs += 1;
             }
         }
 
@@ -710,16 +748,28 @@ pub extern "C" fn applet_install() -> ! {
             let src = alloc::format!("/boot/efi/EFI/FERRUM/{}", u);
             if let Some(data) = vfs_read_file_all(&src) {
                 let dst = alloc::format!("/EFI/FerrumOS/{}", u);
-                if w.write_file(&dst, &data).is_ok() {
-                    copied_utils += 1;
+                if let Err(e) = w.write_file(&dst, &data) {
+                    let _ = writeln!(out, "[INSTALL] write {} failed: {}", dst, e.as_str());
+                    let _ = out.flush_stdout();
+                    sys_exit(1)
                 }
+                copied_utils += 1;
             }
         }
-        let _ = w.flush();
+        if let Err(e) = w.flush() {
+            let _ = writeln!(out, "[INSTALL] ESP FAT32 flush failed: {}", e.as_str());
+            let _ = out.flush_stdout();
+            sys_exit(1)
+        }
         let _ = writeln!(
             out,
             "[INSTALL] ESP /EFI/FerrumOS/ populated ({} utilities, install.elf excluded)",
             copied_utils
+        );
+        let _ = writeln!(
+            out,
+            "[INSTALL] ESP details: kernels={} drivers={} fonts={}",
+            copied_kernels, copied_drvs, copied_fonts
         );
         let _ = out.flush_stdout();
     }
@@ -784,7 +834,8 @@ pub extern "C" fn applet_install() -> ! {
     let _ = out.flush_stdout();
 
     if !no_reboot {
-        let _ = sys_call_reg(CAP_POWER, OP_POWER_REBOOT, [0; 5]);
+        // Interaktive Rückfrage (`Reboot now? (y/n)`) im HUD/Shell-Loop statt blindem Sofort-Reboot.
+        let _ = sys_call_reg(CAP_POWER, OP_POWER_REBOOT, [1, 0, 0, 0, 0]);
     }
     sys_exit(0)
 }

@@ -357,6 +357,8 @@ pub(crate) struct HudRuntimeState {
     pub(crate) rendered_dir: tty::CompassDir,
     /// Zeitstempel (ms), bis zu dem ein kurzer bernsteinfarbener Hotplug-Pulse im HUD läuft.
     pub(crate) hotplug_pulse_until_ms: u64,
+    /// Wartet auf interaktive `y/n`-Bestätigung für einen ausstehenden Installer-Reboot.
+    pub(crate) pending_reboot_confirm: bool,
 }
 
 /// Zentraler, nach `mm::init()` auf dem SLUB/Buddy-Heap allozierter Laufzeitzustand.
@@ -957,6 +959,7 @@ unsafe fn init_hud_runtime_state(
         core::ptr::addr_of_mut!((*dst).last_rtc_sec).write(u64::MAX);
         core::ptr::addr_of_mut!((*dst).boot_boxes_emitted).write(false);
         core::ptr::addr_of_mut!((*dst).hotplug_pulse_until_ms).write(0);
+        core::ptr::addr_of_mut!((*dst).pending_reboot_confirm).write(false);
         core::ptr::addr_of_mut!((*dst).console_band_y).write(0);
         core::ptr::addr_of_mut!((*dst).console_band_h).write(0);
         core::ptr::addr_of_mut!((*dst).console_cols).write(0);

@@ -182,6 +182,7 @@ pub enum PendingShellAction {
     RefreshPanel,
     RescanUsb,
     Reboot,
+    ConfirmReboot,
     PowerOff,
 }
 

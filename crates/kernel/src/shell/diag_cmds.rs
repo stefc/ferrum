@@ -58,6 +58,8 @@ pub enum ShellAction {
     RescanUsb,
     /// Synchronisiert VFS & Storage (`FLUSH` + `NVMe CC.SHN`) und startet neu.
     Reboot,
+    /// Fragt interaktiv im Shell-Loop `Reboot now? (y/n)` ab (z. B. am Ende von `install`).
+    ConfirmReboot,
     /// Synchronisiert VFS & Storage (`FLUSH` + `NVMe CC.SHN`) und schaltet per ACPI S5 aus.
     PowerOff,
 }
@@ -109,6 +111,7 @@ fn translate_pending_action(act: PendingShellAction) -> ShellAction {
         PendingShellAction::RefreshPanel => ShellAction::RefreshPanel,
         PendingShellAction::RescanUsb => ShellAction::RescanUsb,
         PendingShellAction::Reboot => ShellAction::Reboot,
+        PendingShellAction::ConfirmReboot => ShellAction::ConfirmReboot,
         PendingShellAction::PowerOff => ShellAction::PowerOff,
     }
 }

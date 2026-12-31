@@ -281,7 +281,11 @@ pub fn dispatch(
             }
             match op_code {
                 OP_POWER_REBOOT => {
-                    ACTIVE_EXEC_STATE.lock().pending_action = PendingShellAction::Reboot;
+                    ACTIVE_EXEC_STATE.lock().pending_action = if words[0] == 1 {
+                        PendingShellAction::ConfirmReboot
+                    } else {
+                        PendingShellAction::Reboot
+                    };
                     Ok([0; 5])
                 }
                 OP_POWER_POWEROFF => {
@@ -797,6 +801,22 @@ mod tests {
         assert_eq!(
             ACTIVE_EXEC_STATE.lock().take_action(),
             PendingShellAction::Reboot
+        );
+        // Mit words[0] == 1 wird interaktive Bestätigung (ConfirmReboot) vorgemerkt!
+        assert_eq!(
+            dispatch(
+                KernelServiceKind::PowerControl,
+                crate::proc::handle::RIGHT_CALL | RIGHT_WRITE,
+                OP_POWER_REBOOT,
+                [1, 0, 0, 0, 0],
+                0,
+                &[],
+            ),
+            Ok([0; 5])
+        );
+        assert_eq!(
+            ACTIVE_EXEC_STATE.lock().take_action(),
+            PendingShellAction::ConfirmReboot
         );
 
         // SessionControl ohne RIGHT_WRITE abgelehnt, mit RIGHT_WRITE -> Clear!

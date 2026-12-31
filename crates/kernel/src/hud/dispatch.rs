@@ -1667,6 +1667,16 @@ fn apply_shell_action(
             drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
             arch::power::reboot(&rt.acpi_info);
         }
+        crate::shell::ShellAction::ConfirmReboot => {
+            rt.hud.pending_reboot_confirm = true;
+            let prompt = "[INSTALL] Reboot now? (y/n) - mit Enter bestaetigen:\n";
+            serial_write_str(prompt);
+            if let Some(sess) = rt.sessions.get_mut(dir) {
+                sess.server.push_log_str(prompt);
+            }
+            rt.hud.refresh_in_place = true;
+            rt.hud.panel_rendered_once = false;
+        }
         crate::shell::ShellAction::PowerOff => {
             let _ = crate::ipc::driver_rpc::call_service_words(
                 crate::proc::supervisor::ServiceId::Audio,
@@ -1697,6 +1707,34 @@ pub(crate) fn dispatch_shell_line(
     args: ShellDispatchArgs<'_>,
 ) {
     let dir = args.dir;
+    if rt.hud.pending_reboot_confirm {
+        rt.hud.pending_reboot_confirm = false;
+        let ans = args.line_str.trim();
+        if ans.eq_ignore_ascii_case("y")
+            || ans.eq_ignore_ascii_case("yes")
+            || ans.eq_ignore_ascii_case("j")
+            || ans.eq_ignore_ascii_case("ja")
+        {
+            apply_shell_action(
+                boot_info,
+                rt,
+                plat,
+                dir,
+                args.now_tsc,
+                crate::shell::ShellAction::Reboot,
+            );
+            return;
+        }
+        let msg = "[INSTALL] Reboot uebersprungen (spaeter mit 'reboot' neu starten).\n";
+        serial_write_str(msg);
+        if let Some(sess) = rt.sessions.get_mut(dir) {
+            sess.server.push_log_str(msg);
+        }
+        rt.hud.refresh_in_place = true;
+        rt.hud.panel_rendered_once = false;
+        serial_write_str("ferrum> ");
+        return;
+    }
     let parsed_pipe = crate::shell::pipe::parse_pipeline(args.line_str);
     let trimmed_base = parsed_pipe.base_cmd.trim();
 
