@@ -1,7 +1,9 @@
-//! Applet `cat`: streamt Dateien in Chunks aus Ring 3 (`-n`, `--head N`, `--hex`).
+//! Applet `cat`: streamt eine oder mehrere Dateien in Chunks aus Ring 3
+//! (`-n`, `-b`, `-s`, `--head N`, `--hex`).
 
 use core::fmt::Write;
 
+use ferrum_fsutils::{parse_cat_args, CatOpts, MAX_CLI_PATHS};
 use ferrum_user_rt::args::ExecArgsBuf;
 use ferrum_user_rt::io::BufWriter;
 use ferrum_user_rt::syscall::{
@@ -48,54 +50,33 @@ fn format_hex_dump(bytes: &[u8], out: &mut BufWriter<512>) {
     }
 }
 
-/// Applet `4 = "cat"`: streamt Dateien in `2-KiB`-Chunks aus Ring 3 (`-n`, `--head N`, `--hex`).
-#[no_mangle]
-pub extern "C" fn applet_cat() -> ! {
-    let args = ExecArgsBuf::fetch();
-    let mut hex_mode = false;
-    let mut number_lines = false;
-    let mut head_limit: Option<usize> = None;
-    let mut path_arg = "";
-    let mut it = args.args().split_whitespace();
-    while let Some(tok) = it.next() {
-        if tok == "--hex" {
-            hex_mode = true;
-        } else if tok == "-n" {
-            number_lines = true;
-        } else if tok == "--head" {
-            if let Some(n_str) = it.next() {
-                if let Ok(n) = n_str.parse::<usize>() {
-                    head_limit = Some(n.max(1));
-                }
-            } else {
-                head_limit = Some(256);
-            }
-        } else {
-            path_arg = tok;
-        }
-    }
+struct CatLineState {
+    line_no: usize,
+    emitted_lines: usize,
+    at_line_start: bool,
+    prev_was_blank: bool,
+    stopped: bool,
+}
 
-    let mut out = BufWriter::<512>::new();
-    if path_arg.is_empty() {
-        let _ = writeln!(out, "[FS] usage: cat <file> [-n] [--head N] [--hex]");
-        let _ = out.flush_stdout();
-        sys_exit(1)
-    }
+fn cat_one_file(
+    path_arg: &str,
+    opts: CatOpts,
+    st: &mut CatLineState,
+    out: &mut BufWriter<512>,
+) -> bool {
     let meta = match vfs_stat(path_arg) {
         Ok(m) => m,
         Err(e) => {
             let _ = writeln!(out, "[FS] cat {}: {}", path_arg, fs_err_str(e));
-            let _ = out.flush_stdout();
-            sys_exit(1)
+            return false;
         }
     };
     if meta.kind == VFS_KIND_DIR {
         let _ = writeln!(out, "[FS] cat {}: is a directory", path_arg);
-        let _ = out.flush_stdout();
-        sys_exit(1)
+        return false;
     }
 
-    if hex_mode {
+    if opts.hex_mode {
         let mut hbuf = [0u8; 512];
         let want = (meta.size as usize).min(512);
         let leases = [
@@ -114,23 +95,19 @@ pub extern "C" fn applet_cat() -> ! {
         if rep.status == 0 && rep.words[0] == 0 {
             let got = (rep.words[1] as usize).min(want);
             let _ = write!(out, "[FS] HEX {} (", path_arg);
-            fmt_bytes_short(meta.size, &mut out);
+            fmt_bytes_short(meta.size, out);
             let _ = writeln!(out, "):");
-            format_hex_dump(&hbuf[..got], &mut out);
-            let _ = out.flush_stdout();
-            sys_exit(0)
+            format_hex_dump(&hbuf[..got], out);
+            return true;
         }
         let _ = writeln!(out, "[FS] cat {}: {}", path_arg, fs_err_str(rep.words[0]));
-        let _ = out.flush_stdout();
-        sys_exit(1)
+        return false;
     }
 
     let mut chunk = [0u8; 2048];
     let mut offset = 0u64;
     let mut checked_bin = false;
-    let mut line_no = 0usize;
-    let mut at_line_start = true;
-    while offset < meta.size {
+    while offset < meta.size && !st.stopped {
         let to_read = (meta.size - offset).min(chunk.len() as u64) as usize;
         let leases = [
             LeaseDesc {
@@ -147,8 +124,7 @@ pub extern "C" fn applet_cat() -> ! {
         let rep = sys_call_leases(CAP_VFS, OP_VFS_READ_RANGE, &leases, [offset, 0, 0, 0]);
         if rep.status < 0 || rep.words[0] != 0 {
             let _ = writeln!(out, "[FS] cat {}: {}", path_arg, fs_err_str(rep.words[0]));
-            let _ = out.flush_stdout();
-            sys_exit(1)
+            return false;
         }
         let got = (rep.words[1] as usize).min(to_read);
         if got == 0 {
@@ -158,14 +134,13 @@ pub extern "C" fn applet_cat() -> ! {
             checked_bin = true;
             if is_binary_preview(&chunk[..got]) {
                 let _ = write!(out, "[FS] binary file {} (", path_arg);
-                fmt_bytes_short(meta.size, &mut out);
+                fmt_bytes_short(meta.size, out);
                 let _ = writeln!(
                     out,
                     ") - use 'cat --hex {}' or 'xxd {}'",
                     path_arg, path_arg
                 );
-                let _ = out.flush_stdout();
-                sys_exit(0)
+                return true;
             }
         }
         offset += got as u64;
@@ -173,32 +148,83 @@ pub extern "C" fn applet_cat() -> ! {
             if b == b'\r' {
                 continue;
             }
-            if at_line_start {
-                line_no += 1;
-                if number_lines {
-                    let _ = write!(out, "{:>4}: ", line_no);
-                }
-                at_line_start = false;
-            }
             if b == b'\n' {
-                let _ = writeln!(out);
-                at_line_start = true;
-                if let Some(lim) = head_limit {
-                    if line_no >= lim {
-                        let _ = writeln!(out, "... (stopped at {} lines)", line_no);
-                        let _ = out.flush_stdout();
-                        sys_exit(0)
+                if st.at_line_start {
+                    // Leerzeile
+                    if opts.squeeze_blank && st.prev_was_blank {
+                        continue;
+                    }
+                    st.prev_was_blank = true;
+                    if opts.number_all {
+                        st.line_no += 1;
+                        let _ = write!(out, "{:>4}: ", st.line_no);
+                    }
+                    let _ = writeln!(out);
+                } else {
+                    let _ = writeln!(out);
+                    st.at_line_start = true;
+                    st.prev_was_blank = false;
+                }
+                st.emitted_lines += 1;
+                if let Some(lim) = opts.head_limit {
+                    if st.emitted_lines >= lim {
+                        let _ = writeln!(out, "... (stopped at {} lines)", st.emitted_lines);
+                        st.stopped = true;
+                        break;
                     }
                 }
             } else {
+                if st.at_line_start {
+                    st.at_line_start = false;
+                    st.prev_was_blank = false;
+                    if opts.number_all || opts.number_nonblank {
+                        st.line_no += 1;
+                        let _ = write!(out, "{:>4}: ", st.line_no);
+                    }
+                }
                 let ch = if b.is_ascii() { b as char } else { '?' };
                 let _ = write!(out, "{}", ch);
             }
         }
     }
-    if !at_line_start {
+    true
+}
+
+/// Applet `4 = "cat"`: streamt Dateien in `2-KiB`-Chunks aus Ring 3 (`-n`, `-b`, `-s`, `--head N`, `--hex`).
+#[no_mangle]
+pub extern "C" fn applet_cat() -> ! {
+    let args = ExecArgsBuf::fetch();
+    let mut paths = [""; MAX_CLI_PATHS];
+    let (opts, count) = parse_cat_args(args.args(), &mut paths);
+    let mut out = BufWriter::<512>::new();
+    if count == 0 {
+        let _ = writeln!(
+            out,
+            "[FS] usage: cat [-n|-b|-s] [--head N] [--hex] <file>..."
+        );
+        let _ = out.flush_stdout();
+        sys_exit(1)
+    }
+
+    let mut st = CatLineState {
+        line_no: 0,
+        emitted_lines: 0,
+        at_line_start: true,
+        prev_was_blank: false,
+        stopped: false,
+    };
+    let mut ok = true;
+    for &p in &paths[..count] {
+        if st.stopped {
+            break;
+        }
+        if !cat_one_file(p, opts, &mut st, &mut out) {
+            ok = false;
+        }
+    }
+    if !st.stopped && !st.at_line_start {
         let _ = writeln!(out);
     }
     let _ = out.flush_stdout();
-    sys_exit(0)
+    sys_exit(if ok { 0 } else { 1 })
 }

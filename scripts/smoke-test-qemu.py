@@ -452,7 +452,7 @@ def main() -> int:
         ]
 
         interactive_ring3_cmds: list[tuple[str, list[str]]] = [
-            ("version", ["FerrumOS v0.13.", "kernel.a1278", "BootInfo ABI v8"]),
+            ("version", ["FerrumOS v0.14.", "kernel.a1278", "BootInfo ABI v8"]),
             (
                 "utils",
                 [
@@ -468,9 +468,13 @@ def main() -> int:
                 ],
             ),
             ("help | head 5", ["FerrumOS Shell"]),
+            ("help echo", ["echo [-n|-e|-E]", "shellutils"]),
+            ("echo -e M14\\tECHO_OK", ["M14\tECHO_OK"]),
             ("tty", ["[TTY] Rex session server active"]),
             ("pwd", ["/"]),
             ("ls -l /boot/efi/EFI/FERRUM | grep hwutils | wc", ["     1"]),
+            ("ls -1Sr /boot/efi/EFI/FERRUM | head 3", [".elf"]),
+            ("cat -b -s /boot/efi/FERRUM.TXT | head 3", ["1:"]),
             ("cat /boot/efi/FERRUM.TXT | tail 2", ["UserUtils: 8"]),
             ("xxd /boot/efi/FERRUM.TXT | head 3", ["00000000:"]),
             ("cat /boot/efi/FERRUM.TXT | xxd | head 2", ["00000000:"]),
@@ -596,7 +600,7 @@ def main() -> int:
                     "Ring-3 mem (RPC+Lease)",
                 ],
             ),
-            ("version", ["FerrumOS v0.13.", "kernel.a1278"]),
+            ("version", ["FerrumOS v0.14.", "kernel.a1278"]),
         ]
 
         cases: list[

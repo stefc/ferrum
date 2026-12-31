@@ -401,6 +401,240 @@ fn build_mem_detail_wire() -> MemDetailWire {
 }
 
 #[inline(never)]
+fn handle_sys_list_commands(
+    start: usize,
+    client_pml4: u64,
+    leases: &[LeaseDesc],
+) -> Result<[u64; 5], Errno> {
+    let all = collect_help_entries();
+    let total = all.len();
+    if start >= total {
+        return Ok([0, total as u64, 0, 0, 0]);
+    }
+    let lease = leases.first().ok_or(Errno::LeaseBounds)?;
+    let max_entries = (lease.len as usize) / HelpEntryWire::SIZE;
+    if max_entries == 0 {
+        return Err(Errno::LeaseBounds);
+    }
+    let take = (total - start).min(max_entries);
+    let mut raw = Vec::with_capacity(take * HelpEntryWire::SIZE);
+    for item in &all[start..start + take] {
+        raw.extend_from_slice(&item.to_bytes());
+    }
+    let max_pa = crate::mm::paging::detect_max_phys_bits();
+    let backend = crate::proc::elf_cache::KernelFrameBackend;
+    let _ = crate::ipc::lease::write_lease_from_kernel_buf(
+        client_pml4,
+        lease,
+        0,
+        &raw,
+        max_pa,
+        &backend,
+    )?;
+    Ok([take as u64, total as u64, 0, 0, 0])
+}
+
+#[inline(never)]
+fn handle_sys_bootchart(client_pml4: u64, leases: &[LeaseDesc]) -> Result<[u64; 5], Errno> {
+    let wire = fill_bootchart_wire();
+    write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+fn handle_sys_clock_meta(client_pml4: u64, leases: &[LeaseDesc]) -> Result<[u64; 5], Errno> {
+    let wire = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
+        use ferrum_hal::clock::SolarDayState;
+        use ferrum_hal::gpu::LightingRig;
+        use ferrum_hal::nvram::geo::fmt_hex_geo_or_na;
+        let light = if let Some((h, m)) = ctx.light_override {
+            LightingRig::from_hm(h, m)
+        } else {
+            let now_m = ctx.rtc_now.minutes_of_day();
+            match ctx.solar_state {
+                Some(SolarDayState::Regular {
+                    sunrise_utc_min,
+                    sunset_utc_min,
+                    ..
+                }) => LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min),
+                Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
+                    LightingRig::polar_day(now_m, solar_noon_utc_min)
+                }
+                Some(SolarDayState::PolarNight) => LightingRig::polar_night(),
+                None => LightingRig::from_hm(ctx.rtc_now.hour, ctx.rtc_now.minute),
+            }
+        };
+        let (solar_kind, sr, ss, noon) = match ctx.solar_state {
+            Some(SolarDayState::Regular {
+                sunrise_utc_min,
+                sunset_utc_min,
+                ..
+            }) => (
+                1u8,
+                (sunrise_utc_min + 0.5) as u16,
+                (sunset_utc_min + 0.5) as u16,
+                0u16,
+            ),
+            Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
+                (2u8, 0u16, 0u16, (solar_noon_utc_min + 0.5) as u16)
+            }
+            Some(SolarDayState::PolarNight) => (3u8, 0, 0, 0),
+            None => (0u8, 0, 0, 0),
+        };
+        let (has_geo, lat_c, lng_c, geo_raw_s) = if let Some(c) = ctx.geo_info.coord {
+            let mut hx = [0u8; 14];
+            let s = fmt_hex_geo_or_na(ctx.geo_info.status, ctx.geo_info.raw_bytes, &mut hx);
+            (
+                1u8,
+                (c.lat_deg * 100.0) as i32,
+                (c.lng_deg * 100.0) as i32,
+                copy_fixed_str::<16>(s),
+            )
+        } else {
+            (0u8, 0, 0, copy_fixed_str::<16>("n/a"))
+        };
+        Ok(ferrum_common::uabi_wire::ClockMetaWire {
+            utc_offset_minutes: ctx.local_now.utc_offset_minutes,
+            is_dst: u8::from(ctx.local_now.is_dst),
+            has_geo,
+            solar_kind,
+            lat_centi_deg: lat_c,
+            lng_centi_deg: lng_c,
+            sunrise_utc_min: sr,
+            sunset_utc_min: ss,
+            solar_noon_utc_min: noon,
+            tz_abbr: copy_fixed_str::<8>(ctx.local_now.tz_abbr),
+            rule_label: copy_fixed_str::<20>(ctx.local_now.rule.label()),
+            geo_raw_str: geo_raw_s,
+            light_mode: copy_fixed_str::<16>(light.mode_label()),
+        })
+    })?;
+    write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+fn handle_sys_timer_irq(client_pml4: u64, leases: &[LeaseDesc]) -> Result<[u64; 5], Errno> {
+    let wire = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
+        let t = crate::arch::timer::info();
+        let ticks_ms = crate::arch::irq::timer_ticks_ms();
+        let rdtsc_ms = if ctx.tsc_hz > 0 {
+            let now_tsc = crate::platform::read_tsc();
+            let dt = now_tsc.wrapping_sub(ctx.boot_tsc);
+            ((dt as u128).saturating_mul(1_000) / ctx.tsc_hz as u128) as u64
+        } else {
+            0
+        };
+        let mut flags = 0u32;
+        if t.hpet_present {
+            flags |= ferrum_common::uabi_wire::TIMER_FLAG_HPET_PRESENT;
+        }
+        if crate::arch::interrupts_enabled() {
+            flags |= ferrum_common::uabi_wire::TIMER_FLAG_INTERRUPTS_ENABLED;
+        }
+        Ok(ferrum_common::uabi_wire::TimerIrqWire {
+            hpet_freq_hz: t.hpet_freq_hz,
+            lapic_bus_hz: t.lapic_bus_hz,
+            lapic_ticks_per_ms: t.lapic_ticks_per_ms as u64,
+            target_hz: t.target_hz as u64,
+            ticks_ms,
+            rdtsc_ms,
+            apic_spurious: crate::arch::irq::apic_spurious_count(),
+            apic_errors: crate::arch::irq::apic_error_count(),
+            pic_spurious: crate::arch::irq::pic_spurious_count(),
+            flags,
+            source_label: copy_fixed_str::<20>(t.source.label()),
+        })
+    })?;
+    write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+fn handle_sys_nvram(
+    offset: usize,
+    client_pml4: u64,
+    leases: &[LeaseDesc],
+) -> Result<[u64; 5], Errno> {
+    let text = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
+        use ferrum_hal::nvram::{
+            boot_time_code, chime_muted, chime_volume, decode_boot_time_ms, fmt_hex_u8_or_na,
+            geo::fmt_hex_geo_or_na, get_chime,
+        };
+        let mut out = String::new();
+        let mut hx_bc = [0u8; 4];
+        let mut hx_vol = [0u8; 4];
+        let mut hx_geo = [0u8; 14];
+        let bc = ctx.boot_info.nvram.boot_config;
+        let vol = ctx.boot_info.nvram.chime_volume;
+        let _ = writeln!(
+            out,
+            "[NVRAM] BootConfig={} ({}, q={}, est={:?}ms) | ChimeVolume={} ({}, Vol={}/127)",
+            fmt_hex_u8_or_na(ctx.boot_info.nvram.boot_config_status, bc, &mut hx_bc),
+            get_chime(bc).label(),
+            boot_time_code(bc),
+            decode_boot_time_ms(bc),
+            fmt_hex_u8_or_na(ctx.boot_info.nvram.chime_volume_status, vol, &mut hx_vol),
+            if chime_muted(vol) { "muted" } else { "active" },
+            chime_volume(vol),
+        );
+        let _ = writeln!(
+            out,
+            "[NVRAM] GeoPosition={} | boot={}ms (ui={}ms) | {}",
+            fmt_hex_geo_or_na(ctx.geo_info.status, ctx.geo_info.raw_bytes, &mut hx_geo),
+            ctx.boot_duration_raw_ms,
+            ctx.boot_duration_5ms,
+            ctx.nvram_commit_msg
+        );
+        Ok(out)
+    })?;
+    write_text_chunk_to_lease(&text, offset, client_pml4, leases)
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+fn handle_sys_sched(
+    offset: usize,
+    client_pml4: u64,
+    leases: &[LeaseDesc],
+) -> Result<[u64; 5], Errno> {
+    let text = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "ID  NAME            PRIO  MODE       DUE_IN   RUNS     SKIP   LAST_US  MAX_US"
+        );
+        for (idx, t) in ctx.sched.tasks().iter().enumerate() {
+            if !t.active {
+                continue;
+            }
+            let mode = match t.kind {
+                crate::sched::TaskKind::Periodic { interval_ms } => {
+                    alloc::format!("{}ms", interval_ms)
+                }
+                crate::sched::TaskKind::OneShot => String::from("oneshot"),
+            };
+            let due_in = t.next_due_ms.saturating_sub(ctx.now_ms);
+            let _ = writeln!(
+                out,
+                "{:02}  {:<15} P{}    {:<10} {:<8} {:<8} {:<6} {:<8} {}",
+                idx,
+                t.name,
+                t.priority as u8,
+                mode,
+                due_in,
+                t.run_count,
+                t.coalesced_skips,
+                t.last_duration_us,
+                t.max_duration_us
+            );
+        }
+        Ok(out)
+    })?;
+    write_text_chunk_to_lease(&text, offset, client_pml4, leases)
+}
+
+#[inline(never)]
 fn dispatch_sysinfo_ro(
     op_code: u16,
     words: [u64; 5],
@@ -429,35 +663,7 @@ fn dispatch_sysinfo_ro(
             );
             write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
         }
-        OP_SYS_LIST_COMMANDS => {
-            let start = words[0] as usize;
-            let all = collect_help_entries();
-            let total = all.len();
-            if start >= total {
-                return Ok([0, total as u64, 0, 0, 0]);
-            }
-            let lease = leases.first().ok_or(Errno::LeaseBounds)?;
-            let max_entries = (lease.len as usize) / HelpEntryWire::SIZE;
-            if max_entries == 0 {
-                return Err(Errno::LeaseBounds);
-            }
-            let take = (total - start).min(max_entries);
-            let mut raw = Vec::with_capacity(take * HelpEntryWire::SIZE);
-            for item in &all[start..start + take] {
-                raw.extend_from_slice(&item.to_bytes());
-            }
-            let max_pa = crate::mm::paging::detect_max_phys_bits();
-            let backend = crate::proc::elf_cache::KernelFrameBackend;
-            let _ = crate::ipc::lease::write_lease_from_kernel_buf(
-                client_pml4,
-                lease,
-                0,
-                &raw,
-                max_pa,
-                &backend,
-            )?;
-            Ok([take as u64, total as u64, 0, 0, 0])
-        }
+        OP_SYS_LIST_COMMANDS => handle_sys_list_commands(words[0] as usize, client_pml4, leases),
         OP_SYS_LIST_UTILITIES => {
             let (utils, cmds) = {
                 let reg = COMMAND_REGISTRY.lock();
@@ -467,10 +673,7 @@ fn dispatch_sysinfo_ro(
             crate::shell::proc_cmds::format_utils_table(&utils, &cmds, &mut text);
             write_text_chunk_to_lease(&text, words[0] as usize, client_pml4, leases)
         }
-        OP_SYS_BOOTCHART => {
-            let wire = fill_bootchart_wire();
-            write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
-        }
+        OP_SYS_BOOTCHART => handle_sys_bootchart(client_pml4, leases),
         OP_SYS_IDT_AUDIO => {
             let which = words[0];
             let text = if which == 0 {
@@ -508,112 +711,9 @@ fn dispatch_sysinfo_ro(
             write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
         }
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-        OP_SYS_TIMER_IRQ => {
-            let wire = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
-                let t = crate::arch::timer::info();
-                let ticks_ms = crate::arch::irq::timer_ticks_ms();
-                let rdtsc_ms = if ctx.tsc_hz > 0 {
-                    let now_tsc = crate::platform::read_tsc();
-                    let dt = now_tsc.wrapping_sub(ctx.boot_tsc);
-                    ((dt as u128).saturating_mul(1_000) / ctx.tsc_hz as u128) as u64
-                } else {
-                    0
-                };
-                let mut flags = 0u32;
-                if t.hpet_present {
-                    flags |= ferrum_common::uabi_wire::TIMER_FLAG_HPET_PRESENT;
-                }
-                if crate::arch::interrupts_enabled() {
-                    flags |= ferrum_common::uabi_wire::TIMER_FLAG_INTERRUPTS_ENABLED;
-                }
-                Ok(ferrum_common::uabi_wire::TimerIrqWire {
-                    hpet_freq_hz: t.hpet_freq_hz,
-                    lapic_bus_hz: t.lapic_bus_hz,
-                    lapic_ticks_per_ms: t.lapic_ticks_per_ms as u64,
-                    target_hz: t.target_hz as u64,
-                    ticks_ms,
-                    rdtsc_ms,
-                    apic_spurious: crate::arch::irq::apic_spurious_count(),
-                    apic_errors: crate::arch::irq::apic_error_count(),
-                    pic_spurious: crate::arch::irq::pic_spurious_count(),
-                    flags,
-                    source_label: copy_fixed_str::<20>(t.source.label()),
-                })
-            })?;
-            write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
-        }
+        OP_SYS_TIMER_IRQ => handle_sys_timer_irq(client_pml4, leases),
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-        OP_SYS_CLOCK_META => {
-            let wire = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
-                use ferrum_hal::clock::SolarDayState;
-                use ferrum_hal::gpu::LightingRig;
-                use ferrum_hal::nvram::geo::fmt_hex_geo_or_na;
-                let light = if let Some((h, m)) = ctx.light_override {
-                    LightingRig::from_hm(h, m)
-                } else {
-                    let now_m = ctx.rtc_now.minutes_of_day();
-                    match ctx.solar_state {
-                        Some(SolarDayState::Regular {
-                            sunrise_utc_min,
-                            sunset_utc_min,
-                            ..
-                        }) => {
-                            LightingRig::from_solar_window(now_m, sunrise_utc_min, sunset_utc_min)
-                        }
-                        Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
-                            LightingRig::polar_day(now_m, solar_noon_utc_min)
-                        }
-                        Some(SolarDayState::PolarNight) => LightingRig::polar_night(),
-                        None => LightingRig::from_hm(ctx.rtc_now.hour, ctx.rtc_now.minute),
-                    }
-                };
-                let (solar_kind, sr, ss, noon) = match ctx.solar_state {
-                    Some(SolarDayState::Regular {
-                        sunrise_utc_min,
-                        sunset_utc_min,
-                        ..
-                    }) => (
-                        1u8,
-                        (sunrise_utc_min + 0.5) as u16,
-                        (sunset_utc_min + 0.5) as u16,
-                        0u16,
-                    ),
-                    Some(SolarDayState::PolarDay { solar_noon_utc_min }) => {
-                        (2u8, 0u16, 0u16, (solar_noon_utc_min + 0.5) as u16)
-                    }
-                    Some(SolarDayState::PolarNight) => (3u8, 0, 0, 0),
-                    None => (0u8, 0, 0, 0),
-                };
-                let (has_geo, lat_c, lng_c, geo_raw_s) = if let Some(c) = ctx.geo_info.coord {
-                    let mut hx = [0u8; 14];
-                    let s = fmt_hex_geo_or_na(ctx.geo_info.status, ctx.geo_info.raw_bytes, &mut hx);
-                    (
-                        1u8,
-                        (c.lat_deg * 100.0) as i32,
-                        (c.lng_deg * 100.0) as i32,
-                        copy_fixed_str::<16>(s),
-                    )
-                } else {
-                    (0u8, 0, 0, copy_fixed_str::<16>("n/a"))
-                };
-                Ok(ferrum_common::uabi_wire::ClockMetaWire {
-                    utc_offset_minutes: ctx.local_now.utc_offset_minutes,
-                    is_dst: u8::from(ctx.local_now.is_dst),
-                    has_geo,
-                    solar_kind,
-                    lat_centi_deg: lat_c,
-                    lng_centi_deg: lng_c,
-                    sunrise_utc_min: sr,
-                    sunset_utc_min: ss,
-                    solar_noon_utc_min: noon,
-                    tz_abbr: copy_fixed_str::<8>(ctx.local_now.tz_abbr),
-                    rule_label: copy_fixed_str::<20>(ctx.local_now.rule.label()),
-                    geo_raw_str: geo_raw_s,
-                    light_mode: copy_fixed_str::<16>(light.mode_label()),
-                })
-            })?;
-            write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
-        }
+        OP_SYS_CLOCK_META => handle_sys_clock_meta(client_pml4, leases),
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
         OP_SYS_TTY => {
             let wire = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
@@ -631,42 +731,7 @@ fn dispatch_sysinfo_ro(
             write_bytes_to_lease(&wire.to_bytes(), client_pml4, leases)
         }
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-        OP_SYS_SCHED => {
-            let text = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
-                let mut out = String::new();
-                let _ = writeln!(
-                    out,
-                    "ID  NAME            PRIO  MODE       DUE_IN   RUNS     SKIP   LAST_US  MAX_US"
-                );
-                for (idx, t) in ctx.sched.tasks().iter().enumerate() {
-                    if !t.active {
-                        continue;
-                    }
-                    let mode = match t.kind {
-                        crate::sched::TaskKind::Periodic { interval_ms } => {
-                            alloc::format!("{}ms", interval_ms)
-                        }
-                        crate::sched::TaskKind::OneShot => String::from("oneshot"),
-                    };
-                    let due_in = t.next_due_ms.saturating_sub(ctx.now_ms);
-                    let _ = writeln!(
-                        out,
-                        "{:02}  {:<15} P{}    {:<10} {:<8} {:<8} {:<6} {:<8} {}",
-                        idx,
-                        t.name,
-                        t.priority as u8,
-                        mode,
-                        due_in,
-                        t.run_count,
-                        t.coalesced_skips,
-                        t.last_duration_us,
-                        t.max_duration_us
-                    );
-                }
-                Ok(out)
-            })?;
-            write_text_chunk_to_lease(&text, words[0] as usize, client_pml4, leases)
-        }
+        OP_SYS_SCHED => handle_sys_sched(words[0] as usize, client_pml4, leases),
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
         OP_SYS_HISTORY => {
             let text = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
@@ -694,41 +759,7 @@ fn dispatch_sysinfo_ro(
             write_text_chunk_to_lease(&text, words[0] as usize, client_pml4, leases)
         }
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-        OP_SYS_NVRAM => {
-            let text = crate::ipc::gateways::with_active_shell_ctx(|ctx| {
-                use ferrum_hal::nvram::{
-                    boot_time_code, chime_muted, chime_volume, decode_boot_time_ms,
-                    fmt_hex_u8_or_na, geo::fmt_hex_geo_or_na, get_chime,
-                };
-                let mut out = String::new();
-                let mut hx_bc = [0u8; 4];
-                let mut hx_vol = [0u8; 4];
-                let mut hx_geo = [0u8; 14];
-                let bc = ctx.boot_info.nvram.boot_config;
-                let vol = ctx.boot_info.nvram.chime_volume;
-                let _ = writeln!(
-                    out,
-                    "[NVRAM] BootConfig={} ({}, q={}, est={:?}ms) | ChimeVolume={} ({}, Vol={}/127)",
-                    fmt_hex_u8_or_na(ctx.boot_info.nvram.boot_config_status, bc, &mut hx_bc),
-                    get_chime(bc).label(),
-                    boot_time_code(bc),
-                    decode_boot_time_ms(bc),
-                    fmt_hex_u8_or_na(ctx.boot_info.nvram.chime_volume_status, vol, &mut hx_vol),
-                    if chime_muted(vol) { "muted" } else { "active" },
-                    chime_volume(vol),
-                );
-                let _ = writeln!(
-                    out,
-                    "[NVRAM] GeoPosition={} | boot={}ms (ui={}ms) | {}",
-                    fmt_hex_geo_or_na(ctx.geo_info.status, ctx.geo_info.raw_bytes, &mut hx_geo),
-                    ctx.boot_duration_raw_ms,
-                    ctx.boot_duration_5ms,
-                    ctx.nvram_commit_msg
-                );
-                Ok(out)
-            })?;
-            write_text_chunk_to_lease(&text, words[0] as usize, client_pml4, leases)
-        }
+        OP_SYS_NVRAM => handle_sys_nvram(words[0] as usize, client_pml4, leases),
         _ => Err(Errno::InvalidArgs),
     }
 }

@@ -411,9 +411,10 @@ pub fn poll_pending_irqs(sub: &mut UsbSubsystem) -> u32 {
         let slot = pending.trailing_zeros() as u8;
         pending &= pending - 1;
         let vector = crate::arch::irq::VEC_PCI_BASE.wrapping_add(slot);
-        let any_sts = call_service_words(ServiceId::Usb, OP_USB_ACK_IRQ, [vector as u64, 0, 0, 0, 0])
-            .map(|r| r.words[1])
-            .unwrap_or(0);
+        let any_sts =
+            call_service_words(ServiceId::Usb, OP_USB_ACK_IRQ, [vector as u64, 0, 0, 0, 0])
+                .map(|r| r.words[1])
+                .unwrap_or(0);
         if sub.irq_vectors.iter().any(|&(v, lvl)| v == vector && lvl) {
             let s_idx = (slot as usize).min(15);
             if any_sts != 0 {

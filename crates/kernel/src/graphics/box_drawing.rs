@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+use crate::graphics::block_glyphs::ClipSurface;
+
 /// Prüft, ob `ch` ein unterstütztes Unicode-Rahmenzeichen ist.
 #[inline]
 pub const fn is_box_drawing_char(ch: char) -> bool {
@@ -122,8 +124,6 @@ pub struct BoxGlyphParams {
     pub ch: char,
     pub start_x: usize,
     pub start_y: i32,
-    pub clip_y_min: usize,
-    pub clip_y_max: usize,
     pub cell_w: usize,
     pub cell_h: usize,
     pub fg_rgb: (u8, u8, u8),
@@ -132,16 +132,10 @@ pub struct BoxGlyphParams {
 }
 
 /// Rendert ein Unicode-Rahmenzeichen nahtlos Kante-zu-Kante über die volle `cell_w × cell_h`-Zelle
-/// mit optionalem vertikalem Clipping `[clip_y_min..clip_y_max)` und optional gekappten
-/// Vertikalschenkeln (`capped_vertical`).
-pub fn draw_box_drawing_char_clipped(
-    sprite_buf: &mut [u32],
-    sprite_stride_px: usize,
-    panel_w: usize,
-    panel_h: usize,
-    p: BoxGlyphParams,
-) -> bool {
-    if !is_box_drawing_char(p.ch) {
+/// in eine [`ClipSurface`] mit vertikalem Clipping `[surf.clip_y_min..surf.clip_y_max)` und optional
+/// gekappten Vertikalschenkeln (`capped_vertical`).
+pub fn draw_box_drawing_char_clipped(surf: &mut ClipSurface<'_>, p: BoxGlyphParams) -> bool {
+    if !is_box_drawing_char(p.ch) || p.cell_w == 0 || p.cell_h == 0 || surf.stride == 0 {
         return false;
     }
     let cw = p.cell_w as f32;
@@ -156,21 +150,21 @@ pub fn draw_box_drawing_char_clipped(
     } else {
         0.0
     };
-    let y_start = p.start_y.max(p.clip_y_min as i32);
-    let y_end = (p.start_y + p.cell_h as i32).min(p.clip_y_max.min(panel_h) as i32);
-    if y_start >= y_end {
+    let y_start = p.start_y.max(surf.clip_y_min as i32);
+    let y_end = (p.start_y + p.cell_h as i32).min(surf.clip_y_max.min(surf.height) as i32);
+    if y_start >= y_end || p.start_x >= surf.width {
         return true;
     }
-    let x_end = (p.start_x + p.cell_w).min(panel_w);
+    let x_end = (p.start_x + p.cell_w).min(surf.width).min(surf.stride);
 
     for py_i in y_start..y_end {
         let py_abs = py_i as usize;
         let ly = (py_i - p.start_y) as f32 + 0.5;
         let in_v_cap = !p.capped_vertical || (ly >= inset_y && ly <= ch_f - inset_y);
-        let row = py_abs * sprite_stride_px;
+        let row = py_abs * surf.stride;
         for px_abs in p.start_x..x_end {
             let idx = row + px_abs;
-            if idx >= sprite_buf.len() {
+            if idx >= surf.buf.len() {
                 continue;
             }
             let lx = (px_abs - p.start_x) as f32 + 0.5;
@@ -317,13 +311,13 @@ pub fn draw_box_drawing_char_clipped(
             if cov <= 0.01 {
                 continue;
             }
-            let bg = sprite_buf[idx];
+            let bg = surf.buf[idx];
             let inv = 1.0 - cov;
             let r = (p.fg_rgb.0 as f32 * cov + ((bg >> 16) & 0xFF) as f32 * inv + 0.5) as u32;
             let g = (p.fg_rgb.1 as f32 * cov + ((bg >> 8) & 0xFF) as f32 * inv + 0.5) as u32;
             let b = (p.fg_rgb.2 as f32 * cov + (bg & 0xFF) as f32 * inv + 0.5) as u32;
             let packed = (r.min(255) << 16) | (g.min(255) << 8) | b.min(255);
-            sprite_buf[idx] = sanitize_sprite_rgb(packed);
+            surf.buf[idx] = sanitize_sprite_rgb(packed);
         }
     }
     true
@@ -343,19 +337,18 @@ mod tests {
             ch: '├',
             start_x: 0,
             start_y: 0,
-            clip_y_min: 0,
-            clip_y_max: ch,
             cell_w: cw,
             cell_h: ch,
             fg_rgb: (255, 255, 255),
             bold: false,
             capped_vertical: true,
         };
-        assert!(draw_box_drawing_char_clipped(&mut buf, w, w, ch, base));
+        let mut surf = ClipSurface::full(&mut buf, w, w, ch);
+        assert!(draw_box_drawing_char_clipped(&mut surf, base));
         let mut right = base;
         right.ch = '┤';
         right.start_x = cw;
-        assert!(draw_box_drawing_char_clipped(&mut buf, w, w, ch, right));
+        assert!(draw_box_drawing_char_clipped(&mut surf, right));
         let mid_y = ch / 2;
         // Direkt an der Zellgrenze (x = 11 und x = 12) darf keine Lücke bestehen.
         assert_ne!(buf[mid_y * w + (cw - 1)], 0);
@@ -371,15 +364,14 @@ mod tests {
             ch: '│',
             start_x: 0,
             start_y: 0,
-            clip_y_min: 0,
-            clip_y_max: ch,
             cell_w: cw,
             cell_h: ch,
             fg_rgb: (255, 255, 255),
             bold: false,
             capped_vertical: true,
         };
-        assert!(draw_box_drawing_char_clipped(&mut buf, cw, cw, ch, p));
+        let mut surf = ClipSurface::full(&mut buf, cw, cw, ch);
+        assert!(draw_box_drawing_char_clipped(&mut surf, p));
         let cx = cw / 2;
         assert_eq!(buf[cx], 0, "Oberkante muss bei capped_vertical frei sein");
         assert_eq!(
@@ -388,6 +380,29 @@ mod tests {
             "Unterkante muss bei capped_vertical frei sein"
         );
         assert_ne!(buf[(ch / 2) * cw + cx], 0, "Mitte muss gezeichnet sein");
+    }
+
+    #[test]
+    fn box_drawing_zero_and_clipped_bounds_never_panics() {
+        let mut empty = [];
+        let mut surf0 = ClipSurface::full(&mut empty, 0, 0, 0);
+        let p0 = BoxGlyphParams {
+            ch: '─',
+            start_x: 0,
+            start_y: 0,
+            cell_w: 12,
+            cell_h: 26,
+            fg_rgb: (255, 255, 255),
+            bold: false,
+            capped_vertical: false,
+        };
+        assert!(!draw_box_drawing_char_clipped(&mut surf0, p0));
+
+        let mut buf = [0u32; 12 * 26];
+        let mut surf = ClipSurface::new(&mut buf, 12, 12, 26, 20, 26);
+        assert!(draw_box_drawing_char_clipped(&mut surf, p0));
+        // Horizontale Linie liegt in der Mitte (y = 13), also außerhalb [20..26).
+        assert!(buf.iter().all(|&px| px == 0));
     }
 
     #[test]

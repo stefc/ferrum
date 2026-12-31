@@ -6,7 +6,7 @@
 #   0x00000020 = VFS_RO      0x00008000 = DISCOVERY   0x00100000 = CPU_RO
 
 __discover=applet_discover:0x00008000:4
-help=applet_help:0x00000009:6
+help=applet_help:0x00000009:8
 clear=applet_clear:0x00000011:4
 tty=applet_tty:0x00000009:4
 history=applet_history:0x00000009:4
@@ -16,3 +16,4 @@ head=applet_head:0x00000001:4
 tail=applet_tail:0x00000001:4
 wc=applet_wc:0x00000001:4
 xxd=applet_xxd:0x00100021:4
+echo=applet_echo:0x00000001:4

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Ed25519-signiertes Multi-Entry Ring-3 Binary fsutils.elf (pwd, cd, ls, cat, cp, mv, stat, mount, umount, df, mkdir, touch, write, rm, rmdir)"
 
+[lib]
+name = "ferrum_fsutils"
+path = "src/lib.rs"
+
 [[bin]]
 name = "fsutils"
 path = "src/main.rs"

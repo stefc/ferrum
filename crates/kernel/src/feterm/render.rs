@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use crate::graphics::block_glyphs::{
-    is_block_glyph, render_block_glyph_clipped, sanitize_sprite_rgb,
+    is_block_glyph, render_block_glyph_clipped, sanitize_sprite_rgb, ClipSurface,
 };
 use crate::graphics::fgf_cache::{
     FgfFontSet, FgfGlyphCache, STYLE_BOLD, STYLE_ITALIC, STYLE_REGULAR, STYLE_WIDE_RIGHT_HALF,
@@ -225,33 +225,18 @@ fn render_single_cell(
     }
     if let Some(c_char) = char::from_u32(cp) {
         if is_block_glyph(c_char) {
-            let _ = render_block_glyph_clipped(
-                dst_ram,
-                dst_stride,
-                dst_h,
-                px0,
-                py0,
-                cw,
-                ch,
-                py0,
-                py0 + ch,
-                c_char,
-                fg_rgb,
-            );
+            let mut surf = ClipSurface::new(dst_ram, dst_stride, dst_stride, dst_h, py0, py0 + ch);
+            let _ = render_block_glyph_clipped(&mut surf, px0, py0, cw, ch, c_char, fg_rgb);
             return;
         }
         if crate::graphics::box_drawing::is_box_drawing_char(c_char) {
+            let mut surf = ClipSurface::new(dst_ram, dst_stride, dst_stride, dst_h, py0, py0 + ch);
             let _ = crate::graphics::box_drawing::draw_box_drawing_char_clipped(
-                dst_ram,
-                dst_stride,
-                dst_stride,
-                dst_h,
+                &mut surf,
                 crate::graphics::box_drawing::BoxGlyphParams {
                     ch: c_char,
                     start_x: px0,
                     start_y: py0 as i32,
-                    clip_y_min: py0,
-                    clip_y_max: py0 + ch,
                     cell_w: cw,
                     cell_h: ch,
                     fg_rgb,

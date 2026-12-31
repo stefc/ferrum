@@ -270,7 +270,7 @@ test:
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1502
 	cargo test -p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv --lib
-	cargo test -p ferrum-coreutils -p ferrum-shellutils -p ferrum-hudutils -p ferrum-hwutils --lib
+	cargo test -p ferrum-coreutils -p ferrum-shellutils -p ferrum-fsutils -p ferrum-hudutils -p ferrum-hwutils --lib
 
 check:
 	cargo fmt --all -- --check
@@ -381,7 +381,7 @@ clippy:
 	cargo clippy -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv -p ferrum-coreutils -p ferrum-shellutils -p ferrum-hudutils -p ferrum-hwutils --lib -- -D warnings
+	cargo clippy -p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv -p ferrum-coreutils -p ferrum-shellutils -p ferrum-fsutils -p ferrum-hudutils -p ferrum-hwutils --lib -- -D warnings
 
 clean:
 	cargo clean

@@ -2,12 +2,11 @@
 
 use core::fmt::Write;
 
-use ferrum_user_rt::args::ExecArgsBuf;
 use ferrum_user_rt::io::BufWriter;
-use ferrum_user_rt::syscall::{
-    sys_call_leases, sys_exit, LeaseDesc, CAP_VFS, LEASE_READ, LEASE_WRITE,
+use ferrum_user_rt::syscall::{sys_call_leases, LeaseDesc, CAP_VFS, LEASE_READ, LEASE_WRITE};
+use ferrum_user_rt::uabi::{
+    OP_VFS_COPY_MOVE, OP_VFS_MKDIR, OP_VFS_READDIR, OP_VFS_RM, OP_VFS_RMDIR, OP_VFS_STAT,
 };
-use ferrum_user_rt::uabi::{OP_VFS_COPY_MOVE, OP_VFS_STAT};
 use ferrum_user_rt::uabi_wire::VfsEntryWire;
 
 pub fn fs_err_str(code: u64) -> &'static str {
@@ -84,15 +83,55 @@ pub fn vfs_stat(path: &str) -> Result<VfsEntryWire, u64> {
     VfsEntryWire::from_bytes(&raw).ok_or(10)
 }
 
-pub fn run_copy_move(verb: &str, is_move: bool) -> ! {
-    let args = ExecArgsBuf::fetch();
-    let mut out = BufWriter::<256>::new();
-    let mut it = args.args().split_whitespace();
-    let (Some(src), Some(dst)) = (it.next(), it.next()) else {
-        let _ = writeln!(out, "[FS] usage: {} <src> <dst>", verb);
-        let _ = out.flush_stdout();
-        sys_exit(1)
-    };
+pub fn vfs_mkdir(path: &str) -> Result<(), u64> {
+    let lease = [LeaseDesc {
+        user_vaddr: path.as_ptr() as u64,
+        len: path.len() as u32,
+        flags: LEASE_READ,
+    }];
+    let rep = sys_call_leases(CAP_VFS, OP_VFS_MKDIR, &lease, [0; 4]);
+    if rep.status < 0 {
+        return Err(10);
+    }
+    if rep.words[0] != 0 {
+        return Err(rep.words[0]);
+    }
+    Ok(())
+}
+
+pub fn vfs_rm(path: &str) -> Result<(), u64> {
+    let lease = [LeaseDesc {
+        user_vaddr: path.as_ptr() as u64,
+        len: path.len() as u32,
+        flags: LEASE_READ,
+    }];
+    let rep = sys_call_leases(CAP_VFS, OP_VFS_RM, &lease, [0; 4]);
+    if rep.status < 0 {
+        return Err(10);
+    }
+    if rep.words[0] != 0 {
+        return Err(rep.words[0]);
+    }
+    Ok(())
+}
+
+pub fn vfs_rmdir(path: &str) -> Result<(), u64> {
+    let lease = [LeaseDesc {
+        user_vaddr: path.as_ptr() as u64,
+        len: path.len() as u32,
+        flags: LEASE_READ,
+    }];
+    let rep = sys_call_leases(CAP_VFS, OP_VFS_RMDIR, &lease, [0; 4]);
+    if rep.status < 0 {
+        return Err(10);
+    }
+    if rep.words[0] != 0 {
+        return Err(rep.words[0]);
+    }
+    Ok(())
+}
+
+pub fn vfs_copy_move(src: &str, dst: &str, is_move: bool) -> Result<u64, u64> {
     let leases = [
         LeaseDesc {
             user_vaddr: src.as_ptr() as u64,
@@ -111,48 +150,34 @@ pub fn run_copy_move(verb: &str, is_move: bool) -> ! {
         &leases,
         [u64::from(is_move), 0, 0, 0],
     );
-    if rep.status == 0 && rep.words[0] == 0 {
-        let _ = writeln!(
-            out,
-            "[FS] {} ok: {} -> {} ({} B)",
-            verb, src, dst, rep.words[1]
-        );
-        let _ = out.flush_stdout();
-        sys_exit(0)
+    if rep.status < 0 {
+        return Err(10);
     }
-    let _ = writeln!(
-        out,
-        "[FS] {} {} -> {}: {}",
-        verb,
-        src,
-        dst,
-        fs_err_str(rep.words[0])
-    );
-    let _ = out.flush_stdout();
-    sys_exit(1)
+    if rep.words[0] != 0 {
+        return Err(rep.words[0]);
+    }
+    Ok(rep.words[1])
 }
 
-pub fn single_path_rw_op(op: u16, verb: &str, usage: &str) -> ! {
-    let args = ExecArgsBuf::fetch();
-    let path = args.args().trim();
-    let mut out = BufWriter::<256>::new();
-    if path.is_empty() {
-        let _ = writeln!(out, "[FS] usage: {}", usage);
-        let _ = out.flush_stdout();
-        sys_exit(1)
+pub fn vfs_readdir_batch(path: &str, start: usize, raw: &mut [u8]) -> Result<(usize, usize), u64> {
+    let leases = [
+        LeaseDesc {
+            user_vaddr: path.as_ptr() as u64,
+            len: path.len() as u32,
+            flags: LEASE_READ,
+        },
+        LeaseDesc {
+            user_vaddr: raw.as_mut_ptr() as u64,
+            len: raw.len() as u32,
+            flags: LEASE_WRITE,
+        },
+    ];
+    let rep = sys_call_leases(CAP_VFS, OP_VFS_READDIR, &leases, [start as u64, 0, 0, 0]);
+    if rep.status < 0 {
+        return Err(10);
     }
-    let lease = [LeaseDesc {
-        user_vaddr: path.as_ptr() as u64,
-        len: path.len() as u32,
-        flags: LEASE_READ,
-    }];
-    let rep = sys_call_leases(CAP_VFS, op, &lease, [0; 4]);
-    if rep.status == 0 && rep.words[0] == 0 {
-        let _ = writeln!(out, "[FS] {} ok: {}", verb, path);
-        let _ = out.flush_stdout();
-        sys_exit(0)
+    if rep.words[0] != 0 {
+        return Err(rep.words[0]);
     }
-    let _ = writeln!(out, "[FS] {} {}: {}", verb, path, fs_err_str(rep.words[0]));
-    let _ = out.flush_stdout();
-    sys_exit(1)
+    Ok((rep.words[1] as usize, rep.words[2] as usize))
 }

@@ -167,7 +167,7 @@ fn maybe_run_fault_test(mode: BootMode) {
     }
 }
 
-/// Rekonstruiert den `BootScreenRenderer` nach `mm::init()` direkt auf dem Heap.
+/// Rekonstruiert den `BootScreenRenderer` nach `mm::init()` direkt auf dem Heap (`[TD-46]` `#77`).
 #[inline(never)]
 fn build_renderer_boxed(
     boot_info: &BootInfo,
@@ -183,15 +183,19 @@ fn build_renderer_boxed(
             mm::phys_offset(),
         )
     }?;
-    let r = BootScreenRenderer::from_handoff_slices(
+    let mut boxed = alloc::boxed::Box::<BootScreenRenderer<'static>>::new_uninit();
+    if !BootScreenRenderer::write_handoff_into(
+        boxed.as_mut(),
         bufs.backbuffer,
         bufs.scratch,
         bufs.logo_gear,
         bufs.logo_crab,
         &boot_info.framebuffer,
         ferrum_common::FERRUM_VERSION_LABEL,
-    )?;
-    Some(alloc::boxed::Box::new(r))
+    ) {
+        return None;
+    }
+    Some(unsafe { boxed.assume_init() })
 }
 
 /// Startet `audio-drv.elf` in Ring 3 und übergibt den laufenden HDA-Boot-Handoff (`0` HAL in Ring 0!).
