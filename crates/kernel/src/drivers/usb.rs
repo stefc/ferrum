@@ -42,6 +42,7 @@ pub struct UsbSubsystem {
     pub diag: UsbDiagSnapshot,
     pub boot_summary: String,
     pub irq_vectors: Vec<(u8, bool)>,
+    pub empty_level_irq_streak: [u8; 16],
 }
 
 impl UsbSubsystem {
@@ -63,6 +64,7 @@ impl UsbSubsystem {
             },
             boot_summary: String::new(),
             irq_vectors: Vec::new(),
+            empty_level_irq_streak: [0; 16],
         }
     }
 
@@ -191,8 +193,9 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
             if bar0 == 0 {
                 continue;
             }
+            let bar0_off = bar0 & 0xFFF;
             let bar0_len = dev.bars[0].size_u64().clamp(0x4000, 0x10_0000);
-            let bar0_pages = (bar0_len as usize).div_ceil(4096) as u32;
+            let bar0_pages = ((bar0_len.saturating_add(bar0_off)) as usize).div_ceil(4096) as u32;
             let bdf = encode_bdf(dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
             let class_code =
                 ((dev.class as u32) << 16) | ((dev.subclass as u32) << 8) | (dev.prog_if as u32);
@@ -408,9 +411,25 @@ pub fn poll_pending_irqs(sub: &mut UsbSubsystem) -> u32 {
         let slot = pending.trailing_zeros() as u8;
         pending &= pending - 1;
         let vector = crate::arch::irq::VEC_PCI_BASE.wrapping_add(slot);
-        let _ = call_service_words(ServiceId::Usb, OP_USB_ACK_IRQ, [vector as u64, 0, 0, 0, 0]);
+        let any_sts =
+            call_service_words(ServiceId::Usb, OP_USB_ACK_IRQ, [vector as u64, 0, 0, 0, 0])
+                .map(|r| r.words[1])
+                .unwrap_or(0);
         if sub.irq_vectors.iter().any(|&(v, lvl)| v == vector && lvl) {
-            pci_irq::unmask_after_ack(vector);
+            let s_idx = (slot as usize).min(15);
+            if any_sts != 0 {
+                sub.empty_level_irq_streak[s_idx] = 0;
+                pci_irq::unmask_after_ack(vector);
+            } else {
+                // Scream-Guard für Shared-Level-GSIs (z. B. A1278 EHCI GSI 16/23 mit `OP_USBINTR=0`):
+                // Wenn ein anderes PCI-Gerät auf derselben Leitung permanent LOW hält, nach 4 leeren
+                // Auslösungen maskiert lassen (verhindert `PCI_IRQ_PENDING`-Dauer-Breakout / `999 fps`).
+                sub.empty_level_irq_streak[s_idx] =
+                    sub.empty_level_irq_streak[s_idx].saturating_add(1);
+                if sub.empty_level_irq_streak[s_idx] < 4 {
+                    pci_irq::unmask_after_ack(vector);
+                }
+            }
         }
         handled += 1;
     }

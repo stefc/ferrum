@@ -1523,7 +1523,7 @@ impl UsbHostController for EhciController {
         if ack != 0 {
             unsafe { mmio_write32(self.op_base + OP_USBSTS, ack) };
         }
-        sts
+        ack
     }
 }
 

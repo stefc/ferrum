@@ -120,13 +120,16 @@ impl UsbServerState {
         sorted.sort_unstable_by_key(|s| ferrum_usb_drv::controller_init_order_key(s.prog_if));
 
         for spec in sorted {
-            let Some(bar_va) = plat.map_and_register_mmio_bar(
+            let bar_page_phys = spec.bar0_phys & !0xFFF;
+            let bar_page_off = spec.bar0_phys & 0xFFF;
+            let Some(bar_va_base) = plat.map_and_register_mmio_bar(
                 spec.mmio_cap_slot as u32,
-                spec.bar0_phys,
-                spec.bar0_len,
+                bar_page_phys,
+                spec.bar0_len.saturating_add(bar_page_off),
             ) else {
                 continue;
             };
+            let bar_va = (bar_va_base as u64).wrapping_add(bar_page_off);
             let mut pci = UserPciBus::new(spec.pci_cap_slot as u32, spec.bdf);
             let bus = (spec.bdf >> 8) as u8;
             let dev = ((spec.bdf >> 3) & 0x1F) as u8;
@@ -151,22 +154,22 @@ impl UsbServerState {
                             pci.write_u32(bus, dev, func, 0xD8, cur2 | mask2);
                         }
                     }
-                    init_xhci_boxed(bar_va as u64, spec.bar0_len, plat)
+                    init_xhci_boxed(bar_va, spec.bar0_len, plat)
                 }
                 PROGIF_EHCI => {
                     let hccparams =
-                        unsafe { core::ptr::read_volatile((bar_va as u64 + 0x08) as *const u32) };
+                        unsafe { core::ptr::read_volatile((bar_va + 0x08) as *const u32) };
                     let eecp = ((hccparams >> 8) & 0xFF) as u8;
                     let legsup = handoff_bios_legacy(&mut pci, bus, dev, func, eecp, plat);
                     let cmd_after = (pci.read_u32(bus, dev, func, 0x04) & 0xFFFF) as u16;
-                    unsafe { EhciController::init(bar_va as u64, plat) }
+                    unsafe { EhciController::init(bar_va, plat) }
                         .ok()
                         .map(|mut c| {
                             c.set_boot_diag(legsup, cmd_after);
                             ActiveHc::Ehci(Box::new(c))
                         })
                 }
-                PROGIF_OHCI => unsafe { OhciController::init(bar_va as u64, plat) }
+                PROGIF_OHCI => unsafe { OhciController::init(bar_va, plat) }
                     .ok()
                     .map(|c| ActiveHc::Ohci(Box::new(c))),
                 _ => None,
@@ -175,6 +178,17 @@ impl UsbServerState {
             let Some(mut hc) = active else {
                 continue;
             };
+            // Root-Port-Verbindungsmaske VOR der Enumeration festhalten, damit spät
+            // nachkommende Geräte (die erst während der Enumeration anderer Ports
+            // `CCS=1` erreichen) beim ersten `UsbHotplugCheck` automatisch nachgescannt werden!
+            let mut mask = 0u32;
+            let pc = hc.as_ctrl().port_count().min(32);
+            for p in 1..=pc {
+                if hc.as_ctrl().port_status(p).connected {
+                    mask |= 1u32 << (p - 1);
+                }
+            }
+
             let kind = hc.as_ctrl().kind();
             let mut inventory = alloc_inventory_boxed(kind);
             let mut next_addr = self.next_usb_addr.clamp(1, 127);
@@ -184,14 +198,6 @@ impl UsbServerState {
             let _ = hc.as_ctrl_mut().ack_interrupts();
             if spec.irq_cap_slot != 0 && spec.irq_cap_slot != u8::MAX {
                 let _ = IrqPulseHandle::new(spec.irq_cap_slot as u32).ack();
-            }
-
-            let mut mask = 0u32;
-            let pc = hc.as_ctrl().port_count().min(32);
-            for p in 1..=pc {
-                if hc.as_ctrl().port_status(p).connected {
-                    mask |= 1u32 << (p - 1);
-                }
             }
 
             self.controllers.push(HcEntry {
