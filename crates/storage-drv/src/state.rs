@@ -149,14 +149,18 @@ impl StorageServerState {
             }
 
             let tur_cdb = cdb_test_unit_ready();
-            const TUR_BACKOFF_US: [u64; 6] = [2_000, 5_000, 15_000, 15_000, 15_000, 15_000];
-            let mut ready = false;
-            for &delay_us in &TUR_BACKOFF_US {
-                if usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true).is_ok() {
-                    ready = true;
-                    break;
+            // [PERF-08] TUR-Fastpath: erster Versuch ohne Vorab-Sleep; Backoff nur bei realem NOT READY.
+            const TUR_BACKOFF_US: [u64; 5] = [5_000, 10_000, 25_000, 25_000, 25_000];
+            let mut ready =
+                usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true).is_ok();
+            if !ready {
+                for &delay_us in &TUR_BACKOFF_US {
+                    plat.stall_us(delay_us);
+                    if usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true).is_ok() {
+                        ready = true;
+                        break;
+                    }
                 }
-                plat.stall_us(delay_us);
             }
 
             let mut cap_ok = false;

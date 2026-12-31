@@ -650,6 +650,54 @@ unsafe fn prepare_bootstrap_higher_half_x64(
     Some(pml4_phys)
 }
 
+/// Extrahiert den `YYYYMMDD-HHMMSS`-Zeitstempel aus `log_name_utf16` (`<MODELL>-YYYYMMDD-HHMMSS-boot.log`)
+/// für `BootInfo::boot_time_packed` (`[UX-12]` `#58`), damit `*-boot.log` und `*-kernel.log`
+/// exakt denselben Zeitstempel tragen.
+fn parse_packed_ts_from_log_name(log_name_utf16: &[u16; 48]) -> u64 {
+    let mut ascii = [0u8; 48];
+    let mut len = 0usize;
+    for &u in log_name_utf16 {
+        if u == 0 {
+            break;
+        }
+        ascii[len] = if u < 128 { u as u8 } else { b'?' };
+        len += 1;
+    }
+    let s = &ascii[..len];
+    // Suche Pattern `YYYYMMDD-HHMMSS` (15 Bytes)
+    let parse_n = |sl: &[u8]| -> Option<u16> {
+        let mut v = 0u16;
+        for &b in sl {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            v = v.checked_mul(10)?.checked_add((b - b'0') as u16)?;
+        }
+        Some(v)
+    };
+    if len >= 15 {
+        for i in 0..=(len - 15) {
+            if s[i + 8] == b'-' {
+                if let (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(sec)) = (
+                    parse_n(&s[i..i + 4]),
+                    parse_n(&s[i + 4..i + 6]),
+                    parse_n(&s[i + 6..i + 8]),
+                    parse_n(&s[i + 9..i + 11]),
+                    parse_n(&s[i + 11..i + 13]),
+                    parse_n(&s[i + 13..i + 15]),
+                ) {
+                    if y >= 2000 && (1..=12).contains(&mo) && (1..=31).contains(&d) {
+                        return ferrum_common::pack_boot_timestamp(
+                            y, mo as u8, d as u8, h as u8, mi as u8, sec as u8,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
 /// Lädt den modellspezifischen ELF64-Kernel vom Boot-Volume (`\EFI\BOOT\<name>` oder `\<name>`),
 /// validiert ihn per `xmas-elf`, lädt alle `PT_LOAD`-Segmente in den Hauptspeicher,
 /// führt `ExitBootServices()` aus und springt zu `kernel_entry(&boot_info)`.
@@ -1157,7 +1205,8 @@ unsafe fn try_load_and_jump_kernel(
             boot_mode,
             boot_modules_addr: preloaded_mods.addr,
             boot_modules_bytes: preloaded_mods.total_bytes,
-            reserved: [0; 2],
+            boot_time_packed: parse_packed_ts_from_log_name(log_name_utf16),
+            boot_pre_handoff_ms: anim_state.elapsed_ms(read_tsc()).unwrap_or(0),
         });
     }
 

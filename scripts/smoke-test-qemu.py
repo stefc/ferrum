@@ -453,7 +453,7 @@ def main() -> int:
         ]
 
         interactive_ring3_cmds: list[tuple[str, list[str]]] = [
-            ("version", ["FerrumOS v0.14.", "kernel.a1278", "BootInfo ABI v8"]),
+            ("version", ["FerrumOS v0.14.", "kernel.a1278", "BootInfo ABI v9"]),
             (
                 "utils",
                 [

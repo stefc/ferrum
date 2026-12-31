@@ -144,6 +144,83 @@ pub struct NvmeNamespaceDrive {
     first_err: Option<FirstStorageError>,
 }
 
+/// Sub-Phasen-Profiling des NVMe-Controller-Inits (`[PERF-08]` `#60`, Mikrosekunden).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NvmeInitTimings {
+    pub disable_us: u64,
+    pub dma_alloc_us: u64,
+    pub enable_rdy_us: u64,
+    pub admin_identify_us: u64,
+    pub io_queue_us: u64,
+}
+
+/// Drosselungsintervall für `on_wait()`-Callbacks in Storage-Poll-Schleifen (`16 ms` ≈ `60 Hz`),
+/// verhindert Retina-Splash-Stalls auf `A1425`/`A1502` (`[PERF-08]`).
+pub const ON_WAIT_THROTTLE_US: u64 = 16_000;
+
+/// Adaptives Micro-Polling-Intervall gemäß `[PERF-08]`:
+/// - `< 2 ms`: `50 µs`
+/// - `2..10 ms`: `250 µs`
+/// - `>= 10 ms`: `1.000 µs`
+#[inline]
+pub const fn adaptive_poll_step_us(elapsed_us: u64) -> u64 {
+    if elapsed_us < 2_000 {
+        50
+    } else if elapsed_us < 10_000 {
+        250
+    } else {
+        1_000
+    }
+}
+
+/// Gehärteter Controller-Disable-Pfad mit adaptivem Micro-Polling (`[PERF-08]` `#60`):
+/// schreibt `CC.EN = 0` und pollt im `CAP.TO`-Budget auf `CSTS.RDY == 0` (sofortiger Abbruch
+/// bei `CSTS.CFS`, `on_wait()` maximal alle `16 ms`). Gibt die verstrichenen Mikrosekunden zurück.
+pub fn disable_controller_adaptive<FReadCc, FWriteCc, FReadCsts, FStall, FWait>(
+    cap: u64,
+    mut read_cc: FReadCc,
+    mut write_cc: FWriteCc,
+    mut read_csts: FReadCsts,
+    mut stall_us: FStall,
+    mut on_wait: FWait,
+) -> Result<u64, StorageError>
+where
+    FReadCc: FnMut() -> u32,
+    FWriteCc: FnMut(u32),
+    FReadCsts: FnMut() -> u32,
+    FStall: FnMut(u64),
+    FWait: FnMut(),
+{
+    let timeout_us = decode_cap_timeout_ms(cap).max(1).saturating_mul(1_000);
+    let cc_cur = read_cc();
+    let csts_cur = read_csts();
+    if (cc_cur & CC_EN) == 0 && (csts_cur & CSTS_RDY) == 0 {
+        return Ok(0);
+    }
+    write_cc(cc_cur & !CC_EN);
+    let mut elapsed_us = 0u64;
+    let mut last_wait_us = 0u64;
+    loop {
+        let csts = read_csts();
+        if (csts & CSTS_CFS) != 0 {
+            return Err(StorageError::DeviceError);
+        }
+        if (csts & CSTS_RDY) == 0 {
+            return Ok(elapsed_us);
+        }
+        if elapsed_us >= timeout_us {
+            return Err(StorageError::Timeout);
+        }
+        let step = adaptive_poll_step_us(elapsed_us);
+        stall_us(step);
+        elapsed_us = elapsed_us.saturating_add(step);
+        if elapsed_us.saturating_sub(last_wait_us) >= ON_WAIT_THROTTLE_US {
+            on_wait();
+            last_wait_us = elapsed_us;
+        }
+    }
+}
+
 /// Gehärteter Controller-Disable-Pfad (`[TD-07]`): schreibt `CC.EN = 0` und pollt innerhalb des
 /// aus `CAP.TO` abgeleiteten Zeitbudgets auf `CSTS.RDY == 0` (sofortiger Abbruch bei `CSTS.CFS`).
 pub fn disable_controller_and_wait_rdy_clear<FReadCc, FWriteCc, FReadCsts, FStall>(
@@ -201,19 +278,18 @@ impl NvmeNamespaceDrive {
         }
         let timeout_ms = decode_cap_timeout_ms(cap);
 
-        // 1. Gehärteter Reset (`[TD-07]`): CC.EN = 0 -> warten auf CSTS.RDY == 0 im CAP.TO-Budget.
-        let _ = disable_controller_and_wait_rdy_clear(
+        // 1. Gehärteter Reset (`[TD-07]`/`[PERF-08]`): CC.EN = 0 -> adaptives Micro-Polling.
+        let disable_us = disable_controller_adaptive(
             cap,
             || unsafe { mmio_r32(bar0 + NVME_CC) },
             |v| unsafe { mmio_w32(bar0 + NVME_CC, v) },
             || unsafe { mmio_r32(bar0 + NVME_CSTS) },
-            || {
-                plat.stall_us(1_000);
-                on_wait();
-            },
+            |us| plat.stall_us(us),
+            &mut *on_wait,
         )?;
 
         // 2. Getrennte 4-KiB-DMA-Seiten für ASQ, ACQ, IOSQ1, IOCQ1, PRP-List & Bounce-Puffer.
+        let t_dma0 = plat.read_tsc();
         let alloc_or_fail =
             |p: &mut dyn HalPlatform, n: usize| -> Result<(usize, u64), StorageError> {
                 let alloc = p.alloc_dma_region(n).ok_or(StorageError::DmaAllocFailed)?;
@@ -227,8 +303,9 @@ impl NvmeNamespaceDrive {
         let (iocq_cpu, iocq_dma) = alloc_or_fail(plat, 1)?;
         let (prp_list_cpu, prp_list_dma) = alloc_or_fail(plat, 1)?;
         let (bounce_cpu, bounce_dma) = alloc_or_fail(plat, BOUNCE_PAGES)?;
+        let dma_alloc_us = plat.read_tsc().saturating_sub(t_dma0) / 2_500;
 
-        // 3. Admin-Queue programmieren & Controller aktivieren.
+        // 3. Admin-Queue programmieren & Controller aktivieren (adaptives Micro-Polling `[PERF-08]`).
         let aqa = (((NVME_QUEUE_DEPTH - 1) as u32) << 16) | ((NVME_QUEUE_DEPTH - 1) as u32);
         unsafe {
             mmio_w32(bar0 + NVME_AQA, aqa);
@@ -237,7 +314,9 @@ impl NvmeNamespaceDrive {
             mmio_w32(bar0 + NVME_CC, CC_EN | CC_IOSQES_64B | CC_IOCQES_16B);
         }
 
-        let mut waited = 0u64;
+        let timeout_us = timeout_ms.max(1).saturating_mul(1_000);
+        let mut enable_rdy_us = 0u64;
+        let mut last_wait_us = 0u64;
         loop {
             let csts = unsafe { mmio_r32(bar0 + NVME_CSTS) };
             if (csts & CSTS_CFS) != 0 {
@@ -246,13 +325,18 @@ impl NvmeNamespaceDrive {
             if (csts & CSTS_RDY) != 0 {
                 break;
             }
-            if waited >= timeout_ms {
+            if enable_rdy_us >= timeout_us {
                 return Err(StorageError::Timeout);
             }
-            plat.stall_us(1_000);
-            on_wait();
-            waited += 1;
+            let step = adaptive_poll_step_us(enable_rdy_us);
+            plat.stall_us(step);
+            enable_rdy_us = enable_rdy_us.saturating_add(step);
+            if enable_rdy_us.saturating_sub(last_wait_us) >= ON_WAIT_THROTTLE_US {
+                on_wait();
+                last_wait_us = enable_rdy_us;
+            }
         }
+        let _ = (disable_us, dma_alloc_us, enable_rdy_us);
 
         let mut drv = Self {
             bar0,
@@ -628,6 +712,70 @@ mod tests {
             || {},
         );
         assert_eq!(err_cfs, Err(StorageError::DeviceError));
+    }
+
+    #[test]
+    fn adaptive_disable_polls_microseconds_and_throttles_on_wait() {
+        let cap: u64 = 1u64 << 24; // CAP.TO = 1 => 500 ms
+        let cc = core::cell::Cell::new(CC_EN);
+        let mut polls = 0u64;
+        let mut stalled_steps = Vec::new();
+        let mut on_wait_calls = 0usize;
+
+        // Wird nach 60 Polls ready (~4 ms -> 0 on_wait Calls!)
+        let elapsed = disable_controller_adaptive(
+            cap,
+            || cc.get(),
+            |v| cc.set(v),
+            || {
+                polls += 1;
+                if polls >= 60 {
+                    0
+                } else {
+                    CSTS_RDY
+                }
+            },
+            |us| stalled_steps.push(us),
+            || on_wait_calls += 1,
+        )
+        .unwrap();
+        assert_eq!(stalled_steps[0], 50);
+        assert!(stalled_steps.contains(&250));
+        assert!(elapsed < ON_WAIT_THROTTLE_US);
+        assert_eq!(on_wait_calls, 0);
+
+        // Längere Wartezeit (~40 ms): on_wait wird auf <= 1x pro 16 ms gedrosselt!
+        let mut polls2 = 0u64;
+        let mut on_wait2 = 0usize;
+        let elapsed2 = disable_controller_adaptive(
+            cap,
+            || CC_EN,
+            |_| {},
+            || {
+                polls2 += 1;
+                if polls2 >= 105 {
+                    0
+                } else {
+                    CSTS_RDY
+                }
+            },
+            |_| {},
+            || on_wait2 += 1,
+        )
+        .unwrap();
+        assert!(elapsed2 >= 32_000);
+        assert!(on_wait2 <= (elapsed2 / ON_WAIT_THROTTLE_US) as usize + 1);
+
+        // Sofortiger Abbruch bei CSTS.CFS
+        let err = disable_controller_adaptive(
+            cap,
+            || CC_EN,
+            |_| {},
+            || CSTS_RDY | CSTS_CFS,
+            |_| {},
+            || {},
+        );
+        assert_eq!(err, Err(StorageError::DeviceError));
     }
 
     #[test]

@@ -377,7 +377,8 @@ mod tests {
             boot_mode: BootMode::Graphics,
             boot_modules_addr: 0,
             boot_modules_bytes: 0,
-            reserved: [0; 2],
+            boot_time_packed: 0,
+            boot_pre_handoff_ms: 0,
         }
     }
 
