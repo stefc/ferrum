@@ -997,7 +997,11 @@ pub(crate) fn init_pci_and_usb(
     use ferrum_hal::bus::pci::{EcamWindow, HybridPciBus};
     use ferrum_hal::bus::pci_scan::{scan_bus_hierarchy, ProtectedBdfs};
 
-    on_progress(&mut rt.anim_state, crate::platform::read_tsc(), "Scanning PCIe fabric...");
+    on_progress(
+        &mut rt.anim_state,
+        crate::platform::read_tsc(),
+        "Scanning PCIe fabric...",
+    );
 
     let mut protected = ProtectedBdfs::new();
     protected.push(0, rt.hud.gpu_info.dev, rt.hud.gpu_info.func);
@@ -1125,7 +1129,11 @@ pub(crate) fn init_pci_and_usb(
     });
     let _ = audio_ctx.pump(12);
 
-    on_progress(anim_state, crate::platform::read_tsc(), "Mounting boot ESP (VFS)...");
+    on_progress(
+        anim_state,
+        crate::platform::read_tsc(),
+        "Mounting boot ESP (VFS)...",
+    );
     crate::fs::automount::auto_mount_boot_esp(
         &mut rt.vfs,
         &mut rt.storage,
@@ -1144,7 +1152,11 @@ pub(crate) fn init_pci_and_usb(
     // M11 Ring-3-Auto-Discovery & Boot-Selbsttest: alle signierten `/boot/efi/EFI/FERRUM/*.elf`
     // einmalig verifizieren (`VerifiedElfCache`), per `__discover` registrieren und `mem` + `date`
     // (kalt & Parked-Warm-Rebirth) ausführen.
-    on_progress(anim_state, crate::platform::read_tsc(), "Discovering Ring-3 utilities...");
+    on_progress(
+        anim_state,
+        crate::platform::read_tsc(),
+        "Discovering Ring-3 utilities...",
+    );
     crate::shell::proc_cmds::boot_discover_and_selftest_utilities(
         &mut rt.vfs,
         &mut rt.storage,

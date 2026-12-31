@@ -10,7 +10,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ferrum-audio-drv"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-audio",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-boot"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal",
@@ -28,32 +28,32 @@ dependencies = [
 
 [[package]]
 name = "ferrum-common"
-version = "0.12.0"
+version = "0.12.1"
 
 [[package]]
 name = "ferrum-coreutils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-user-rt",
 ]
 
 [[package]]
 name = "ferrum-cpuutils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-user-rt",
 ]
 
 [[package]]
 name = "ferrum-fsutils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-user-rt",
 ]
 
 [[package]]
 name = "ferrum-hal"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-audio",
@@ -68,28 +68,28 @@ dependencies = [
 
 [[package]]
 name = "ferrum-hal-audio"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-hal-clock"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "ferrum-hal-framebuf"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-hal-fs"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-storage",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-hal-gpu"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-framebuf",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-hal-nvram"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "h3o",
@@ -114,42 +114,42 @@ dependencies = [
 
 [[package]]
 name = "ferrum-hal-storage"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-hal-usb"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-hudutils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-user-rt",
 ]
 
 [[package]]
 name = "ferrum-hwutils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-user-rt",
 ]
 
 [[package]]
 name = "ferrum-kbdutils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-user-rt",
 ]
 
 [[package]]
 name = "ferrum-kernel"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal",
@@ -157,21 +157,21 @@ dependencies = [
 
 [[package]]
 name = "ferrum-procutils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-user-rt",
 ]
 
 [[package]]
 name = "ferrum-shellutils"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-user-rt",
 ]
 
 [[package]]
 name = "ferrum-storage-drv"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-storage",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-usb-drv"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-usb",
@@ -189,14 +189,14 @@ dependencies = [
 
 [[package]]
 name = "ferrum-user-rt"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
 ]
 
 [[package]]
 name = "ferrum-vfs-server"
-version = "0.12.0"
+version = "0.12.1"
 dependencies = [
  "ferrum-common",
  "ferrum-hal-fs",
