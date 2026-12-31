@@ -1491,6 +1491,9 @@ unsafe fn run_gop_bootscreen(
         }
     }
 
+    let mut fallback_title = StackBuf::<64>::new();
+    let _ = write!(fallback_title, "6. Fallback: {}", kernel_err);
+
     // Phase 2: Endlose deterministische `RDTSC`-Animation (Funken, Swirl-Pulse,
     // Ladebalken-Schimmer sowie synchrone, dezente Transformation auf `Ϝ`, `Ω`, `Σ`).
     loop {
@@ -1524,10 +1527,7 @@ unsafe fn run_gop_bootscreen(
                     now_ms, splash_init_ms, avg_us, max_us
                 );
             }
-            (
-                "6. Kernel fallback loop (no NVRAM write)",
-                done_msg.as_str(),
-            )
+            (fallback_title.as_str(), done_msg.as_str())
         } else {
             progress_messages(anim_state.progress)
         };

@@ -490,7 +490,40 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
     }
 }
 
-/// UTF-16LE-Pfad `\EFI\FERRUM\FONTS\boot.fgf\0`.
+/// UTF-16LE-Pfad `\EFI\FerrumOS\FONTS\boot.fgf\0` (primärer SSD-Installationspfad, `[UX-14]`).
+const BOOT_FGF_PATH_SSD_UTF16: [u16; 29] = [
+    b'\\' as u16,
+    b'E' as u16,
+    b'F' as u16,
+    b'I' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'r' as u16,
+    b'u' as u16,
+    b'm' as u16,
+    b'O' as u16,
+    b'S' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'O' as u16,
+    b'N' as u16,
+    b'T' as u16,
+    b'S' as u16,
+    b'\\' as u16,
+    b'b' as u16,
+    b'o' as u16,
+    b'o' as u16,
+    b't' as u16,
+    b'.' as u16,
+    b'f' as u16,
+    b'g' as u16,
+    b'f' as u16,
+    0,
+];
+
+/// UTF-16LE-Pfad `\EFI\FERRUM\FONTS\boot.fgf\0` (USB-Fallback).
 const BOOT_FGF_PATH_UTF16: [u16; 27] = [
     b'\\' as u16,
     b'E' as u16,
@@ -564,14 +597,25 @@ pub unsafe fn load_boot_fgf_bytes(
     if (root_ref.open)(
         root_ref,
         &mut file,
-        BOOT_FGF_PATH_UTF16.as_ptr(),
+        BOOT_FGF_PATH_SSD_UTF16.as_ptr(),
         EFI_FILE_MODE_READ,
         0,
     ) != EFI_SUCCESS
         || file.is_null()
     {
-        let _ = (root_ref.close)(root_ref);
-        return None;
+        file = core::ptr::null_mut();
+        if (root_ref.open)(
+            root_ref,
+            &mut file,
+            BOOT_FGF_PATH_UTF16.as_ptr(),
+            EFI_FILE_MODE_READ,
+            0,
+        ) != EFI_SUCCESS
+            || file.is_null()
+        {
+            let _ = (root_ref.close)(root_ref);
+            return None;
+        }
     }
     let file_ref = unsafe { &mut *file };
 

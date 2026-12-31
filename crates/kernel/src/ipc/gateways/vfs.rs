@@ -217,7 +217,7 @@ fn dispatch_vfs_ro(
             let raw_path = read_path_lease(client_pml4, leases, 0, false)?;
             let out_lease = leases.get(1).ok_or(Errno::LeaseBounds)?;
             let offset = words[0];
-            let want = (out_lease.len as usize).min(4096);
+            let want = (out_lease.len as usize).min(ferrum_common::uabi::DRV_XFER_SHMEM_BYTES);
             if want == 0 {
                 return Ok([0, 0, 0, 0, 0]);
             }

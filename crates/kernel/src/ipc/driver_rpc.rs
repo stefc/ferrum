@@ -20,7 +20,7 @@ use crate::proc::table::ProcessState;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DriverRpcReply {
     pub status: i64,
-    pub words: [u64; 4],
+    pub words: [u64; 5],
 }
 
 /// Schreibt Daten direkt in das `SharedMem`-Transferfenster von `svc` (über Direct Physical Map).

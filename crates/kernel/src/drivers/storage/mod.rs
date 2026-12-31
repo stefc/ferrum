@@ -487,7 +487,13 @@ pub fn cmd_install_raw_io(
         let take = dst.len().min(rx_buf.len().saturating_sub(64));
         dst[..take].copy_from_slice(&rx_buf[64..64 + take]);
     }
-    Ok([rep.words[0], rep.words[1], rep.words[2], rep.words[3], 0])
+    Ok([
+        rep.words[0],
+        rep.words[1],
+        rep.words[2],
+        rep.words[3],
+        rep.words[4],
+    ])
 }
 
 /// Fragt `blk read <dev> <lba> [cnt]` live bei `storage-drv.elf` ab.

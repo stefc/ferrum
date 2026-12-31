@@ -75,7 +75,7 @@ struct PerCpuRing3Slot {
     last_fault_valid: bool,
     kernel_rpc_reply_valid: bool,
     kernel_rpc_reply_status: i64,
-    kernel_rpc_reply_words: [u64; 4],
+    kernel_rpc_reply_words: [u64; 5],
 }
 
 impl PerCpuRing3Slot {
@@ -102,7 +102,7 @@ impl PerCpuRing3Slot {
             last_fault_valid: false,
             kernel_rpc_reply_valid: false,
             kernel_rpc_reply_status: 0,
-            kernel_rpc_reply_words: [0; 4],
+            kernel_rpc_reply_words: [0; 5],
         }
     }
 }
@@ -452,7 +452,7 @@ fn restore_kernel_address_space_for_cpu(cpu: usize) {
 }
 
 /// Speichert die Antwort eines Ring-3-Treiber-Servers auf ein synchrones `ProcessId::KERNEL_RPC`.
-pub(crate) fn store_kernel_rpc_reply(status: i64, words: [u64; 4]) {
+pub(crate) fn store_kernel_rpc_reply(status: i64, words: [u64; 5]) {
     let cpu = crate::arch::syscall::current_cpu_id();
     unsafe {
         let slot = per_cpu_ring3_mut(cpu);
@@ -463,7 +463,7 @@ pub(crate) fn store_kernel_rpc_reply(status: i64, words: [u64; 4]) {
 }
 
 /// Liest und konsumiert eine abgelegte `ProcessId::KERNEL_RPC`-Antwort auf der aktuellen CPU.
-pub(crate) fn take_kernel_rpc_reply() -> Option<(i64, [u64; 4])> {
+pub(crate) fn take_kernel_rpc_reply() -> Option<(i64, [u64; 5])> {
     let cpu = crate::arch::syscall::current_cpu_id();
     unsafe {
         let slot = per_cpu_ring3_mut(cpu);

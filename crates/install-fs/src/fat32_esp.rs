@@ -185,6 +185,8 @@ pub struct Fat32EspWriter<'a> {
     next_alloc_hint: u32,
     fat_cache: Vec<u8>,
     fat_dirty: bool,
+    dirty_fat_min: Option<u32>,
+    dirty_fat_max: u32,
 }
 
 impl<'a> Fat32EspWriter<'a> {
@@ -246,6 +248,8 @@ impl<'a> Fat32EspWriter<'a> {
             next_alloc_hint: 3,
             fat_cache,
             fat_dirty: false,
+            dirty_fat_min: None,
+            dirty_fat_max: 0,
         })
     }
 
@@ -279,6 +283,14 @@ impl<'a> Fat32EspWriter<'a> {
         ]);
         let merged = (old & 0xF000_0000) | (val & 0x0FFF_FFFF);
         self.fat_cache[off..off + 4].copy_from_slice(&merged.to_le_bytes());
+        let fat_sec = (off / 512) as u32;
+        self.dirty_fat_min = Some(match self.dirty_fat_min {
+            Some(prev) => prev.min(fat_sec),
+            None => fat_sec,
+        });
+        if fat_sec > self.dirty_fat_max {
+            self.dirty_fat_max = fat_sec;
+        }
         self.fat_dirty = true;
         Ok(())
     }
@@ -510,6 +522,19 @@ impl<'a> Fat32EspWriter<'a> {
         }
         let start_g = run_start.unwrap();
         let mut touched_clusters = Vec::new();
+        // FAT32-Invariante: Vor einem neuen Eintrag darf niemals ein `0x00` (End-of-Directory)
+        // liegen — sonst bricht jeder FAT32-Reader (Apple EFI, Linux, Fat32Volume) vor dem
+        // neuen Cluster/Eintrag ab! Alle übersprungenen `0x00`-Slots als `0xE5` (frei) markieren.
+        for gs in 0..start_g {
+            let ci = gs / slots_per_c;
+            let si = gs % slots_per_c;
+            if all_bufs[ci][si * 32] == 0x00 {
+                all_bufs[ci][si * 32] = 0xE5;
+                if !touched_clusters.contains(&ci) {
+                    touched_clusters.push(ci);
+                }
+            }
+        }
         for (k, rec) in records.iter().enumerate() {
             let gs = start_g + k;
             let ci = gs / slots_per_c;
@@ -685,21 +710,26 @@ impl<'a> Fat32EspWriter<'a> {
 
     pub fn flush(&mut self) -> Result<(), FsError> {
         if self.fat_dirty {
-            let chunk_secs = 64u32;
-            let fat_sz = self.bpb.fat_size_sectors;
-            for f in 0..self.bpb.num_fats {
-                let base = (self.bpb.reserved_sectors + f * fat_sz) as u64;
-                let mut s = 0u32;
-                while s < fat_sz {
-                    let take = (fat_sz - s).min(chunk_secs);
-                    let off = (s as usize) * 512;
-                    let len = (take as usize) * 512;
-                    self.io
-                        .write_blocks(base + s as u64, &self.fat_cache[off..off + len])?;
-                    s += take;
+            if let Some(min_s) = self.dirty_fat_min {
+                let end_s = (self.dirty_fat_max + 1).min(self.bpb.fat_size_sectors);
+                let chunk_secs = 64u32;
+                let fat_sz = self.bpb.fat_size_sectors;
+                for f in 0..self.bpb.num_fats {
+                    let base = (self.bpb.reserved_sectors + f * fat_sz) as u64;
+                    let mut s = min_s;
+                    while s < end_s {
+                        let take = (end_s - s).min(chunk_secs);
+                        let off = (s as usize) * 512;
+                        let len = (take as usize) * 512;
+                        self.io
+                            .write_blocks(base + s as u64, &self.fat_cache[off..off + len])?;
+                        s += take;
+                    }
                 }
             }
             self.fat_dirty = false;
+            self.dirty_fat_min = None;
+            self.dirty_fat_max = 0;
         }
         self.io.flush()
     }
@@ -890,10 +920,31 @@ mod tests {
             );
 
             // System-Dateien unter /EFI/FerrumOS/ sowie Apple-Bootpicker-Assets anlegen
+            // (absichtlich > 16 Dir-Slots im 512-B-Cluster, um Cluster-Überlauf ohne `0x00`-EOD zu testen!)
             w.mkdir_p("/EFI/FerrumOS/DRV").unwrap();
             w.mkdir_p("/EFI/FerrumOS/FONTS").unwrap();
-            w.write_file("/EFI/FerrumOS/kernel.a1278", b"KERNEL-BYTES-1278")
-                .unwrap();
+            for k in [
+                "kernel.a1181",
+                "kernel.a1278",
+                "kernel.a1425",
+                "kernel.a1502",
+            ] {
+                w.write_file(&alloc::format!("/EFI/FerrumOS/{}", k), b"KERNEL-BYTES-1278")
+                    .unwrap();
+            }
+            for u in [
+                "coreutils.elf",
+                "cpuutils.elf",
+                "fsutils.elf",
+                "hudutils.elf",
+                "hwutils.elf",
+                "kbdutils.elf",
+                "procutils.elf",
+                "shellutils.elf",
+            ] {
+                w.write_file(&alloc::format!("/EFI/FerrumOS/{}", u), b"ELF-TEST-PAYLOAD")
+                    .unwrap();
+            }
             w.write_file("/EFI/FerrumOS/FONTS/boot.fgf", b"FGF1-BOOT")
                 .unwrap();
             w.write_file("/.VolumeIcon.icns", b"icns-crab-icon-payload")
@@ -906,7 +957,7 @@ mod tests {
             w.flush().unwrap();
         }
 
-        // Gegenprüfung mit unserem eigenen read-only FAT32-Treiber!
+        // Gegenprüfung mit unserem eigenen read-only FAT32-Treiber inkl. Cluster-1/2-Einträgen!
         let mut ro_vol = ferrum_hal_fs::fat32::Fat32Volume::mount(&mut esp).unwrap();
         let st = ferrum_hal_fs::types::FileSystem::stat_path(
             &mut ro_vol,
@@ -915,6 +966,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(st.size, 17);
+        let st_tail = ferrum_hal_fs::types::FileSystem::stat_path(
+            &mut ro_vol,
+            "/EFI/FerrumOS/shellutils.elf",
+            &mut esp,
+        )
+        .unwrap();
+        assert_eq!(st_tail.size, 16);
+        let mut entries = Vec::new();
+        ferrum_hal_fs::types::FileSystem::read_dir(
+            &mut ro_vol,
+            "/EFI/FerrumOS",
+            &mut esp,
+            &mut entries,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 14); // DRV + FONTS + 4 kernels + 8 utilities
 
         // Externe fsck.fat -n Prüfung (falls auf Host vorhanden)
         let path = "/tmp/ferrum-install-fat32-test.img";

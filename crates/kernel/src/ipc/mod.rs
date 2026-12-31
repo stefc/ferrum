@@ -616,7 +616,7 @@ fn dispatch_sys_reply(caller: ProcessId, frame: &mut SyscallFrame, t0: u64) -> S
     if is_kernel_rpc {
         crate::proc::sched_proc::store_kernel_rpc_reply(
             status,
-            [words[0], words[1], words[2], words[3]],
+            [words[0], words[1], words[2], words[3], words[4]],
         );
         services::record_trace(
             services::IpcTraceKind::Reply,
