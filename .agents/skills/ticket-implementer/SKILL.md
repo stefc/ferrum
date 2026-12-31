@@ -1,6 +1,8 @@
 ---
 name: ticket-implementer
 description: >-
+  Use whenever the user asks to implement, fix, or work on GitHub issues or tickets
+  (e.g. "implementiere #<N>", "fix #<N>", "Ticket(s) umsetzen", "/ticket-implementer").
   Unified implementation workflow for `stefc/ferrum` covering single GitHub issues/features
   (`#<N>` / `feature/<slug>`), planned milestones (`M<N>`, phased), and release hotfixes
   (`hotfix/<slug>`): all modes work via Pull Requests with autonomous merge-conflict, CI,
