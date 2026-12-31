@@ -313,17 +313,17 @@ impl VfsServerState {
             };
             if let Some((vol, pre_stats)) = probed {
                 let dname = String::from(dpart.dev_name_str());
-                if let Ok((stats, actual_mode)) = self.adopt_mounted_volume(
-                    "/mnt/data",
-                    dpart,
-                    None,
-                    vol,
-                    pre_stats,
-                    peer_shm_ptr,
-                ) {
+                let is_ferrum_root = pre_stats
+                    .as_ref()
+                    .is_some_and(|s| s.label.eq_ignore_ascii_case("FerrumOS"));
+                let target_mp = if is_ferrum_root { "/" } else { "/mnt/data" };
+                if let Ok((stats, actual_mode)) =
+                    self.adopt_mounted_volume(target_mp, dpart, None, vol, pre_stats, peer_shm_ptr)
+                {
                     let _ = writeln!(
                         log,
-                        "[FS] /mnt/data -> {} ({} '{}', {} MiB, {})",
+                        "[FS] {} -> {} ({} '{}', {} MiB, {})",
+                        target_mp,
                         dname,
                         stats.kind.as_str(),
                         stats.label,

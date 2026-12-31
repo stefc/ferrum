@@ -10,9 +10,9 @@ use alloc::vec::Vec;
 use ferrum_common::drv_ipc::{
     StorageCtrlSpecWire, MAX_STORAGE_DRV_CONTROLLERS, OP_BLK_BOOT_SUMMARY, OP_BLK_FORMAT_GPT,
     OP_BLK_FORMAT_LSBLK, OP_BLK_GPT_EDIT, OP_BLK_GPT_VERIFY, OP_BLK_INIT_CONTROLLERS,
-    OP_BLK_LIST_NAMES, OP_BLK_READ_HEX, OP_BLK_REBIND_USB, OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE,
-    OP_BLK_UNLOCK_TEST, STORAGE_CTRL_KIND_AHCI, STORAGE_CTRL_KIND_NOTE_PCIE_AHCI,
-    STORAGE_CTRL_KIND_NVME,
+    OP_BLK_INSTALL_RAW_IO, OP_BLK_LIST_NAMES, OP_BLK_READ_HEX, OP_BLK_REBIND_USB,
+    OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE, OP_BLK_UNLOCK_TEST, STORAGE_CTRL_KIND_AHCI,
+    STORAGE_CTRL_KIND_NOTE_PCIE_AHCI, STORAGE_CTRL_KIND_NVME,
 };
 use ferrum_common::HalPlatform;
 use ferrum_hal::bus::pci::{ensure_pci_power_d0, pci_read_u16, pci_write_u16, HybridPciBus};
@@ -442,6 +442,52 @@ pub fn cmd_gpt_edit(
             -1
         }
     }
+}
+
+/// Roh-Block-I/O-Bridge für das USB-exklusive `install.elf` (`CAP_STORAGE_INSTALL`).
+/// Alle Apple-`WPROT`-Checks laufen serverseitig in `storage-drv.elf` (`0 B` im Kernel).
+#[inline(never)]
+pub fn cmd_install_raw_io(
+    subop: u64,
+    disk_name: &str,
+    start_lba: u64,
+    tx_payload: &[u8],
+    rx_payload: Option<&mut [u8]>,
+) -> Result<[u64; 5], i64> {
+    let db = disk_name.as_bytes();
+    let dlen = db.len().min(32);
+    let mut tx = alloc::vec![0u8; 64 + tx_payload.len()];
+    tx[..dlen].copy_from_slice(&db[..dlen]);
+    if !tx_payload.is_empty() {
+        tx[64..64 + tx_payload.len()].copy_from_slice(tx_payload);
+    }
+    let rx_len = rx_payload.as_ref().map(|b| 64 + b.len()).unwrap_or(0);
+    let mut rx_buf = if rx_len > 0 {
+        alloc::vec![0u8; rx_len]
+    } else {
+        alloc::vec::Vec::new()
+    };
+    let byte_len = if subop == 1 {
+        rx_payload.as_ref().map(|b| b.len()).unwrap_or(0) as u64
+    } else {
+        tx_payload.len() as u64
+    };
+    let rep = call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_INSTALL_RAW_IO,
+        [subop, dlen as u64, start_lba, byte_len, 0],
+        &tx,
+        if rx_len > 0 { Some(&mut rx_buf) } else { None },
+    )
+    .map_err(|_| -2i64)?;
+    if rep.status != 0 {
+        return Err(rep.status);
+    }
+    if let Some(dst) = rx_payload {
+        let take = dst.len().min(rx_buf.len().saturating_sub(64));
+        dst[..take].copy_from_slice(&rx_buf[64..64 + take]);
+    }
+    Ok([rep.words[0], rep.words[1], rep.words[2], rep.words[3], 0])
 }
 
 /// Fragt `blk read <dev> <lba> [cnt]` live bei `storage-drv.elf` ab.

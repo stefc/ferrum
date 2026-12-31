@@ -10,6 +10,7 @@
 
 pub mod backend;
 pub mod boot_config;
+pub mod boot_device;
 #[cfg(feature = "geo")]
 pub mod geo;
 pub mod volume;

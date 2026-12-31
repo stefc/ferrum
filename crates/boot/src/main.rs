@@ -669,34 +669,49 @@ unsafe fn try_load_and_jump_kernel(
     boot_log: &mut StackBuf<2560>,
 ) -> &'static str {
     let kname = kernel_filename(target);
+    let path_ferrumos = encode_utf16_path::<64>("\\EFI\\FerrumOS\\", kname);
     let path_efi = encode_utf16_path::<64>("\\EFI\\BOOT\\", kname);
     let path_root = encode_utf16_path::<64>("\\", kname);
     let bg_audio_ptr: *mut Option<BackgroundAudio> = bg_audio;
 
     let (file_addr, file_len, file_pages) = match unsafe {
-        read_boot_file_to_pages(image_handle, st.boot_services, path_efi.as_ptr(), || {
-            if let Some(ref mut player) = *bg_audio_ptr {
-                player.pump();
-            }
-        })
+        read_boot_file_to_pages(
+            image_handle,
+            st.boot_services,
+            path_ferrumos.as_ptr(),
+            || {
+                if let Some(ref mut player) = *bg_audio_ptr {
+                    player.pump();
+                }
+            },
+        )
     } {
         Ok(res) => res,
         Err(_) => match unsafe {
-            read_boot_file_to_pages(image_handle, st.boot_services, path_root.as_ptr(), || {
+            read_boot_file_to_pages(image_handle, st.boot_services, path_efi.as_ptr(), || {
                 if let Some(ref mut player) = *bg_audio_ptr {
                     player.pump();
                 }
             })
         } {
             Ok(res) => res,
-            Err(status) => {
-                let _ = writeln!(
-                    boot_log,
-                    "kernel: '{}' nicht gefunden (0x{:X})",
-                    kname, status
-                );
-                return "kernel file not found";
-            }
+            Err(_) => match unsafe {
+                read_boot_file_to_pages(image_handle, st.boot_services, path_root.as_ptr(), || {
+                    if let Some(ref mut player) = *bg_audio_ptr {
+                        player.pump();
+                    }
+                })
+            } {
+                Ok(res) => res,
+                Err(status) => {
+                    let _ = writeln!(
+                        boot_log,
+                        "kernel: '{}' nicht gefunden (0x{:X})",
+                        kname, status
+                    );
+                    return "kernel file not found";
+                }
+            },
         },
     };
 

@@ -1,0 +1,10 @@
+# Signiertes Multi-Entry-Manifest für `install.elf` (`APP1` -> `PT_NOTE`, USB-exklusiv).
+# Format: <applet_name>=<symbol>:<required_caps_hex>:<stack_pages>
+#
+# Capability-Bits (`crates/uabi/src/lib.rs`):
+#   0x00000001 = TTY_OUT         0x00000020 = VFS_RO         0x00002000 = POWER_CTRL
+#   0x00008000 = DISCOVERY       0x00040000 = HW_RO          0x00080000 = HW_CTRL
+#   0x00200000 = STORAGE_INSTALL (exklusiv für install.elf!)
+
+__discover=applet_discover:0x00008000:4
+install=applet_install:0x002C2021:16

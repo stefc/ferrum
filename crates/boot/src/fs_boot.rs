@@ -18,7 +18,53 @@ use crate::uefi::{
     LOADED_IMAGE_PROTOCOL_GUID, SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
 };
 
-/// UTF-16LE-Pfad `\EFI\FERRUM\DRV\0`.
+/// UTF-16LE-Pfad `\EFI\FerrumOS\DRV\0` (primärer SSD-Installationspfad, `[UX-14]`).
+const DRV_DIR_SSD_UTF16: [u16; 18] = [
+    b'\\' as u16,
+    b'E' as u16,
+    b'F' as u16,
+    b'I' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'r' as u16,
+    b'u' as u16,
+    b'm' as u16,
+    b'O' as u16,
+    b'S' as u16,
+    b'\\' as u16,
+    b'D' as u16,
+    b'R' as u16,
+    b'V' as u16,
+    0,
+];
+
+/// UTF-16LE-Pfad `\EFI\FerrumOS\FONTS\0` (primärer SSD-Installationspfad, `[UX-14]`).
+const FONTS_DIR_SSD_UTF16: [u16; 20] = [
+    b'\\' as u16,
+    b'E' as u16,
+    b'F' as u16,
+    b'I' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    b'r' as u16,
+    b'u' as u16,
+    b'm' as u16,
+    b'O' as u16,
+    b'S' as u16,
+    b'\\' as u16,
+    b'F' as u16,
+    b'O' as u16,
+    b'N' as u16,
+    b'T' as u16,
+    b'S' as u16,
+    0,
+];
+
+/// UTF-16LE-Pfad `\EFI\FERRUM\DRV\0` (USB-Fallback).
 const DRV_DIR_UTF16: [u16; 16] = [
     b'\\' as u16,
     b'E' as u16,
@@ -237,24 +283,44 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
     if (root_ref.open)(
         root_ref,
         &mut drv_dir,
-        DRV_DIR_UTF16.as_ptr(),
+        DRV_DIR_SSD_UTF16.as_ptr(),
         EFI_FILE_MODE_READ,
         0,
     ) != EFI_SUCCESS
     {
         drv_dir = core::ptr::null_mut();
+        if (root_ref.open)(
+            root_ref,
+            &mut drv_dir,
+            DRV_DIR_UTF16.as_ptr(),
+            EFI_FILE_MODE_READ,
+            0,
+        ) != EFI_SUCCESS
+        {
+            drv_dir = core::ptr::null_mut();
+        }
     }
 
     let mut fonts_dir: *mut FileProtocol = core::ptr::null_mut();
     if (root_ref.open)(
         root_ref,
         &mut fonts_dir,
-        FONTS_DIR_UTF16.as_ptr(),
+        FONTS_DIR_SSD_UTF16.as_ptr(),
         EFI_FILE_MODE_READ,
         0,
     ) != EFI_SUCCESS
     {
         fonts_dir = core::ptr::null_mut();
+        if (root_ref.open)(
+            root_ref,
+            &mut fonts_dir,
+            FONTS_DIR_UTF16.as_ptr(),
+            EFI_FILE_MODE_READ,
+            0,
+        ) != EFI_SUCCESS
+        {
+            fonts_dir = core::ptr::null_mut();
+        }
     }
 
     let mut entries = [PendingModEntry::empty(); MAX_BOOT_MODULES];

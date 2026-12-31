@@ -265,6 +265,7 @@ pub const OP_BLK_LIST_NAMES: u16 = 0x0018;
 pub const OP_BLK_SHUTDOWN_ALL: u16 = 0x0019;
 pub const OP_BLK_GPT_VERIFY: u16 = 0x001A;
 pub const OP_BLK_GPT_EDIT: u16 = 0x001B;
+pub const OP_BLK_INSTALL_RAW_IO: u16 = 0x001C;
 
 pub const OP_BLK_PART_LIST: u16 = 0x0020;
 pub const OP_BLK_PART_READ: u16 = 0x0021;

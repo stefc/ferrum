@@ -40,6 +40,7 @@ HWUTILS_RAW       := target/$(USER_SSE2_NAME)/$(PROFILE)/hwutils
 CPUUTILS_RAW      := target/$(USER_SSE2_NAME)/$(PROFILE)/cpuutils
 KBDUTILS_RAW      := target/$(USER_SSE2_NAME)/$(PROFILE)/kbdutils
 HUDUTILS_RAW      := target/$(USER_SSE2_NAME)/$(PROFILE)/hudutils
+INSTALL_UTIL_RAW  := target/$(USER_SSE2_NAME)/$(PROFILE)/install-util
 COREUTILS_SIGNED  := $(USERUTILS_DIR)/coreutils.elf
 SHELLUTILS_SIGNED := $(USERUTILS_DIR)/shellutils.elf
 PROCUTILS_SIGNED  := $(USERUTILS_DIR)/procutils.elf
@@ -48,6 +49,7 @@ HWUTILS_SIGNED    := $(USERUTILS_DIR)/hwutils.elf
 CPUUTILS_SIGNED   := $(USERUTILS_DIR)/cpuutils.elf
 KBDUTILS_SIGNED   := $(USERUTILS_DIR)/kbdutils.elf
 HUDUTILS_SIGNED   := $(USERUTILS_DIR)/hudutils.elf
+INSTALL_SIGNED    := $(USERUTILS_DIR)/install.elf
 DEV_USER_KEY_PFX  := target/dev-keys/user-signing
 USER_SIGN_KEY     := $(if $(FERRUM_SIGNING_KEY),$(FERRUM_SIGNING_KEY),$(DEV_USER_KEY_PFX).key)
 USER_SIGN_PUB_ENV := $(if $(FERRUM_SIGNING_KEY),,FERRUM_USER_ELF_PUBKEY=$(CURDIR)/$(DEV_USER_KEY_PFX).pub)
@@ -140,6 +142,11 @@ userutils: user-signing-key
 	python3 scripts/sign-user-elf.py $(HUDUTILS_RAW) -o $(HUDUTILS_SIGNED) \
 		--key $(USER_SIGN_KEY) --key-id 1 \
 		--manifest crates/hudutils/applets.txt
+	cargo build -p ferrum-install-util --bin install-util \
+		--target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) $(CARGO_FLAGS)
+	python3 scripts/sign-user-elf.py $(INSTALL_UTIL_RAW) -o $(INSTALL_SIGNED) \
+		--key $(USER_SIGN_KEY) --key-id 1 \
+		--manifest crates/install-util/applets.txt
 
 userutils-release:
 	$(MAKE) PROFILE=release userutils
@@ -265,6 +272,7 @@ test:
 	cargo test -p ferrum-hal-fs --no-default-features --features fat32
 	cargo test -p ferrum-hal-fs --no-default-features --features exfat
 	cargo test -p ferrum-hal-fs --no-default-features --features "fat32,exfat"
+	cargo test -p ferrum-install-fs
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1181
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1278
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1425
@@ -361,6 +369,7 @@ clippy:
 	cargo clippy -p ferrum-hal-fs --no-default-features --features fat32 -- -D warnings
 	cargo clippy -p ferrum-hal-fs --no-default-features --features exfat -- -D warnings
 	cargo clippy -p ferrum-hal-fs --no-default-features --features "fat32,exfat" -- -D warnings
+	cargo clippy -p ferrum-install-fs -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 -- -D warnings
@@ -377,6 +386,7 @@ clippy:
 	cargo clippy -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy -p ferrum-install-util --bin install-util --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings

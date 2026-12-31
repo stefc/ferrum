@@ -7,9 +7,10 @@ use alloc::vec::Vec;
 use ferrum_common::drv_ipc::{
     StorageCtrlSpecWire, StoragePartWire, MAX_STORAGE_DRV_CONTROLLERS, MAX_STORAGE_PART_ENTRIES,
     OP_BLK_BOOT_SUMMARY, OP_BLK_FORMAT_GPT, OP_BLK_FORMAT_LSBLK, OP_BLK_GPT_EDIT,
-    OP_BLK_GPT_VERIFY, OP_BLK_INIT_CONTROLLERS, OP_BLK_LIST_NAMES, OP_BLK_PART_FLUSH,
-    OP_BLK_PART_LIST, OP_BLK_PART_READ, OP_BLK_PART_UNLOCK_RW, OP_BLK_PART_WRITE, OP_BLK_READ_HEX,
-    OP_BLK_REBIND_USB, OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE, OP_BLK_UNLOCK_TEST,
+    OP_BLK_GPT_VERIFY, OP_BLK_INIT_CONTROLLERS, OP_BLK_INSTALL_RAW_IO, OP_BLK_LIST_NAMES,
+    OP_BLK_PART_FLUSH, OP_BLK_PART_LIST, OP_BLK_PART_READ, OP_BLK_PART_UNLOCK_RW,
+    OP_BLK_PART_WRITE, OP_BLK_READ_HEX, OP_BLK_REBIND_USB, OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE,
+    OP_BLK_UNLOCK_TEST,
 };
 use ferrum_common::uabi::{
     CAP_DRV_DMA_POOL, CAP_DRV_PEER_SHMEM, CAP_DRV_XFER_SHMEM, DRV_XFER_SHMEM_BYTES,
@@ -178,6 +179,123 @@ pub extern "C" fn drv_main() -> ! {
                 let (s, rc) = state.cmd_gpt_edit(req.trim(), mounted, usb_shm_ptr, &mut plat);
                 let n = write_str_to_shm(xfer_ptr, &s);
                 let _ = sys_reply(msg.reply_cap, rc, [n as u64, 0, 0, 0, 0]);
+            }
+            OP_BLK_INSTALL_RAW_IO => {
+                let subop = msg.words[0];
+                let dlen = (msg.words[1] as usize).min(32);
+                let start_lba = msg.words[2];
+                let byte_len = (msg.words[3] as usize).min(DRV_XFER_SHMEM_BYTES.saturating_sub(64));
+                let disk_name = read_str_from_shm(xfer_ptr, dlen);
+                let Some((didx, None)) = state.resolve_target(disk_name.trim()) else {
+                    let _ = sys_reply(msg.reply_cap, -2, [0; 5]);
+                    continue;
+                };
+                match subop {
+                    0 => {
+                        let d = &state.disks[didx];
+                        let has_gpt =
+                            u64::from(d.layout.scheme == ferrum_hal_storage::PartitionScheme::Gpt);
+                        let _ = sys_reply(
+                            msg.reply_cap,
+                            0,
+                            [
+                                d.info.total_blocks,
+                                d.info.logical_block_size as u64,
+                                u64::from(d.info.removable),
+                                has_gpt,
+                                d.layout.count as u64,
+                            ],
+                        );
+                    }
+                    1 => {
+                        let d = &mut state.disks[didx];
+                        let bs = d.info.logical_block_size as usize;
+                        if xfer_ptr.is_null()
+                            || bs == 0
+                            || byte_len == 0
+                            || !byte_len.is_multiple_of(bs)
+                        {
+                            let _ = sys_reply(msg.reply_cap, -3, [0; 5]);
+                            continue;
+                        }
+                        part_io_buf.resize(byte_len, 0);
+                        let res = with_disk_io(d, usb_shm_ptr, |dev| {
+                            dev.read_blocks(start_lba, &mut part_io_buf[..byte_len], &mut plat)
+                        });
+                        if res.is_ok() {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    part_io_buf.as_ptr(),
+                                    xfer_ptr.add(64),
+                                    byte_len,
+                                );
+                            }
+                            let _ = sys_reply(msg.reply_cap, 0, [byte_len as u64, 0, 0, 0, 0]);
+                        } else {
+                            let _ = sys_reply(msg.reply_cap, -5, [0; 5]);
+                        }
+                    }
+                    2 => {
+                        let d = &mut state.disks[didx];
+                        let bs = d.info.logical_block_size as usize;
+                        if xfer_ptr.is_null()
+                            || bs == 0
+                            || byte_len == 0
+                            || !byte_len.is_multiple_of(bs)
+                        {
+                            let _ = sys_reply(msg.reply_cap, -3, [0; 5]);
+                            continue;
+                        }
+                        let sectors = (byte_len / bs) as u64;
+                        if let Err(werr) = ferrum_storage_drv::wprot::authorize_install_raw_write(
+                            &d.layout, start_lba, sectors,
+                        ) {
+                            let _ = sys_reply(msg.reply_cap, werr, [0; 5]);
+                            continue;
+                        }
+                        part_io_buf.resize(byte_len, 0);
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                xfer_ptr.add(64),
+                                part_io_buf.as_mut_ptr(),
+                                byte_len,
+                            );
+                        }
+                        let res = with_disk_io(d, usb_shm_ptr, |dev| {
+                            dev.write_blocks(start_lba, &part_io_buf[..byte_len], &mut plat)
+                        });
+                        if res.is_ok() {
+                            let _ = sys_reply(msg.reply_cap, 0, [byte_len as u64, 0, 0, 0, 0]);
+                        } else {
+                            let _ = sys_reply(msg.reply_cap, -5, [0; 5]);
+                        }
+                    }
+                    3 => {
+                        let d = &mut state.disks[didx];
+                        let bs = d.info.logical_block_size as usize;
+                        let mut sec = vec![0u8; bs.max(512)];
+                        let fl_res = with_disk_io(d, usb_shm_ptr, |dev| dev.flush(&mut plat));
+                        let mut new_layout = crate::disk::alloc_gpt_layout_boxed();
+                        let rp_res = with_disk_io(d, usb_shm_ptr, |dev| {
+                            ferrum_hal_storage::gpt::read_partitions_into(
+                                dev,
+                                &mut plat,
+                                &mut sec,
+                                &mut new_layout,
+                            )
+                        });
+                        if rp_res.is_ok() {
+                            d.layout = new_layout;
+                            d.part_tokens = [PartitionAccessToken::ReadOnly;
+                                ferrum_hal_storage::gpt::MAX_GPT_PARTITIONS];
+                        }
+                        let rc = if fl_res.is_ok() { 0 } else { -5 };
+                        let _ = sys_reply(msg.reply_cap, rc, [d.layout.count as u64, 0, 0, 0, 0]);
+                    }
+                    _ => {
+                        let _ = sys_reply(msg.reply_cap, -3, [0; 5]);
+                    }
+                }
             }
             OP_BLK_READ_HEX => {
                 let spec = read_str_from_shm(xfer_ptr, msg.words[0] as usize);

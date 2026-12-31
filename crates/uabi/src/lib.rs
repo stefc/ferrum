@@ -65,6 +65,8 @@ pub const CAP_BIT_PROC_CTRL: u32 = 1 << 17;
 pub const CAP_BIT_HW_RO: u32 = 1 << 18;
 pub const CAP_BIT_HW_CTRL: u32 = 1 << 19;
 pub const CAP_BIT_CPU_RO: u32 = 1 << 20;
+/// Exklusive SSD-Installer-Capability (`0x0020_0000`, nur für USB-exklusives `install.elf`).
+pub const CAP_BIT_STORAGE_INSTALL: u32 = 1 << 21;
 
 /// Maske aller definierten `CAP_BIT_*`-Bits.
 pub const CAP_BITS_ALL: u32 = (1 << 21) - 1;
@@ -168,6 +170,8 @@ pub const OP_HW_GPT_VERIFY: u16 = 0x0008;
 pub const OP_HW_USB_RESCAN: u16 = 0x0010;
 pub const OP_HW_BLK_CTRL: u16 = 0x0011;
 pub const OP_HW_GPT_EDIT: u16 = 0x0012;
+pub const OP_HW_INSTALL_DISK_IO: u16 = 0x0013;
+pub const OP_HW_NVRAM_SET_BOOT: u16 = 0x0014;
 
 /// `CpuInspectGateway` (Slot `14`): Read-Only-Low-Level-Inspektion (`msr`, `ptwalk`, `elfinfo`, `xxd --phys`).
 pub const OP_CPU_MSR: u16 = 0x0001;

@@ -6,11 +6,12 @@
 //!   (strikte `WriteProtectPolicy` für interne Volumes bleibt vollständig im Kernel!)
 
 use ferrum_common::uabi::{
-    OP_HW_BLK_CTRL, OP_HW_BLK_READ, OP_HW_GPT, OP_HW_GPT_EDIT, OP_HW_GPT_VERIFY, OP_HW_LSBLK,
-    OP_HW_PCI, OP_HW_PCI_DUMP, OP_HW_SMC_BATTERY, OP_HW_USB, OP_HW_USB_RESCAN,
+    OP_HW_BLK_CTRL, OP_HW_BLK_READ, OP_HW_GPT, OP_HW_GPT_EDIT, OP_HW_GPT_VERIFY,
+    OP_HW_INSTALL_DISK_IO, OP_HW_LSBLK, OP_HW_NVRAM_SET_BOOT, OP_HW_PCI, OP_HW_PCI_DUMP,
+    OP_HW_SMC_BATTERY, OP_HW_USB, OP_HW_USB_RESCAN,
 };
 
-use crate::proc::handle::{Errno, KernelServiceKind, RIGHT_READ, RIGHT_WRITE};
+use crate::proc::handle::{Errno, KernelServiceKind, RIGHT_INSTALL, RIGHT_READ, RIGHT_WRITE};
 use crate::proc::table::LeaseDesc;
 
 /// Bedient `HwGateway` (`Slot 13`).
@@ -39,6 +40,12 @@ pub fn dispatch(
                 return Err(Errno::InvalidHandle);
             }
             dispatch_hw_ctrl(op_code, words, client_pml4, leases)
+        }
+        OP_HW_INSTALL_DISK_IO | OP_HW_NVRAM_SET_BOOT => {
+            if (rights & RIGHT_INSTALL) == 0 {
+                return Err(Errno::InvalidHandle);
+            }
+            dispatch_hw_install(op_code, words, client_pml4, leases)
         }
         _ => Err(Errno::InvalidArgs),
     }
@@ -406,6 +413,202 @@ fn dispatch_hw_ctrl(
     Err(Errno::InvalidHandle)
 }
 
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[inline(never)]
+fn dispatch_hw_install(
+    op_code: u16,
+    words: [u64; 5],
+    client_pml4: u64,
+    leases: &[LeaseDesc],
+) -> Result<[u64; 5], Errno> {
+    use crate::ipc::gateways::with_active_shell_ctx;
+    use crate::ipc::lease::{read_lease_into_kernel_buf, write_lease_from_kernel_buf};
+    use crate::proc::elf_cache::KernelFrameBackend;
+
+    match op_code {
+        OP_HW_INSTALL_DISK_IO => {
+            let disk_name = read_str_lease(client_pml4, leases, 0)?;
+            let subop = words[0];
+            let start_lba = words[1];
+            let max_pa = crate::mm::paging::detect_max_phys_bits();
+            let backend = KernelFrameBackend;
+
+            if subop == 2 {
+                let is_mounted = with_active_shell_ctx(|ctx| {
+                    let dn = disk_name.trim();
+                    for m in ctx.vfs.list_mounts(false) {
+                        let d = m.device_str();
+                        if d == dn
+                            || (d.starts_with(dn) && d.as_bytes().get(dn.len()) == Some(&b'p'))
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })?;
+                if is_mounted {
+                    return Ok([0, 0, 0, (-16i64) as u64, 0]);
+                }
+            }
+
+            match subop {
+                0 | 3 => match crate::drivers::storage::cmd_install_raw_io(
+                    subop,
+                    disk_name.trim(),
+                    start_lba,
+                    &[],
+                    None,
+                ) {
+                    Ok(w) => Ok(w),
+                    Err(rc) => Ok([0, 0, 0, rc as u64, 0]),
+                },
+                1 => {
+                    let out_lease = leases.get(1).ok_or(Errno::LeaseBounds)?;
+                    let len = (out_lease.len as usize).min(32 * 1024);
+                    let mut buf = alloc::vec![0u8; len];
+                    match crate::drivers::storage::cmd_install_raw_io(
+                        1,
+                        disk_name.trim(),
+                        start_lba,
+                        &[],
+                        Some(&mut buf),
+                    ) {
+                        Ok(w) => {
+                            let _ = write_lease_from_kernel_buf(
+                                client_pml4,
+                                out_lease,
+                                0,
+                                &buf,
+                                max_pa,
+                                &backend,
+                            )?;
+                            Ok(w)
+                        }
+                        Err(rc) => Ok([0, 0, 0, rc as u64, 0]),
+                    }
+                }
+                2 => {
+                    let in_lease = leases.get(1).ok_or(Errno::LeaseBounds)?;
+                    let len = (in_lease.len as usize).min(32 * 1024);
+                    let mut buf = alloc::vec![0u8; len];
+                    let _ = read_lease_into_kernel_buf(
+                        client_pml4,
+                        in_lease,
+                        0,
+                        &mut buf,
+                        max_pa,
+                        &backend,
+                    )?;
+                    match crate::drivers::storage::cmd_install_raw_io(
+                        2,
+                        disk_name.trim(),
+                        start_lba,
+                        &buf,
+                        None,
+                    ) {
+                        Ok(w) => Ok(w),
+                        Err(rc) => Ok([0, 0, 0, rc as u64, 0]),
+                    }
+                }
+                _ => Err(Errno::InvalidArgs),
+            }
+        }
+        OP_HW_NVRAM_SET_BOOT => {
+            let guid_lease = leases.first().ok_or(Errno::LeaseBounds)?;
+            if (guid_lease.len as usize) < 16 {
+                return Err(Errno::LeaseBounds);
+            }
+            let mut guid = [0u8; 16];
+            let max_pa = crate::mm::paging::detect_max_phys_bits();
+            let backend = KernelFrameBackend;
+            let _ = read_lease_into_kernel_buf(
+                client_pml4,
+                guid_lease,
+                0,
+                &mut guid,
+                max_pa,
+                &backend,
+            )?;
+
+            let set_var_addr = with_active_shell_ctx(|ctx| {
+                Ok((
+                    ctx.boot_info.get_variable_addr,
+                    ctx.boot_info.set_variable_addr,
+                ))
+            })?;
+            if set_var_addr.1 == 0 {
+                return Ok([0, 0, 0, 1, 0]);
+            }
+
+            let mut dp = [0u8; 128];
+            let Some(dp_len) = ferrum_hal::nvram::boot_device::encode_efi_boot_device_data(
+                words[0] as u32,
+                words[1],
+                words[2],
+                &guid,
+                ferrum_hal::nvram::boot_device::DEFAULT_EFI_BOOT_PATH,
+                &mut dp,
+            ) else {
+                return Err(Errno::InvalidArgs);
+            };
+            let mut lo = [0u8; 256];
+            let lo_len = ferrum_hal::nvram::boot_device::encode_efi_load_option(
+                "FerrumOS",
+                &dp[..dp_len],
+                &mut lo,
+            )
+            .unwrap_or(0);
+
+            let mut nv =
+                ferrum_hal::nvram::EfiRuntimeNvramBackend::new(set_var_addr.0, set_var_addr.1);
+            let _guard = crate::mm::EfiRuntimeCallGuard::enter();
+            let apple_ok = nv
+                .set_var_with_guid(
+                    ferrum_hal::nvram::boot_device::VAR_APPLE_BOOT_DEVICE_DATA_UTF16.as_ptr(),
+                    &ferrum_hal::nvram::boot_device::APPLE_BOOT_VARIABLE_GUID,
+                    ferrum_hal::nvram::EFI_VAR_NV_BS_RT,
+                    &dp[..dp_len],
+                )
+                .is_ok();
+            let mut uefi_ok = false;
+            if lo_len > 0 {
+                let boot_num: u16 = 0x00FE;
+                let boot_var = ferrum_hal::nvram::boot_device::format_boot_var_utf16(boot_num);
+                if nv
+                    .set_var_with_guid(
+                        boot_var.as_ptr(),
+                        &ferrum_hal::nvram::boot_device::EFI_GLOBAL_VARIABLE_GUID,
+                        ferrum_hal::nvram::EFI_VAR_NV_BS_RT,
+                        &lo[..lo_len],
+                    )
+                    .is_ok()
+                {
+                    uefi_ok = nv
+                        .set_var_with_guid(
+                            ferrum_hal::nvram::boot_device::VAR_BOOT_NEXT_UTF16.as_ptr(),
+                            &ferrum_hal::nvram::boot_device::EFI_GLOBAL_VARIABLE_GUID,
+                            ferrum_hal::nvram::EFI_VAR_NV_BS_RT,
+                            &boot_num.to_le_bytes(),
+                        )
+                        .is_ok();
+                }
+            }
+            Ok([u64::from(apple_ok), u64::from(uefi_ok), 0, 0, 0])
+        }
+        _ => Err(Errno::InvalidArgs),
+    }
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+fn dispatch_hw_install(
+    _op_code: u16,
+    _words: [u64; 5],
+    _client_pml4: u64,
+    _leases: &[LeaseDesc],
+) -> Result<[u64; 5], Errno> {
+    Err(Errno::InvalidHandle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,6 +629,21 @@ mod tests {
                 Err(Errno::InvalidHandle),
                 "HwGateway ctrl op 0x{:X} muss ohne RIGHT_WRITE scheitern",
                 ctrl_op
+            );
+        }
+        for inst_op in [OP_HW_INSTALL_DISK_IO, OP_HW_NVRAM_SET_BOOT] {
+            assert_eq!(
+                dispatch(
+                    KernelServiceKind::HwGateway,
+                    RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
+                    inst_op,
+                    [0; 5],
+                    0,
+                    &[],
+                ),
+                Err(Errno::InvalidHandle),
+                "HwGateway install op 0x{:X} muss ohne RIGHT_INSTALL scheitern",
+                inst_op
             );
         }
         for ro_op in [OP_HW_PCI, OP_HW_USB, OP_HW_LSBLK, OP_HW_SMC_BATTERY] {
