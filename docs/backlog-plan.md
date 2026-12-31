@@ -27,13 +27,6 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   *Ziel:* Hardware-Commit mit `GCMD = (GSTS & 0x96FF_FFFF) | ...`, Context-Entries pro BDF und
   `FSTS`/`FRCD`-Fault-Diagnose auf `A1278`–`A1502` aktivieren, `#![allow(dead_code)]` entfernen und per
   `a1502_vtd`-Fault-Negativtest absichern.
-- [ ] **`[TD-36]` Echter MacBook-Hardware-Nachtest des finalen `0`-Symbol-Ring-3-Treiber-Stands
-  (`A1181`–`A1502`, `Priority: High`):**
-  Alle vier MacBooks (`A1181`, `A1278`, `A1425`, `A1502`) wurden am 29.12.2026 erfolgreich auf dem
-  M12-Zwischenstand `v0.12.175+5deda6d` (`boot.log`, `bootchart`, `ipcbench`, exFAT-Write) verifiziert; der
-  anschließende vollständige `0`-Symbol-Rückbau (`d2c1ad6`, alle 4 Treiber-ELFs live in Ring 3) lief bisher
-  nur in QEMU `12/12`. *Ziel:* USB-Stick-Gegentest von `d2c1ad6` auf allen 4 MacBooks inkl. Tastatur,
-  AHCI/NVMe/exFAT, Audio-One-Shot, `drvkill` und `bootchart`/`ipcbench`-Abgleich.
 - [ ] **`[TD-07]` VT-d-/IOMMU-Pfade & Apple-NVMe-`FLUSH`/`FLR`-Hardening auf `A1502` (`MacBookPro12,1`):**
   ([#35](https://github.com/stefc/ferrum/issues/35))
   *Umgesetzt in M9 & M12 (QEMU `a1502_vtd` `intel-iommu` mit `storage-drv.elf`/`vfs-server.elf` live in Ring
