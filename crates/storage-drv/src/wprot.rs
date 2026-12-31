@@ -1,12 +1,9 @@
-//! Doppelte `WriteProtectPolicy` (`WPROT`) für `storage-drv.elf` (M12 Phase 5).
+//! `WriteProtectPolicy` (`WPROT`) für `storage-drv.elf`.
 //!
-//! Blockiert unabhängig von Caller-Flags und Token-Rechten **jeden** Schreibzugriff auf
-//! `Apple-APFS`, `Apple-HFS+`, `Apple-CoreStorage`, `Apple-Boot` und `EFI-System`-Partitionen!
+//! Blockiert unabhängig von Caller-Flags und Token-Rechten Schreibzugriffe auf
+//! `EFI-System`-Partitionen (Apple-Partitionen sind für Installation/Partitionierung freigegeben).
 
-use ferrum_hal_storage::gpt::{
-    GptDiskLayout, GUID_APPLE_APFS, GUID_APPLE_BOOT, GUID_APPLE_CORESTORAGE, GUID_APPLE_HFS_PLUS,
-    GUID_EFI_SYSTEM,
-};
+use ferrum_hal_storage::gpt::{GptDiskLayout, GUID_EFI_SYSTEM};
 
 /// Fehlercode für abgewiesene Schreibzugriffe auf schreibgeschützte Partitionen.
 pub const ERRNO_WRITE_PROTECTED: i64 = -11;
@@ -27,50 +24,35 @@ pub struct PartitionPolicyEntry {
     pub token: PartitionAccessToken,
 }
 
-/// Prüft, ob eine GPT-Typ-GUID unveränderlich schreibgeschützt ist (macOS- & EFI-Systemschutz!).
+/// Prüft, ob eine GPT-Typ-GUID unveränderlich schreibgeschützt ist (`EFI-System`;
+/// Apple-Partitionen sind nicht mehr durch `WPROT` gesperrt).
 #[inline]
 pub fn is_immutable_protected_guid(type_guid: &[u8; 16]) -> bool {
-    *type_guid == GUID_APPLE_APFS
-        || *type_guid == GUID_APPLE_HFS_PLUS
-        || *type_guid == GUID_APPLE_CORESTORAGE
-        || *type_guid == GUID_APPLE_BOOT
-        || *type_guid == GUID_EFI_SYSTEM
+    *type_guid == GUID_EFI_SYSTEM
 }
 
-/// Prüft, ob eine GPT-Typ-GUID eine unveränderliche Apple-macOS-Partition ist.
-/// Diese sind **selbst für `CAP_STORAGE_INSTALL` (`install.elf`) absolut unveränderlich gesperrt!**
+/// Kompatibilitäts-Prädikat: Apple-WPROT ist deaktiviert, gibt immer `false` zurück.
 #[inline]
-pub fn is_immutable_apple_guid(type_guid: &[u8; 16]) -> bool {
-    *type_guid == GUID_APPLE_APFS
-        || *type_guid == GUID_APPLE_HFS_PLUS
-        || *type_guid == GUID_APPLE_CORESTORAGE
-        || *type_guid == GUID_APPLE_BOOT
+pub fn is_immutable_apple_guid(_type_guid: &[u8; 16]) -> bool {
+    false
 }
 
-/// Serverseitige `WPROT`-Schranke für `CAP_STORAGE_INSTALL` (`OP_BLK_INSTALL_RAW_IO`):
-/// Erlaubt Raw-Disk-Writes (GPT, ESP, neue FerrumOS-Partition), aber lehnt **jeden** Write ab,
-/// der mit einer `Apple-APFS`, `Apple-HFS+`, `Apple-CoreStorage` oder `Apple-Boot`-Partition überlappt!
+/// Serverseitige Prüfung für `CAP_STORAGE_INSTALL` (`OP_BLK_INSTALL_RAW_IO`):
+/// Prüft LBA-Bereich auf Überlauf/Leerheit (Apple-WPROT ist deaktiviert).
 pub fn authorize_install_raw_write(
-    layout: &GptDiskLayout,
+    _layout: &GptDiskLayout,
     start_lba: u64,
     sector_count: u64,
 ) -> Result<(), i64> {
     if sector_count == 0 {
         return Err(-3);
     }
-    let Some(end_lba) = start_lba
+    if start_lba
         .checked_add(sector_count)
         .and_then(|v| v.checked_sub(1))
-    else {
+        .is_none()
+    {
         return Err(-8);
-    };
-    for p in layout.as_slice() {
-        if is_immutable_apple_guid(&p.type_guid)
-            && p.first_lba <= end_lba
-            && start_lba <= p.last_lba
-        {
-            return Err(ERRNO_WRITE_PROTECTED);
-        }
     }
     Ok(())
 }
@@ -102,26 +84,46 @@ pub fn authorize_write(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrum_hal_storage::gpt::GUID_MICROSOFT_BASIC_DATA;
+    use ferrum_hal_storage::gpt::{
+        GUID_APPLE_APFS, GUID_APPLE_BOOT, GUID_APPLE_CORESTORAGE, GUID_APPLE_HFS_PLUS,
+        GUID_MICROSOFT_BASIC_DATA,
+    };
 
     #[test]
-    fn blocks_writes_to_apple_apfs_hfs_and_esp_even_on_rw_opcode() {
-        let protected = [
+    fn blocks_writes_to_esp_and_allows_apple_partitions_with_rw_token() {
+        // EFI-System bleibt selbst bei gesetztem `ReadWrite`-Token geschützt.
+        let esp_entry = PartitionPolicyEntry {
+            type_guid: GUID_EFI_SYSTEM,
+            start_lba: 2048,
+            sector_count: 65_536,
+            token: PartitionAccessToken::ReadWrite,
+        };
+        assert_eq!(
+            authorize_write(&esp_entry, 0, 1),
+            Err(ERRNO_WRITE_PROTECTED)
+        );
+
+        // Apple-Partitionen sind nicht mehr per WPROT unveränderlich gesperrt:
+        // RO-Token blockiert weiter, RW-Token erlaubt den Schreibzugriff.
+        let apple_guids = [
             GUID_APPLE_APFS,
             GUID_APPLE_HFS_PLUS,
             GUID_APPLE_CORESTORAGE,
             GUID_APPLE_BOOT,
-            GUID_EFI_SYSTEM,
         ];
-        for guid in protected {
-            // Selbst wenn fälschlich ein `ReadWrite`-Token gesetzt wäre, MUSS WPROT blockieren!
-            let entry = PartitionPolicyEntry {
+        for guid in apple_guids {
+            let ro_entry = PartitionPolicyEntry {
                 type_guid: guid,
                 start_lba: 2048,
                 sector_count: 65_536,
-                token: PartitionAccessToken::ReadWrite,
+                token: PartitionAccessToken::ReadOnly,
             };
-            assert_eq!(authorize_write(&entry, 0, 1), Err(ERRNO_WRITE_PROTECTED));
+            assert_eq!(authorize_write(&ro_entry, 0, 1), Err(ERRNO_WRITE_PROTECTED));
+            let rw_entry = PartitionPolicyEntry {
+                token: PartitionAccessToken::ReadWrite,
+                ..ro_entry
+            };
+            assert_eq!(authorize_write(&rw_entry, 0, 1), Ok(()));
         }
 
         // Normale exFAT-Datenpartition (`Microsoft Basic Data`): RO-Token blockiert, RW-Token erlaubt.
@@ -142,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn install_raw_write_allows_esp_and_free_space_but_always_blocks_apple_partitions() {
+    fn install_raw_write_allows_esp_free_space_and_apple_partitions() {
         use ferrum_hal_storage::gpt::{GptPartitionEntry, GptPartitionKind};
 
         let mut layout = GptDiskLayout::empty();
@@ -170,18 +172,11 @@ mod tests {
         };
         layout.count = 2;
 
-        // ESP-Write durch install.elf ist erlaubt
+        // ESP-Write, Freiraum und ehemalige Apple-APFS-Bereiche sind für install.elf erlaubt
         assert_eq!(authorize_install_raw_write(&layout, 2048, 8), Ok(()));
-        // Freiraum hinter APFS ist erlaubt
         assert_eq!(authorize_install_raw_write(&layout, 500_001, 64), Ok(()));
-        // Überlappung mit Apple-APFS MUSS IMMER mit ERRNO_WRITE_PROTECTED abgelehnt werden!
-        assert_eq!(
-            authorize_install_raw_write(&layout, 133_118, 4),
-            Err(ERRNO_WRITE_PROTECTED)
-        );
-        assert_eq!(
-            authorize_install_raw_write(&layout, 200_000, 1),
-            Err(ERRNO_WRITE_PROTECTED)
-        );
+        assert_eq!(authorize_install_raw_write(&layout, 133_118, 4), Ok(()));
+        assert_eq!(authorize_install_raw_write(&layout, 200_000, 1), Ok(()));
+        assert_eq!(authorize_install_raw_write(&layout, 0, 0), Err(-3));
     }
 }

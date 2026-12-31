@@ -13,8 +13,7 @@ use ferrum_common::HalPlatform;
 
 use crate::block::{BlockDevice, StorageError};
 use crate::gpt::{
-    GptDiskLayout, GptPartitionKind, GUID_APPLE_APFS, GUID_APPLE_BOOT, GUID_APPLE_CORESTORAGE,
-    GUID_APPLE_HFS_PLUS, GUID_EFI_SYSTEM, GUID_FERRUM_TEST, GUID_LINUX_FS,
+    GptDiskLayout, GptPartitionKind, GUID_EFI_SYSTEM, GUID_FERRUM_TEST, GUID_LINUX_FS,
     GUID_MICROSOFT_BASIC_DATA,
 };
 
@@ -180,23 +179,17 @@ pub const fn align_up(lba: u64, align: u64) -> u64 {
     }
 }
 
-/// Prüft, ob eine Typ-GUID unveränderlich durch `WPROT` geschützt ist (macOS + EFI-SYS).
+/// Prüft, ob eine Typ-GUID unveränderlich durch `WPROT` geschützt ist (nur `EFI-SYS`;
+/// Apple-Partitionen sind für die Installation/Partitionierung freigegeben).
 #[inline]
 pub fn is_protected_type_guid(guid: &[u8; 16]) -> bool {
-    *guid == GUID_APPLE_APFS
-        || *guid == GUID_APPLE_HFS_PLUS
-        || *guid == GUID_APPLE_CORESTORAGE
-        || *guid == GUID_APPLE_BOOT
-        || *guid == GUID_EFI_SYSTEM
+    *guid == GUID_EFI_SYSTEM
 }
 
-/// Prüft, ob eine Typ-GUID eine unveränderliche Apple-macOS-Partition ist (selbst für `install.elf` gesperrt!).
+/// Kompatibilitäts-Prädikat: Apple-WPROT ist deaktiviert, gibt immer `false` zurück.
 #[inline]
-pub fn is_immutable_apple_guid(guid: &[u8; 16]) -> bool {
-    *guid == GUID_APPLE_APFS
-        || *guid == GUID_APPLE_HFS_PLUS
-        || *guid == GUID_APPLE_CORESTORAGE
-        || *guid == GUID_APPLE_BOOT
+pub fn is_immutable_apple_guid(_guid: &[u8; 16]) -> bool {
+    false
 }
 
 /// Stufe-1-Invarianten-Check: Jeder Slot, der in `before` eine geschützte Typ-GUID trug,
@@ -1381,7 +1374,11 @@ mod tests {
     }
 
     #[test]
-    fn wprot_blocks_delete_rename_settype_on_all_protected_guids_and_detects_tamper() {
+    fn wprot_blocks_delete_rename_settype_on_esp_and_allows_apple_partitions() {
+        use crate::gpt::{
+            GUID_APPLE_APFS, GUID_APPLE_BOOT, GUID_APPLE_CORESTORAGE, GUID_APPLE_HFS_PLUS,
+        };
+
         let mut disk = MemDisk::new(65_536, 512);
         let mut plat = DummyPlat;
         let mut sec = vec![0u8; 512];
@@ -1389,92 +1386,125 @@ mod tests {
         let mut after = vec![0u8; 16 * 1024];
         init_empty_gpt_on_disk(&mut disk, &mut plat, 99, &mut sec).unwrap();
 
-        let protected = [
-            GUID_EFI_SYSTEM,
+        // Slot 1: EFI System bleibt durch WPROT geschützt.
+        let (name, nlen) = mk_name("Protected");
+        let op = GptEditOp::Create {
+            slot: 1,
+            start_lba: 0,
+            end_lba: 0,
+            size_sectors: 2048,
+            type_guid: GUID_EFI_SYSTEM,
+            name,
+            name_len: nlen,
+        };
+        apply_gpt_edit_on_disk(
+            &mut disk,
+            &mut plat,
+            &op,
+            false,
+            0,
+            &mut before,
+            &mut after,
+            &mut sec,
+        )
+        .unwrap();
+
+        assert_eq!(
+            apply_gpt_edit_on_disk(
+                &mut disk,
+                &mut plat,
+                &GptEditOp::Delete { slot: 1 },
+                false,
+                1,
+                &mut before,
+                &mut after,
+                &mut sec,
+            ),
+            Err(GptWriteError::WriteProtected)
+        );
+        assert_eq!(
+            apply_gpt_edit_on_disk(
+                &mut disk,
+                &mut plat,
+                &GptEditOp::Rename {
+                    slot: 1,
+                    name,
+                    name_len: nlen,
+                },
+                false,
+                1,
+                &mut before,
+                &mut after,
+                &mut sec,
+            ),
+            Err(GptWriteError::WriteProtected)
+        );
+        assert_eq!(
+            apply_gpt_edit_on_disk(
+                &mut disk,
+                &mut plat,
+                &GptEditOp::SetType {
+                    slot: 1,
+                    type_guid: GUID_MICROSOFT_BASIC_DATA,
+                },
+                false,
+                1,
+                &mut before,
+                &mut after,
+                &mut sec,
+            ),
+            Err(GptWriteError::WriteProtected)
+        );
+
+        // Invarianten-Diff erkennt auch 1-Bit-Mutation an Slot 1 (EFI System)!
+        after.copy_from_slice(&before);
+        after[40] ^= 0x01;
+        assert_eq!(
+            verify_protected_entries_preserved(&before, &after, 128),
+            Err(GptWriteError::ProtectedMutation)
+        );
+
+        // Apple-Partitionen dürfen ohne WPROT-Blockade gelöscht werden.
+        let apple_guids = [
             GUID_APPLE_APFS,
             GUID_APPLE_HFS_PLUS,
             GUID_APPLE_CORESTORAGE,
             GUID_APPLE_BOOT,
         ];
-        for (idx, &guid) in protected.iter().enumerate() {
-            let (name, nlen) = mk_name("Protected");
-            let op = GptEditOp::Create {
-                slot: (idx + 1) as u32,
-                start_lba: 0,
-                end_lba: 0,
-                size_sectors: 2048,
-                type_guid: guid,
-                name,
-                name_len: nlen,
-            };
+        for (idx, &guid) in apple_guids.iter().enumerate() {
+            let slot = 2;
+            let (aname, alen) = mk_name("ApplePart");
             apply_gpt_edit_on_disk(
                 &mut disk,
                 &mut plat,
-                &op,
+                &GptEditOp::Create {
+                    slot,
+                    start_lba: 0,
+                    end_lba: 0,
+                    size_sectors: 2048,
+                    type_guid: guid,
+                    name: aname,
+                    name_len: alen,
+                },
                 false,
-                idx as u64,
+                (idx + 10) as u64,
                 &mut before,
                 &mut after,
                 &mut sec,
             )
             .unwrap();
-
-            let slot = (idx + 1) as u32;
-            assert_eq!(
-                apply_gpt_edit_on_disk(
-                    &mut disk,
-                    &mut plat,
-                    &GptEditOp::Delete { slot },
-                    false,
-                    1,
-                    &mut before,
-                    &mut after,
-                    &mut sec,
-                ),
-                Err(GptWriteError::WriteProtected)
-            );
-            assert_eq!(
-                apply_gpt_edit_on_disk(
-                    &mut disk,
-                    &mut plat,
-                    &GptEditOp::Rename {
-                        slot,
-                        name,
-                        name_len: nlen,
-                    },
-                    false,
-                    1,
-                    &mut before,
-                    &mut after,
-                    &mut sec,
-                ),
-                Err(GptWriteError::WriteProtected)
-            );
-            assert_eq!(
-                apply_gpt_edit_on_disk(
-                    &mut disk,
-                    &mut plat,
-                    &GptEditOp::SetType {
-                        slot,
-                        type_guid: GUID_MICROSOFT_BASIC_DATA,
-                    },
-                    false,
-                    1,
-                    &mut before,
-                    &mut after,
-                    &mut sec,
-                ),
-                Err(GptWriteError::WriteProtected)
-            );
+            apply_gpt_edit_on_disk(
+                &mut disk,
+                &mut plat,
+                &GptEditOp::Delete { slot },
+                false,
+                (idx + 20) as u64,
+                &mut before,
+                &mut after,
+                &mut sec,
+            )
+            .unwrap();
         }
-
-        // Invarianten-Diff erkennt auch 1-Bit-Mutation an einem geschützten Slot!
-        after.copy_from_slice(&before);
-        after[128 + 40] ^= 0x01; // Slot 2 (Apple-APFS) manipuliert
-        assert_eq!(
-            verify_protected_entries_preserved(&before, &after, 128),
-            Err(GptWriteError::ProtectedMutation)
-        );
     }
 
     #[test]

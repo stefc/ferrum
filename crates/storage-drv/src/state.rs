@@ -858,7 +858,7 @@ impl StorageServerState {
             Err(GptWriteError::WriteProtected) | Err(GptWriteError::ProtectedMutation) => {
                 let _ = writeln!(
                     out,
-                    "[GPT-WPROT] {} refused: write-protected partition (Apple/EFI-SYS immutable)",
+                    "[GPT-WPROT] {} refused: write-protected partition (EFI-SYS immutable)",
                     disk_name
                 );
                 (out, ferrum_storage_drv::wprot::ERRNO_WRITE_PROTECTED)

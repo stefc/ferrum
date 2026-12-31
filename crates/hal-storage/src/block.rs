@@ -242,16 +242,10 @@ impl WriteProtectPolicy {
         }
     }
 
-    /// Prüft, ob eine Partition als geschütztes System-/Boot-Volume gesperrt bleiben muss.
+    /// Prüft, ob eine Partition als geschütztes System-/Boot-Volume gesperrt bleiben muss
+    /// (nur noch `EFI-System`; Apple-Partitionen sind für Installation/Partitionierung freigegeben).
     pub fn is_protected_partition_kind(kind: GptPartitionKind) -> bool {
-        matches!(
-            kind,
-            GptPartitionKind::AppleApfs
-                | GptPartitionKind::AppleHfsPlus
-                | GptPartitionKind::AppleCoreStorage
-                | GptPartitionKind::AppleBoot
-                | GptPartitionKind::EfiSystem
-        )
+        matches!(kind, GptPartitionKind::EfiSystem)
     }
 
     /// Prüft vor jedem Hardware-Schreibzugriff, ob `[start_lba, start_lba + block_count)`
@@ -297,7 +291,7 @@ impl WriteProtectPolicy {
             return Err(StorageError::WriteProtected);
         }
 
-        // Überlappung mit jeglicher geschützten macOS- oder EFI-System-Partition hart blockieren.
+        // Überlappung mit jeglicher geschützten EFI-System-Partition hart blockieren.
         for p in layout.as_slice() {
             let overlaps = start_lba <= p.last_lba && end_inclusive >= p.first_lba;
             if overlaps && Self::is_protected_partition_kind(p.kind) {
@@ -409,7 +403,13 @@ mod tests {
             WriteProtectPolicy::check_write_allowed(&removable, &layout, test_unlocked, 16384, 8),
             Ok(())
         );
-        // Geblockt auf EFI/APFS/GPT-Header selbst bei gesetztem Testfenster:
+        // Geblockt auf EFI/GPT-Header sowie außerhalb des freigeschalteten Testfensters:
+        assert!(!WriteProtectPolicy::is_protected_partition_kind(
+            GptPartitionKind::AppleApfs
+        ));
+        assert!(WriteProtectPolicy::is_protected_partition_kind(
+            GptPartitionKind::EfiSystem
+        ));
         assert_eq!(
             WriteProtectPolicy::check_write_allowed(&removable, &layout, test_unlocked, 4096, 1),
             Err(StorageError::WriteProtected)
