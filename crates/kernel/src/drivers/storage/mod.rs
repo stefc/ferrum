@@ -132,71 +132,104 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
     let mut sub = BlockSubsystem::empty();
     let mut specs = Vec::new();
 
+    struct PreparedCtrl {
+        bdf_raw: PciBdf,
+        bdf: u16,
+        vendor_id: u16,
+        device_id: u16,
+        class_code: u32,
+        kind: u8,
+        bar_idx: usize,
+        bar_phys: u64,
+        bar_len: u64,
+        bar_pages: u32,
+    }
+
+    let mut prepared = Vec::new();
+    for dev in pci_devs {
+        if specs.len() + prepared.len() >= MAX_STORAGE_DRV_CONTROLLERS {
+            break;
+        }
+        let is_ahci = dev.class == 0x01 && dev.subclass == 0x06 && dev.prog_if == 0x01;
+        let is_nvme = is_nvme_pci(
+            dev.vendor_id,
+            dev.device_id,
+            dev.class,
+            dev.subclass,
+            dev.prog_if,
+        );
+
+        if cfg!(feature = "target-a1502") && is_ahci {
+            specs.push(StorageCtrlSpecWire {
+                bdf: encode_bdf(dev.bdf.bus, dev.bdf.dev, dev.bdf.func),
+                vendor_id: dev.vendor_id,
+                device_id: dev.device_id,
+                kind: STORAGE_CTRL_KIND_NOTE_PCIE_AHCI,
+                bar_idx: 5,
+                pci_cap_slot: u8::MAX,
+                mmio_cap_slot: u8::MAX,
+                _pad: [0; 6],
+                bar_phys: 0,
+                bar_len: 0,
+            });
+            continue;
+        }
+
+        let (kind, bar_idx, min_len, max_len) = if !cfg!(feature = "target-a1502") && is_ahci {
+            (STORAGE_CTRL_KIND_AHCI, 5usize, 0x2000u64, 0x10_000u64)
+        } else if cfg!(feature = "target-a1502") && is_nvme {
+            (STORAGE_CTRL_KIND_NVME, 0usize, 0x4000u64, 0x10_0000u64)
+        } else {
+            continue;
+        };
+
+        let bar_phys = dev.bars[bar_idx].base_u64();
+        if bar_phys == 0 {
+            continue;
+        }
+        let bar_off = bar_phys & 0xFFF;
+        let bar_len = dev.bars[bar_idx].size_u64().clamp(min_len, max_len);
+        let bar_pages = ((bar_len.saturating_add(bar_off)) as usize).div_ceil(4096) as u32;
+        let bdf = encode_bdf(dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
+        let class_code =
+            ((dev.class as u32) << 16) | ((dev.subclass as u32) << 8) | (dev.prog_if as u32);
+
+        // WICHTIG: `pump_audio()` (ruft `AudioDriverClient::pump()` → `call_service_rpc()` →
+        // `SUPERVISOR.lock()` auf!) und `pci_bus.lock()` strikt AUSSERHALB von `SUPERVISOR.lock()`
+        // ausführen, sonst entsteht auf echter MacBook-Hardware mit aktivem HDA-Boot-Chime ein
+        // re-entranter Spinlock-Deadlock auf `SUPERVISOR`!
+        pump_audio();
+        {
+            let mut pci = pci_bus.lock();
+            let _ = ensure_pci_power_d0(plat, &mut *pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
+            enable_pci_mmio_and_bme(&mut pci, dev.bdf);
+        }
+
+        prepared.push(PreparedCtrl {
+            bdf_raw: dev.bdf,
+            bdf,
+            vendor_id: dev.vendor_id,
+            device_id: dev.device_id,
+            class_code,
+            kind,
+            bar_idx,
+            bar_phys,
+            bar_len,
+            bar_pages,
+        });
+    }
+
     {
         let mut supv = SUPERVISOR.lock();
         supv.clear_hw_caps(ServiceId::Storage);
 
-        for dev in pci_devs {
-            if specs.len() >= MAX_STORAGE_DRV_CONTROLLERS {
-                break;
-            }
-            let is_ahci = dev.class == 0x01 && dev.subclass == 0x06 && dev.prog_if == 0x01;
-            let is_nvme = is_nvme_pci(
-                dev.vendor_id,
-                dev.device_id,
-                dev.class,
-                dev.subclass,
-                dev.prog_if,
-            );
-
-            if cfg!(feature = "target-a1502") && is_ahci {
-                specs.push(StorageCtrlSpecWire {
-                    bdf: encode_bdf(dev.bdf.bus, dev.bdf.dev, dev.bdf.func),
-                    vendor_id: dev.vendor_id,
-                    device_id: dev.device_id,
-                    kind: STORAGE_CTRL_KIND_NOTE_PCIE_AHCI,
-                    bar_idx: 5,
-                    pci_cap_slot: u8::MAX,
-                    mmio_cap_slot: u8::MAX,
-                    _pad: [0; 6],
-                    bar_phys: 0,
-                    bar_len: 0,
-                });
-                continue;
-            }
-
-            let (kind, bar_idx, min_len, max_len) = if !cfg!(feature = "target-a1502") && is_ahci {
-                (STORAGE_CTRL_KIND_AHCI, 5usize, 0x2000u64, 0x10_000u64)
-            } else if cfg!(feature = "target-a1502") && is_nvme {
-                (STORAGE_CTRL_KIND_NVME, 0usize, 0x4000u64, 0x10_0000u64)
-            } else {
-                continue;
-            };
-
-            let bar_phys = dev.bars[bar_idx].base_u64();
-            if bar_phys == 0 {
-                continue;
-            }
-            let bar_len = dev.bars[bar_idx].size_u64().clamp(min_len, max_len);
-            let bar_pages = (bar_len as usize).div_ceil(4096) as u32;
-            let bdf = encode_bdf(dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
-            let class_code =
-                ((dev.class as u32) << 16) | ((dev.subclass as u32) << 8) | (dev.prog_if as u32);
-
-            pump_audio();
-            {
-                let mut pci = pci_bus.lock();
-                let _ =
-                    ensure_pci_power_d0(plat, &mut *pci, dev.bdf.bus, dev.bdf.dev, dev.bdf.func);
-                enable_pci_mmio_and_bme(&mut pci, dev.bdf);
-            }
-
+        for c in prepared {
             let Some(pci_slot) = supv.push_hw_cap(
                 ServiceId::Storage,
                 HandleEntry::PciDevice {
-                    bdf,
-                    class_code,
-                    allowed_bars_mask: 1u8 << bar_idx,
+                    bdf: c.bdf,
+                    class_code: c.class_code,
+                    allowed_bars_mask: 1u8 << c.bar_idx,
                     rights: RIGHT_READ | RIGHT_WRITE,
                 },
             ) else {
@@ -205,29 +238,29 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
             let Some(mmio_slot) = supv.push_hw_cap(
                 ServiceId::Storage,
                 HandleEntry::DeviceMmio {
-                    bdf,
-                    bar_idx: bar_idx as u8,
+                    bdf: c.bdf,
+                    bar_idx: c.bar_idx as u8,
                     cache_wc: false,
-                    base_phys: bar_phys & !0xFFF,
-                    page_count: bar_pages,
+                    base_phys: c.bar_phys & !0xFFF,
+                    page_count: c.bar_pages,
                     rights: RIGHT_READ | RIGHT_WRITE,
                 },
             ) else {
                 break;
             };
 
-            sub.bound_bdfs.push(dev.bdf);
+            sub.bound_bdfs.push(c.bdf_raw);
             specs.push(StorageCtrlSpecWire {
-                bdf,
-                vendor_id: dev.vendor_id,
-                device_id: dev.device_id,
-                kind,
-                bar_idx: bar_idx as u8,
+                bdf: c.bdf,
+                vendor_id: c.vendor_id,
+                device_id: c.device_id,
+                kind: c.kind,
+                bar_idx: c.bar_idx as u8,
                 pci_cap_slot: pci_slot as u8,
                 mmio_cap_slot: mmio_slot as u8,
                 _pad: [0; 6],
-                bar_phys,
-                bar_len,
+                bar_phys: c.bar_phys,
+                bar_len: c.bar_len,
             });
         }
     }
@@ -452,5 +485,93 @@ pub fn collect_device_names(_sub: &BlockSubsystem, out: &mut Vec<String>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrum_hal::bus::pci_scan::PciBar;
+
+    struct DummyPlat;
+    impl HalPlatform for DummyPlat {
+        fn stall_us(&mut self, _us: u64) {}
+        fn alloc_dma_pages(&mut self, _pages: usize) -> Option<u64> {
+            None
+        }
+        fn alloc_pages(&mut self, _pages: usize) -> Option<u64> {
+            None
+        }
+        fn free_pages(&mut self, _phys: u64, _pages: usize) {}
+        fn phys_to_virt(&self, phys: u64) -> usize {
+            phys as usize
+        }
+        fn mmio_virt(&self, phys: u64) -> usize {
+            phys as usize
+        }
+        fn alloc_dma_buffer(&mut self, _pages: usize) -> Option<(u64, u64)> {
+            None
+        }
+        fn free_dma_buffer(&mut self, _cpu_addr: u64, _dma_addr: u64, _pages: usize) {}
+        fn read_tsc(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn init_all_never_holds_supervisor_lock_during_pump_audio() {
+        let mut ecam_buf = alloc::vec![0xFFu8; 4096];
+        let mut bus = HybridPciBus::new();
+        assert!(bus.add_window(ferrum_hal::bus::pci::EcamWindow {
+            base_addr: ecam_buf.as_mut_ptr() as u64,
+            segment: 0,
+            start_bus: 0,
+            end_bus: 0,
+        }));
+        let mut dev = if cfg!(feature = "target-a1502") {
+            let mut d = PciDeviceInfo {
+                bdf: PciBdf::new(0, 0, 0, 0),
+                vendor_id: 0x106B,
+                device_id: 0x2001,
+                class: 0x01,
+                subclass: 0x08,
+                prog_if: 0x02,
+                ..Default::default()
+            };
+            d.bars[0] = PciBar::Mem32 {
+                base: 0xFEA0_0000,
+                size: 0x4000,
+                prefetchable: false,
+            };
+            d
+        } else {
+            let mut d = PciDeviceInfo {
+                bdf: PciBdf::new(0, 0, 0, 0),
+                vendor_id: 0x8086,
+                device_id: 0x1E03,
+                class: 0x01,
+                subclass: 0x06,
+                prog_if: 0x01,
+                ..Default::default()
+            };
+            d.bars[5] = PciBar::Mem32 {
+                base: 0xFEA0_0000,
+                size: 0x2000,
+                prefetchable: false,
+            };
+            d
+        };
+        let pci_bus = IrqSpinLock::new(bus);
+        let mut usb = UsbSubsystem::empty();
+        let mut plat = DummyPlat;
+        let mut pump_calls = 0usize;
+        let _sub = init_all(&[dev], &pci_bus, &mut usb, &mut plat, || {
+            pump_calls += 1;
+            assert!(
+                SUPERVISOR.try_lock().is_some(),
+                "SUPERVISOR-Spinlock darf während pump_audio() niemals gehalten werden (Deadlock mit audio-drv)!"
+            );
+        });
+        assert!(pump_calls >= 2);
     }
 }

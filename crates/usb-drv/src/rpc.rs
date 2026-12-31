@@ -236,16 +236,14 @@ pub extern "C" fn drv_main() -> ! {
             OP_USB_ACK_IRQ => {
                 let vec = (msg.words[0] & 0xFF) as u8;
                 let mut matched = 0u64;
+                let mut any_sts = 0u32;
                 for entry in &mut state.controllers {
                     if entry.spec.irq_vector == vec || vec == 0 {
-                        let _ = entry.hc.as_ctrl_mut().ack_interrupts();
-                        if entry.spec.irq_cap_slot != 0 && entry.spec.irq_cap_slot != u8::MAX {
-                            let _ = IrqPulseHandle::new(entry.spec.irq_cap_slot as u32).ack();
-                        }
+                        any_sts |= entry.hc.as_ctrl_mut().ack_interrupts();
                         matched += 1;
                     }
                 }
-                let _ = sys_reply(msg.reply_cap, 0, [matched, 0, 0, 0, 0]);
+                let _ = sys_reply(msg.reply_cap, 0, [matched, any_sts as u64, 0, 0, 0]);
             }
             OP_USB_BOT_LIST => {
                 let use_peer = msg.words[0] != 0;

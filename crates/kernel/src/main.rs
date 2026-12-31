@@ -651,7 +651,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
     // ---- Bootstep 8 (M2/M3/M6): Audio-DMA-Handoff, PCIe-Scan & USB-Enumeration ----
     report_boxed_step(
         "8. PCIe fabric & USB bus enumeration (M6)",
-        "Resuming HDA stream, scanning PCI & USB...",
+        "Resuming HDA stream...",
         0.78,
         timing,
         &mut rt,
@@ -691,7 +691,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
             &mut plat,
             &mut audio_ctx,
             tty_srv,
-            |anim_state, now| {
+            |anim_state, now, sub| {
                 if let (Some(ref mut ren), Some(ref mut sink)) = (&mut renderer, fb_sink.as_mut()) {
                     let total_ms = anim_state
                         .elapsed_ms(now)
@@ -703,7 +703,7 @@ pub unsafe extern "sysv64" fn kernel_main(boot_info_ptr: *const BootInfo) -> ! {
                         anim_state,
                         now,
                         "8. PCIe fabric & USB bus enumeration (M6)",
-                        "Resuming HDA stream, scanning PCI & USB...",
+                        sub,
                     );
                 }
             },

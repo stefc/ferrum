@@ -270,10 +270,11 @@ impl StorageServerState {
             // MSE + BME (auch nach einem `drvkill storage`-Respawn!) sicher aktivieren.
             let mut pci_bus = UserPciBus::new(sp.pci_cap_slot as u32, sp.bdf);
             let _ = pci_bus.write_command_safe(0x0006, 0);
+            let bar_off = sp.bar_phys & 0xFFF;
             let Some(bar_virt_base) = plat.map_and_register_mmio_bar(
                 sp.mmio_cap_slot as u32,
                 sp.bar_phys & !0xFFF,
-                sp.bar_len,
+                sp.bar_len.saturating_add(bar_off),
             ) else {
                 let mut msg = String::new();
                 let _ = write!(
@@ -284,7 +285,7 @@ impl StorageServerState {
                 self.diag_errors.push(msg);
                 continue;
             };
-            let bar_virt = (bar_virt_base as u64) + (sp.bar_phys & 0xFFF);
+            let bar_virt = (bar_virt_base as u64) + bar_off;
 
             if sp.kind == STORAGE_CTRL_KIND_AHCI {
                 match unsafe {
