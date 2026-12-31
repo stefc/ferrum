@@ -619,6 +619,21 @@ pub extern "C" fn applet_install() -> ! {
         if let Some(txt) = vfs_read_file_all("/boot/efi/FERRUM.TXT") {
             let _ = w.write_file("/FERRUM.TXT", &txt);
         }
+        // Apple-Bootpicker-Assets (Krabben-Volume-Icon & .disk_label*) mitkopieren
+        if let Some(icns) = vfs_read_file_all("/boot/efi/.VolumeIcon.icns") {
+            let _ = w.write_file("/.VolumeIcon.icns", &icns);
+        }
+        for lbl in [
+            ".disk_label",
+            ".disk_label_2x",
+            ".disk_label.contentDetails",
+        ] {
+            let src = alloc::format!("/boot/efi/EFI/BOOT/{}", lbl);
+            if let Some(data) = vfs_read_file_all(&src) {
+                let dst = alloc::format!("/EFI/BOOT/{}", lbl);
+                let _ = w.write_file(&dst, &data);
+            }
+        }
 
         // Kernels nach /EFI/FerrumOS/ kopieren
         let _ = w.mkdir_p("/EFI/FerrumOS/DRV");

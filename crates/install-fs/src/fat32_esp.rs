@@ -402,6 +402,27 @@ impl<'a> Fat32EspWriter<'a> {
         Ok(None)
     }
 
+    fn collect_dir_short_names(&mut self, dir_cluster: u32) -> Result<Vec<[u8; 11]>, FsError> {
+        let mut names = Vec::new();
+        let chain = self.cluster_chain(dir_cluster)?;
+        for cl in chain {
+            let cbuf = self.read_cluster(cl)?;
+            for i in 0..(cbuf.len() / 32) {
+                let e = &cbuf[i * 32..(i + 1) * 32];
+                if e[0] == 0x00 {
+                    return Ok(names);
+                }
+                if e[0] == 0xE5 || e[11] == ATTR_LFN || (e[11] & ATTR_VOLUME_ID) != 0 {
+                    continue;
+                }
+                let mut raw = [0u8; 11];
+                raw.copy_from_slice(&e[0..11]);
+                names.push(raw);
+            }
+        }
+        Ok(names)
+    }
+
     fn append_dir_entry(
         &mut self,
         dir_cluster: u32,
@@ -410,7 +431,8 @@ impl<'a> Fat32EspWriter<'a> {
         first_cluster: u32,
         size: u32,
     ) -> Result<(), FsError> {
-        let short = make_short_name(name);
+        let existing = self.collect_dir_short_names(dir_cluster)?;
+        let short = make_unique_short_name(name, &existing);
         let need_lfn = !is_exact_83_upper(name);
         let utf16: Vec<u16> = name.encode_utf16().collect();
         let lfn_count = if need_lfn {
@@ -708,18 +730,36 @@ fn is_exact_83_upper(name: &str) -> bool {
         .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-fn make_short_name(name: &str) -> [u8; 11] {
+fn make_unique_short_name(name: &str, existing: &[[u8; 11]]) -> [u8; 11] {
+    if is_exact_83_upper(name) {
+        return make_short_name_with_num(name, 1);
+    }
+    for num in 1u32..=99 {
+        let cand = make_short_name_with_num(name, num);
+        if !existing.contains(&cand) {
+            return cand;
+        }
+    }
+    make_short_name_with_num(name, 99)
+}
+
+fn make_short_name_with_num(name: &str, num: u32) -> [u8; 11] {
     let mut out = [b' '; 11];
     let (base, ext) = match name.rfind('.') {
         Some(idx) if idx > 0 => (&name[..idx], &name[idx + 1..]),
         _ => (name, ""),
     };
+    let exact_83 = is_exact_83_upper(name);
+    let max_base = if exact_83 {
+        8
+    } else if num < 10 {
+        6
+    } else {
+        5
+    };
     let mut bi = 0usize;
     for b in base.bytes() {
-        if bi >= 6 && !is_exact_83_upper(name) {
-            break;
-        }
-        if bi >= 8 {
+        if bi >= max_base {
             break;
         }
         let u = b.to_ascii_uppercase();
@@ -728,13 +768,21 @@ fn make_short_name(name: &str) -> [u8; 11] {
             bi += 1;
         }
     }
-    if !is_exact_83_upper(name) {
+    if !exact_83 {
         if bi == 0 {
             out[0] = b'F';
             bi = 1;
         }
-        out[bi.min(6)] = b'~';
-        out[bi.min(6) + 1] = b'1';
+        if num < 10 {
+            let pos = bi.min(6);
+            out[pos] = b'~';
+            out[pos + 1] = b'0' + num as u8;
+        } else {
+            let pos = bi.min(5);
+            out[pos] = b'~';
+            out[pos + 1] = b'0' + ((num / 10) % 10) as u8;
+            out[pos + 2] = b'0' + (num % 10) as u8;
+        }
     }
     let mut ei = 0usize;
     for b in ext.bytes() {
@@ -841,12 +889,19 @@ mod tests {
                 foreign_efi
             );
 
-            // System-Dateien unter /EFI/FerrumOS/ anlegen
+            // System-Dateien unter /EFI/FerrumOS/ sowie Apple-Bootpicker-Assets anlegen
             w.mkdir_p("/EFI/FerrumOS/DRV").unwrap();
             w.mkdir_p("/EFI/FerrumOS/FONTS").unwrap();
             w.write_file("/EFI/FerrumOS/kernel.a1278", b"KERNEL-BYTES-1278")
                 .unwrap();
             w.write_file("/EFI/FerrumOS/FONTS/boot.fgf", b"FGF1-BOOT")
+                .unwrap();
+            w.write_file("/.VolumeIcon.icns", b"icns-crab-icon-payload")
+                .unwrap();
+            w.write_file("/EFI/BOOT/.disk_label", b"label1x").unwrap();
+            w.write_file("/EFI/BOOT/.disk_label_2x", b"label2x")
+                .unwrap();
+            w.write_file("/EFI/BOOT/.disk_label.contentDetails", b"FerrumOS 0.14")
                 .unwrap();
             w.flush().unwrap();
         }

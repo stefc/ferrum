@@ -46,7 +46,7 @@ pub fn classify_esp_candidate(
         Some(EspMatchTier::RemovableFerrumOs)
     } else if removable && has_efi_boot_bin {
         Some(EspMatchTier::RemovableGenericBoot)
-    } else if !removable && is_ferrum_label && has_ferrum_txt {
+    } else if !removable && has_ferrum_txt {
         Some(EspMatchTier::NonRemovableFerrumOs)
     } else {
         None
@@ -169,10 +169,12 @@ mod tests {
         let r_ferrum = classify_esp_candidate(true, "FERRUMOS", true, true);
         let r_generic = classify_esp_candidate(true, "EFI", false, true);
         let nr_ferrum = classify_esp_candidate(false, "ferrumos", true, true);
+        let nr_dualboot_efi = classify_esp_candidate(false, "EFI", true, true);
         let nr_macos = classify_esp_candidate(false, "EFI", false, true);
         assert_eq!(r_ferrum, Some(EspMatchTier::RemovableFerrumOs));
         assert_eq!(r_generic, Some(EspMatchTier::RemovableGenericBoot));
         assert_eq!(nr_ferrum, Some(EspMatchTier::NonRemovableFerrumOs));
+        assert_eq!(nr_dualboot_efi, Some(EspMatchTier::NonRemovableFerrumOs));
         assert_eq!(nr_macos, None);
         assert!(r_ferrum > r_generic && r_generic > nr_ferrum);
     }

@@ -217,12 +217,13 @@ impl VfsServerState {
                 total_clusters: 0,
                 free_clusters: None,
             });
-            let has_ferrum_txt = vol.stat_path("/FERRUM.TXT", &mut io).is_ok();
+            let has_ferrum_marker = vol.stat_path("/FERRUM.TXT", &mut io).is_ok()
+                || vol.stat_path("/EFI/FerrumOS", &mut io).is_ok();
             let has_efi_bin = vol.stat_path("/EFI/BOOT/BOOTX64.EFI", &mut io).is_ok()
                 || vol.stat_path("/EFI/BOOT/BOOTIA32.EFI", &mut io).is_ok();
 
             if let Some(tier) =
-                classify_esp_candidate(removable, &stats.label, has_ferrum_txt, has_efi_bin)
+                classify_esp_candidate(removable, &stats.label, has_ferrum_marker, has_efi_bin)
             {
                 let size_mib = part
                     .block_count()
