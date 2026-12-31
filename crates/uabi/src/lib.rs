@@ -163,8 +163,10 @@ pub const OP_HW_LSBLK: u16 = 0x0004;
 pub const OP_HW_GPT: u16 = 0x0005;
 pub const OP_HW_BLK_READ: u16 = 0x0006;
 pub const OP_HW_SMC_BATTERY: u16 = 0x0007;
+pub const OP_HW_GPT_VERIFY: u16 = 0x0008;
 pub const OP_HW_USB_RESCAN: u16 = 0x0010;
 pub const OP_HW_BLK_CTRL: u16 = 0x0011;
+pub const OP_HW_GPT_EDIT: u16 = 0x0012;
 
 /// `CpuInspectGateway` (Slot `14`): Read-Only-Low-Level-Inspektion (`msr`, `ptwalk`, `elfinfo`, `xxd --phys`).
 pub const OP_CPU_MSR: u16 = 0x0001;

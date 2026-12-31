@@ -9,9 +9,10 @@ use alloc::vec::Vec;
 
 use ferrum_common::drv_ipc::{
     StorageCtrlSpecWire, MAX_STORAGE_DRV_CONTROLLERS, OP_BLK_BOOT_SUMMARY, OP_BLK_FORMAT_GPT,
-    OP_BLK_FORMAT_LSBLK, OP_BLK_INIT_CONTROLLERS, OP_BLK_LIST_NAMES, OP_BLK_READ_HEX,
-    OP_BLK_REBIND_USB, OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE, OP_BLK_UNLOCK_TEST,
-    STORAGE_CTRL_KIND_AHCI, STORAGE_CTRL_KIND_NOTE_PCIE_AHCI, STORAGE_CTRL_KIND_NVME,
+    OP_BLK_FORMAT_LSBLK, OP_BLK_GPT_EDIT, OP_BLK_GPT_VERIFY, OP_BLK_INIT_CONTROLLERS,
+    OP_BLK_LIST_NAMES, OP_BLK_READ_HEX, OP_BLK_REBIND_USB, OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE,
+    OP_BLK_UNLOCK_TEST, STORAGE_CTRL_KIND_AHCI, STORAGE_CTRL_KIND_NOTE_PCIE_AHCI,
+    STORAGE_CTRL_KIND_NVME,
 };
 use ferrum_common::HalPlatform;
 use ferrum_hal::bus::pci::{ensure_pci_power_d0, pci_read_u16, pci_write_u16, HybridPciBus};
@@ -387,6 +388,59 @@ pub fn format_gpt(_sub: &BlockSubsystem, dev_name: &str, out: &mut String) {
             out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or("[BLK] invalid utf8\n"));
         }
         _ => out.push_str("[BLK] storage-drv.elf nicht erreichbar\n"),
+    }
+}
+
+/// Fragt `gpt -v <dev>` live bei `storage-drv.elf` ab.
+#[inline(never)]
+pub fn cmd_gpt_verify(_sub: &BlockSubsystem, dev_name: &str, out: &mut String) -> i64 {
+    let mut buf = alloc::vec![0u8; 4096];
+    let sb = dev_name.as_bytes();
+    match call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_GPT_VERIFY,
+        [sb.len() as u64, 0, 0, 0, 0],
+        sb,
+        Some(&mut buf),
+    ) {
+        Ok(rep) => {
+            let len = (rep.words[0] as usize).min(buf.len());
+            out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or("[GPT] invalid utf8\n"));
+            rep.status
+        }
+        Err(_) => {
+            out.push_str("[GPT] storage-drv.elf nicht erreichbar\n");
+            -1
+        }
+    }
+}
+
+/// Führt eine GPT-Mutation (`gpt -n/-d/-c/-t`) über `storage-drv.elf` aus (`0 B` im Kernel).
+#[inline(never)]
+pub fn cmd_gpt_edit(
+    _sub: &mut BlockSubsystem,
+    req_line: &str,
+    mounted_on_disk: bool,
+    out: &mut String,
+) -> i64 {
+    let mut buf = alloc::vec![0u8; 4096];
+    let sb = req_line.as_bytes();
+    match call_service_rpc(
+        ServiceId::Storage,
+        OP_BLK_GPT_EDIT,
+        [sb.len() as u64, u64::from(mounted_on_disk), 0, 0, 0],
+        sb,
+        Some(&mut buf),
+    ) {
+        Ok(rep) => {
+            let len = (rep.words[0] as usize).min(buf.len());
+            out.push_str(core::str::from_utf8(&buf[..len]).unwrap_or("[GPT] invalid utf8\n"));
+            rep.status
+        }
+        Err(_) => {
+            out.push_str("[GPT] storage-drv.elf nicht erreichbar\n");
+            -1
+        }
     }
 }
 

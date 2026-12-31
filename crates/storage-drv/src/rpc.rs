@@ -6,10 +6,10 @@ use alloc::vec::Vec;
 
 use ferrum_common::drv_ipc::{
     StorageCtrlSpecWire, StoragePartWire, MAX_STORAGE_DRV_CONTROLLERS, MAX_STORAGE_PART_ENTRIES,
-    OP_BLK_BOOT_SUMMARY, OP_BLK_FORMAT_GPT, OP_BLK_FORMAT_LSBLK, OP_BLK_INIT_CONTROLLERS,
-    OP_BLK_LIST_NAMES, OP_BLK_PART_FLUSH, OP_BLK_PART_LIST, OP_BLK_PART_READ,
-    OP_BLK_PART_UNLOCK_RW, OP_BLK_PART_WRITE, OP_BLK_READ_HEX, OP_BLK_REBIND_USB,
-    OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE, OP_BLK_UNLOCK_TEST,
+    OP_BLK_BOOT_SUMMARY, OP_BLK_FORMAT_GPT, OP_BLK_FORMAT_LSBLK, OP_BLK_GPT_EDIT,
+    OP_BLK_GPT_VERIFY, OP_BLK_INIT_CONTROLLERS, OP_BLK_LIST_NAMES, OP_BLK_PART_FLUSH,
+    OP_BLK_PART_LIST, OP_BLK_PART_READ, OP_BLK_PART_UNLOCK_RW, OP_BLK_PART_WRITE, OP_BLK_READ_HEX,
+    OP_BLK_REBIND_USB, OP_BLK_SHUTDOWN_ALL, OP_BLK_TEST_WRITE, OP_BLK_UNLOCK_TEST,
 };
 use ferrum_common::uabi::{
     CAP_DRV_DMA_POOL, CAP_DRV_PEER_SHMEM, CAP_DRV_XFER_SHMEM, DRV_XFER_SHMEM_BYTES,
@@ -165,6 +165,19 @@ pub extern "C" fn drv_main() -> ! {
                 let s = state.format_gpt(spec.trim());
                 let n = write_str_to_shm(xfer_ptr, &s);
                 let _ = sys_reply(msg.reply_cap, 0, [n as u64, 0, 0, 0, 0]);
+            }
+            OP_BLK_GPT_VERIFY => {
+                let spec = read_str_from_shm(xfer_ptr, msg.words[0] as usize);
+                let (s, rc) = state.cmd_gpt_verify(spec.trim(), usb_shm_ptr, &mut plat);
+                let n = write_str_to_shm(xfer_ptr, &s);
+                let _ = sys_reply(msg.reply_cap, rc, [n as u64, 0, 0, 0, 0]);
+            }
+            OP_BLK_GPT_EDIT => {
+                let req = read_str_from_shm(xfer_ptr, msg.words[0] as usize);
+                let mounted = msg.words[1] != 0;
+                let (s, rc) = state.cmd_gpt_edit(req.trim(), mounted, usb_shm_ptr, &mut plat);
+                let n = write_str_to_shm(xfer_ptr, &s);
+                let _ = sys_reply(msg.reply_cap, rc, [n as u64, 0, 0, 0, 0]);
             }
             OP_BLK_READ_HEX => {
                 let spec = read_str_from_shm(xfer_ptr, msg.words[0] as usize);

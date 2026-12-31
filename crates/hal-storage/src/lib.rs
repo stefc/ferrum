@@ -14,6 +14,7 @@
 
 pub mod block;
 pub mod gpt;
+pub mod gpt_write;
 
 #[cfg(feature = "usb-scsi")]
 pub mod scsi;

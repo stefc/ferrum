@@ -6,8 +6,8 @@
 //!   (strikte `WriteProtectPolicy` für interne Volumes bleibt vollständig im Kernel!)
 
 use ferrum_common::uabi::{
-    OP_HW_BLK_CTRL, OP_HW_BLK_READ, OP_HW_GPT, OP_HW_LSBLK, OP_HW_PCI, OP_HW_PCI_DUMP,
-    OP_HW_SMC_BATTERY, OP_HW_USB, OP_HW_USB_RESCAN,
+    OP_HW_BLK_CTRL, OP_HW_BLK_READ, OP_HW_GPT, OP_HW_GPT_EDIT, OP_HW_GPT_VERIFY, OP_HW_LSBLK,
+    OP_HW_PCI, OP_HW_PCI_DUMP, OP_HW_SMC_BATTERY, OP_HW_USB, OP_HW_USB_RESCAN,
 };
 
 use crate::proc::handle::{Errno, KernelServiceKind, RIGHT_READ, RIGHT_WRITE};
@@ -27,14 +27,14 @@ pub fn dispatch(
         return Err(Errno::InvalidArgs);
     }
     match op_code {
-        OP_HW_PCI | OP_HW_PCI_DUMP | OP_HW_USB | OP_HW_LSBLK | OP_HW_GPT | OP_HW_BLK_READ
-        | OP_HW_SMC_BATTERY => {
+        OP_HW_PCI | OP_HW_PCI_DUMP | OP_HW_USB | OP_HW_LSBLK | OP_HW_GPT | OP_HW_GPT_VERIFY
+        | OP_HW_BLK_READ | OP_HW_SMC_BATTERY => {
             if (rights & RIGHT_READ) == 0 {
                 return Err(Errno::InvalidHandle);
             }
             dispatch_hw_ro(op_code, words, client_pml4, leases)
         }
-        OP_HW_USB_RESCAN | OP_HW_BLK_CTRL => {
+        OP_HW_USB_RESCAN | OP_HW_BLK_CTRL | OP_HW_GPT_EDIT => {
             if (rights & RIGHT_WRITE) == 0 {
                 return Err(Errno::InvalidHandle);
             }
@@ -259,6 +259,19 @@ fn dispatch_hw_ro(
             })?;
             write_text_to_lease_idx(&text, byte_offset, client_pml4, leases, 1)
         }
+        OP_HW_GPT_VERIFY => {
+            let spec = read_str_lease(client_pml4, leases, 0)?;
+            let byte_offset = words[0] as usize;
+            let (text, rc) = with_active_shell_ctx(|ctx| {
+                let mut out = String::new();
+                let rc =
+                    crate::drivers::storage::cmd_gpt_verify(ctx.storage, spec.trim(), &mut out);
+                Ok((out, rc))
+            })?;
+            let mut rep = write_text_to_lease_idx(&text, byte_offset, client_pml4, leases, 1)?;
+            rep[3] = rc as u64;
+            Ok(rep)
+        }
         OP_HW_BLK_READ => {
             let spec = read_str_lease(client_pml4, leases, 0)?;
             let lba = words[0];
@@ -348,6 +361,37 @@ fn dispatch_hw_ctrl(
             })?;
             write_text_to_lease_idx(&text, byte_offset, client_pml4, leases, 1)
         }
+        OP_HW_GPT_EDIT => {
+            let req = read_str_lease(client_pml4, leases, 0)?;
+            let byte_offset = words[0] as usize;
+            let (text, rc) = with_active_shell_ctx(|ctx| {
+                let disk_name = req.split_whitespace().next().unwrap_or("");
+                let mut mounted = false;
+                if !disk_name.is_empty() {
+                    for m in ctx.vfs.list_mounts(false) {
+                        let d = m.device_str();
+                        if d == disk_name
+                            || (d.starts_with(disk_name)
+                                && d.as_bytes().get(disk_name.len()) == Some(&b'p'))
+                        {
+                            mounted = true;
+                            break;
+                        }
+                    }
+                }
+                let mut out = String::new();
+                let rc = crate::drivers::storage::cmd_gpt_edit(
+                    ctx.storage,
+                    req.trim(),
+                    mounted,
+                    &mut out,
+                );
+                Ok((out, rc))
+            })?;
+            let mut rep = write_text_to_lease_idx(&text, byte_offset, client_pml4, leases, 1)?;
+            rep[3] = rc as u64;
+            Ok(rep)
+        }
         _ => Err(Errno::InvalidArgs),
     }
 }
@@ -369,7 +413,7 @@ mod tests {
 
     #[test]
     fn hw_gateway_isolates_ro_and_ctrl_rights() {
-        for ctrl_op in [OP_HW_USB_RESCAN, OP_HW_BLK_CTRL] {
+        for ctrl_op in [OP_HW_USB_RESCAN, OP_HW_BLK_CTRL, OP_HW_GPT_EDIT] {
             assert_eq!(
                 dispatch(
                     KernelServiceKind::HwGateway,

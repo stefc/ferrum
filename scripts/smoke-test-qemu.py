@@ -489,6 +489,7 @@ def main() -> int:
             ("pci | head 4", ["[PCI]"]),
             ("usb", ["[USB]"]),
             ("lsblk", ["usb"]),
+            ("gpt -v usb0", ["[GPT-VERIFY]", "status=OK"]),
             ("battery", ["[BAT]"]),
             ("smc", ["[SMC]"]),
             ("cpuid", ["[CPUID]", "(native Ring 3)", "ISA: SSE2=1"]),
