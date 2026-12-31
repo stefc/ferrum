@@ -27,12 +27,12 @@ mod active {
 
     use ferrum_common::drv_ipc::{
         OP_VFS_SRV_AUTOMOUNT, OP_VFS_SRV_CHECK_VALID_PATH, OP_VFS_SRV_COPY_MOVE,
-        OP_VFS_SRV_LIST_MOUNTS, OP_VFS_SRV_MKDIR, OP_VFS_SRV_MOUNT, OP_VFS_SRV_READDIR,
-        OP_VFS_SRV_READ_RANGE, OP_VFS_SRV_RM, OP_VFS_SRV_RMDIR, OP_VFS_SRV_STAT,
-        OP_VFS_SRV_SYNC_ALL, OP_VFS_SRV_UMOUNT, OP_VFS_SRV_UNMOUNT_DISK_IDS, OP_VFS_SRV_WRITE_FILE,
-        VFS_ERR_ALREADY_EXISTS, VFS_ERR_DIR_NOT_EMPTY, VFS_ERR_DISK_FULL, VFS_ERR_INVALID_NAME,
-        VFS_ERR_IO, VFS_ERR_IS_A_DIR, VFS_ERR_NOT_A_DIR, VFS_ERR_NOT_FOUND, VFS_ERR_OK,
-        VFS_ERR_READ_ONLY_FS, VFS_ERR_READ_ONLY_MOUNT, VFS_ERR_WRITE_PROTECTED,
+        OP_VFS_SRV_LIST_MOUNTS, OP_VFS_SRV_MKDIR, OP_VFS_SRV_MKFS_EXFAT, OP_VFS_SRV_MOUNT,
+        OP_VFS_SRV_READDIR, OP_VFS_SRV_READ_RANGE, OP_VFS_SRV_RM, OP_VFS_SRV_RMDIR,
+        OP_VFS_SRV_STAT, OP_VFS_SRV_SYNC_ALL, OP_VFS_SRV_UMOUNT, OP_VFS_SRV_UNMOUNT_DISK_IDS,
+        OP_VFS_SRV_WRITE_FILE, VFS_ERR_ALREADY_EXISTS, VFS_ERR_DIR_NOT_EMPTY, VFS_ERR_DISK_FULL,
+        VFS_ERR_INVALID_NAME, VFS_ERR_IO, VFS_ERR_IS_A_DIR, VFS_ERR_NOT_A_DIR, VFS_ERR_NOT_FOUND,
+        VFS_ERR_OK, VFS_ERR_READ_ONLY_FS, VFS_ERR_READ_ONLY_MOUNT, VFS_ERR_WRITE_PROTECTED,
     };
     use ferrum_common::uabi::DRV_XFER_SHMEM_BYTES;
     use ferrum_common::uabi_wire::{VfsEntryWire, VfsMountWire};
@@ -593,6 +593,47 @@ mod active {
                 self.cwd = String::from("/");
             }
             Ok(())
+        }
+
+        /// Formatiert eine ungemountete GPT-Partition als exFAT über `vfs-server.elf` (`0 B` FS-Code im Kernel).
+        #[inline(never)]
+        pub fn mkfs_exfat(
+            &mut self,
+            part_spec: &str,
+            label: &str,
+            cluster_kib: u32,
+            create_skeleton: bool,
+        ) -> Result<String, VfsErr> {
+            if !self.server_ready {
+                return Err(VfsErr::NotFound);
+            }
+            let pb = part_spec.as_bytes();
+            let lb = label.as_bytes();
+            let mut tx = Vec::with_capacity(pb.len() + lb.len());
+            tx.extend_from_slice(pb);
+            tx.extend_from_slice(lb);
+            let mut rx = alloc::vec![0u8; 512];
+            let rep = call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_MKFS_EXFAT,
+                [
+                    pb.len() as u64,
+                    lb.len() as u64,
+                    cluster_kib as u64,
+                    u64::from(create_skeleton),
+                    0,
+                ],
+                &tx,
+                Some(&mut rx),
+            )
+            .map_err(|_| VfsErr::Io)?;
+            if rep.words[0] != VFS_ERR_OK {
+                return Err(VfsErr::from_wire(rep.words[0]));
+            }
+            let n = (rep.words[1] as usize).min(rx.len());
+            Ok(String::from(
+                core::str::from_utf8(&rx[..n]).unwrap_or("mkfs.exfat ok"),
+            ))
         }
 
         /// Invalidiert alle Mounts für abgezogene USB-`DiskId`s (`[TD-06]`).

@@ -78,7 +78,9 @@ ist jedoch darauf ausgelegt, das System schrittweise auf weitere Legacy-MacBooks
 | **A1708** | MacBook Pro 13" Non-Touch Bar (2016/2017) | Geplant | Intel Iris 540/640, 64-Bit-EFI, NVMe, USB-C |
 | **A1181** | MacBook 13" Polycarbonate (2006–2009) | Evtl. / Experimentell | Ältere Plattform, teils 32-Bit-EFI – deutlicher Zusatzaufwand |
 
-Details zur Hardware-Strategie findest du in [`docs/arch/hardware-targets.md`](docs/arch/hardware-targets.md).
+Details zur Hardware-Strategie findest du in [`docs/arch/hardware-targets.md`](docs/arch/hardware-targets.md);
+die Dateisystem-Hierarchie ist in [`docs/arch/filesystem-hierarchy.md`](docs/arch/filesystem-hierarchy.md)
+dokumentiert.
 
 > **Sicherheitshinweis:** Beim Testen auf echter Hardware ausschließlich auf **eigene Test-Medien** (USB-Stick
 > oder dedizierte Testpartition) schreiben – das produktive macOS-Volume bleibt unangetastet.

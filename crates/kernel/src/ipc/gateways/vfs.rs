@@ -11,9 +11,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use ferrum_common::uabi::{
-    OP_VFS_CHDIR, OP_VFS_COPY_MOVE, OP_VFS_GET_CWD, OP_VFS_LIST_MOUNTS, OP_VFS_MKDIR, OP_VFS_MOUNT,
-    OP_VFS_READDIR, OP_VFS_READ_RANGE, OP_VFS_RM, OP_VFS_RMDIR, OP_VFS_STAT, OP_VFS_UMOUNT,
-    OP_VFS_WRITE_FILE,
+    OP_VFS_CHDIR, OP_VFS_COPY_MOVE, OP_VFS_GET_CWD, OP_VFS_LIST_MOUNTS, OP_VFS_MKDIR,
+    OP_VFS_MKFS_EXFAT, OP_VFS_MOUNT, OP_VFS_READDIR, OP_VFS_READ_RANGE, OP_VFS_RM, OP_VFS_RMDIR,
+    OP_VFS_STAT, OP_VFS_UMOUNT, OP_VFS_WRITE_FILE,
 };
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -98,7 +98,7 @@ pub fn dispatch(
                 return Err(Errno::InvalidHandle);
             }
             match op_code {
-                OP_VFS_MOUNT | OP_VFS_UMOUNT => {
+                OP_VFS_MOUNT | OP_VFS_UMOUNT | OP_VFS_MKFS_EXFAT => {
                     dispatch_vfs_admin(op_code, words, client_pml4, leases)
                 }
                 _ => Err(Errno::InvalidArgs),
@@ -479,6 +479,38 @@ fn dispatch_vfs_admin(
             match res {
                 Ok(()) => {
                     ACTIVE_EXEC_STATE.lock().pending_action = PendingShellAction::RefreshPanel;
+                    Ok([0; 5])
+                }
+                Err(fe) => Ok([map_fs_err_code(fe), 0, 0, 0, 0]),
+            }
+        }
+        OP_VFS_MKFS_EXFAT => {
+            let part_spec = read_path_lease(client_pml4, leases, 0, false)?;
+            let label = read_path_lease(client_pml4, leases, 1, true)?;
+            let cluster_kib = words[0] as u32;
+            let create_skeleton = words[1] != 0;
+            let res = with_active_shell_ctx(|ctx| {
+                Ok(ctx
+                    .vfs
+                    .mkfs_exfat(&part_spec, &label, cluster_kib, create_skeleton))
+            })?;
+            match res {
+                Ok(summary) => {
+                    if let Some(out_lease) = leases.get(2) {
+                        let max_pa = crate::mm::paging::detect_max_phys_bits();
+                        let backend = KernelFrameBackend;
+                        let bytes = summary.as_bytes();
+                        let take = bytes.len().min(out_lease.len as usize);
+                        let _ = write_lease_from_kernel_buf(
+                            client_pml4,
+                            out_lease,
+                            0,
+                            &bytes[..take],
+                            max_pa,
+                            &backend,
+                        )?;
+                        return Ok([0, take as u64, 0, 0, 0]);
+                    }
                     Ok([0; 5])
                 }
                 Err(fe) => Ok([map_fs_err_code(fe), 0, 0, 0, 0]),

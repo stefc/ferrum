@@ -19,3 +19,4 @@ touch=applet_touch:0x00A1:4
 write=applet_write:0x00A1:4
 rm=applet_rm:0x00A1:12
 rmdir=applet_rmdir:0x00A1:4
+mkfs.exfat=applet_mkfs_exfat:0x0121:8

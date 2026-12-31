@@ -162,6 +162,16 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         "rmdir [-p|-v] <dir>...",
         "",
     ),
+    CommandDescriptor::new(
+        "mkfs.exfat",
+        16,
+        CommandCategory::Fs,
+        CompletionKind::BlockDevice,
+        0,
+        CAPS_ADMIN,
+        "mkfs.exfat -L <lbl> <part>",
+        "-L|--cluster-size|--no-skeleton",
+    ),
 ];
 
 #[no_mangle]

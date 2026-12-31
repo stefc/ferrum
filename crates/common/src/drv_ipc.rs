@@ -430,6 +430,7 @@ pub const OP_VFS_SRV_UMOUNT: u16 = 0x003B;
 pub const OP_VFS_SRV_SYNC_ALL: u16 = 0x003C;
 pub const OP_VFS_SRV_UNMOUNT_DISK_IDS: u16 = 0x003D;
 pub const OP_VFS_SRV_CHECK_VALID_PATH: u16 = 0x003E;
+pub const OP_VFS_SRV_MKFS_EXFAT: u16 = 0x003F;
 
 /// VFS-Fehlercodes im IPC-Wire-Protokoll (`0 = Ok`).
 pub const VFS_ERR_OK: u64 = 0;

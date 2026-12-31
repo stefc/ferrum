@@ -131,6 +131,7 @@ pub const OP_VFS_CHDIR: u16 = 0x0001;
 /// `VfsAdmin` (Slot `11`): Exklusiv für `mount` & `umount`.
 pub const OP_VFS_MOUNT: u16 = 0x0001;
 pub const OP_VFS_UMOUNT: u16 = 0x0002;
+pub const OP_VFS_MKFS_EXFAT: u16 = 0x0003;
 
 /// `KbdGateway` (Slot `6`): Status/Events (`RIGHT_READ`) und Layout/Repeat (`RIGHT_WRITE`).
 pub const OP_KBD_STATUS: u16 = 0x0001;
@@ -505,9 +506,9 @@ pub fn is_valid_command_name(name: &str) -> bool {
     if !first.is_ascii_lowercase() {
         return false;
     }
-    bytes
-        .iter()
-        .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    bytes.iter().all(|&b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.'
+    })
 }
 
 impl ExecArgsHeader {

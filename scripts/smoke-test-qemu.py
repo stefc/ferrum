@@ -490,6 +490,7 @@ def main() -> int:
             ("usb", ["[USB]"]),
             ("lsblk", ["usb"]),
             ("gpt -v usb0", ["[GPT-VERIFY]", "status=OK"]),
+            ("mkfs.exfat -L TEST usb0", ["whole disk"]),
             ("battery", ["[BAT]"]),
             ("smc", ["[SMC]"]),
             ("cpuid", ["[CPUID]", "(native Ring 3)", "ISA: SSE2=1"]),

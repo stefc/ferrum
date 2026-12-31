@@ -6,9 +6,10 @@ use alloc::vec::Vec;
 
 use ferrum_common::drv_ipc::{
     OP_VFS_SRV_AUTOMOUNT, OP_VFS_SRV_CHECK_VALID_PATH, OP_VFS_SRV_COPY_MOVE,
-    OP_VFS_SRV_LIST_MOUNTS, OP_VFS_SRV_MKDIR, OP_VFS_SRV_MOUNT, OP_VFS_SRV_READDIR,
-    OP_VFS_SRV_READ_RANGE, OP_VFS_SRV_RM, OP_VFS_SRV_RMDIR, OP_VFS_SRV_STAT, OP_VFS_SRV_SYNC_ALL,
-    OP_VFS_SRV_UMOUNT, OP_VFS_SRV_UNMOUNT_DISK_IDS, OP_VFS_SRV_WRITE_FILE, VFS_ERR_OK,
+    OP_VFS_SRV_LIST_MOUNTS, OP_VFS_SRV_MKDIR, OP_VFS_SRV_MKFS_EXFAT, OP_VFS_SRV_MOUNT,
+    OP_VFS_SRV_READDIR, OP_VFS_SRV_READ_RANGE, OP_VFS_SRV_RM, OP_VFS_SRV_RMDIR, OP_VFS_SRV_STAT,
+    OP_VFS_SRV_SYNC_ALL, OP_VFS_SRV_UMOUNT, OP_VFS_SRV_UNMOUNT_DISK_IDS, OP_VFS_SRV_WRITE_FILE,
+    VFS_ERR_OK,
 };
 use ferrum_common::uabi::{
     CAP_DRV_PEER_SHMEM, CAP_DRV_XFER_SHMEM, DRV_XFER_SHMEM_BYTES, OP_DRV_INJECT_FAULT_COMMON,
@@ -285,6 +286,35 @@ pub extern "C" fn drv_main() -> ! {
                     Err(e) => map_fs_error(e),
                 };
                 let _ = sys_reply(msg.reply_cap, 0, [code, 0, 0, 0, 0]);
+            }
+            OP_VFS_SRV_MKFS_EXFAT => {
+                let part_len = (msg.words[0] as usize).min(64);
+                let label_len = (msg.words[1] as usize).min(64);
+                let cluster_kib = msg.words[2] as u32;
+                let create_skeleton = msg.words[3] != 0;
+                let part_spec = read_str_from_shm(xfer_ptr, 0, part_len);
+                let label = read_str_from_shm(xfer_ptr, part_len, label_len);
+                match state.mkfs_exfat(
+                    part_spec.trim(),
+                    label.trim(),
+                    cluster_kib,
+                    create_skeleton,
+                    peer_shm_ptr,
+                ) {
+                    Ok(summary) => {
+                        let b = summary.as_bytes();
+                        let take = b.len().min(512);
+                        if !xfer_ptr.is_null() {
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(b.as_ptr(), xfer_ptr, take);
+                            }
+                        }
+                        let _ = sys_reply(msg.reply_cap, 0, [VFS_ERR_OK, take as u64, 0, 0, 0]);
+                    }
+                    Err(e) => {
+                        let _ = sys_reply(msg.reply_cap, 0, [map_fs_error(e), 0, 0, 0, 0]);
+                    }
+                }
             }
             OP_VFS_SRV_SYNC_ALL => {
                 state.sync_all(peer_shm_ptr);
