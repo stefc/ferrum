@@ -17,6 +17,8 @@ set -euo pipefail
 #   --from-dir <pfad>        Lokales Verzeichnis statt GitHub Releases nutzen
 #                            (erwartet <dir>/<tag>/<asset> oder <dir>/*.img)
 #   --no-prerelease          Prereleases (z. B. v0.1.0-dev.1-*) überspringen
+#   --all                    Alle Releases einschließen (Standard: nur ungerade
+#                            Minor-Versionen + neueste Version, jeweils höchster Patch)
 #   --write <geraet>         Fertiges Image sicher auf einen USB-Stick schreiben
 #                            (z. B. /dev/sda; prüft TRAN=usb und nicht gemountet)
 #   --yes                    Bestätigungsabfrage bei --write überspringen
@@ -33,6 +35,7 @@ CUSTOM_ASSET=0
 CACHE_DIR="${REPO_ROOT}/target/release-cache"
 FROM_DIR=""
 INCLUDE_PRERELEASE=1
+ODD_PLUS_LATEST=1
 WRITE_DEV=""
 ASSUME_YES=0
 
@@ -61,6 +64,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-prerelease)
       INCLUDE_PRERELEASE=0
+      shift
+      ;;
+    --all)
+      ODD_PLUS_LATEST=0
       shift
       ;;
     --write)
@@ -193,6 +200,47 @@ else
       rmdir "${dest_dir}" 2>/dev/null || true
     fi
   done
+fi
+
+if [[ "${ODD_PLUS_LATEST}" -eq 1 && "${#RELEASE_TAGS[@]}" -gt 0 ]]; then
+  mapfile -t FILTERED_IDX < <(
+    python3 - "${RELEASE_TAGS[@]}" <<'PY'
+import re, sys
+
+tags = sys.argv[1:]
+parsed = []
+for idx, tag in enumerate(tags):
+    m = re.match(r'^v?(\d+)\.(\d+)(?:\.(\d+))?', tag)
+    if not m:
+        continue
+    maj, mino, pat = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+    is_pre = '-' in tag
+    parsed.append((maj, mino, pat, 0 if is_pre else 1, idx, tag))
+
+# Pro (major, minor) jeweils das höchste Release behalten (stabile Version > Prerelease, höchster Patch).
+best_by_minor = {}
+for item in parsed:
+    key = (item[0], item[1])
+    if key not in best_by_minor or item[:4] > best_by_minor[key][:4]:
+        best_by_minor[key] = item
+
+ordered = sorted(best_by_minor.values(), key=lambda x: (x[0], x[1], x[2]))
+latest_key = (ordered[-1][0], ordered[-1][1]) if ordered else None
+
+for item in ordered:
+    key = (item[0], item[1])
+    if (item[1] % 2 == 1) or (key == latest_key):
+        print(item[4])
+PY
+  )
+  declare -a NEW_TAGS=()
+  declare -a NEW_IMGS=()
+  for fidx in "${FILTERED_IDX[@]}"; do
+    NEW_TAGS+=("${RELEASE_TAGS[$fidx]}")
+    NEW_IMGS+=("${RELEASE_IMGS[$fidx]}")
+  done
+  RELEASE_TAGS=("${NEW_TAGS[@]}")
+  RELEASE_IMGS=("${NEW_IMGS[@]}")
 fi
 
 COUNT="${#RELEASE_TAGS[@]}"
