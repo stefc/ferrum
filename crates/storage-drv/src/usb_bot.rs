@@ -56,8 +56,7 @@ pub fn usb_bot_ipc_scsi(
     if rep.status == 0 {
         let residue = rep.words[0];
         let actual_len = rep.words[1];
-        if residue > 0
-            || (!data.is_empty() && actual_len > 0 && (actual_len as usize) < data.len())
+        if residue > 0 || (!data.is_empty() && actual_len > 0 && (actual_len as usize) < data.len())
         {
             if handle.first_err.is_none() {
                 handle.first_err = Some(FirstStorageError {
