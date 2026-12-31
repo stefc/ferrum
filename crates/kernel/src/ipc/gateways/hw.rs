@@ -570,9 +570,18 @@ fn dispatch_hw_install(
                     &dp[..dp_len],
                 )
                 .is_ok();
-            let mut uefi_ok = false;
+            // Veraltetes macOS-`efi-boot-device`-XML entfernen (Best-Effort, 0 B = löschen),
+            // damit Apple EFI nicht am alten XML-Eintrag hängen bleibt.
+            let _ = nv.set_var_with_guid(
+                ferrum_hal::nvram::boot_device::VAR_APPLE_BOOT_DEVICE_UTF16.as_ptr(),
+                &ferrum_hal::nvram::boot_device::APPLE_BOOT_VARIABLE_GUID,
+                ferrum_hal::nvram::EFI_VAR_NV_BS_RT,
+                &[],
+            );
+            let mut boot_order_ok = false;
+            let mut boot_next_ok = false;
             if lo_len > 0 {
-                let boot_num: u16 = 0x00FE;
+                let boot_num = ferrum_hal::nvram::boot_device::APPLE_DEFAULT_BOOT_NUM;
                 let boot_var = ferrum_hal::nvram::boot_device::format_boot_var_utf16(boot_num);
                 if nv
                     .set_var_with_guid(
@@ -583,7 +592,15 @@ fn dispatch_hw_install(
                     )
                     .is_ok()
                 {
-                    uefi_ok = nv
+                    boot_order_ok = nv
+                        .set_var_with_guid(
+                            ferrum_hal::nvram::boot_device::VAR_BOOT_ORDER_UTF16.as_ptr(),
+                            &ferrum_hal::nvram::boot_device::EFI_GLOBAL_VARIABLE_GUID,
+                            ferrum_hal::nvram::EFI_VAR_NV_BS_RT,
+                            &boot_num.to_le_bytes(),
+                        )
+                        .is_ok();
+                    boot_next_ok = nv
                         .set_var_with_guid(
                             ferrum_hal::nvram::boot_device::VAR_BOOT_NEXT_UTF16.as_ptr(),
                             &ferrum_hal::nvram::boot_device::EFI_GLOBAL_VARIABLE_GUID,
@@ -593,7 +610,13 @@ fn dispatch_hw_install(
                         .is_ok();
                 }
             }
-            Ok([u64::from(apple_ok), u64::from(uefi_ok), 0, 0, 0])
+            Ok([
+                u64::from(apple_ok),
+                u64::from(boot_order_ok),
+                u64::from(boot_next_ok),
+                0,
+                0,
+            ])
         }
         _ => Err(Errno::InvalidArgs),
     }

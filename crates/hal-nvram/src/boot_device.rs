@@ -46,6 +46,41 @@ pub const VAR_APPLE_BOOT_DEVICE_DATA_UTF16: [u16; 21] = [
     0,
 ];
 
+/// UTF-16LE-Name `"efi-boot-device"` (XML-Plist-Eintrag; wird beim Setzen gelöscht, damit
+/// Apple EFI nicht an einer veralteten macOS-XML-Referenz hängen bleibt).
+pub const VAR_APPLE_BOOT_DEVICE_UTF16: [u16; 16] = [
+    b'e' as u16,
+    b'f' as u16,
+    b'i' as u16,
+    b'-' as u16,
+    b'b' as u16,
+    b'o' as u16,
+    b'o' as u16,
+    b't' as u16,
+    b'-' as u16,
+    b'd' as u16,
+    b'e' as u16,
+    b'v' as u16,
+    b'i' as u16,
+    b'c' as u16,
+    b'e' as u16,
+    0,
+];
+
+/// UTF-16LE-Name `"BootOrder"` (dauerhafte Standard-Bootreihenfolge für Apple EFI & UEFI).
+pub const VAR_BOOT_ORDER_UTF16: [u16; 10] = [
+    b'B' as u16,
+    b'o' as u16,
+    b'o' as u16,
+    b't' as u16,
+    b'O' as u16,
+    b'r' as u16,
+    b'd' as u16,
+    b'e' as u16,
+    b'r' as u16,
+    0,
+];
+
 /// UTF-16LE-Name `"BootNext"`.
 pub const VAR_BOOT_NEXT_UTF16: [u16; 9] = [
     b'B' as u16,
@@ -58,6 +93,9 @@ pub const VAR_BOOT_NEXT_UTF16: [u16; 9] = [
     b't' as u16,
     0,
 ];
+
+/// Standard-Boot-Slot auf Intel-Macs (`Boot0080`).
+pub const APPLE_DEFAULT_BOOT_NUM: u16 = 0x0080;
 
 /// Standard-Bootloader-Pfad auf der Ziel-ESP.
 pub const DEFAULT_EFI_BOOT_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
@@ -218,7 +256,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(lo[0..4].try_into().unwrap()), 1);
         assert_eq!(u16::from_le_bytes(lo[4..6].try_into().unwrap()), 94);
 
-        let vn = format_boot_var_utf16(0x00FE);
+        let vn = format_boot_var_utf16(APPLE_DEFAULT_BOOT_NUM);
         assert_eq!(
             vn,
             [
@@ -228,10 +266,12 @@ mod tests {
                 b't' as u16,
                 b'0' as u16,
                 b'0' as u16,
-                b'F' as u16,
-                b'E' as u16,
+                b'8' as u16,
+                b'0' as u16,
                 0
             ]
         );
+        assert_eq!(VAR_APPLE_BOOT_DEVICE_UTF16[15], 0);
+        assert_eq!(VAR_BOOT_ORDER_UTF16[9], 0);
     }
 }
