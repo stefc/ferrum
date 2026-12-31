@@ -203,7 +203,7 @@ pub extern "C" fn drv_main() -> ! {
                                 d.info.logical_block_size as u64,
                                 u64::from(d.info.removable),
                                 has_gpt,
-                                d.layout.count as u64,
+                                d.hw_loc,
                             ],
                         );
                     }

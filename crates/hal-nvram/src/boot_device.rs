@@ -100,11 +100,69 @@ pub const APPLE_DEFAULT_BOOT_NUM: u16 = 0x0080;
 /// Standard-Bootloader-Pfad auf der Ziel-ESP.
 pub const DEFAULT_EFI_BOOT_PATH: &str = "\\EFI\\BOOT\\BOOTX64.EFI";
 
-/// Kodiert einen UEFI-`EFI_DEVICE_PATH_PROTOCOL`-Blob bestehend aus:
+/// Hardware-Präfix für einen vollständigen Apple-EFI-/UEFI-Device-Path (`Acpi(PNP0A03,0)/Pci(...)/Sata|NVMe`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootHwDevicePath {
+    /// Short-Form-Device-Path (`HD(...)` + `FilePath(...)`, z. B. USB oder Fallback).
+    None,
+    /// SATA-AHCI-Disk (`Acpi(PNP0A03,0)` → `Pci(dev,fn)` → `Sata(port, 0xFFFF, 0)`).
+    SataAhci {
+        pci_chain: [(u8, u8); 2],
+        pci_len: u8,
+        sata_port: u16,
+    },
+    /// PCIe-NVMe-Disk (`Acpi(PNP0A03,0)` → `Pci(bridge)` → `Pci(dev,fn)` → `NVMe(nsid, 0)`).
+    NvmePcie {
+        pci_chain: [(u8, u8); 2],
+        pci_len: u8,
+        nsid: u32,
+    },
+}
+
+/// Packt Transport (`1=AHCI, 2=NVMe`), PCI-BDF (`(bus<<8)|(dev<<3)|func`) und Port/NSID in ein `u64`.
+#[inline]
+pub const fn pack_boot_hw_loc(transport: u8, bdf: u16, port_or_nsid: u32) -> u64 {
+    (transport as u64) | ((bdf as u64) << 8) | ((port_or_nsid as u64) << 24)
+}
+
+/// Entpackt `(transport, bdf, port_or_nsid)` aus einem per [`pack_boot_hw_loc`] kodierten `u64`.
+#[inline]
+pub const fn unpack_boot_hw_loc(raw: u64) -> (u8, u16, u32) {
+    (
+        (raw & 0xFF) as u8,
+        ((raw >> 8) & 0xFFFF) as u16,
+        ((raw >> 24) & 0xFFFF_FFFF) as u32,
+    )
+}
+
+/// Kodiert einen UEFI-`EFI_DEVICE_PATH_PROTOCOL`-Blob (Short-Form ohne Hardware-Präfix).
+pub fn encode_efi_boot_device_data(
+    part_number: u32,
+    start_lba: u64,
+    size_lba: u64,
+    part_unique_guid: &[u8; 16],
+    efi_file_path: &str,
+    out: &mut [u8],
+) -> Option<usize> {
+    encode_efi_boot_device_data_full(
+        BootHwDevicePath::None,
+        part_number,
+        start_lba,
+        size_lba,
+        part_unique_guid,
+        efi_file_path,
+        out,
+    )
+}
+
+/// Kodiert einen vollständigen UEFI-`EFI_DEVICE_PATH_PROTOCOL`-Blob inkl. optionalem
+/// `Acpi(PNP0A03,0)/Pci(...)/Sata|NVMe`-Hardware-Präfix für sofortigen Apple-EFI-Kaltstart ohne Timeout:
+/// 0. Optional: ACPI `PNP0A03` (`12 B`) + `1..2` PCI-Nodes (`6 B` je) + SATA (`10 B`) bzw. NVMe (`16 B`)
 /// 1. HardDrive Media Device Path Node (`0x04/0x01`, `42 B`, GPT-Format `0x02`, GUID-Sig `0x02`)
 /// 2. FilePath Media Device Path Node (`0x04/0x04`, UTF-16LE + NUL)
 /// 3. End of Hardware Device Path Node (`0x7F/0xFF`, `4 B`)
-pub fn encode_efi_boot_device_data(
+pub fn encode_efi_boot_device_data_full(
+    hw: BootHwDevicePath,
     part_number: u32,
     start_lba: u64,
     size_lba: u64,
@@ -120,24 +178,104 @@ pub fn encode_efi_boot_device_data(
     if fp_node_len > u16::MAX as usize {
         return None;
     }
-    let total = 42usize.checked_add(fp_node_len)?.checked_add(4)?;
+    let hw_prefix_len: usize = match hw {
+        BootHwDevicePath::None => 0,
+        BootHwDevicePath::SataAhci { pci_len, .. } => {
+            let n = (pci_len as usize).min(2);
+            if n == 0 {
+                0
+            } else {
+                12 + n * 6 + 10
+            }
+        }
+        BootHwDevicePath::NvmePcie { pci_len, .. } => {
+            let n = (pci_len as usize).min(2);
+            if n == 0 {
+                0
+            } else {
+                12 + n * 6 + 16
+            }
+        }
+    };
+    let total = hw_prefix_len
+        .checked_add(42)?
+        .checked_add(fp_node_len)?
+        .checked_add(4)?;
     if out.len() < total {
         return None;
     }
 
+    let mut pos = 0usize;
+    if hw_prefix_len > 0 {
+        // ACPI Device Path Node: PNP0A03 (PciRoot(0x0)) — 12 Bytes
+        out[pos] = 0x02; // ACPI Device Path
+        out[pos + 1] = 0x01; // ACPI
+        out[pos + 2..pos + 4].copy_from_slice(&12u16.to_le_bytes());
+        out[pos + 4..pos + 8].copy_from_slice(&0x0A03_41D0u32.to_le_bytes()); // EISA_PNP_ID(0x0A03)
+        out[pos + 8..pos + 12].copy_from_slice(&0u32.to_le_bytes()); // UID = 0
+        pos += 12;
+
+        match hw {
+            BootHwDevicePath::SataAhci {
+                pci_chain,
+                pci_len,
+                sata_port,
+            } => {
+                for &(dev, func) in pci_chain.iter().take((pci_len as usize).min(2)) {
+                    out[pos] = 0x01; // Hardware Device Path
+                    out[pos + 1] = 0x01; // PCI
+                    out[pos + 2..pos + 4].copy_from_slice(&6u16.to_le_bytes());
+                    out[pos + 4] = func;
+                    out[pos + 5] = dev;
+                    pos += 6;
+                }
+                // Messaging SATA Device Path Node (0x03/0x12, 10 Bytes)
+                out[pos] = 0x03; // Messaging Device Path
+                out[pos + 1] = 0x12; // SATA
+                out[pos + 2..pos + 4].copy_from_slice(&10u16.to_le_bytes());
+                out[pos + 4..pos + 6].copy_from_slice(&sata_port.to_le_bytes());
+                out[pos + 6..pos + 8].copy_from_slice(&0xFFFFu16.to_le_bytes()); // Direct (kein PMP)
+                out[pos + 8..pos + 10].copy_from_slice(&0u16.to_le_bytes()); // LUN = 0
+                pos += 10;
+            }
+            BootHwDevicePath::NvmePcie {
+                pci_chain,
+                pci_len,
+                nsid,
+            } => {
+                for &(dev, func) in pci_chain.iter().take((pci_len as usize).min(2)) {
+                    out[pos] = 0x01; // Hardware Device Path
+                    out[pos + 1] = 0x01; // PCI
+                    out[pos + 2..pos + 4].copy_from_slice(&6u16.to_le_bytes());
+                    out[pos + 4] = func;
+                    out[pos + 5] = dev;
+                    pos += 6;
+                }
+                // Messaging NVMe Namespace Device Path Node (0x03/0x17, 16 Bytes)
+                out[pos] = 0x03; // Messaging Device Path
+                out[pos + 1] = 0x17; // NVMe Namespace
+                out[pos + 2..pos + 4].copy_from_slice(&16u16.to_le_bytes());
+                out[pos + 4..pos + 8].copy_from_slice(&nsid.to_le_bytes());
+                out[pos + 8..pos + 16].copy_from_slice(&0u64.to_le_bytes()); // EUI-64 = 0
+                pos += 16;
+            }
+            BootHwDevicePath::None => {}
+        }
+    }
+
     // 1. HardDrive Media Device Path Node (42 Bytes)
-    out[0] = 0x04; // Media Device Path
-    out[1] = 0x01; // Hard Drive
-    out[2..4].copy_from_slice(&42u16.to_le_bytes());
-    out[4..8].copy_from_slice(&part_number.to_le_bytes());
-    out[8..16].copy_from_slice(&start_lba.to_le_bytes());
-    out[16..24].copy_from_slice(&size_lba.to_le_bytes());
-    out[24..40].copy_from_slice(part_unique_guid);
-    out[40] = 0x02; // GPT Partition Format
-    out[41] = 0x02; // GUID Signature Type
+    out[pos] = 0x04; // Media Device Path
+    out[pos + 1] = 0x01; // Hard Drive
+    out[pos + 2..pos + 4].copy_from_slice(&42u16.to_le_bytes());
+    out[pos + 4..pos + 8].copy_from_slice(&part_number.to_le_bytes());
+    out[pos + 8..pos + 16].copy_from_slice(&start_lba.to_le_bytes());
+    out[pos + 16..pos + 24].copy_from_slice(&size_lba.to_le_bytes());
+    out[pos + 24..pos + 40].copy_from_slice(part_unique_guid);
+    out[pos + 40] = 0x02; // GPT Partition Format
+    out[pos + 41] = 0x02; // GUID Signature Type
+    pos += 42;
 
     // 2. FilePath Media Device Path Node
-    let mut pos = 42usize;
     out[pos] = 0x04; // Media Device Path
     out[pos + 1] = 0x04; // File Path
     out[pos + 2..pos + 4].copy_from_slice(&(fp_node_len as u16).to_le_bytes());
@@ -273,5 +411,55 @@ mod tests {
         );
         assert_eq!(VAR_APPLE_BOOT_DEVICE_UTF16[15], 0);
         assert_eq!(VAR_BOOT_ORDER_UTF16[9], 0);
+
+        // Vollständiger A1278-AHCI-Device-Path: Acpi(12) + Pci(6) + Sata(10) + HD(42) + FP(48) + End(4) = 122 B
+        let mut full_dp = [0u8; 256];
+        let fn_ahci = encode_efi_boot_device_data_full(
+            BootHwDevicePath::SataAhci {
+                pci_chain: [(0x1F, 2), (0, 0)],
+                pci_len: 1,
+                sata_port: 0,
+            },
+            1,
+            40,
+            409_600,
+            &guid,
+            DEFAULT_EFI_BOOT_PATH,
+            &mut full_dp,
+        )
+        .unwrap();
+        assert_eq!(fn_ahci, 12 + 6 + 10 + 94);
+        assert_eq!(&full_dp[0..4], &[0x02, 0x01, 12, 0]); // ACPI PNP0A03
+        assert_eq!(&full_dp[12..18], &[0x01, 0x01, 6, 0, 2, 0x1F]); // Pci(0x1F, 0x2)
+        assert_eq!(
+            &full_dp[18..28],
+            &[0x03, 0x12, 10, 0, 0, 0, 0xFF, 0xFF, 0, 0]
+        ); // Sata(0, 0xFFFF, 0)
+        assert_eq!(&full_dp[28..32], &[0x04, 0x01, 42, 0]); // HD
+
+        // Vollständiger A1502-NVMe-Device-Path: Acpi(12) + 2*Pci(12) + NVMe(16) + 94 = 134 B
+        let fn_nvme = encode_efi_boot_device_data_full(
+            BootHwDevicePath::NvmePcie {
+                pci_chain: [(0x1C, 4), (0, 0)],
+                pci_len: 2,
+                nsid: 1,
+            },
+            1,
+            40,
+            409_600,
+            &guid,
+            DEFAULT_EFI_BOOT_PATH,
+            &mut full_dp,
+        )
+        .unwrap();
+        assert_eq!(fn_nvme, 12 + 12 + 16 + 94);
+        assert_eq!(
+            &full_dp[24..40],
+            &[0x03, 0x17, 16, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            unpack_boot_hw_loc(pack_boot_hw_loc(1, 0x00FA, 0)),
+            (1, 0x00FA, 0)
+        );
     }
 }

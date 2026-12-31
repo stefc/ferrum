@@ -29,6 +29,9 @@ pub struct RegisteredDisk {
     pub layout: Box<GptDiskLayout>,
     pub write_mode: WriteGuardMode,
     pub part_tokens: [PartitionAccessToken; ferrum_hal_storage::gpt::MAX_GPT_PARTITIONS],
+    /// Gepackte Hardware-Adresse für UEFI-Boot-Device-Path:
+    /// `transport (1=AHCI, 2=NVMe) | (pci_bdf << 8) | (port_or_nsid << 24)`.
+    pub hw_loc: u64,
     pub backend: DiskBackend,
 }
 

@@ -530,18 +530,61 @@ fn dispatch_hw_install(
                 &backend,
             )?;
 
-            let set_var_addr = with_active_shell_ctx(|ctx| {
+            let (set_var_addr, hw_dp) = with_active_shell_ctx(|ctx| {
+                let (transport, bdf, port_or_nsid) =
+                    ferrum_hal::nvram::boot_device::unpack_boot_hw_loc(words[3]);
+                let bus = (bdf >> 8) as u8;
+                let dev = ((bdf >> 3) & 0x1F) as u8;
+                let func = (bdf & 0x07) as u8;
+
+                // Bei Geräten hinter einer PCIe-Root-Port-Bridge (bus > 0, z. B. A1502-NVMe)
+                // die übergeordnete Bus-0-PCI-to-PCI-Bridge (06:04) ermitteln.
+                let mut pci_chain = [(dev, func), (0u8, 0u8)];
+                let mut pci_len = 1u8;
+                if (transport == 1 || transport == 2) && bus > 0 {
+                    use ferrum_common::PciConfigBus;
+                    let guard = ctx.pci_bus.lock();
+                    for d in ctx.pci_devs {
+                        if d.bdf.bus == 0 && d.class == 0x06 && d.subclass == 0x04 {
+                            let bus_reg = guard.read_u32(0, d.bdf.dev, d.bdf.func, 0x18);
+                            let sec_bus = ((bus_reg >> 8) & 0xFF) as u8;
+                            let sub_bus = ((bus_reg >> 16) & 0xFF) as u8;
+                            if bus >= sec_bus && bus <= sub_bus && sec_bus != 0 {
+                                pci_chain = [(d.bdf.dev, d.bdf.func), (dev, func)];
+                                pci_len = 2;
+                                break;
+                            }
+                        }
+                    }
+                }
+                let hw_dp = match transport {
+                    1 => ferrum_hal::nvram::boot_device::BootHwDevicePath::SataAhci {
+                        pci_chain,
+                        pci_len,
+                        sata_port: port_or_nsid as u16,
+                    },
+                    2 => ferrum_hal::nvram::boot_device::BootHwDevicePath::NvmePcie {
+                        pci_chain,
+                        pci_len,
+                        nsid: port_or_nsid.max(1),
+                    },
+                    _ => ferrum_hal::nvram::boot_device::BootHwDevicePath::None,
+                };
                 Ok((
-                    ctx.boot_info.get_variable_addr,
-                    ctx.boot_info.set_variable_addr,
+                    (
+                        ctx.boot_info.get_variable_addr,
+                        ctx.boot_info.set_variable_addr,
+                    ),
+                    hw_dp,
                 ))
             })?;
             if set_var_addr.1 == 0 {
                 return Ok([0, 0, 0, 1, 0]);
             }
 
-            let mut dp = [0u8; 128];
-            let Some(dp_len) = ferrum_hal::nvram::boot_device::encode_efi_boot_device_data(
+            let mut dp = [0u8; 224];
+            let Some(dp_len) = ferrum_hal::nvram::boot_device::encode_efi_boot_device_data_full(
+                hw_dp,
                 words[0] as u32,
                 words[1],
                 words[2],
@@ -551,7 +594,7 @@ fn dispatch_hw_install(
             ) else {
                 return Err(Errno::InvalidArgs);
             };
-            let mut lo = [0u8; 256];
+            let mut lo = [0u8; 320];
             let lo_len = ferrum_hal::nvram::boot_device::encode_efi_load_option(
                 "FerrumOS",
                 &dp[..dp_len],

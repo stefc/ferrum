@@ -232,6 +232,7 @@ impl StorageServerState {
                 write_mode: WriteProtectPolicy::initial_mode(&info),
                 part_tokens: [PartitionAccessToken::ReadOnly;
                     ferrum_hal_storage::gpt::MAX_GPT_PARTITIONS],
+                hw_loc: 0,
                 backend: DiskBackend::UsbBot(handle),
             });
             bound += 1;
@@ -321,6 +322,9 @@ impl StorageServerState {
                                     write_mode: WriteProtectPolicy::initial_mode(&info),
                                     part_tokens: [PartitionAccessToken::ReadOnly;
                                         ferrum_hal_storage::gpt::MAX_GPT_PARTITIONS],
+                                    hw_loc: 1u64
+                                        | ((sp.bdf as u64) << 8)
+                                        | ((disk.port_index() as u64) << 24),
                                     backend: DiskBackend::Ahci(Box::new(disk)),
                                 });
                             }
@@ -366,6 +370,7 @@ impl StorageServerState {
                             write_mode: WriteProtectPolicy::initial_mode(&info),
                             part_tokens: [PartitionAccessToken::ReadOnly;
                                 ferrum_hal_storage::gpt::MAX_GPT_PARTITIONS],
+                            hw_loc: 2u64 | ((sp.bdf as u64) << 8) | (1u64 << 24),
                             backend: DiskBackend::Nvme(Box::new(drv)),
                         });
                     }

@@ -60,6 +60,7 @@ impl HalPlatform for DummyInstallPlat {
 struct InstallDiskIo<'a> {
     disk_name: &'a str,
     info: BlockDeviceInfo,
+    hw_loc: u64,
 }
 
 impl<'a> InstallDiskIo<'a> {
@@ -81,6 +82,7 @@ impl<'a> InstallDiskIo<'a> {
         let bs = rep.words[1] as u32;
         let removable = rep.words[2] != 0;
         let has_gpt = rep.words[3] != 0;
+        let hw_loc = rep.words[4];
         let info = BlockDeviceInfo {
             transport: StorageTransport::SataAhci,
             logical_block_size: bs,
@@ -94,7 +96,14 @@ impl<'a> InstallDiskIo<'a> {
             serial: [0; 20],
             serial_len: 0,
         };
-        Ok((Self { disk_name, info }, has_gpt))
+        Ok((
+            Self {
+                disk_name,
+                info,
+                hw_loc,
+            },
+            has_gpt,
+        ))
     }
 
     fn flush_and_reprobe(&mut self) -> Result<(), StorageError> {
@@ -612,6 +621,25 @@ pub extern "C" fn applet_install() -> ! {
                     sys_exit(1)
                 }
             }
+            // Apple-EFI-Standardpfad `/System/Library/CoreServices/boot.efi` nur anlegen,
+            // wenn dort noch keine fremde Datei existiert.
+            if w.read_file("/System/Library/CoreServices/boot.efi")
+                .is_err()
+            {
+                let _ = w.mkdir_p("/System/Library/CoreServices");
+                let _ = w.write_file("/System/Library/CoreServices/boot.efi", &bootx64);
+                for lbl in [
+                    ".disk_label",
+                    ".disk_label_2x",
+                    ".disk_label.contentDetails",
+                ] {
+                    let src = alloc::format!("/boot/efi/EFI/BOOT/{}", lbl);
+                    if let Some(data) = vfs_read_file_all(&src) {
+                        let dst = alloc::format!("/System/Library/CoreServices/{}", lbl);
+                        let _ = w.write_file(&dst, &data);
+                    }
+                }
+            }
         }
         if let Some(bootia32) = vfs_read_file_all("/boot/efi/EFI/BOOT/BOOTIA32.EFI") {
             let _ = w.write_file("/EFI/BOOT/BOOTIA32.EFI", &bootia32);
@@ -732,7 +760,12 @@ pub extern "C" fn applet_install() -> ! {
         CAP_HW,
         OP_HW_NVRAM_SET_BOOT,
         &guid_lease,
-        [esp_part_num as u64, esp_first, esp_last - esp_first + 1, 0],
+        [
+            esp_part_num as u64,
+            esp_first,
+            esp_last - esp_first + 1,
+            disk.hw_loc,
+        ],
     );
     if nv_rep.status == 0 && nv_rep.words[3] == 1 {
         let _ = writeln!(
