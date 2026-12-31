@@ -275,7 +275,7 @@ pub static DMA_MEM_TABLE: IrqSpinLock<DmaMemTable> = IrqSpinLock::new(DmaMemTabl
 
 /// Schaltet `PCI COMMAND.BME` (Bit 2) für `bdf` im Bare-Metal-Kernel hart ab.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-fn hw_disable_pci_bme(bdf: u16) {
+pub(crate) fn hw_disable_pci_bme(bdf: u16) {
     use ferrum_common::PciConfigBus;
     let (bus, dev, func) = crate::ipc::pci_cap::decode_bdf(bdf);
     let mut pci = ferrum_hal::bus::pci::X86PortPciBus;
@@ -286,7 +286,7 @@ fn hw_disable_pci_bme(bdf: u16) {
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
-fn hw_disable_pci_bme(_bdf: u16) {}
+pub(crate) fn hw_disable_pci_bme(_bdf: u16) {}
 
 /// Alloziert genullte `ZoneDma32`-Seiten im Bare-Metal-Kernel.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

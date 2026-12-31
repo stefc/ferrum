@@ -247,7 +247,10 @@ impl BotTransport {
             self.reset_recovery(hc, plat);
             return Err(UsbError::ProtocolError);
         };
-        if !csw.is_valid_for(tag) || csw.b_csw_status == CSW_STATUS_PHASE_ERROR {
+        if !csw.is_valid_for(tag)
+            || csw.b_csw_status == CSW_STATUS_PHASE_ERROR
+            || csw.d_csw_data_residue > data_len as u32
+        {
             self.reset_recovery(hc, plat);
             return Err(UsbError::ProtocolError);
         }

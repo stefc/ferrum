@@ -129,28 +129,40 @@ pub fn execute_bot_scsi_rpc(
 
     match res {
         Ok(out) if out.csw_status == CSW_STATUS_PASSED => {
+            let by_residue = data_len.saturating_sub(out.residue as usize);
+            let actual_len = out.data_transferred.min(by_residue);
             if dir_in && data_len > 0 {
                 unsafe {
-                    core::ptr::copy_nonoverlapping(bounce_cpu, shm_ptr, data_len);
+                    if actual_len > 0 {
+                        core::ptr::copy_nonoverlapping(bounce_cpu, shm_ptr, actual_len);
+                    }
+                    if actual_len < data_len {
+                        core::ptr::write_bytes(shm_ptr.add(actual_len), 0, data_len - actual_len);
+                    }
                 }
             }
-            (0, [out.residue as u64, 0, 0, 0, 0])
+            (0, [out.residue as u64, actual_len as u64, 0, 0, 0])
         }
         Ok(out) => {
             // Automatischer `REQUEST SENSE (18 B)` für präzise Diagnose.
             let sense_cdb: [u8; 6] = [0x03, 0, 0, 0, 18, 0];
             let hc = controllers[hc_idx].hc.as_ctrl_mut();
-            let _ = bot_dev
+            let packed = match bot_dev
                 .bot
-                .execute_command(hc, 0, &sense_cdb, bounce_dma, 18, true, plat);
-            let mut sbuf = [0u8; 18];
-            unsafe {
-                core::ptr::copy_nonoverlapping(bounce_cpu, sbuf.as_mut_ptr(), 18);
-            }
-            let sense_key = (sbuf[2] & 0x0F) as u32;
-            let asc = sbuf[12] as u32;
-            let ascq = sbuf[13] as u32;
-            let packed = (sense_key << 16) | (asc << 8) | ascq;
+                .execute_command(hc, 0, &sense_cdb, bounce_dma, 18, true, plat)
+            {
+                Ok(sout) if sout.csw_status == CSW_STATUS_PASSED && sout.data_transferred >= 14 => {
+                    let mut sbuf = [0u8; 18];
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(bounce_cpu, sbuf.as_mut_ptr(), 18);
+                    }
+                    let sense_key = (sbuf[2] & 0x0F) as u32;
+                    let asc = sbuf[12] as u32;
+                    let ascq = sbuf[13] as u32;
+                    (sense_key << 16) | (asc << 8) | ascq
+                }
+                _ => 0,
+            };
             (-1, [out.csw_status as u64, packed as u64, 0, 0, 0])
         }
         Err(_) => (-2, [0; 5]),

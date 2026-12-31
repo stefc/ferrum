@@ -54,6 +54,22 @@ pub fn usb_bot_ipc_scsi(
     let words = [w0, data.len() as u64, cdb_lo, cdb_hi, cdb.len() as u64];
     let rep = sys_call_words(CAP_DRV_PEER_EP, OP_USB_BOT_SCSI_CMD, words);
     if rep.status == 0 {
+        let residue = rep.words[0];
+        let actual_len = rep.words[1];
+        if residue > 0
+            || (!data.is_empty() && actual_len > 0 && (actual_len as usize) < data.len())
+        {
+            if handle.first_err.is_none() {
+                handle.first_err = Some(FirstStorageError {
+                    step: "usb_bot_ipc_underrun",
+                    attempt: 1,
+                    err: StorageError::DeviceError,
+                    raw_status: rep.status as u32,
+                    raw_detail: residue as u32,
+                });
+            }
+            return Err(StorageError::DeviceError);
+        }
         if dir_in && !data.is_empty() {
             unsafe {
                 core::ptr::copy_nonoverlapping(usb_shm_ptr, data.as_mut_ptr(), data.len());
