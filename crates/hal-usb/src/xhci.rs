@@ -433,6 +433,7 @@ struct SlotState {
     active: bool,
     slot_id: u8,
     dev_ctx_cpu: u64,
+    dev_ctx_dma: u64,
     input_ctx_cpu: u64,
     input_ctx_dma: u64,
     ep0_ring_cpu: u64,
@@ -450,6 +451,7 @@ impl SlotState {
             active: false,
             slot_id: 0,
             dev_ctx_cpu: 0,
+            dev_ctx_dma: 0,
             input_ctx_cpu: 0,
             input_ctx_dma: 0,
             ep0_ring_cpu: 0,
@@ -1042,15 +1044,12 @@ impl XhciController {
             memory_barrier();
         }
 
-        // 4. Alle dem Slot zugeordneten `ZoneDma32`-Seiten (`input_ctx`/`dev_ctx` & `ep0_ring`) freigeben!
+        // 4. Alle dem Slot zugeordneten `ZoneDma32`-Seiten (`dev_ctx`/`input_ctx` & `ep0_ring`) freigeben!
         let s = self.slots[slot_idx];
-        if s.input_ctx_dma != 0 {
-            plat.free_dma_buffer(s.input_ctx_cpu, s.input_ctx_dma, 2);
+        if s.dev_ctx_dma != 0 {
+            plat.free_dma_buffer(s.dev_ctx_cpu, s.dev_ctx_dma, 1);
         }
-        if s.ep0_ring_dma != 0
-            && s.ep0_ring_dma != s.input_ctx_dma
-            && s.ep0_ring_dma != s.input_ctx_dma.saturating_add(4096)
-        {
+        if s.ep0_ring_dma != 0 && s.ep0_ring_dma != s.dev_ctx_dma {
             plat.free_dma_buffer(s.ep0_ring_cpu, s.ep0_ring_dma, 1);
         }
         self.slots[slot_idx] = SlotState::empty();
@@ -1272,6 +1271,7 @@ impl UsbHostController for XhciController {
             active: true,
             slot_id,
             dev_ctx_cpu,
+            dev_ctx_dma,
             input_ctx_cpu,
             input_ctx_dma,
             ep0_ring_cpu,

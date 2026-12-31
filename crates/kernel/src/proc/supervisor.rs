@@ -157,6 +157,17 @@ impl SupervisedServiceSlot {
             crash_ring_head: 0,
         }
     }
+
+    /// Iteriert über alle an diesen Dienst delegierten `PciDevice`-BDFs (`bdf != 0`).
+    pub fn for_each_pci_bdf<F: FnMut(u16)>(&self, mut f: F) {
+        for cap in self.hw_caps.iter().take(self.hw_cap_count) {
+            if let HandleEntry::PciDevice { bdf, .. } = *cap {
+                if bdf != 0 {
+                    f(bdf);
+                }
+            }
+        }
+    }
 }
 
 /// Ergebnis eines Supervisor-Fault-Recovery-Durchlaufs.
@@ -629,6 +640,10 @@ pub fn recover_faulted_service(
 ) -> RecoveryOutcome {
     let outcome = {
         let mut supv = SUPERVISOR.lock();
+        if let Some(svc) = supv.find_by_pid(faulted_pid) {
+            supv.slot(svc)
+                .for_each_pci_bdf(crate::ipc::dma_mem::hw_disable_pci_bme);
+        }
         supv.handle_fault_with(
             faulted_pid,
             fault_vec,
