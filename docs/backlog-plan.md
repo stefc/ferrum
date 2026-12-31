@@ -184,7 +184,7 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
 ## 2. `[PERF]` Build- & Laufzeit-Beschleunigung
 
 ### `P1` – Schnelle Release- & Iterations-Zyklen
-- [ ] **`[PERF-08]` A1502 `Block-Storage`-Init (`+1.097 ms`, `23×` langsamer als `A1278`) analysieren &
+- [x] **`[PERF-08]` A1502 `Block-Storage`-Init (`+1.097 ms`, `23×` langsamer als `A1278`) analysieren &
   beschleunigen (`Priority: High` `→`
   [`M14`](roadmap.md#sprint-14--basis-befehle-und-release-v10-woche-4042)):**
   ([#60](https://github.com/stefc/ferrum/issues/60))
@@ -276,7 +276,7 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
 ## 4. `[UX]` Dokumentation, Terminal, Grafik & „Forge Glass“
 
 ### `P1` – Referenzdokumentation
-- [ ] **`[UX-11]` Benutzerhandbuch unter `docs/manual/` (Shell-Befehle, Keyboard-Shortcuts &
+- [x] **`[UX-11]` Benutzerhandbuch unter `docs/manual/` (Shell-Befehle, Keyboard-Shortcuts &
   `:vim`-Befehlszeile, Aufwand `S–M` `→`
   [`M14`](roadmap.md#sprint-14--basis-befehle-und-release-v10-woche-4042)):**
   ([#17](https://github.com/stefc/ferrum/issues/17))
@@ -291,7 +291,7 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   Benutzerpfade.
 
 ### `P2` – Terminal, Diagnose, Container, Installer & Hardware-Display-Planes
-- [ ] **`[UX-12]` Automatisches Kernel-Boot-Timing-Log auf dem Bootstick (`/mnt/data` `exFAT` & `BootInfo` v9,
+- [x] **`[UX-12]` Automatisches Kernel-Boot-Timing-Log auf dem Bootstick (`/mnt/data` `exFAT` & `BootInfo` v9,
   Aufwand `S`):** ([#58](https://github.com/stefc/ferrum/issues/58))
   Aktuell landen auf dem `FERRUMOS`-USB-Stick nur die Bootloader-Logs (`<MODELL>-<TS>-boot.log`) auf Partition
   1 (`/boot/efi`, `FAT32` strikt Read-Only), während die im Kernel bereits per `RDTSC` in
@@ -324,7 +324,7 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   `FsError::ReadOnlyAppContainer` ab (Detailplan:
   [`docs/research/app-container-plan.md`](research/app-container-plan.md),
   Visualisierung: [`assets/app-container-vfs-sequence.png`](../assets/app-container-vfs-sequence.png)).
-- [ ] **`[UX-14]` USB-exklusives `install`-Applet (ESP-Backup + `/EFI/FerrumOS/`, `1-GiB`-exFAT-Root `/` &
+- [x] **`[UX-14]` USB-exklusives `install`-Applet (ESP-Backup + `/EFI/FerrumOS/`, `1-GiB`-exFAT-Root `/` &
   Apple-EFI-NVRAM, Aufwand `L`):** ([#62](https://github.com/stefc/ferrum/issues/62))
   Ein eigenständiges, nur auf dem USB-Stick ausgeliefertes Ring-3-Binary (`/EFI/FERRUM/install.elf`)
   installiert ϜerrumΩΣ per Pflichtparameter `install <blockdev>` auf ein anderes Ziellaufwerk, sichert bei
@@ -338,7 +338,7 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   Reboot (vgl. `[TD-26]` [#49](https://github.com/stefc/ferrum/issues/49)). Vollständiger Detailplan:
   [`docs/research/install-applet-plan.md`](research/install-applet-plan.md) (Visualisierung:
   [`assets/install-applet-sequence.png`](../assets/install-applet-sequence.png)).
-- [ ] **`[UX-15]` `fsutils`-Applet `mkfs.exfat` (GPT-Volume mit `exFAT` & Label formatieren,
+- [x] **`[UX-15]` `fsutils`-Applet `mkfs.exfat` (GPT-Volume mit `exFAT` & Label formatieren,
   POSIX-Standardstruktur
   & ausführliche Ordner-Doku, Aufwand `M`):** ([#64](https://github.com/stefc/ferrum/issues/64))
   Aktuell bietet [`crates/fsutils/applets.txt`](../crates/fsutils/applets.txt) `15` Dateisystem-Applets
@@ -364,7 +364,7 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   Ordner beschreibt; Host-Unit-Tests, `WPROT`-Negativtests und `fsck.exfat` im QEMU-Dual-Partition-Lauf
   sichern
   die Konformität ab (Detailplan: [`docs/research/mkfs-exfat-plan.md`](research/mkfs-exfat-plan.md)).
-- [ ] **`[UX-16]` `gpt`-Tool um Anlegen & Löschen von GPT-Partitionen erweitern (`sgdisk`-analog,
+- [x] **`[UX-16]` `gpt`-Tool um Anlegen & Löschen von GPT-Partitionen erweitern (`sgdisk`-analog,
   SSD-Installationsvorbereitung, Aufwand `M`):** ([#65](https://github.com/stefc/ferrum/issues/65))
   Aktuell ist das Ring-3-Applet `gpt` in `hwutils.elf`
   ([`crates/hwutils/src/main.rs`](../crates/hwutils/src/main.rs), Capability `0x00040001`) rein lesend und

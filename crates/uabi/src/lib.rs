@@ -68,8 +68,8 @@ pub const CAP_BIT_CPU_RO: u32 = 1 << 20;
 /// Exklusive SSD-Installer-Capability (`0x0020_0000`, nur für USB-exklusives `install.elf`).
 pub const CAP_BIT_STORAGE_INSTALL: u32 = 1 << 21;
 
-/// Maske aller definierten `CAP_BIT_*`-Bits.
-pub const CAP_BITS_ALL: u32 = (1 << 21) - 1;
+/// Maske aller definierten `CAP_BIT_*`-Bits (inkl. `CAP_BIT_STORAGE_INSTALL = 1 << 21`).
+pub const CAP_BITS_ALL: u32 = (1 << 22) - 1;
 
 // ---- Op-Codes der `Phase-A`-`KernelService`-Gateways („Pseudo-Inboxes“) ----
 

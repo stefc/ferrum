@@ -273,44 +273,53 @@ pub fn format_exfat_and_skeleton(
         boot_region[off..off + 4].copy_from_slice(&csum_bytes);
     }
 
-    // Main-Boot-Region (0..12) und identische Backup-Boot-Region (12..24) schreiben
-    for s in 0..12usize {
-        io.write_blocks(s as u64, &boot_region[s * bps..(s + 1) * bps])?;
-        io.write_blocks((12 + s) as u64, &boot_region[s * bps..(s + 1) * bps])?;
-    }
+    // Main-Boot-Region (0..12) und identische Backup-Boot-Region (12..24) in je einem Multi-Sektor-Write schreiben
+    io.write_blocks(0, &boot_region)?;
+    io.write_blocks(12, &boot_region)?;
 
-    // 2. FAT schreiben (alle Sektoren nullen, dann Medien-Einträge + System-Ketten setzen)
-    let mut fat_sec = vec![0u8; bps];
+    // 2. FAT in 32-KiB-Chunks schreiben (alle Sektoren nullen, Medien-Einträge + System-Ketten setzen)
+    let chunk_secs = ((32 * 1024) / bps).max(1) as u32;
+    let mut fat_chunk = vec![0u8; (chunk_secs as usize) * bps];
     let entries_per_sec = bps / 4;
     let max_used_cluster = plan.root_cluster;
-    for s in 0..plan.fat_length {
-        fat_sec.fill(0);
-        let base_c = s * entries_per_sec as u32;
-        if base_c <= max_used_cluster {
-            for slot in 0..entries_per_sec {
-                let c = base_c + slot as u32;
-                let val: u32 = if c == 0 {
-                    0xFFFF_FFF8
-                } else if c == 1 {
-                    0xFFFF_FFFF
-                } else if c >= plan.bitmap_cluster && c < plan.bitmap_cluster + plan.bitmap_clusters
-                {
-                    if c + 1 < plan.bitmap_cluster + plan.bitmap_clusters {
-                        c + 1
-                    } else {
+    let mut s = 0u32;
+    while s < plan.fat_length {
+        let take_secs = (plan.fat_length - s).min(chunk_secs);
+        let byte_len = (take_secs as usize) * bps;
+        fat_chunk[..byte_len].fill(0);
+        for local_s in 0..take_secs {
+            let abs_s = s + local_s;
+            let base_c = abs_s * entries_per_sec as u32;
+            if base_c <= max_used_cluster {
+                let sec_slice =
+                    &mut fat_chunk[(local_s as usize) * bps..(local_s as usize + 1) * bps];
+                for slot in 0..entries_per_sec {
+                    let c = base_c + slot as u32;
+                    let val: u32 = if c == 0 {
+                        0xFFFF_FFF8
+                    } else if c == 1 {
                         0xFFFF_FFFF
+                    } else if c >= plan.bitmap_cluster
+                        && c < plan.bitmap_cluster + plan.bitmap_clusters
+                    {
+                        if c + 1 < plan.bitmap_cluster + plan.bitmap_clusters {
+                            c + 1
+                        } else {
+                            0xFFFF_FFFF
+                        }
+                    } else if c == plan.upcase_cluster || c == plan.root_cluster {
+                        0xFFFF_FFFF
+                    } else {
+                        0
+                    };
+                    if val != 0 {
+                        sec_slice[slot * 4..slot * 4 + 4].copy_from_slice(&val.to_le_bytes());
                     }
-                } else if c == plan.upcase_cluster || c == plan.root_cluster {
-                    0xFFFF_FFFF
-                } else {
-                    0
-                };
-                if val != 0 {
-                    fat_sec[slot * 4..slot * 4 + 4].copy_from_slice(&val.to_le_bytes());
                 }
             }
         }
-        io.write_blocks(plan.fat_offset as u64 + s as u64, &fat_sec)?;
+        io.write_blocks(plan.fat_offset as u64 + s as u64, &fat_chunk[..byte_len])?;
+        s += take_secs;
     }
 
     // 3. Allocation-Bitmap (Cluster 2..): alle System-Cluster bis inkl. root_cluster belegt setzen

@@ -113,7 +113,13 @@ pub extern "C" fn applet_mkfs_exfat() -> ! {
         sys_exit(1)
     }
     if rep.words[0] != 0 {
-        let _ = writeln!(out, "[MKFS] {} failed: {}", part, fs_err_str(rep.words[0]));
+        let _ = writeln!(
+            out,
+            "[MKFS] {} failed: {} (code={})",
+            part,
+            fs_err_str(rep.words[0]),
+            rep.words[0]
+        );
         let _ = out.flush_stdout();
         sys_exit(1)
     }

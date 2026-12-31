@@ -238,6 +238,196 @@ def prepare_tampered_boot_image(src_img: Path, dst_img: Path) -> None:
             )
 
 
+def prepare_fgf_tampered_image(src_img: Path, dst_img: Path) -> None:
+    """Kopiert `src_img` nach `dst_img` und kippt 1 Bit in `jetbrains-mono.fgf` (`[TD-45]` `#80`)."""
+    mcopy = shutil.which("mcopy")
+    if not mcopy:
+        raise RuntimeError("mcopy (mtools) fehlt — FGF-Tamper-Negativtest kann nicht ausgeführt werden")
+    shutil.copy2(src_img, dst_img)
+    esp_off = read_gpt_esp_offset(dst_img)
+    part_spec = f"{dst_img}@@{esp_off}"
+
+    with tempfile.TemporaryDirectory(prefix="ferrum-fgf-tamper-") as td:
+        tdir = Path(td)
+        orig_fgf = tdir / "jetbrains-mono.fgf"
+        subprocess.run(
+            [
+                mcopy,
+                "-n",
+                "-i",
+                part_spec,
+                "::/EFI/FERRUM/FONTS/jetbrains-mono.fgf",
+                str(orig_fgf),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        buf = bytearray(orig_fgf.read_bytes())
+        if len(buf) < 80:
+            raise RuntimeError("jetbrains-mono.fgf zu kurz für 1-Bit-Tamper")
+        # 1 Bit mitten im Payload (nach 64-Byte-Header) kippen -> Trailing-CRC-32 ungültig
+        buf[72] ^= 0x01
+        orig_fgf.write_bytes(bytes(buf))
+        subprocess.run(
+            [
+                mcopy,
+                "-o",
+                "-i",
+                part_spec,
+                str(orig_fgf),
+                "::/EFI/FERRUM/FONTS/jetbrains-mono.fgf",
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def _gpt_guid_bytes(guid_str: str) -> bytes:
+    """Konvertiert eine kanonische UUID-Zeichenkette in das 16-Byte-GPT-Mixed-Endian-Format."""
+    parts = guid_str.split("-")
+    p1 = int(parts[0], 16)
+    p2 = int(parts[1], 16)
+    p3 = int(parts[2], 16)
+    p4 = bytes.fromhex(parts[3] + parts[4])
+    return struct.pack("<IHH", p1, p2, p3) + p4
+
+
+def prepare_gpt_test_disk(out_img: Path) -> None:
+    """Erstellt eine 96-MiB-GPT-Testdisk (reines Python) mit `p1` (EFI-SYS) & `p2` (Apple-APFS)."""
+    import zlib
+
+    total_sectors = (96 * 1024 * 1024) // 512
+    last_lba = total_sectors - 1
+    first_usable = 34
+    last_usable = total_sectors - 34
+
+    buf = bytearray(total_sectors * 512)
+
+    # Protective MBR (LBA 0)
+    struct.pack_into("<BBBBBBBBII", buf, 446, 0x00, 0x00, 0x02, 0x00, 0xEE, 0xFF, 0xFF, 0xFF, 1, last_lba)
+    buf[510] = 0x55
+    buf[511] = 0xAA
+
+    # 128 GPT Entries (128 B je Eintrag = 16 KiB = 32 Sektoren)
+    entries = bytearray(128 * 128)
+    efi_guid = _gpt_guid_bytes("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
+    apfs_guid = _gpt_guid_bytes("7C3457EF-0000-11AA-AA11-00306543ECAC")
+
+    def write_entry(idx: int, type_guid: bytes, uniq_id: int, start_lba: int, end_lba: int, name: str) -> None:
+        off = idx * 128
+        entries[off : off + 16] = type_guid
+        entries[off + 16 : off + 32] = struct.pack("<QQ", 0x4645_5252_554D_0000 | uniq_id, 0xA127_8000_0000_0000 | uniq_id)
+        struct.pack_into("<QQQ", entries, off + 32, start_lba, end_lba, 0)
+        name_u16 = name.encode("utf-16le")[:72]
+        entries[off + 56 : off + 56 + len(name_u16)] = name_u16
+
+    # p1: 16 MiB EFI-SYS (LBA 2048..34815), p2: 16 MiB Apple-APFS (LBA 34816..67583)
+    write_entry(0, efi_guid, 1, 2048, 2048 + 32768 - 1, "EFI System")
+    write_entry(1, apfs_guid, 2, 2048 + 32768, 2048 + 65536 - 1, "Apple APFS")
+    entries_crc = zlib.crc32(entries) & 0xFFFF_FFFF
+
+    disk_guid = _gpt_guid_bytes("12345678-9ABC-4DEF-8012-3456789ABCDE")
+
+    def make_hdr(cur_lba: int, bak_lba: int, part_lba: int) -> bytes:
+        h = bytearray(92)
+        struct.pack_into(
+            "<8sIIIIQQQQ16sQIII",
+            h,
+            0,
+            b"EFI PART",
+            0x0001_0000,
+            92,
+            0,
+            0,
+            cur_lba,
+            bak_lba,
+            first_usable,
+            last_usable,
+            disk_guid,
+            part_lba,
+            128,
+            128,
+            entries_crc,
+        )
+        hcrc = zlib.crc32(h) & 0xFFFF_FFFF
+        struct.pack_into("<I", h, 16, hcrc)
+        return bytes(h)
+
+    pri_hdr = make_hdr(1, last_lba, 2)
+    bak_hdr = make_hdr(last_lba, 1, last_lba - 32)
+    buf[512 : 512 + 92] = pri_hdr
+    buf[2 * 512 : 2 * 512 + len(entries)] = entries
+    buf[(last_lba - 32) * 512 : (last_lba - 32) * 512 + len(entries)] = entries
+    buf[last_lba * 512 : last_lba * 512 + 92] = bak_hdr
+
+    out_img.write_bytes(buf)
+
+
+def verify_gpt_and_exfat_host(disk_path: Path) -> tuple[bool, str]:
+    """Prüft die von FerrumOS beschriebene GPT-Disk auf dem Host (CRC32 + optional sgdisk + fsck.exfat)."""
+    import zlib
+
+    sgdisk = shutil.which("sgdisk")
+    fsck_exfat = shutil.which("fsck.exfat")
+    if sgdisk:
+        res = subprocess.run([sgdisk, "-v", str(disk_path)], capture_output=True, text=True)
+        if res.returncode != 0 or "No problems found" not in res.stdout:
+            return False, f"sgdisk -v fehlgeschlagen (rc={res.returncode}): {res.stdout.strip()} {res.stderr.strip()}"
+
+    # Primary & Backup GPT CRC32 direkt in Python prüfen + Partition 3 mit fsck.exfat -n testen
+    file_size = disk_path.stat().st_size
+    last_lba = (file_size // 512) - 1
+    with open(disk_path, "rb") as f:
+        for label, lba in (("primary", 1), ("backup", last_lba)):
+            f.seek(lba * 512)
+            hdr = bytearray(f.read(92))
+            if len(hdr) < 92 or hdr[:8] != b"EFI PART":
+                return False, f"Kein gültiger {label} GPT-Header"
+            stored_hcrc = struct.unpack_from("<I", hdr, 16)[0]
+            struct.pack_into("<I", hdr, 16, 0)
+            calc_hcrc = zlib.crc32(hdr) & 0xFFFF_FFFF
+            if stored_hcrc != calc_hcrc:
+                return False, f"{label} GPT Header CRC mismatch: 0x{stored_hcrc:08X} != 0x{calc_hcrc:08X}"
+            part_lba = struct.unpack_from("<Q", hdr, 72)[0]
+            num_entries, entry_size, stored_ecrc = struct.unpack_from("<III", hdr, 80)
+            f.seek(part_lba * 512)
+            ent_bytes = f.read(num_entries * entry_size)
+            calc_ecrc = zlib.crc32(ent_bytes) & 0xFFFF_FFFF
+            if stored_ecrc != calc_ecrc:
+                return False, f"{label} GPT Entries CRC mismatch: 0x{stored_ecrc:08X} != 0x{calc_ecrc:08X}"
+
+        f.seek(512)
+        hdr = f.read(92)
+        part_lba = struct.unpack_from("<Q", hdr, 72)[0]
+        entry_size = struct.unpack_from("<I", hdr, 84)[0]
+        f.seek(part_lba * 512 + 2 * entry_size)
+        e3 = f.read(entry_size)
+        first_lba, last_lba_p3 = struct.unpack_from("<QQ", e3, 32)
+        if first_lba == 0 or last_lba_p3 <= first_lba:
+            return False, f"GPT-Partition 3 ungültig ({first_lba}..{last_lba_p3})"
+        if fsck_exfat:
+            with tempfile.NamedTemporaryFile(prefix="ferrum-p3-", suffix=".exfat") as tf:
+                f.seek(first_lba * 512)
+                remaining = (last_lba_p3 - first_lba + 1) * 512
+                while remaining > 0:
+                    chunk = f.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        break
+                    tf.write(chunk)
+                    remaining -= len(chunk)
+                tf.flush()
+                res = subprocess.run([fsck_exfat, "-n", tf.name], capture_output=True, text=True)
+                if res.returncode != 0:
+                    return (
+                        False,
+                        f"fsck.exfat -n fehlgeschlagen (rc={res.returncode}): "
+                        f"{res.stdout.strip()} {res.stderr.strip()}",
+                    )
+    return True, "Host GPT-CRC32 + fsck.exfat -n OK"
+
+
 def run_case(
     name: str,
     cmd: list[str],
@@ -308,7 +498,12 @@ def run_case(
                 proc.stdin.write(payload[i : i + 8])
                 proc.stdin.flush()
                 time.sleep(0.015)
-            cmd_deadline = time.monotonic() + 5.0
+            cmd_timeout = (
+                40.0
+                if cmd_line.startswith("install ")
+                else 12.0 if cmd_line.startswith("mkfs.") else 5.0
+            )
+            cmd_deadline = time.monotonic() + cmd_timeout
             cmd_ok = False
             while time.monotonic() < cmd_deadline:
                 text = pump_output()
@@ -1011,6 +1206,160 @@ def main() -> int:
             )
         )
 
+        # 7) A1278 GPT-Write + 5-stufiges WPROT + mkfs.exfat + Host-Verifikation (M14 Phase 2/3/6)
+        v_gpt = tmp / "vars-a1278-gpt-mkfs.fd"
+        b_gpt = tmp / "boot-a1278-gpt-mkfs.img"
+        d_gpt = tmp / "disk-gpt-mkfs.raw"
+        shutil.copy2(ovmf_vars_src, v_gpt)
+        gpt_case_name = "a1278_gpt_mkfs (GPT-Write + WPROT + mkfs.exfat + sgdisk/fsck) -smp 2"
+        if args.filter is None or args.filter.lower() in gpt_case_name.lower():
+            shutil.copy2(img, b_gpt)
+            prepare_gpt_test_disk(d_gpt)
+        c_gpt = base_cmd(v_gpt, None, 2, kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-drive",
+            f"id=sata0,file={d_gpt},format=raw,if=none",
+            "-device",
+            "ide-hd,drive=sata0,bus=ide.0",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+            "-drive",
+            f"if=none,id=bootusb,format=raw,file={b_gpt}",
+            "-device",
+            "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+        ]
+        gpt_cmds: list[tuple[str, list[str]]] = [
+            ("gpt -p sata0", ["EFI-SYS", "Apple-APFS"]),
+            ("gpt -v sata0", ["[GPT-VERIFY]", "status=OK"]),
+            (
+                "gpt sata0 -d 2 --yes-confirm-disk=sata0",
+                ["[GPT-WPROT]", "write-protected"],
+            ),
+            (
+                "gpt sata0 -n 0:0:+32M -t 0700 -c FerrumTest --yes-confirm-disk=sata0",
+                ["[GPT-EDIT] OK sata0 p3:"],
+            ),
+            ("gpt -v sata0", ["[GPT-VERIFY]", "status=OK"]),
+            (
+                "mkfs.exfat -L X sata0p2 --yes-confirm-part=sata0p2",
+                ["[MKFS] sata0p2 failed: read-only filesystem"],
+            ),
+            (
+                "mkfs.exfat -L FerrumOS sata0p3 --yes-confirm-part=sata0p3",
+                ["[MKFS] sata0p3 formatted as exFAT label='FerrumOS'"],
+            ),
+        ]
+        cases.append(
+            (
+                gpt_case_name,
+                c_gpt,
+                ["[KERNEL]", "[USB]", "/boot/efi", *ring3_markers],
+                max(args.timeout, 35.0),
+                ["[PROC-ERR]"],
+                gpt_cmds,
+            )
+        )
+
+        # 8) A1278 SSD-Installer (`install.elf`) + Standalone-Boot direkt von Ziel-SSD ohne USB (M14 Phase 4/6)
+        v_inst = tmp / "vars-a1278-install.fd"
+        b_inst = tmp / "boot-a1278-install.img"
+        d_ssd = tmp / "disk-install-ssd.raw"
+        shutil.copy2(ovmf_vars_src, v_inst)
+        install_case_name = "a1278_install_ssd (USB->SSD install.elf + Standalone-SSD-Boot) -smp 2"
+        if args.filter is None or args.filter.lower() in install_case_name.lower():
+            shutil.copy2(img, b_inst)
+            with open(d_ssd, "wb") as f:
+                f.truncate(1200 * 1024 * 1024)
+        c_inst = base_cmd(v_inst, None, 2, kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-drive",
+            f"id=sata0,file={d_ssd},format=raw,if=none",
+            "-device",
+            "ide-hd,drive=sata0,bus=ide.0",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+            "-drive",
+            f"if=none,id=bootusb,format=raw,file={b_inst}",
+            "-device",
+            "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+        ]
+        inst_cmds: list[tuple[str, list[str]]] = [
+            (
+                "install sata0 --yes-confirm-disk=sata0 --no-reboot",
+                [
+                    "[INSTALL] ESP /EFI/FerrumOS/ populated (8 utilities, install.elf excluded)",
+                    "[INSTALL] Root partition 'FerrumOS' formatted (exFAT + POSIX skeleton)",
+                    "[INSTALL] OK: FerrumOS installed to sata0",
+                ],
+            ),
+        ]
+        cases.append(
+            (
+                install_case_name,
+                c_inst,
+                ["[KERNEL]", "[USB]", "/boot/efi", *ring3_markers],
+                max(args.timeout, 45.0),
+                ["[PROC-ERR]"],
+                inst_cmds,
+            )
+        )
+
+        # 9) A1278 FGF-v1.0 1-Bit-CRC-Tamper-Negativtest (`[TD-45]` `#80`)
+        v_fgf = tmp / "vars-a1278-fgf-tamper.fd"
+        b_fgf = tmp / "boot-a1278-fgf-tamper.img"
+        shutil.copy2(ovmf_vars_src, v_fgf)
+        fgf_case_name = "a1278_fgf_crc_tamper (FGF-v1.0 1-Bit-CRC-Tamper -> Fallback boot.fgf) -smp 2"
+        if args.filter is None or args.filter.lower() in fgf_case_name.lower():
+            prepare_fgf_tampered_image(img, b_fgf)
+        c_fgf = base_cmd(v_fgf, b_fgf, 2, kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+        ]
+        fgf_required = [
+            "[KERNEL]",
+            "[FGF] loaded boot.fgf",
+            "[SHELL] Ready on COM1",
+        ]
+        fgf_forbidden = [
+            "[FGF] loaded jetbrains-mono.fgf",
+            "[PROC-ERR]",
+            "errors=0",
+        ]
+        fgf_cmds: list[tuple[str, list[str]]] = [
+            (
+                "fonts",
+                [
+                    "[FGF FONTS]",
+                    "errors=2",
+                    "jetbrains-mono.fgf",
+                    "loaded=false",
+                    "crc32=0x00000000",
+                    "boot.fgf",
+                    "loaded=true",
+                ],
+            ),
+        ]
+        cases.append(
+            (
+                fgf_case_name,
+                c_fgf,
+                fgf_required,
+                args.timeout,
+                fgf_forbidden,
+                fgf_cmds,
+            )
+        )
+
         if args.filter is not None:
             flt = args.filter.lower()
             cases = [c for c in cases if flt in c[0].lower()]
@@ -1021,6 +1370,49 @@ def main() -> int:
         failed = 0
         for name, cmd, markers, to_s, forbidden, interactive in cases:
             ok, msg = run_case(name, cmd, markers, to_s, forbidden, interactive)
+            if ok and name == gpt_case_name:
+                host_ok, host_msg = verify_gpt_and_exfat_host(d_gpt)
+                ok = host_ok
+                msg = f"{msg} | {host_msg}"
+            elif ok and name == install_case_name:
+                # Schritt 2: Direkt von der neu installierten SSD OHNE USB-Stick booten!
+                v_ssd = tmp / "vars-a1278-ssd-boot.fd"
+                shutil.copy2(ovmf_vars_src, v_ssd)
+                c_ssd = base_cmd(v_ssd, d_ssd, 2, kvm_args) + [
+                    "-smbios",
+                    "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+                    "-device",
+                    "qemu-xhci,id=xhci",
+                    "-device",
+                    "usb-kbd,bus=xhci.0,port=1",
+                ]
+                ssd_required = [
+                    "[KERNEL]",
+                    "/boot/efi",
+                    "[PROC] discovered 8 utilities",
+                    "[PROC] ring3 selftest OK",
+                    "[SHELL] Ready on COM1",
+                ]
+                ssd_forbidden = [
+                    "[PROC-ERR]",
+                    "[PROC] discovered 9 utilities",
+                    "install.elf verified",
+                ]
+                ssd_cmds: list[tuple[str, list[str]]] = [
+                    ("utils", ["[UTILS] 8 Ring-3 Utility-ELFs", "coreutils", "fsutils"]),
+                    ("ls /", ["boot", "bin", "etc", "root", "var", "mnt"]),
+                    ("install", ["[ERR] Unknown command: 'install'"]),
+                ]
+                ssd_ok, ssd_msg = run_case(
+                    f"{name} [SSD-Boot]",
+                    c_ssd,
+                    ssd_required,
+                    max(args.timeout, 35.0),
+                    ssd_forbidden,
+                    ssd_cmds,
+                )
+                ok = ssd_ok
+                msg = f"{msg} | SSD-Boot: {ssd_msg}"
             status = "PASS" if ok else "FAIL"
             print(f"[{status}] {name}: {msg}")
             results.append((name, ok, msg))

@@ -505,9 +505,13 @@ pub extern "C" fn drv_main() -> ! {
                 };
                 let is_protected = WriteProtectPolicy::is_protected_partition_kind(part.kind)
                     || is_immutable_protected_guid(&part.type_guid);
-                let is_ferrum_test =
-                    part.kind == GptPartitionKind::FerrumTest || part.name_str() == "FERRUM-TEST";
-                if is_protected || (!disk.info.removable && !is_ferrum_test) {
+                let explicit_admin_mkfs = msg.words[1] == 1;
+                let is_ferrum_owned = part.kind == GptPartitionKind::FerrumTest
+                    || part.name_str() == "FERRUM-TEST"
+                    || part.name_str().eq_ignore_ascii_case("FerrumOS");
+                if is_protected
+                    || (!disk.info.removable && !is_ferrum_owned && !explicit_admin_mkfs)
+                {
                     let _ = sys_reply(msg.reply_cap, ERRNO_WRITE_PROTECTED, [0; 5]);
                     continue;
                 }

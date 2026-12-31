@@ -279,6 +279,7 @@ test:
 	cargo test -p ferrum-kernel --lib --no-default-features --features target-a1502
 	cargo test -p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv --lib
 	cargo test -p ferrum-coreutils -p ferrum-shellutils -p ferrum-fsutils -p ferrum-hudutils -p ferrum-hwutils --lib
+	python3 scripts/test_build_fgf_fonts.py
 
 check:
 	cargo fmt --all -- --check

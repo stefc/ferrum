@@ -526,6 +526,13 @@ pub fn install_caps_from_mask(handles: &mut HandleTable, caps_mask: u32) {
         }
         if (caps_mask & CAP_BIT_STORAGE_INSTALL) != 0 {
             r |= crate::proc::handle::RIGHT_INSTALL;
+            let _ = handles.insert_at(
+                ferrum_common::uabi::CAP_DRV_HEAP_POOL,
+                HandleEntry::HeapPool {
+                    max_pages: 4096,
+                    rights: RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
+                },
+            );
         }
         let _ = handles.insert_at(
             CAP_HW,

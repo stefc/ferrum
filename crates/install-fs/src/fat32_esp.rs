@@ -140,16 +140,21 @@ pub fn format_fat32_esp(
     io.write_blocks(6, &bpb)?;
     io.write_blocks(7, &fsinfo)?;
 
-    // 3. Beide FATs nullen und Einträge 0, 1, 2 (Root) setzen
+    // 3. Beide FATs in 32-KiB-Chunks nullen und Einträge 0, 1, 2 (Root) setzen
     let mut fat0 = [0u8; 512];
     fat0[0..4].copy_from_slice(&0x0FFF_FFF8u32.to_le_bytes());
     fat0[4..8].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
     fat0[8..12].copy_from_slice(&FAT32_EOC.to_le_bytes());
+    let zero_chunk = vec![0u8; 32 * 1024];
+    let chunk_secs = (zero_chunk.len() / 512) as u32;
     for f in 0..num_fats {
         let base = (reserved + f * fat_sz) as u64;
         io.write_blocks(base, &fat0)?;
-        for s in 1..fat_sz {
-            io.write_blocks(base + s as u64, &zero)?;
+        let mut s = 1u32;
+        while s < fat_sz {
+            let take = (fat_sz - s).min(chunk_secs);
+            io.write_blocks(base + s as u64, &zero_chunk[..(take as usize) * 512])?;
+            s += take;
         }
     }
 
@@ -173,11 +178,13 @@ pub fn format_fat32_esp(
     })
 }
 
-/// Minimaler FAT32-ESP-Writer (exklusiv für `install.elf`).
+/// Minimaler FAT32-ESP-Writer (exklusiv für `install.elf`) mit In-RAM-FAT-Cache und Multi-Sektor-Bursts.
 pub struct Fat32EspWriter<'a> {
     io: &'a mut dyn PartitionIo,
     bpb: Fat32Bpb,
     next_alloc_hint: u32,
+    fat_cache: Vec<u8>,
+    fat_dirty: bool,
 }
 
 impl<'a> Fat32EspWriter<'a> {
@@ -212,6 +219,17 @@ impl<'a> Fat32EspWriter<'a> {
             return Err(FsError::CorruptBpbOrHeader);
         }
         let total_clusters = (total_sectors - data_start) / spc;
+        let fat_bytes = (fat_sz as usize) * 512;
+        let mut fat_cache = vec![0u8; fat_bytes];
+        let chunk_secs = 64u32;
+        let mut s = 0u32;
+        while s < fat_sz {
+            let take = (fat_sz - s).min(chunk_secs);
+            let off = (s as usize) * 512;
+            let len = (take as usize) * 512;
+            io.read_blocks(reserved as u64 + s as u64, &mut fat_cache[off..off + len])?;
+            s += take;
+        }
         Ok(Self {
             io,
             bpb: Fat32Bpb {
@@ -226,6 +244,8 @@ impl<'a> Fat32EspWriter<'a> {
                 total_clusters,
             },
             next_alloc_hint: 3,
+            fat_cache,
+            fat_dirty: false,
         })
     }
 
@@ -235,42 +255,35 @@ impl<'a> Fat32EspWriter<'a> {
 
     fn read_fat_entry(&mut self, cluster: u32) -> Result<u32, FsError> {
         let off = cluster as usize * 4;
-        let sec_idx = off / 512;
-        let in_sec = off % 512;
-        let mut sec = [0u8; 512];
-        self.io
-            .read_blocks(self.bpb.reserved_sectors as u64 + sec_idx as u64, &mut sec)?;
+        if off + 4 > self.fat_cache.len() {
+            return Err(FsError::OutOfBounds);
+        }
         Ok(u32::from_le_bytes([
-            sec[in_sec],
-            sec[in_sec + 1],
-            sec[in_sec + 2],
-            sec[in_sec + 3],
+            self.fat_cache[off],
+            self.fat_cache[off + 1],
+            self.fat_cache[off + 2],
+            self.fat_cache[off + 3],
         ]) & 0x0FFF_FFFF)
     }
 
     fn write_fat_entry(&mut self, cluster: u32, val: u32) -> Result<(), FsError> {
         let off = cluster as usize * 4;
-        let sec_idx = off / 512;
-        let in_sec = off % 512;
-        let mut sec = [0u8; 512];
-        for f in 0..self.bpb.num_fats {
-            let lba =
-                (self.bpb.reserved_sectors + f * self.bpb.fat_size_sectors) as u64 + sec_idx as u64;
-            self.io.read_blocks(lba, &mut sec)?;
-            let old = u32::from_le_bytes([
-                sec[in_sec],
-                sec[in_sec + 1],
-                sec[in_sec + 2],
-                sec[in_sec + 3],
-            ]);
-            let merged = (old & 0xF000_0000) | (val & 0x0FFF_FFFF);
-            sec[in_sec..in_sec + 4].copy_from_slice(&merged.to_le_bytes());
-            self.io.write_blocks(lba, &sec)?;
+        if off + 4 > self.fat_cache.len() {
+            return Err(FsError::OutOfBounds);
         }
+        let old = u32::from_le_bytes([
+            self.fat_cache[off],
+            self.fat_cache[off + 1],
+            self.fat_cache[off + 2],
+            self.fat_cache[off + 3],
+        ]);
+        let merged = (old & 0xF000_0000) | (val & 0x0FFF_FFFF);
+        self.fat_cache[off..off + 4].copy_from_slice(&merged.to_le_bytes());
+        self.fat_dirty = true;
         Ok(())
     }
 
-    fn alloc_cluster(&mut self) -> Result<u32, FsError> {
+    fn alloc_cluster_raw(&mut self) -> Result<u32, FsError> {
         let max_c = self.bpb.total_clusters + 2;
         let mut c = self.next_alloc_hint.max(2);
         for _ in 0..self.bpb.total_clusters {
@@ -280,13 +293,18 @@ impl<'a> Fat32EspWriter<'a> {
             if self.read_fat_entry(c)? == 0 {
                 self.write_fat_entry(c, FAT32_EOC)?;
                 self.next_alloc_hint = c + 1;
-                let zero = vec![0u8; self.bpb.cluster_bytes()];
-                self.write_cluster(c, &zero)?;
                 return Ok(c);
             }
             c += 1;
         }
         Err(FsError::DiskFull)
+    }
+
+    fn alloc_cluster(&mut self) -> Result<u32, FsError> {
+        let c = self.alloc_cluster_raw()?;
+        let zero = vec![0u8; self.bpb.cluster_bytes()];
+        self.write_cluster(c, &zero)?;
+        Ok(c)
     }
 
     fn free_chain(&mut self, mut cluster: u32) -> Result<(), FsError> {
@@ -554,26 +572,42 @@ impl<'a> Fat32EspWriter<'a> {
         let (parent, leaf) = split_parent_leaf(path).ok_or(FsError::InvalidFileName)?;
         let dir_c = self.mkdir_p(parent)?;
 
-        // Daten-Cluster-Kette schreiben
+        // Daten-Cluster-Kette im RAM-FAT allozieren und zusammenhängende Runs in 32-KiB-Bursts schreiben
         let cb = self.bpb.cluster_bytes();
         let mut first_c = 0u32;
         if !data.is_empty() {
             let need_c = data.len().div_ceil(cb);
+            let mut chain = Vec::with_capacity(need_c);
             let mut prev = 0u32;
-            for i in 0..need_c {
-                let c = self.alloc_cluster()?;
+            for _ in 0..need_c {
+                let c = self.alloc_cluster_raw()?;
                 if first_c == 0 {
                     first_c = c;
                 }
                 if prev != 0 {
                     self.write_fat_entry(prev, c)?;
                 }
-                let mut cbuf = vec![0u8; cb];
-                let off = i * cb;
-                let take = (data.len() - off).min(cb);
-                cbuf[..take].copy_from_slice(&data[off..off + take]);
-                self.write_cluster(c, &cbuf)?;
+                chain.push(c);
                 prev = c;
+            }
+            let max_burst_clusters = ((32 * 1024) / cb).max(1);
+            let mut i = 0usize;
+            while i < chain.len() {
+                let start_c = chain[i];
+                let mut run = 1usize;
+                while i + run < chain.len()
+                    && run < max_burst_clusters
+                    && chain[i + run] == start_c + run as u32
+                {
+                    run += 1;
+                }
+                let mut burst = vec![0u8; run * cb];
+                let off = i * cb;
+                let take = (data.len() - off).min(burst.len());
+                burst[..take].copy_from_slice(&data[off..off + take]);
+                self.io
+                    .write_blocks(self.bpb.cluster_to_lba(start_c), &burst)?;
+                i += run;
             }
         }
 
@@ -623,11 +657,28 @@ impl<'a> Fat32EspWriter<'a> {
             Err(e) => return Err(e),
         };
         self.write_file("/EFI/BOOT/BOOTX64.EFI", new_bootx64)?;
-        self.io.flush()?;
+        self.flush()?;
         Ok(outcome)
     }
 
     pub fn flush(&mut self) -> Result<(), FsError> {
+        if self.fat_dirty {
+            let chunk_secs = 64u32;
+            let fat_sz = self.bpb.fat_size_sectors;
+            for f in 0..self.bpb.num_fats {
+                let base = (self.bpb.reserved_sectors + f * fat_sz) as u64;
+                let mut s = 0u32;
+                while s < fat_sz {
+                    let take = (fat_sz - s).min(chunk_secs);
+                    let off = (s as usize) * 512;
+                    let len = (take as usize) * 512;
+                    self.io
+                        .write_blocks(base + s as u64, &self.fat_cache[off..off + len])?;
+                    s += take;
+                }
+            }
+            self.fat_dirty = false;
+        }
         self.io.flush()
     }
 }

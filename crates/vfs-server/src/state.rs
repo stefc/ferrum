@@ -65,7 +65,7 @@ impl VfsServerState {
         peer_shm_ptr: *mut u8,
     ) -> Result<(FsVolumeStats, MountMode), FsError> {
         let mp = resolve_canonical_path(mountpoint);
-        if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
+        if self.mounts.iter().any(|m| m.mountpoint == mp) {
             return Err(FsError::AlreadyExists);
         }
         if self.mounts.len() >= MAX_MOUNTS {
@@ -105,7 +105,7 @@ impl VfsServerState {
         };
 
         if actual_mode == MountMode::ReadWrite {
-            unlock_storage_part_rw(&part)?;
+            unlock_storage_part_rw(&part, false)?;
         }
 
         self.mounts.push(MountEntry {
@@ -134,7 +134,7 @@ impl VfsServerState {
             .ok_or(FsError::NotFound)?;
 
         let mp = resolve_canonical_path(mountpoint);
-        if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
+        if self.mounts.iter().any(|m| m.mountpoint == mp) {
             return Err(FsError::AlreadyExists);
         }
         let rw_allowed = mp != "/boot/efi"
@@ -591,6 +591,7 @@ impl VfsServerState {
         Ok(data.len() as u64)
     }
 
+    #[inline(never)]
     pub fn mkfs_exfat(
         &mut self,
         part_spec: &str,
@@ -617,7 +618,7 @@ impl VfsServerState {
         if (part.flags & PART_FLAG_IS_PROTECTED) != 0 || (part.flags & PART_FLAG_IS_ESP) != 0 {
             return Err(FsError::WriteProtected);
         }
-        unlock_storage_part_rw(&part)?;
+        unlock_storage_part_rw(&part, true)?;
 
         let mut io = StorageIpcPartitionIo {
             peer_shm_ptr,

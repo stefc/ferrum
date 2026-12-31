@@ -80,7 +80,8 @@ ist jedoch darauf ausgelegt, das System schrittweise auf weitere Legacy-MacBooks
 
 Details zur Hardware-Strategie findest du in [`docs/arch/hardware-targets.md`](docs/arch/hardware-targets.md);
 die Dateisystem-Hierarchie ist in [`docs/arch/filesystem-hierarchy.md`](docs/arch/filesystem-hierarchy.md)
-dokumentiert.
+und das deutsche Benutzerhandbuch (Shell-Befehle, Shortcuts, `:vim` & SSD-Installation) in
+[`docs/manual/README.md`](docs/manual/README.md) dokumentiert.
 
 > **Sicherheitshinweis:** Beim Testen auf echter Hardware ausschließlich auf **eigene Test-Medien** (USB-Stick
 > oder dedizierte Testpartition) schreiben – das produktive macOS-Volume bleibt unangetastet.

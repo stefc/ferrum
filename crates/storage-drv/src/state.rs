@@ -1093,7 +1093,9 @@ impl StorageServerState {
                     || is_immutable_protected_guid(&p.type_guid);
                 let is_ferrum_test =
                     p.kind == GptPartitionKind::FerrumTest || p.name_str() == "FERRUM-TEST";
-                let rw_allowed = !is_protected && (d.info.removable || is_ferrum_test);
+                let is_ferrum_root = p.name_str().eq_ignore_ascii_case("FerrumOS");
+                let rw_allowed =
+                    !is_protected && (d.info.removable || is_ferrum_test || is_ferrum_root);
                 let mut flags = 0u16;
                 if d.info.removable {
                     flags |= PART_FLAG_REMOVABLE;

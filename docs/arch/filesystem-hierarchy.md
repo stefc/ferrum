@@ -50,5 +50,5 @@ als leere Ordner auf der `exFAT`-Partition anzulegen:
 
 Unabhängig vom Mountpoint bleiben macOS- und Firmware-Partitionen (`Apple-APFS`, `Apple-HFS+`,
 `Apple-CoreStorage`, `Apple-Boot`, `EFI-System`) in `storage-drv.elf` unveränderlich schreibgeschützt
-(`ERRNO_WRITE_PROTECTED`). `mkfs.exfat` lehnt Whole-Disk-Ziele (z. B. `ahci0`), aktiv gemountete Partitionen
+(`ERRNO_WRITE_PROTECTED`). `mkfs.exfat` lehnt Whole-Disk-Ziele (z. B. `sata0`), aktiv gemountete Partitionen
 sowie jede `WPROT`-geschützte Partition ab, bevor ein einziger Sektor beschrieben wird.
