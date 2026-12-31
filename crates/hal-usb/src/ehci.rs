@@ -45,7 +45,6 @@ const STS_HSE: u32 = 1 << 4;
 #[cfg(feature = "storage")]
 const STS_IAA: u32 = 1 << 5;
 const STS_HCHALTED: u32 = 1 << 12;
-#[cfg(feature = "storage")]
 const STS_ASS: u32 = 1 << 15;
 const STS_ACK_MASK: u32 = 0x3F;
 
@@ -363,6 +362,11 @@ pub struct EhciDiag {
     pub first_err_step: &'static str,
     pub legsup_after: u32,
     pub pci_cmd: u16,
+    pub dma_phys: u32,
+    pub async_list_addr: u32,
+    pub ep0_ok_count: u32,
+    pub first_err_req: u32,
+    pub first_err_cur_qtd: u32,
 }
 
 #[cfg(feature = "storage")]
@@ -437,6 +441,9 @@ pub struct EhciController {
     first_err_step: &'static str,
     legsup_after: u32,
     pci_cmd: u16,
+    ep0_ok_count: u32,
+    first_err_req: u32,
+    first_err_cur_qtd: u32,
 }
 
 impl EhciController {
@@ -616,6 +623,9 @@ impl EhciController {
             first_err_step: "",
             legsup_after: 0,
             pci_cmd: 0,
+            ep0_ok_count: 0,
+            first_err_req: 0,
+            first_err_cur_qtd: 0,
         })
     }
 
@@ -657,6 +667,7 @@ impl EhciController {
         let frindex = unsafe { mmio_read32(self.op_base + OP_FRINDEX) };
         let usbsts = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
         let usbcmd = unsafe { mmio_read32(self.op_base + OP_USBCMD) };
+        let async_list_addr = unsafe { mmio_read32(self.op_base + OP_ASYNCLISTADDR) };
         EhciDiag {
             hccparams: self.hccparams,
             portsc,
@@ -670,6 +681,11 @@ impl EhciController {
             first_err_step: self.first_err_step,
             legsup_after: self.legsup_after,
             pci_cmd: self.pci_cmd,
+            dma_phys: self.dma_phys,
+            async_list_addr,
+            ep0_ok_count: self.ep0_ok_count,
+            first_err_req: self.first_err_req,
+            first_err_cur_qtd: self.first_err_cur_qtd,
         }
     }
 
@@ -886,6 +902,23 @@ impl UsbHostController for EhciController {
             return Err(UsbError::BufferTooSmall);
         }
 
+        // Async Schedule sauber pausieren (CMD_ASE=0 -> STS_ASS==0), bevor qTDs & transfer_qh
+        // neu beschrieben werden (verhindert Hardware-QH-Cache-Races auf NVIDIA MCP79 / A1181!).
+        unsafe {
+            let cmd = mmio_read32(self.op_base + OP_USBCMD);
+            if (cmd & CMD_ASE) != 0 {
+                mmio_write32(self.op_base + OP_USBCMD, cmd & !CMD_ASE);
+                let _ = mmio_read32(self.op_base + OP_USBCMD);
+                for _ in 0..200 {
+                    if (mmio_read32(self.op_base + OP_USBSTS) & STS_ASS) == 0 {
+                        break;
+                    }
+                    plat.stall_us(100);
+                }
+            }
+            mmio_write32(self.op_base + OP_USBSTS, STS_USBINT | STS_USBERRINT);
+        }
+
         let setup_cpu = (self.dma_cpu + OFF_SETUP_BUF as u64) as usize as *mut u8;
         let setup_phys = self.dma_phys + OFF_SETUP_BUF as u32;
         let data_cpu = (self.dma_cpu + OFF_DATA_BUF as u64) as usize as *mut u8;
@@ -928,7 +961,10 @@ impl UsbHostController for EhciController {
             unsafe {
                 *q = EhciQtd {
                     next_qtd: next_p,
-                    alt_next_qtd: LINK_TERMINATE,
+                    // EHCI 1.0 §4.10.2: Bei Short-Packet auf Control-DATA (z. B. GET_DESCRIPTOR(8)
+                    // bei High-Speed MaxPacket=64 auf NVIDIA MCP79/A1181 oder kurzen Strings)
+                    // muss der Controller über `alt_next_qtd` trotzdem die STATUS-qTD ausführen!
+                    alt_next_qtd: next_p,
                     token: build_qtd_token(pid, true, xfer_len as u16, false),
                     buffer: [data_phys, 0, 0, 0, 0],
                     buffer_hi: [0; 5],
@@ -963,24 +999,30 @@ impl UsbHostController for EhciController {
 
         let (ep_chars, ep_caps) = build_qh_ep_words(route, dev_addr, speed, max_packet0);
 
+        let reclaim_phys = self.dma_phys + OFF_RECLAIM_QH as u32;
+        let transfer_phys = self.dma_phys + OFF_TRANSFER_QH as u32;
+        let reclaim_qh = (self.dma_cpu + OFF_RECLAIM_QH as u64) as usize as *mut EhciQh;
         let transfer_qh = (self.dma_cpu + OFF_TRANSFER_QH as u64) as usize as *mut EhciQh;
         unsafe {
+            // Reclaim-Head -> Transfer-QH -> Reclaim-Head Ringinvariante immer sicherstellen.
+            (*reclaim_qh).horizontal_link = transfer_phys | LINK_TYPE_QH;
+            (*transfer_qh).horizontal_link = reclaim_phys | LINK_TYPE_QH;
             (*transfer_qh).ep_chars = ep_chars;
             (*transfer_qh).ep_caps = ep_caps;
             (*transfer_qh).current_qtd = 0;
             (*transfer_qh).alt_next_qtd = LINK_TERMINATE;
-            (*transfer_qh).token = 0;
             (*transfer_qh).buffer = [0; 5];
             (*transfer_qh).buffer_hi = [0; 5];
             (*transfer_qh).next_qtd = self.qtd_phys(0);
+            (*transfer_qh).token = 0;
             cache_flush_range(self.dma_cpu, 4096);
 
-            // Async Schedule erst bei Bedarf einschalten (Linux-ehci-hcd.c-Verhalten).
+            // Async Schedule frisch ab Reclaim-Head starten.
+            mmio_write32(self.op_base + OP_ASYNCLISTADDR, reclaim_phys);
+            let _ = mmio_read32(self.op_base + OP_ASYNCLISTADDR);
             let cmd = mmio_read32(self.op_base + OP_USBCMD);
-            if (cmd & (CMD_RS | CMD_ASE)) != (CMD_RS | CMD_ASE) {
-                mmio_write32(self.op_base + OP_USBCMD, cmd | CMD_RS | CMD_ASE);
-                let _ = mmio_read32(self.op_base + OP_USBCMD);
-            }
+            mmio_write32(self.op_base + OP_USBCMD, cmd | CMD_RS | CMD_ASE);
+            let _ = mmio_read32(self.op_base + OP_USBCMD);
         }
 
         // Auf Abschluss der Status-qTD warten (mit sofortigem HSE/HCHalted-Abbruch & First-Error-Freeze!).
@@ -1025,8 +1067,45 @@ impl UsbHostController for EhciController {
             plat.stall_us(1_000);
         }
 
-        // Transfer-QH wieder entkoppeln.
+        // Diagnose-Snapshot VOR dem Abschalten von CMD_ASE erfassen!
+        let sts_mid = unsafe { mmio_read32(self.op_base + OP_USBSTS) };
+        let (diag_tok, cur_qtd_snap) = if !completed {
+            unsafe {
+                cache_flush_range(
+                    self.dma_cpu + OFF_TRANSFER_QH as u64,
+                    core::mem::size_of::<EhciQh>(),
+                );
+                let cq = core::ptr::read_volatile(&(*transfer_qh).current_qtd);
+                let dt = if err_token == 0 {
+                    let qh_b = core::ptr::read_volatile(&(*transfer_qh).token) & 0xFF;
+                    let se_b = core::ptr::read_volatile(&(*setup_qtd).token) & 0xFF;
+                    let d_b = data_qtd_idx
+                        .map(|di| core::ptr::read_volatile(&(*self.qtd_ptr(di)).token) & 0xFF)
+                        .unwrap_or(0);
+                    let st_b = core::ptr::read_volatile(&(*status_qtd).token) & 0xFF;
+                    (qh_b << 24) | (se_b << 16) | (d_b << 8) | st_b
+                } else {
+                    err_token
+                };
+                (dt, cq)
+            }
+        } else {
+            (0, 0)
+        };
+
+        // Async Schedule sauber anhalten, dann Transfer-QH entkoppeln.
         unsafe {
+            let cmd = mmio_read32(self.op_base + OP_USBCMD);
+            if (cmd & CMD_ASE) != 0 {
+                mmio_write32(self.op_base + OP_USBCMD, cmd & !CMD_ASE);
+                let _ = mmio_read32(self.op_base + OP_USBCMD);
+                for _ in 0..100 {
+                    if (mmio_read32(self.op_base + OP_USBSTS) & STS_ASS) == 0 {
+                        break;
+                    }
+                    plat.stall_us(100);
+                }
+            }
             (*transfer_qh).next_qtd = LINK_TERMINATE;
             (*transfer_qh).token = QTD_STATUS_HALTED;
             cache_flush_range(
@@ -1036,12 +1115,14 @@ impl UsbHostController for EhciController {
         }
 
         if !completed {
-            let sts_snap = if halted_sts != 0 {
-                halted_sts
-            } else {
-                unsafe { mmio_read32(self.op_base + OP_USBSTS) }
-            };
-            self.record_first_err("ep0", sts_snap, err_token);
+            let sts_snap = if halted_sts != 0 { halted_sts } else { sts_mid };
+            if self.first_err_step.is_empty() {
+                self.first_err_req = ((dev_addr as u32) << 24)
+                    | ((setup.b_request as u32) << 16)
+                    | (setup.w_length as u32);
+                self.first_err_cur_qtd = cur_qtd_snap;
+            }
+            self.record_first_err("ep0", sts_snap, diag_tok);
             if halted_sts != 0 {
                 return Err(UsbError::ControllerHalted);
             }
@@ -1060,6 +1141,7 @@ impl UsbHostController for EhciController {
             return Err(UsbError::Stall);
         }
 
+        self.ep0_ok_count = self.ep0_ok_count.saturating_add(1);
         let transferred = if let Some(di) = data_qtd_idx {
             let d_tok = unsafe { core::ptr::read_volatile(&(*self.qtd_ptr(di)).token) };
             let remaining = ((d_tok >> 16) & 0x7FFF) as usize;
@@ -1445,10 +1527,16 @@ impl UsbHostController for EhciController {
             plat.stall_us(if poll_idx < 20 { 10 } else { 100 });
         }
 
-        // QH sauber aus Async-Liste aushängen (mit Doorbell-Wait nur bei aktivem Async Schedule;
-        // max. 1,5 ms > 1 voller 1-ms-USB-Frame vermeidet 5-ms-Stalls bei MCP79-IAA-Quirk).
+        // QH sauber aus Async-Liste aushängen und den 2-QH-Control-Ring
+        // (`reclaim_qh -> transfer_qh -> reclaim_qh`) wiederherstellen!
+        // (Mit Doorbell-Wait nur bei aktivem Async Schedule; max. 1,5 ms > 1 voller
+        // 1-ms-USB-Frame vermeidet 5-ms-Stalls bei MCP79-IAA-Quirk.)
+        let transfer_phys = self.dma_phys + OFF_TRANSFER_QH as u32;
         unsafe {
-            core::ptr::write_volatile(&mut (*head_qh).horizontal_link, head_phys | LINK_TYPE_QH);
+            core::ptr::write_volatile(
+                &mut (*head_qh).horizontal_link,
+                transfer_phys | LINK_TYPE_QH,
+            );
             cache_flush_range(head_qh as usize as u64, 64);
             if (mmio_read32(self.op_base + OP_USBSTS) & STS_ASS) != 0 {
                 mmio_write32(self.op_base + OP_USBSTS, STS_IAA);
@@ -1606,6 +1694,9 @@ mod tests {
             first_err_step: "",
             legsup_after: 0,
             pci_cmd: 0,
+            ep0_ok_count: 0,
+            first_err_req: 0,
+            first_err_cur_qtd: 0,
         };
         hc.bulk_pairs[0] = EhciBulkPairSlot {
             active: true,
@@ -1635,8 +1726,15 @@ mod tests {
         );
         let qh = unsafe { *(pair_page.0.as_ptr() as *const EhciQh) };
         let qtd = unsafe { *(pair_page.0.as_ptr().add(0x100) as *const EhciQtd) };
+        let reclaim_qh = unsafe { *(main_page.0.as_ptr() as *const EhciQh) };
         assert_eq!(qh.next_qtd, fake_pair_dma + 0x100);
         assert_eq!(qtd.buffer[0], fake_data_dma as u32);
+        // Nach bulk_transfer MUSS reclaim_qh wieder auf transfer_qh zeigen (nicht auf sich selbst!),
+        // sonst scheitert jeder spätere EP0-Control-Transfer / Hotplug-Rescan auf diesem EHCI!
+        assert_eq!(
+            reclaim_qh.horizontal_link,
+            (fake_main_dma + OFF_TRANSFER_QH as u32) | LINK_TYPE_QH
+        );
     }
 
     #[test]

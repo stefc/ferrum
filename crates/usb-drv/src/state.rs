@@ -179,13 +179,14 @@ impl UsbServerState {
                 continue;
             };
             // Root-Port-Verbindungsmaske VOR der Enumeration festhalten, damit spät
-            // nachkommende Geräte (die erst während der Enumeration anderer Ports
-            // `CCS=1` erreichen) beim ersten `UsbHotplugCheck` automatisch nachgescannt werden!
-            let mut mask = 0u32;
+            // nachkommende xHCI-Geräte (A1502) beim ersten Hotplug-Tick nachgescannt werden;
+            // während der Enumeration an OHCI-Companions übergebene EHCI-Ports (A1181) werden
+            // danach sauber ausgeblendet, damit kein falscher Hotplug-Rescan ausgelöst wird!
+            let mut mask_before = 0u32;
             let pc = hc.as_ctrl().port_count().min(32);
             for p in 1..=pc {
                 if hc.as_ctrl().port_status(p).connected {
-                    mask |= 1u32 << (p - 1);
+                    mask_before |= 1u32 << (p - 1);
                 }
             }
 
@@ -194,6 +195,15 @@ impl UsbServerState {
             let mut next_addr = self.next_usb_addr.clamp(1, 127);
             enumerate_root_ports_into(hc.as_ctrl_mut(), &mut next_addr, plat, &mut inventory);
             self.next_usb_addr = next_addr;
+
+            let mut companion_mask_after = 0u32;
+            for p in 1..=pc {
+                if hc.as_ctrl().port_status(p).owner_companion {
+                    companion_mask_after |= 1u32 << (p - 1);
+                }
+            }
+            let mask =
+                ferrum_usb_drv::compute_initial_root_conn_mask(mask_before, companion_mask_after);
 
             let _ = hc.as_ctrl_mut().ack_interrupts();
             if spec.irq_cap_slot != 0 && spec.irq_cap_slot != u8::MAX {
@@ -361,6 +371,23 @@ impl UsbServerState {
                 hc.inventory.companion_handoffs,
                 hc.inventory.failed_ports,
             );
+            if hc.inventory.failed_ports > 0 {
+                if let ActiveHc::Ehci(ref ehci) = hc.hc {
+                    let d = ehci.debug_diag(1);
+                    let _ = writeln!(
+                        out,
+                        "    [EHCI-DIAG] step='{}' sts=0x{:X} tok=0x{:X} ok={} req=0x{:08X} cq=0x{:X} dma=0x{:X} async=0x{:X}",
+                        d.first_err_step,
+                        d.first_err_sts,
+                        d.first_err_tok,
+                        d.ep0_ok_count,
+                        d.first_err_req,
+                        d.first_err_cur_qtd,
+                        d.dma_phys,
+                        d.async_list_addr,
+                    );
+                }
+            }
             for d in hc.inventory.as_slice() {
                 let mut rbuf = [0u8; 24];
                 let rpath = format_route_path(d.route, &mut rbuf);

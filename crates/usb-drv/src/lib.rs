@@ -49,6 +49,16 @@ pub fn format_route_path(route: UsbRouteInfo, buf: &mut [u8; 24]) -> &str {
     core::str::from_utf8(&buf[..written]).unwrap_or("P?")
 }
 
+/// Berechnet die initiale `last_root_conn_mask` nach der Boot-Enumeration:
+/// - Behält die vor der Enumeration beobachteten Ports bei, damit spät nachkommende
+///   xHCI-Geräte (z. B. A1502-Topcase, das erst während der Enumeration `CCS=1` erreicht)
+///   beim ersten `UsbHotplugCheck` nachgescannt werden.
+/// - Entfernt Ports, die während der Enumeration per EHCI-Companion-Handoff (`owner_companion`)
+///   an OHCI übergeben wurden (A1181 MCP79), damit kein falscher Hotplug-Rescan ausgelöst wird.
+pub const fn compute_initial_root_conn_mask(mask_before: u32, companion_mask_after: u32) -> u32 {
+    mask_before & !companion_mask_after
+}
+
 /// Bildet einen optionalen [`UsbError`] auf den kompakten `UsbDiagSnapshot`-Fehlercode ab.
 pub const fn usb_error_to_diag_code(err: Option<UsbError>) -> u8 {
     match err {
@@ -87,6 +97,19 @@ mod tests {
         tiered.depth = 3;
         tiered.route_string = 1 | (4 << 4) | (2 << 8);
         assert_eq!(format_route_path(tiered, &mut buf), "P2.1.4.2");
+    }
+
+    #[test]
+    fn initial_root_conn_mask_keeps_late_xhci_and_ignores_ehci_companion_handoffs() {
+        // A1502 xHCI: Stick an P1 vor Enum, Topcase an P4 erscheint erst nach Enum (kein Companion).
+        let a1502_initial = compute_initial_root_conn_mask(0b0001, 0);
+        let a1502_after = 0b1001;
+        assert_ne!(a1502_initial, a1502_after);
+
+        // A1181 EHCI: P2/P3 (FS) + P4/P5 (HS) vor Enum; P2/P3 gehen an OHCI-Companion.
+        let a1181_initial = compute_initial_root_conn_mask(0b11110, 0b00110);
+        let a1181_after = 0b11000;
+        assert_eq!(a1181_initial, a1181_after);
     }
 
     #[test]
