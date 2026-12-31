@@ -992,10 +992,16 @@ pub(crate) fn init_pci_and_usb(
     plat: &mut KernelHalPlatform,
     audio_ctx: &mut drivers::audio_client::AudioDriverClient,
     tty_srv: &mut tty::TtySessionServer,
-    mut on_progress: impl FnMut(&mut ferrum_common::BootAnimState, u64),
+    mut on_progress: impl FnMut(&mut ferrum_common::BootAnimState, u64, &str),
 ) {
     use ferrum_hal::bus::pci::{EcamWindow, HybridPciBus};
     use ferrum_hal::bus::pci_scan::{scan_bus_hierarchy, ProtectedBdfs};
+
+    on_progress(
+        &mut rt.anim_state,
+        crate::platform::read_tsc(),
+        "Scanning PCIe fabric...",
+    );
 
     let mut protected = ProtectedBdfs::new();
     protected.push(0, rt.hud.gpu_info.dev, rt.hud.gpu_info.func);
@@ -1077,12 +1083,14 @@ pub(crate) fn init_pci_and_usb(
     let anim_state = &mut rt.anim_state;
     let mut last_tick_tsc = crate::platform::read_tsc();
     let tick_gap_ticks = rt.tsc_hz / 80; // max. ~80 Hz GOP-Update während USB-Init
+    let mut cur_sub = "Enumerating USB (Ring 3)...";
+    on_progress(anim_state, last_tick_tsc, cur_sub);
     let mut pump_audio = || {
         let _ = audio_ctx.pump(12);
         let now = crate::platform::read_tsc();
         if tick_gap_ticks == 0 || now.wrapping_sub(last_tick_tsc) >= tick_gap_ticks {
             last_tick_tsc = now;
-            on_progress(anim_state, now);
+            on_progress(anim_state, now, cur_sub);
         }
     };
     pump_audio();
@@ -1098,12 +1106,18 @@ pub(crate) fn init_pci_and_usb(
         crate::services::BootStage::UsbEnum,
         crate::platform::read_tsc(),
     );
+
+    cur_sub = "Probing storage (Ring 3)...";
+    on_progress(anim_state, crate::platform::read_tsc(), cur_sub);
+    let mut pump_storage = || {
+        let _ = audio_ctx.pump(12);
+    };
     rt.storage = drivers::storage::init_all(
         &rt.pci_devs,
         &rt.pci_bus,
         &mut rt.usb,
         plat,
-        &mut pump_audio,
+        &mut pump_storage,
     );
     crate::services::BOOT_STAGE_TIMELINE.lock().record(
         crate::services::BootStage::Storage,
@@ -1113,7 +1127,13 @@ pub(crate) fn init_pci_and_usb(
         serial_write_str(line);
         tty_srv.push_log_str(line);
     });
-    pump_audio();
+    let _ = audio_ctx.pump(12);
+
+    on_progress(
+        anim_state,
+        crate::platform::read_tsc(),
+        "Mounting boot ESP (VFS)...",
+    );
     crate::fs::automount::auto_mount_boot_esp(
         &mut rt.vfs,
         &mut rt.storage,
@@ -1124,7 +1144,7 @@ pub(crate) fn init_pci_and_usb(
             tty_srv.push_log_str(line);
         },
     );
-    pump_audio();
+    let _ = audio_ctx.pump(12);
     crate::services::BOOT_STAGE_TIMELINE.lock().record(
         crate::services::BootStage::AutoMount,
         crate::platform::read_tsc(),
@@ -1132,6 +1152,11 @@ pub(crate) fn init_pci_and_usb(
     // M11 Ring-3-Auto-Discovery & Boot-Selbsttest: alle signierten `/boot/efi/EFI/FERRUM/*.elf`
     // einmalig verifizieren (`VerifiedElfCache`), per `__discover` registrieren und `mem` + `date`
     // (kalt & Parked-Warm-Rebirth) ausführen.
+    on_progress(
+        anim_state,
+        crate::platform::read_tsc(),
+        "Discovering Ring-3 utilities...",
+    );
     crate::shell::proc_cmds::boot_discover_and_selftest_utilities(
         &mut rt.vfs,
         &mut rt.storage,
@@ -1143,7 +1168,7 @@ pub(crate) fn init_pci_and_usb(
             tty_srv.push_log_str(line);
         },
     );
-    pump_audio();
+    let _ = audio_ctx.pump(12);
 
     if !rt.usb.boot_summary.is_empty() {
         serial_write_str(&rt.usb.boot_summary);

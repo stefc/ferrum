@@ -796,8 +796,11 @@ impl XhciController {
         }
 
         // Echte Intel-xHCI-Controller (8086:9CB1 / 8086:1E31) benötigen nach HCRST
-        // Port Power (PP=1) und Debounce-Zeit. Nur voll 100 ms warten, wenn Ports neu
-        // bestromt wurden; sonst mit Early-Exit in 10-ms-Schritten pollen (verhindert Progressbar-Ruckeln).
+        // Port Power (PP=1) und Debounce-Zeit. Nicht beim allerersten `CCS=1` abbrechen:
+        // Auf A1502 meldet ein externer USB-Stick oft schon nach 10 ms `CCS=1`, während
+        // das interne Apple-Topcase (`05AC:0273`) am USB-2-Port erst nach ~30–60 ms folgt.
+        // Deshalb mindestens 50 ms (bzw. 100 ms bei neuem PP=1) warten, bis die gesamte
+        // `CCS`-Bitmaske über zwei 10-ms-Messungen stabil bleibt (max. 100 ms).
         let mut powered_any = false;
         for p in 1..=port_count {
             let paddr = op_base + OP_PORTSC_BASE + ((p - 1) as u64) * PORTSC_STRIDE;
@@ -807,18 +810,26 @@ impl XhciController {
                 powered_any = true;
             }
         }
-        let max_wait = if powered_any { 10 } else { 3 };
-        for _ in 0..max_wait {
+        let min_wait = if powered_any { 10 } else { 5 };
+        let max_wait = 10usize;
+        let mut prev_ccs_mask = 0u64;
+        let mut stable_ticks = 0usize;
+        for step in 0..max_wait {
             plat.stall_us(10_000);
-            let mut any_ccs = false;
-            for p in 1..=port_count {
+            let mut ccs_mask = 0u64;
+            for p in 1..=port_count.min(64) {
                 let paddr = op_base + OP_PORTSC_BASE + ((p - 1) as u64) * PORTSC_STRIDE;
                 if (unsafe { mmio_read32(paddr) } & PORTSC_CCS) != 0 {
-                    any_ccs = true;
-                    break;
+                    ccs_mask |= 1u64 << (p - 1);
                 }
             }
-            if !powered_any && any_ccs {
+            if ccs_mask == prev_ccs_mask {
+                stable_ticks += 1;
+            } else {
+                prev_ccs_mask = ccs_mask;
+                stable_ticks = 0;
+            }
+            if step + 1 >= min_wait && ccs_mask != 0 && stable_ticks >= 2 {
                 break;
             }
         }
@@ -1953,8 +1964,10 @@ impl UsbHostController for XhciController {
                 let iman = mmio_read32(self.ir0_base + IR_IMAN);
                 mmio_write32(self.ir0_base + IR_IMAN, iman | 1);
             }
+            STS_EINT
+        } else {
+            0
         }
-        sts
     }
 }
 
