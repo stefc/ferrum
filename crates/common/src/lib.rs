@@ -213,7 +213,7 @@ pub const FERRUM_BOOT_MAGIC: u64 = 0x534F_4D55_5252_4546;
 /// **Regel:** Bei jeder Layout-Änderung an einem `#[repr(C)]`-Handoff-Struct
 /// in `ferrum-common` diese Konstante erhöhen und die `offset_of!`/`size_of`-Tests
 /// unten aktualisieren.
-pub const FERRUM_BOOT_ABI_VERSION: u32 = 8;
+pub const FERRUM_BOOT_ABI_VERSION: u32 = 9;
 
 /// Vom Bootloader übergebener Start- bzw. Fault-Test-Modus.
 #[repr(C)]
@@ -566,8 +566,11 @@ pub struct BootInfo {
     pub boot_modules_addr: u64,
     /// Gesamtgröße der zusammenhängenden Boot-Modul-Region (Tabelle + ELF-Bytes) in Bytes (`0` = keine).
     pub boot_modules_bytes: u64,
-    /// Reservierte Felder für künftige additive Erweiterungen ohne sofortigen Layout-Bruch.
-    pub reserved: [u64; 2],
+    /// Kompakter `EFI_TIME`-Zeitstempel vom Bootloader (`[UX-12]` `#58`, ABI v9, `0` = unbekannt):
+    /// `year[63..48] | month[47..40] | day[39..32] | hour[31..24] | minute[23..16] | second[15..8] | valid[7..0]`.
+    pub boot_time_packed: u64,
+    /// Pre-Handoff-Dauer des UEFI-Bootloaders in Millisekunden (`[UX-12]` `#58`, ABI v9).
+    pub boot_pre_handoff_ms: u64,
 }
 
 // Harte Compile-Time-Garantie für bit-identisches Layout zwischen `i686` und `x86_64`.
@@ -602,9 +605,70 @@ const _: () = {
     assert!(core::mem::offset_of!(BootInfo, boot_mode) == 364);
     assert!(core::mem::offset_of!(BootInfo, boot_modules_addr) == 368);
     assert!(core::mem::offset_of!(BootInfo, boot_modules_bytes) == 376);
-    assert!(core::mem::offset_of!(BootInfo, reserved) == 384);
+    assert!(core::mem::offset_of!(BootInfo, boot_time_packed) == 384);
+    assert!(core::mem::offset_of!(BootInfo, boot_pre_handoff_ms) == 392);
     assert!(core::mem::offset_of!(AudioHandoffState, volume_q15) == 76);
 };
+
+/// Kodiert einen `EFI_TIME`-Zeitstempel in `BootInfo::boot_time_packed` (`[UX-12]` `#58`).
+#[inline]
+pub const fn pack_boot_timestamp(
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+) -> u64 {
+    ((year as u64) << 48)
+        | ((month as u64) << 40)
+        | ((day as u64) << 32)
+        | ((hour as u64) << 24)
+        | ((minute as u64) << 16)
+        | ((second as u64) << 8)
+        | 1u64
+}
+
+/// Dekodiert `BootInfo::boot_time_packed` in `(year, month, day, hour, minute, second)`.
+#[inline]
+pub const fn unpack_boot_timestamp(packed: u64) -> Option<(u16, u8, u8, u8, u8, u8)> {
+    if (packed & 0xFF) == 0 {
+        return None;
+    }
+    let year = ((packed >> 48) & 0xFFFF) as u16;
+    let month = ((packed >> 40) & 0xFF) as u8;
+    let day = ((packed >> 32) & 0xFF) as u8;
+    let hour = ((packed >> 24) & 0xFF) as u8;
+    let minute = ((packed >> 16) & 0xFF) as u8;
+    let second = ((packed >> 8) & 0xFF) as u8;
+    if year < 1970 || month == 0 || month > 12 || day == 0 || day > 31 {
+        return None;
+    }
+    Some((year, month, day, hour, minute, second))
+}
+
+/// Formatiert `boot_time_packed` als 15-Byte-ASCII `"YYYYMMDD-HHMMSS"` (Fallback `"00000000-000000"`).
+pub fn format_boot_timestamp_ascii(packed: u64, out: &mut [u8; 15]) -> &str {
+    let (y, mo, d, h, mi, s) = unpack_boot_timestamp(packed).unwrap_or((0, 0, 0, 0, 0, 0));
+    let d4 = |v: u16, dst: &mut [u8]| {
+        dst[0] = b'0' + ((v / 1000) % 10) as u8;
+        dst[1] = b'0' + ((v / 100) % 10) as u8;
+        dst[2] = b'0' + ((v / 10) % 10) as u8;
+        dst[3] = b'0' + (v % 10) as u8;
+    };
+    let d2 = |v: u8, dst: &mut [u8]| {
+        dst[0] = b'0' + ((v / 10) % 10);
+        dst[1] = b'0' + (v % 10);
+    };
+    d4(y, &mut out[0..4]);
+    d2(mo, &mut out[4..6]);
+    d2(d, &mut out[6..8]);
+    out[8] = b'-';
+    d2(h, &mut out[9..11]);
+    d2(mi, &mut out[11..13]);
+    d2(s, &mut out[13..15]);
+    core::str::from_utf8(out).unwrap_or("00000000-000000")
+}
 
 impl BootInfo {
     /// Prüft Magic, ABI-Version und Strukturgröße auf Übereinstimmung zwischen
@@ -701,7 +765,8 @@ mod tests {
             boot_mode: BootMode::Graphics,
             boot_modules_addr: 0,
             boot_modules_bytes: 0,
-            reserved: [0; 2],
+            boot_time_packed: 0,
+            boot_pre_handoff_ms: 0,
         };
         assert!(info.is_valid());
         assert_eq!(core::mem::size_of::<NvramBootHandoff>(), 16);
@@ -729,12 +794,24 @@ mod tests {
     }
 
     #[test]
-    fn boot_info_v8_preserves_400b_cross_bitness_layout() {
-        assert_eq!(FERRUM_BOOT_ABI_VERSION, 8);
+    fn boot_info_v9_preserves_400b_cross_bitness_layout() {
+        assert_eq!(FERRUM_BOOT_ABI_VERSION, 9);
         assert_eq!(core::mem::size_of::<BootInfo>(), 400);
         assert_eq!(core::mem::offset_of!(BootInfo, boot_modules_addr), 368);
         assert_eq!(core::mem::offset_of!(BootInfo, boot_modules_bytes), 376);
-        assert_eq!(core::mem::offset_of!(BootInfo, reserved), 384);
+        assert_eq!(core::mem::offset_of!(BootInfo, boot_time_packed), 384);
+        assert_eq!(core::mem::offset_of!(BootInfo, boot_pre_handoff_ms), 392);
+
+        let packed = pack_boot_timestamp(2026, 12, 31, 10, 45, 59);
+        let mut ts_buf = [0u8; 15];
+        assert_eq!(
+            format_boot_timestamp_ascii(packed, &mut ts_buf),
+            "20261231-104559"
+        );
+        assert_eq!(
+            format_boot_timestamp_ascii(0, &mut ts_buf),
+            "00000000-000000"
+        );
 
         assert_eq!(core::mem::size_of::<boot_mod::BootModuleTableHeader>(), 16);
         assert_eq!(core::mem::size_of::<boot_mod::BootModuleDesc>(), 40);

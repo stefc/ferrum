@@ -112,6 +112,16 @@ static SHELL_COMMANDS: &[CommandDescriptor] = &[
         "xxd [path|--phys 0xADDR [len]]",
         "--phys",
     ),
+    CommandDescriptor::new(
+        "echo",
+        11,
+        CommandCategory::Shell,
+        CompletionKind::Subcommands,
+        0,
+        CAPS_TTY_ONLY,
+        "echo [-n|-e|-E] [text...]",
+        "-n|-e|-E|-ne",
+    ),
 ];
 
 /// Applet `0 = "__discover"`: registriert alle Shell- & Pipe-Filter-Befehle im Host.

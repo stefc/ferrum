@@ -263,6 +263,9 @@ pub const OP_BLK_UNLOCK_TEST: u16 = 0x0016;
 pub const OP_BLK_TEST_WRITE: u16 = 0x0017;
 pub const OP_BLK_LIST_NAMES: u16 = 0x0018;
 pub const OP_BLK_SHUTDOWN_ALL: u16 = 0x0019;
+pub const OP_BLK_GPT_VERIFY: u16 = 0x001A;
+pub const OP_BLK_GPT_EDIT: u16 = 0x001B;
+pub const OP_BLK_INSTALL_RAW_IO: u16 = 0x001C;
 
 pub const OP_BLK_PART_LIST: u16 = 0x0020;
 pub const OP_BLK_PART_READ: u16 = 0x0021;
@@ -428,6 +431,7 @@ pub const OP_VFS_SRV_UMOUNT: u16 = 0x003B;
 pub const OP_VFS_SRV_SYNC_ALL: u16 = 0x003C;
 pub const OP_VFS_SRV_UNMOUNT_DISK_IDS: u16 = 0x003D;
 pub const OP_VFS_SRV_CHECK_VALID_PATH: u16 = 0x003E;
+pub const OP_VFS_SRV_MKFS_EXFAT: u16 = 0x003F;
 
 /// VFS-Fehlercodes im IPC-Wire-Protokoll (`0 = Ok`).
 pub const VFS_ERR_OK: u64 = 0;

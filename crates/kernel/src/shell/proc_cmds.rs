@@ -15,11 +15,12 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use ferrum_common::uabi::{
     CAP_BIT_BENCH, CAP_BIT_CLOCK_PAGE, CAP_BIT_CPU_RO, CAP_BIT_DISCOVERY, CAP_BIT_HUD_CTRL,
     CAP_BIT_HUD_RO, CAP_BIT_HW_CTRL, CAP_BIT_HW_RO, CAP_BIT_KBD_CTRL, CAP_BIT_KBD_RO,
-    CAP_BIT_MEM_RO, CAP_BIT_POWER_CTRL, CAP_BIT_PROC_CTRL, CAP_BIT_PROC_RO, CAP_BIT_SYSINFO_RO,
-    CAP_BIT_TTY_CTRL, CAP_BIT_TTY_OUT, CAP_BIT_VFS_ADMIN, CAP_BIT_VFS_CHDIR, CAP_BIT_VFS_RO,
-    CAP_BIT_VFS_RW, CAP_CLOCK_PAGE, CAP_CPU_INSPECT, CAP_DISCOVERY, CAP_HUD, CAP_HW, CAP_KBD,
-    CAP_MEM_RO, CAP_POWER, CAP_PROC, CAP_SESSION_CTRL, CAP_STDIO, CAP_SYSINFO, CAP_VFS,
-    CAP_VFS_ADMIN, CAP_VFS_CHDIR, DISCOVER_APPLET_NAME,
+    CAP_BIT_MEM_RO, CAP_BIT_POWER_CTRL, CAP_BIT_PROC_CTRL, CAP_BIT_PROC_RO,
+    CAP_BIT_STORAGE_INSTALL, CAP_BIT_SYSINFO_RO, CAP_BIT_TTY_CTRL, CAP_BIT_TTY_OUT,
+    CAP_BIT_VFS_ADMIN, CAP_BIT_VFS_CHDIR, CAP_BIT_VFS_RO, CAP_BIT_VFS_RW, CAP_CLOCK_PAGE,
+    CAP_CPU_INSPECT, CAP_DISCOVERY, CAP_HUD, CAP_HW, CAP_KBD, CAP_MEM_RO, CAP_POWER, CAP_PROC,
+    CAP_SESSION_CTRL, CAP_STDIO, CAP_SYSINFO, CAP_VFS, CAP_VFS_ADMIN, CAP_VFS_CHDIR,
+    DISCOVER_APPLET_NAME,
 };
 
 use crate::ipc::services::{
@@ -43,6 +44,9 @@ use crate::proc::table::{ProcessSummary, SpawnRequest};
 use crate::shell::registry::{RegisteredCommand, RegisteredUtility, COMMAND_REGISTRY};
 
 /// Standardverzeichnis signierter Multi-Entry-Ring-3-Utilities auf der Boot-ESP.
+/// Primärer SSD-Installationspfad für signierte Ring-3-Utilities (`[UX-14]`).
+pub const FERRUM_UTILS_SSD_ESP_DIR: &str = "/boot/efi/EFI/FerrumOS";
+/// Fallback-USB-Pfad für signierte Ring-3-Utilities.
 pub const FERRUM_UTILS_ESP_DIR: &str = "/boot/efi/EFI/FERRUM";
 
 /// Standardpfad von `coreutils.elf` (für Kompatibilitäts-Abfragen).
@@ -515,10 +519,20 @@ pub fn install_caps_from_mask(handles: &mut HandleTable, caps_mask: u32) {
             },
         );
     }
-    if (caps_mask & (CAP_BIT_HW_RO | CAP_BIT_HW_CTRL)) != 0 {
+    if (caps_mask & (CAP_BIT_HW_RO | CAP_BIT_HW_CTRL | CAP_BIT_STORAGE_INSTALL)) != 0 {
         let mut r = RIGHT_CALL | RIGHT_READ;
         if (caps_mask & CAP_BIT_HW_CTRL) != 0 {
             r |= RIGHT_WRITE;
+        }
+        if (caps_mask & CAP_BIT_STORAGE_INSTALL) != 0 {
+            r |= crate::proc::handle::RIGHT_INSTALL;
+            let _ = handles.insert_at(
+                ferrum_common::uabi::CAP_DRV_HEAP_POOL,
+                HandleEntry::HeapPool {
+                    max_pages: 4096,
+                    rights: RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
+                },
+            );
         }
         let _ = handles.insert_at(
             CAP_HW,
@@ -819,16 +833,28 @@ pub fn boot_discover_and_selftest_utilities<F: FnMut(&str)>(
 ) {
     let mut line = String::new();
     let mut entries = Vec::new();
-    if let Err(e) = vfs.read_dir(FERRUM_UTILS_ESP_DIR, storage, usb, plat, &mut entries) {
-        let _ = writeln!(
-            line,
-            "[PROC-ERR] {} nicht lesbar ({}) — Ring-3-Auto-Discovery uebersprungen",
-            FERRUM_UTILS_ESP_DIR,
-            e.as_str()
-        );
-        emit(&line);
-        return;
-    }
+    let active_dir = if vfs
+        .read_dir(FERRUM_UTILS_SSD_ESP_DIR, storage, usb, plat, &mut entries)
+        .is_ok()
+        && entries.iter().any(|e| {
+            e.kind == ferrum_common::uabi_wire::VFS_KIND_FILE
+                && e.name_str().to_ascii_lowercase().ends_with(".elf")
+        }) {
+        FERRUM_UTILS_SSD_ESP_DIR
+    } else {
+        entries.clear();
+        if let Err(e) = vfs.read_dir(FERRUM_UTILS_ESP_DIR, storage, usb, plat, &mut entries) {
+            let _ = writeln!(
+                line,
+                "[PROC-ERR] {} nicht lesbar ({}) — Ring-3-Auto-Discovery uebersprungen",
+                FERRUM_UTILS_ESP_DIR,
+                e.as_str()
+            );
+            emit(&line);
+            return;
+        }
+        FERRUM_UTILS_ESP_DIR
+    };
 
     let mut elf_files: Vec<String> = entries
         .into_iter()
@@ -848,7 +874,7 @@ pub fn boot_discover_and_selftest_utilities<F: FnMut(&str)>(
         let _ = writeln!(
             line,
             "[PROC-ERR] Keine *.elf unter {} gefunden — Ring-3-Auto-Discovery leer",
-            FERRUM_UTILS_ESP_DIR
+            active_dir
         );
         emit(&line);
         return;
@@ -860,7 +886,7 @@ pub fn boot_discover_and_selftest_utilities<F: FnMut(&str)>(
     for fname in &elf_files {
         let fname_low = fname.to_ascii_lowercase();
         let util_name = fname_low.strip_suffix(".elf").unwrap_or(&fname_low);
-        let full_path = alloc::format!("{}/{}", FERRUM_UTILS_ESP_DIR, fname);
+        let full_path = alloc::format!("{}/{}", active_dir, fname);
 
         line.clear();
         let meta = match vfs.stat_path(&full_path, storage, usb, plat) {

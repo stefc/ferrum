@@ -331,17 +331,20 @@ fn draw_box_drawing_char_clipped(
     fg_rgb: (u8, u8, u8),
     bold: bool,
 ) -> bool {
-    crate::graphics::box_drawing::draw_box_drawing_char_clipped(
+    let mut surf = block_glyphs::ClipSurface::new(
         sprite_buf,
         sprite_stride_px,
         panel_w,
         panel_h,
+        clip_y_min,
+        clip_y_max,
+    );
+    crate::graphics::box_drawing::draw_box_drawing_char_clipped(
+        &mut surf,
         crate::graphics::box_drawing::BoxGlyphParams {
             ch,
             start_x,
             start_y,
-            clip_y_min,
-            clip_y_max,
             cell_w,
             cell_h,
             fg_rgb,
@@ -618,23 +621,15 @@ impl GlyphAtlas {
         let mut x = start_x as i32;
         let y = start_y as i32;
         for ch in text.chars() {
-            if x >= 0
-                && block_glyphs::render_block_glyph_clipped(
-                    sprite_buf,
-                    sprite_stride_px,
-                    panel_h,
-                    x as usize,
-                    start_y,
-                    m.cell_w,
-                    m.cell_h,
-                    0,
-                    panel_h,
-                    ch,
-                    fg_rgb,
-                )
-            {
-                x += m.cell_w as i32;
-                continue;
+            if x >= 0 {
+                let mut surf =
+                    block_glyphs::ClipSurface::full(sprite_buf, sprite_stride_px, panel_w, panel_h);
+                if block_glyphs::render_block_glyph_clipped(
+                    &mut surf, x as usize, start_y, m.cell_w, m.cell_h, ch, fg_rgb,
+                ) {
+                    x += m.cell_w as i32;
+                    continue;
+                }
             }
             if x >= 0
                 && draw_box_drawing_char(
@@ -788,22 +783,26 @@ impl GlyphAtlas {
         if ch == ' ' {
             return;
         }
-        if start_y >= 0
-            && block_glyphs::render_block_glyph_clipped(
+        if start_y >= 0 {
+            let mut surf = block_glyphs::ClipSurface::new(
                 sprite_buf,
                 sprite_stride_px,
+                panel_w,
                 panel_h,
+                clip_y_min,
+                y_max,
+            );
+            if block_glyphs::render_block_glyph_clipped(
+                &mut surf,
                 start_x,
                 start_y as usize,
                 m.cell_w,
                 m.cell_h,
-                clip_y_min,
-                y_max,
                 ch,
                 fg_rgb,
-            )
-        {
-            return;
+            ) {
+                return;
+            }
         }
         if draw_box_drawing_char_clipped(
             sprite_buf,

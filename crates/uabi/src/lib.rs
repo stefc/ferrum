@@ -65,9 +65,11 @@ pub const CAP_BIT_PROC_CTRL: u32 = 1 << 17;
 pub const CAP_BIT_HW_RO: u32 = 1 << 18;
 pub const CAP_BIT_HW_CTRL: u32 = 1 << 19;
 pub const CAP_BIT_CPU_RO: u32 = 1 << 20;
+/// Exklusive SSD-Installer-Capability (`0x0020_0000`, nur für USB-exklusives `install.elf`).
+pub const CAP_BIT_STORAGE_INSTALL: u32 = 1 << 21;
 
-/// Maske aller definierten `CAP_BIT_*`-Bits.
-pub const CAP_BITS_ALL: u32 = (1 << 21) - 1;
+/// Maske aller definierten `CAP_BIT_*`-Bits (inkl. `CAP_BIT_STORAGE_INSTALL = 1 << 21`).
+pub const CAP_BITS_ALL: u32 = (1 << 22) - 1;
 
 // ---- Op-Codes der `Phase-A`-`KernelService`-Gateways („Pseudo-Inboxes“) ----
 
@@ -131,6 +133,7 @@ pub const OP_VFS_CHDIR: u16 = 0x0001;
 /// `VfsAdmin` (Slot `11`): Exklusiv für `mount` & `umount`.
 pub const OP_VFS_MOUNT: u16 = 0x0001;
 pub const OP_VFS_UMOUNT: u16 = 0x0002;
+pub const OP_VFS_MKFS_EXFAT: u16 = 0x0003;
 
 /// `KbdGateway` (Slot `6`): Status/Events (`RIGHT_READ`) und Layout/Repeat (`RIGHT_WRITE`).
 pub const OP_KBD_STATUS: u16 = 0x0001;
@@ -163,8 +166,12 @@ pub const OP_HW_LSBLK: u16 = 0x0004;
 pub const OP_HW_GPT: u16 = 0x0005;
 pub const OP_HW_BLK_READ: u16 = 0x0006;
 pub const OP_HW_SMC_BATTERY: u16 = 0x0007;
+pub const OP_HW_GPT_VERIFY: u16 = 0x0008;
 pub const OP_HW_USB_RESCAN: u16 = 0x0010;
 pub const OP_HW_BLK_CTRL: u16 = 0x0011;
+pub const OP_HW_GPT_EDIT: u16 = 0x0012;
+pub const OP_HW_INSTALL_DISK_IO: u16 = 0x0013;
+pub const OP_HW_NVRAM_SET_BOOT: u16 = 0x0014;
 
 /// `CpuInspectGateway` (Slot `14`): Read-Only-Low-Level-Inspektion (`msr`, `ptwalk`, `elfinfo`, `xxd --phys`).
 pub const OP_CPU_MSR: u16 = 0x0001;
@@ -503,9 +510,9 @@ pub fn is_valid_command_name(name: &str) -> bool {
     if !first.is_ascii_lowercase() {
         return false;
     }
-    bytes
-        .iter()
-        .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    bytes.iter().all(|&b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_' || b == b'.'
+    })
 }
 
 impl ExecArgsHeader {

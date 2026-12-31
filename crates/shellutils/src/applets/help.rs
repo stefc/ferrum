@@ -1,31 +1,44 @@
-//! Applet `help`: gruppierte Hilfe dynamisch aus `COMMAND_REGISTRY` + Ring-0-Builtins.
+//! Applet `help`: gruppierte Hilfe und Detailhilfe `help <befehl>` aus `COMMAND_REGISTRY`.
 
 use core::fmt::Write;
 
+use ferrum_user_rt::args::ExecArgsBuf;
 use ferrum_user_rt::io::BufWriter;
 use ferrum_user_rt::syscall::{sys_call_leases, sys_exit, LeaseDesc, CAP_SYSINFO, LEASE_WRITE};
 use ferrum_user_rt::uabi::{CommandCategory, CMD_FLAG_ALIAS, OP_SYS_LIST_COMMANDS};
 use ferrum_user_rt::uabi_wire::HelpEntryWire;
 
-/// Applet `1 = "help"`: gruppierte Hilfe dynamisch aus `COMMAND_REGISTRY` + Ring-0-Builtins.
+fn cat_label(cat_u8: u8) -> &'static str {
+    match cat_u8 {
+        x if x == CommandCategory::Fs as u8 => "Dateisystem",
+        x if x == CommandCategory::Shell as u8 => "Shell & Filter",
+        x if x == CommandCategory::Core as u8 => "System & Speicher",
+        x if x == CommandCategory::Hw as u8 => "Hardware & Storage",
+        x if x == CommandCategory::Proc as u8 => "Prozesse & IPC",
+        x if x == CommandCategory::Hud as u8 => "HUD & Grafik",
+        x if x == CommandCategory::Kbd as u8 => "Eingabe & Tastatur",
+        x if x == CommandCategory::Cpu as u8 => "CPU & Register",
+        _ => "Sonstiges",
+    }
+}
+
+/// Applet `1 = "help"`: gruppierte Hilfe oder Detailhilfe `help <befehl>`.
 #[no_mangle]
 pub extern "C" fn applet_help() -> ! {
+    let args = ExecArgsBuf::fetch();
+    let query = args.args().trim();
     let mut out = BufWriter::<512>::new();
-    let _ = writeln!(
-        out,
-        "\x1b[1;38;5;222mFerrumOS Shell (8 Ring-3 Utilities via __discover + Ring-0 Core):\x1b[0m"
-    );
 
     const CATS: &[(CommandCategory, &str)] = &[
-        (CommandCategory::Shell, "Shl "),
-        (CommandCategory::Core, "Core"),
-        (CommandCategory::Fs, "FS  "),
-        (CommandCategory::Kbd, "Kbd "),
-        (CommandCategory::Hud, "HUD "),
-        (CommandCategory::Proc, "Proc"),
-        (CommandCategory::Hw, "HW  "),
-        (CommandCategory::Cpu, "CPU "),
-        (CommandCategory::Other, "Sys "),
+        (CommandCategory::Fs, "Dateisystem       "),
+        (CommandCategory::Shell, "Shell & Filter    "),
+        (CommandCategory::Core, "System & Speicher "),
+        (CommandCategory::Hw, "Hardware & Storage"),
+        (CommandCategory::Proc, "Prozesse & IPC    "),
+        (CommandCategory::Hud, "HUD & Grafik      "),
+        (CommandCategory::Kbd, "Eingabe & Tastatur"),
+        (CommandCategory::Cpu, "CPU & Register    "),
+        (CommandCategory::Other, "Sonstiges         "),
     ];
 
     let mut entries = [HelpEntryWire {
@@ -35,7 +48,7 @@ pub extern "C" fn applet_help() -> ! {
         utility: [0; 16],
         name: [0; 16],
         usage: [0; 48],
-    }; 96];
+    }; 128];
     let mut total_loaded = 0usize;
     let mut raw = [0u8; 32 * HelpEntryWire::SIZE];
     let mut offset = 0usize;
@@ -71,9 +84,43 @@ pub extern "C" fn applet_help() -> ! {
         }
     }
 
+    if !query.is_empty() {
+        let needle = query.split_whitespace().next().unwrap_or("");
+        for e in &entries[..total_loaded] {
+            if e.name_str() == needle {
+                let usage = if e.usage_str().is_empty() {
+                    e.name_str()
+                } else {
+                    e.usage_str()
+                };
+                let origin = if e.is_builtin != 0 {
+                    "Ring-0 Builtin"
+                } else {
+                    e.utility_str()
+                };
+                let _ = writeln!(out, "\x1b[1;38;5;222m{}\x1b[0m", usage);
+                let _ = writeln!(out, "  Kategorie : {}", cat_label(e.category));
+                let _ = writeln!(out, "  Quelle    : {}", origin);
+                if (e.flags & CMD_FLAG_ALIAS) != 0 {
+                    let _ = writeln!(out, "  Typ       : Alias");
+                }
+                let _ = out.flush_stdout();
+                sys_exit(0)
+            }
+        }
+        let _ = writeln!(out, "[HELP] Unbekannter Befehl: {}", needle);
+        let _ = out.flush_stdout();
+        sys_exit(1)
+    }
+
+    let _ = writeln!(
+        out,
+        "\x1b[1;38;5;222mFerrumOS Shell (Ring-3 Utilities via __discover + Ring-0 Core; 'help <cmd>' fuer Details):\x1b[0m"
+    );
+
     for &(cat, label) in CATS {
         let mut first = true;
-        let mut col = 8usize;
+        let mut col = 22usize;
         for e in &entries[..total_loaded] {
             if e.category != (cat as u8) || (e.flags & CMD_FLAG_ALIAS) != 0 {
                 continue;
@@ -86,9 +133,9 @@ pub extern "C" fn applet_help() -> ! {
             if first {
                 let _ = write!(out, "  \x1b[36m{}:\x1b[0m ", label);
                 first = false;
-            } else if col + txt.len() + 3 > 96 {
-                let _ = write!(out, "\n        ");
-                col = 8;
+            } else if col + txt.len() + 3 > 100 {
+                let _ = write!(out, "\n                      ");
+                col = 22;
             } else {
                 let _ = write!(out, " | ");
                 col += 3;
@@ -102,11 +149,11 @@ pub extern "C" fn applet_help() -> ! {
     }
     let _ = writeln!(
         out,
-        "  \x1b[36mPipe:\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> /mnt/data/<file>"
+        "  \x1b[36mPipes & Umleitung :\x1b[0m <cmd> | grep [-i|-v] <pat> | head [-n] N | tail [-n] N | wc | xxd  |  > / >> <file>"
     );
     let _ = writeln!(
         out,
-        "  \x1b[36mNav :\x1b[0m Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+A (Fullscreen) | Cmd+Q (Close) | PgUp/PgDn | Shift+Up/Dn | Esc (Vim)"
+        "  \x1b[36mNavigation & HUD  :\x1b[0m Cmd+W/E/R/S/D/Y/X/C (Kompass) | Cmd+Space (DE/US) | PgUp/PgDn | Shift+Up/Dn | Esc (Vim)"
     );
     let _ = out.flush_stdout();
     sys_exit(0)

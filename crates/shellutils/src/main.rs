@@ -18,8 +18,8 @@ mod discovery;
 use core::panic::PanicInfo;
 
 use applets::{
-    applet_clear, applet_grep, applet_head, applet_help, applet_history, applet_tail, applet_tty,
-    applet_utils, applet_wc, applet_xxd,
+    applet_clear, applet_echo, applet_grep, applet_head, applet_help, applet_history, applet_tail,
+    applet_tty, applet_utils, applet_wc, applet_xxd,
 };
 use discovery::applet_discover;
 use ferrum_user_rt::syscall::sys_exit;
@@ -31,7 +31,7 @@ fn panic(_info: &PanicInfo) -> ! {
 
 #[used]
 #[link_section = ".rodata.applets_keep"]
-static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 11] = [
+static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 12] = [
     applet_discover,
     applet_help,
     applet_clear,
@@ -43,6 +43,7 @@ static APPLET_ENTRY_KEEP: [extern "C" fn() -> !; 11] = [
     applet_tail,
     applet_wc,
     applet_xxd,
+    applet_echo,
 ];
 
 #[no_mangle]

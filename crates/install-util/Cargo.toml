@@ -1,0 +1,22 @@
+[package]
+name = "ferrum-install-util"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "USB-exklusives Ed25519-signiertes Ring-3-Binary install.elf (SSD-Installer, CAP_STORAGE_INSTALL)"
+
+[[bin]]
+name = "install-util"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrum-common = { path = "../common" }
+ferrum-hal-fs = { path = "../hal-fs", default-features = false, features = ["fat32", "exfat"] }
+ferrum-hal-storage = { path = "../hal-storage", default-features = false }
+ferrum-install-fs = { path = "../install-fs" }
+ferrum-user-rt = { path = "../user-rt", features = ["alloc"] }
+
+[lints]
+workspace = true

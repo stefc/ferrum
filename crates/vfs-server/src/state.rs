@@ -65,7 +65,7 @@ impl VfsServerState {
         peer_shm_ptr: *mut u8,
     ) -> Result<(FsVolumeStats, MountMode), FsError> {
         let mp = resolve_canonical_path(mountpoint);
-        if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
+        if self.mounts.iter().any(|m| m.mountpoint == mp) {
             return Err(FsError::AlreadyExists);
         }
         if self.mounts.len() >= MAX_MOUNTS {
@@ -105,7 +105,7 @@ impl VfsServerState {
         };
 
         if actual_mode == MountMode::ReadWrite {
-            unlock_storage_part_rw(&part)?;
+            unlock_storage_part_rw(&part, false)?;
         }
 
         self.mounts.push(MountEntry {
@@ -134,7 +134,7 @@ impl VfsServerState {
             .ok_or(FsError::NotFound)?;
 
         let mp = resolve_canonical_path(mountpoint);
-        if mp == "/" || self.mounts.iter().any(|m| m.mountpoint == mp) {
+        if self.mounts.iter().any(|m| m.mountpoint == mp) {
             return Err(FsError::AlreadyExists);
         }
         let rw_allowed = mp != "/boot/efi"
@@ -313,17 +313,17 @@ impl VfsServerState {
             };
             if let Some((vol, pre_stats)) = probed {
                 let dname = String::from(dpart.dev_name_str());
-                if let Ok((stats, actual_mode)) = self.adopt_mounted_volume(
-                    "/mnt/data",
-                    dpart,
-                    None,
-                    vol,
-                    pre_stats,
-                    peer_shm_ptr,
-                ) {
+                let is_ferrum_root = pre_stats
+                    .as_ref()
+                    .is_some_and(|s| s.label.eq_ignore_ascii_case("FerrumOS"));
+                let target_mp = if is_ferrum_root { "/" } else { "/mnt/data" };
+                if let Ok((stats, actual_mode)) =
+                    self.adopt_mounted_volume(target_mp, dpart, None, vol, pre_stats, peer_shm_ptr)
+                {
                     let _ = writeln!(
                         log,
-                        "[FS] /mnt/data -> {} ({} '{}', {} MiB, {})",
+                        "[FS] {} -> {} ({} '{}', {} MiB, {})",
+                        target_mp,
                         dname,
                         stats.kind.as_str(),
                         stats.label,
@@ -589,6 +589,67 @@ impl VfsServerState {
             self.remove_file(src, peer_shm_ptr)?;
         }
         Ok(data.len() as u64)
+    }
+
+    #[inline(never)]
+    pub fn mkfs_exfat(
+        &mut self,
+        part_spec: &str,
+        label: &str,
+        cluster_kib: u32,
+        create_skeleton: bool,
+        peer_shm_ptr: *mut u8,
+    ) -> Result<String, FsError> {
+        // 1. Whole-Disk kategorisch ablehnen (muss GPT-Partition `...p<N>` sein)
+        if !part_spec.contains('p') {
+            return Err(FsError::InvalidFileName);
+        }
+        // 2. Aktiv gemountete Partitionen ablehnen
+        if self.mounts.iter().any(|m| m.device_name == part_spec) {
+            return Err(FsError::AlreadyExists);
+        }
+        let parts = query_storage_parts(peer_shm_ptr);
+        let part = parts
+            .into_iter()
+            .find(|p| p.dev_name_str() == part_spec)
+            .ok_or(FsError::NotFound)?;
+
+        // 3. WPROT-Schranke in storage-drv.elf: geschützte Apple-/EFI-Partitionen ablehnen!
+        if (part.flags & PART_FLAG_IS_PROTECTED) != 0 || (part.flags & PART_FLAG_IS_ESP) != 0 {
+            return Err(FsError::WriteProtected);
+        }
+        unlock_storage_part_rw(&part, true)?;
+
+        let mut io = StorageIpcPartitionIo {
+            peer_shm_ptr,
+            part,
+            read_only: false,
+        };
+        let cluster_bytes = if cluster_kib > 0 {
+            Some(cluster_kib.saturating_mul(1024))
+        } else {
+            None
+        };
+        let sum = ferrum_hal_fs::exfat::format::format_exfat_and_skeleton(
+            &mut io,
+            part.first_lba,
+            label,
+            cluster_bytes,
+            create_skeleton,
+            0xFE14_0015,
+        )?;
+        let mut msg = String::new();
+        let _ = write!(
+            msg,
+            "[MKFS] {} formatted as exFAT label='{}' cluster={}KiB clusters={} skeleton={} crc=0x{:08X}",
+            part_spec,
+            label,
+            sum.plan.cluster_bytes / 1024,
+            sum.plan.cluster_count,
+            if sum.skeleton_created { "yes" } else { "no" },
+            sum.boot_checksum
+        );
+        Ok(msg)
     }
 
     pub fn unmount(&mut self, mountpoint: &str, peer_shm_ptr: *mut u8) -> Result<(), FsError> {

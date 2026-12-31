@@ -150,6 +150,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrum-install-fs"
+version = "0.14.0"
+dependencies = [
+ "ferrum-common",
+ "ferrum-hal-fs",
+ "ferrum-hal-storage",
+]
+
+[[package]]
+name = "ferrum-install-util"
+version = "0.14.0"
+dependencies = [
+ "ferrum-common",
+ "ferrum-hal-fs",
+ "ferrum-hal-storage",
+ "ferrum-install-fs",
+ "ferrum-user-rt",
+]
+
+[[package]]
 name = "ferrum-kbdutils"
 version = "0.14.0"
 dependencies = [

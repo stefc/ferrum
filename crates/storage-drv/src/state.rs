@@ -149,14 +149,18 @@ impl StorageServerState {
             }
 
             let tur_cdb = cdb_test_unit_ready();
-            const TUR_BACKOFF_US: [u64; 6] = [2_000, 5_000, 15_000, 15_000, 15_000, 15_000];
-            let mut ready = false;
-            for &delay_us in &TUR_BACKOFF_US {
-                if usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true).is_ok() {
-                    ready = true;
-                    break;
+            // [PERF-08] TUR-Fastpath: erster Versuch ohne Vorab-Sleep; Backoff nur bei realem NOT READY.
+            const TUR_BACKOFF_US: [u64; 5] = [5_000, 10_000, 25_000, 25_000, 25_000];
+            let mut ready =
+                usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true).is_ok();
+            if !ready {
+                for &delay_us in &TUR_BACKOFF_US {
+                    plat.stall_us(delay_us);
+                    if usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true).is_ok() {
+                        ready = true;
+                        break;
+                    }
                 }
-                plat.stall_us(delay_us);
             }
 
             let mut cap_ok = false;
@@ -552,7 +556,313 @@ impl StorageServerState {
                 format_guid(&p.type_guid, &mut tbuf)
             );
         }
+        let align = ferrum_hal_storage::gpt_write::align_1mib_sectors(d.info.logical_block_size);
+        let mut gaps = [ferrum_hal_storage::gpt_write::FreeExtent::default(); 16];
+        let gcnt = ferrum_hal_storage::gpt_write::compute_free_extents(l, align, &mut gaps);
+        if gcnt > 0 {
+            let _ = writeln!(out, "  Free extents (>= 1 MiB):");
+            for g in &gaps[..gcnt] {
+                let mib = (g.sector_count() * d.info.logical_block_size as u64) / (1024 * 1024);
+                let _ = writeln!(
+                    out,
+                    "    free: {}..{} ({} blk, ~{} MiB)",
+                    g.start_lba,
+                    g.end_lba,
+                    g.sector_count(),
+                    mib
+                );
+            }
+        }
         out
+    }
+
+    pub fn cmd_gpt_verify(
+        &mut self,
+        spec: &str,
+        usb_shm_ptr: *mut u8,
+        plat: &mut UserHalPlatform,
+    ) -> (String, i64) {
+        let mut out = String::new();
+        let Some((didx, None)) = self.resolve_target(spec) else {
+            let _ = writeln!(out, "[GPT] verify requires whole disk (got '{}')", spec);
+            return (out, -2);
+        };
+        let disk = &mut self.disks[didx];
+        let bs = disk.info.logical_block_size as usize;
+        let mut entry_buf = vec![0u8; ferrum_hal_storage::gpt_write::GPT_MAX_ENTRY_ARRAY_BYTES];
+        let mut sec_buf = vec![0u8; bs.max(512)];
+        let res = with_disk_io(disk, usb_shm_ptr, |dev| {
+            ferrum_hal_storage::gpt_write::verify_gpt_disk(dev, plat, &mut entry_buf, &mut sec_buf)
+        });
+        match res {
+            Ok(rep) => {
+                let status = if rep.is_clean() { "OK" } else { "ERRORS" };
+                let _ = writeln!(
+                    out,
+                    "[GPT-VERIFY] {} status={} pmbr={} pri_hdr={} bak_hdr={} pri_ent={} bak_ent={} sync={} parts={} overlaps={} oor={} unaligned={}",
+                    spec,
+                    status,
+                    u8::from(rep.has_protective_mbr),
+                    u8::from(rep.primary_header_ok),
+                    u8::from(rep.backup_header_ok),
+                    u8::from(rep.primary_entries_ok),
+                    u8::from(rep.backup_entries_ok),
+                    u8::from(rep.headers_consistent),
+                    rep.total_partitions,
+                    rep.overlap_count,
+                    rep.out_of_range_count,
+                    rep.unaligned_count,
+                );
+                (out, if rep.is_clean() { 0 } else { -1 })
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[GPT-VERIFY] {} failed: {}", spec, e.as_str());
+                (out, -1)
+            }
+        }
+    }
+
+    pub fn cmd_gpt_edit(
+        &mut self,
+        req_line: &str,
+        mounted_on_disk: bool,
+        usb_shm_ptr: *mut u8,
+        plat: &mut UserHalPlatform,
+    ) -> (String, i64) {
+        use ferrum_hal_storage::gpt::GUID_MICROSOFT_BASIC_DATA;
+        use ferrum_hal_storage::gpt_write::{
+            apply_gpt_edit_on_disk, guid_kind_label, parse_lba_or_size, parse_type_code_or_guid,
+            GptEditOp, GptWriteError, GPT_MAX_ENTRY_ARRAY_BYTES,
+        };
+
+        let mut out = String::new();
+        let toks: Vec<&str> = req_line.split_whitespace().collect();
+        if toks.is_empty() {
+            let _ = writeln!(out, "[GPT] missing disk argument");
+            return (out, -2);
+        }
+        let disk_name = toks[0];
+        let Some((didx, None)) = self.resolve_target(disk_name) else {
+            let _ = writeln!(out, "[GPT] edit requires whole disk (got '{}')", disk_name);
+            return (out, -2);
+        };
+
+        let mut dry_run = false;
+        let mut confirm_disk: Option<&str> = None;
+        let mut create_spec: Option<&str> = None;
+        let mut delete_slot: Option<u32> = None;
+        let mut rename_spec: Option<(Option<u32>, &str)> = None;
+        let mut type_spec: Option<(Option<u32>, [u8; 16])> = None;
+
+        let mut i = 1usize;
+        while i < toks.len() {
+            match toks[i] {
+                "--dry-run" => {
+                    dry_run = true;
+                    i += 1;
+                }
+                t if t.starts_with("--yes-confirm-disk=") => {
+                    confirm_disk = t.strip_prefix("--yes-confirm-disk=");
+                    i += 1;
+                }
+                "-n" => {
+                    let Some(val) = toks.get(i + 1) else {
+                        let _ = writeln!(out, "[GPT] -n requires <nr>:<start>:<end>");
+                        return (out, -2);
+                    };
+                    create_spec = Some(val);
+                    i += 2;
+                }
+                "-d" => {
+                    let Some(val) = toks.get(i + 1).and_then(|s| s.parse::<u32>().ok()) else {
+                        let _ = writeln!(out, "[GPT] -d requires numeric partition number");
+                        return (out, -2);
+                    };
+                    delete_slot = Some(val);
+                    i += 2;
+                }
+                "-c" => {
+                    let Some(val) = toks.get(i + 1) else {
+                        let _ = writeln!(out, "[GPT] -c requires <nr>:<name> or <name>");
+                        return (out, -2);
+                    };
+                    if let Some((a, b)) = val.split_once(':') {
+                        let Ok(nr) = a.parse::<u32>() else {
+                            let _ = writeln!(out, "[GPT] invalid slot in -c {}", val);
+                            return (out, -2);
+                        };
+                        rename_spec = Some((Some(nr), b));
+                    } else {
+                        rename_spec = Some((None, val));
+                    }
+                    i += 2;
+                }
+                "-t" => {
+                    let Some(val) = toks.get(i + 1) else {
+                        let _ = writeln!(out, "[GPT] -t requires <nr>:<code|guid> or <code|guid>");
+                        return (out, -2);
+                    };
+                    let (slot_opt, code_str) = if let Some((a, b)) = val.split_once(':') {
+                        let Ok(nr) = a.parse::<u32>() else {
+                            let _ = writeln!(out, "[GPT] invalid slot in -t {}", val);
+                            return (out, -2);
+                        };
+                        (Some(nr), b)
+                    } else {
+                        (None, *val)
+                    };
+                    let Some(guid) = parse_type_code_or_guid(code_str) else {
+                        let _ = writeln!(out, "[GPT] unknown type code/GUID '{}'", code_str);
+                        return (out, -2);
+                    };
+                    type_spec = Some((slot_opt, guid));
+                    i += 2;
+                }
+                other => {
+                    let _ = writeln!(out, "[GPT] unsupported option '{}'", other);
+                    return (out, -2);
+                }
+            }
+        }
+
+        // Stufe 3: Aktives Boot-Medium / gemountete Partitionen sperren (außer bei --dry-run)
+        if !dry_run && mounted_on_disk {
+            let _ = writeln!(
+                out,
+                "[GPT-BUSY] {} has mounted partition(s) (boot/active media locked; unmount first or use --dry-run)",
+                disk_name
+            );
+            return (out, -16);
+        }
+        if !dry_run && confirm_disk != Some(disk_name) {
+            let _ = writeln!(
+                out,
+                "[GPT] confirmation required: pass --yes-confirm-disk={} (or --dry-run)",
+                disk_name
+            );
+            return (out, -2);
+        }
+
+        let ss = self.disks[didx].info.logical_block_size;
+        let op = if let Some(spec) = create_spec {
+            let mut parts = spec.split(':');
+            let (Some(nr_s), Some(st_s), Some(en_s)) = (parts.next(), parts.next(), parts.next())
+            else {
+                let _ = writeln!(out, "[GPT] -n expects <nr>:<start>:<end> (got '{}')", spec);
+                return (out, -2);
+            };
+            let Ok(slot) = nr_s.parse::<u32>() else {
+                let _ = writeln!(out, "[GPT] invalid slot '{}'", nr_s);
+                return (out, -2);
+            };
+            let Some((st_rel, start_lba)) = parse_lba_or_size(st_s, ss) else {
+                let _ = writeln!(out, "[GPT] invalid start '{}'", st_s);
+                return (out, -2);
+            };
+            if st_rel {
+                let _ = writeln!(out, "[GPT] start LBA must be 0 or absolute LBA");
+                return (out, -2);
+            }
+            let Some((en_rel, en_val)) = parse_lba_or_size(en_s, ss) else {
+                let _ = writeln!(out, "[GPT] invalid end/size '{}'", en_s);
+                return (out, -2);
+            };
+            let (end_lba, size_sectors) = if en_rel { (0, en_val) } else { (en_val, 0) };
+            let type_guid = type_spec
+                .map(|(_, g)| g)
+                .unwrap_or(GUID_MICROSOFT_BASIC_DATA);
+            let mut name_buf = [0u8; 36];
+            let name_str = rename_spec.map(|(_, s)| s).unwrap_or("FerrumOS");
+            let nlen = name_str.len().min(35);
+            name_buf[..nlen].copy_from_slice(&name_str.as_bytes()[..nlen]);
+            GptEditOp::Create {
+                slot,
+                start_lba,
+                end_lba,
+                size_sectors,
+                type_guid,
+                name: name_buf,
+                name_len: nlen as u8,
+            }
+        } else if let Some(slot) = delete_slot {
+            GptEditOp::Delete { slot }
+        } else if let Some((Some(slot), name_str)) = rename_spec {
+            let mut name_buf = [0u8; 36];
+            let nlen = name_str.len().min(35);
+            name_buf[..nlen].copy_from_slice(&name_str.as_bytes()[..nlen]);
+            GptEditOp::Rename {
+                slot,
+                name: name_buf,
+                name_len: nlen as u8,
+            }
+        } else if let Some((Some(slot), type_guid)) = type_spec {
+            GptEditOp::SetType { slot, type_guid }
+        } else {
+            let _ = writeln!(out, "[GPT] no edit operation specified (-n/-d/-c/-t)");
+            return (out, -2);
+        };
+
+        let disk = &mut self.disks[didx];
+        let mut before = vec![0u8; GPT_MAX_ENTRY_ARRAY_BYTES];
+        let mut after = vec![0u8; GPT_MAX_ENTRY_ARRAY_BYTES];
+        let mut sec = vec![0u8; (ss as usize).max(512)];
+        let entropy = plat.read_tsc() ^ 0x4750_5457_5249_5445;
+
+        let res = with_disk_io(disk, usb_shm_ptr, |dev| {
+            apply_gpt_edit_on_disk(
+                dev,
+                plat,
+                &op,
+                dry_run,
+                entropy,
+                &mut before,
+                &mut after,
+                &mut sec,
+            )
+        });
+
+        match res {
+            Ok(sum) => {
+                if !dry_run {
+                    // Live-Re-Probe und alle Partition-Tokens sicher auf ReadOnly zurücksetzen!
+                    let mut new_layout = alloc_gpt_layout_boxed();
+                    let reprobe = with_disk_io(disk, usb_shm_ptr, |dev| {
+                        read_partitions_into(dev, plat, &mut sec, &mut new_layout)
+                    });
+                    if reprobe.is_ok() {
+                        disk.layout = new_layout;
+                        disk.part_tokens = [PartitionAccessToken::ReadOnly;
+                            ferrum_hal_storage::gpt::MAX_GPT_PARTITIONS];
+                    }
+                }
+                let mode = if sum.dry_run { "DRY-RUN" } else { "OK" };
+                let _ = writeln!(
+                    out,
+                    "[GPT-EDIT] {} {} p{}: {} {}..{} ({} blk) crc=0x{:08X}",
+                    mode,
+                    disk_name,
+                    sum.slot,
+                    guid_kind_label(&sum.type_guid),
+                    sum.first_lba,
+                    sum.last_lba,
+                    sum.last_lba.saturating_sub(sum.first_lba) + 1,
+                    sum.primary_entries_crc
+                );
+                (out, 0)
+            }
+            Err(GptWriteError::WriteProtected) | Err(GptWriteError::ProtectedMutation) => {
+                let _ = writeln!(
+                    out,
+                    "[GPT-WPROT] {} refused: write-protected partition (Apple/EFI-SYS immutable)",
+                    disk_name
+                );
+                (out, ferrum_storage_drv::wprot::ERRNO_WRITE_PROTECTED)
+            }
+            Err(e) => {
+                let _ = writeln!(out, "[GPT-ERR] {} failed: {}", disk_name, e.as_str());
+                (out, -1)
+            }
+        }
     }
 
     pub fn cmd_read_hex(
@@ -783,7 +1093,9 @@ impl StorageServerState {
                     || is_immutable_protected_guid(&p.type_guid);
                 let is_ferrum_test =
                     p.kind == GptPartitionKind::FerrumTest || p.name_str() == "FERRUM-TEST";
-                let rw_allowed = !is_protected && (d.info.removable || is_ferrum_test);
+                let is_ferrum_root = p.name_str().eq_ignore_ascii_case("FerrumOS");
+                let rw_allowed =
+                    !is_protected && (d.info.removable || is_ferrum_test || is_ferrum_root);
                 let mut flags = 0u16;
                 if d.info.removable {
                     flags |= PART_FLAG_REMOVABLE;

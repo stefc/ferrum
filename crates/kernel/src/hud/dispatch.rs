@@ -1039,6 +1039,99 @@ pub(crate) fn commit_nvram_and_log(
     if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
         north.server.push_log_str(nvram_tty.as_str());
     }
+    maybe_persist_kernel_boot_log(boot_info, rt);
+}
+
+/// Persistiert nach `BootStage::UiSettled` einmalig das reine ASCII-Kernel-Boot-Log
+/// `<MODELL>-<YYYYMMDD-HHMMSS>-kernel.log` nach `/var/log/` (SSD-Root) bzw. `/mnt/data/` (USB),
+/// oder führt auf Read-Only-Medien einen sauberen, nicht-fatalen Skip aus (`[UX-12]` `#58`).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+fn maybe_persist_kernel_boot_log(boot_info: &BootInfo, rt: &mut KernelRuntimeState) {
+    let model = match boot_info.target {
+        ferrum_common::HardwareTarget::A1181 => "A1181",
+        ferrum_common::HardwareTarget::A1278 => "A1278",
+        ferrum_common::HardwareTarget::A1425 => "A1425",
+        ferrum_common::HardwareTarget::A1502 => "A1502",
+        ferrum_common::HardwareTarget::A1708 => "A1708",
+    };
+    let mut ts_buf = [0u8; 15];
+    let ts_str =
+        ferrum_common::format_boot_timestamp_ascii(boot_info.boot_time_packed, &mut ts_buf);
+
+    let mounts = rt.vfs.list_mounts(false);
+    let target_dir = if mounts
+        .iter()
+        .any(|m| m.mountpoint_str() == "/" && m.is_rw != 0)
+    {
+        Some("/var/log")
+    } else if mounts
+        .iter()
+        .any(|m| m.mountpoint_str() == "/mnt/data" && m.is_rw != 0)
+    {
+        Some("/mnt/data")
+    } else {
+        None
+    };
+
+    let Some(dir) = target_dir else {
+        serial_write_str("[BOOTLOG] skip (no rw mount)\n");
+        return;
+    };
+
+    let path = alloc::format!("{}/{}-{}-kernel.log", dir, model, ts_str);
+    let mut body = alloc::string::String::with_capacity(1024);
+    let _ = writeln!(
+        body,
+        "FerrumOS {} | model={} | abi=v{} | ts={}",
+        ferrum_common::FERRUM_VERSION,
+        model,
+        ferrum_common::FERRUM_BOOT_ABI_VERSION,
+        ts_str
+    );
+    let _ = writeln!(
+        body,
+        "pre_handoff_ms={} boot_total_ms={} ui_settled_5ms={}",
+        boot_info.boot_pre_handoff_ms, rt.boot_duration_raw_ms, rt.boot_duration_5ms
+    );
+    {
+        let tl = crate::services::BOOT_STAGE_TIMELINE.lock();
+        for stage in crate::services::BootStage::all() {
+            if let Some(us) = tl.stage_us(stage) {
+                let _ = writeln!(
+                    body,
+                    "stage {:<18} {:>7}.{:03} ms",
+                    stage.label(),
+                    us / 1000,
+                    us % 1000
+                );
+            }
+        }
+    }
+
+    let mut plat = crate::platform::KernelHalPlatform::new(rt.tsc_hz);
+    match rt.vfs.write_file(
+        &path,
+        body.as_bytes(),
+        &mut rt.storage,
+        &mut rt.usb,
+        &mut plat,
+    ) {
+        Ok(()) => {
+            rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, &mut plat);
+            let mut msg = StackBuf::<160>::new();
+            let _ = writeln!(msg, "[BOOTLOG] persisted {} ({} B)", path, body.len());
+            serial_write_str(msg.as_str());
+        }
+        Err(_) => {
+            serial_write_str("[BOOTLOG] skip (write failed)\n");
+        }
+    }
 }
 
 /// Zeichnet ausschließlich die aktive Prompt-Zeile neu (`< 25 µs`).

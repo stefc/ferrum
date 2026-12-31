@@ -1,0 +1,14 @@
+[package]
+name = "ferrum-install-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Isolierter #![no_std] FAT32-ESP-Writer & SSD-Installations-Planer (exklusiv fuer install.elf)"
+
+[dependencies]
+ferrum-common = { path = "../common" }
+ferrum-hal-storage = { path = "../hal-storage" }
+ferrum-hal-fs = { path = "../hal-fs", default-features = false, features = ["fat32", "exfat"] }
+
+[lints]
+workspace = true

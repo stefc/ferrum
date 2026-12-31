@@ -131,9 +131,17 @@ pub fn query_storage_parts(peer_shm_ptr: *mut u8) -> Vec<StoragePartWire> {
     out
 }
 
-pub fn unlock_storage_part_rw(part: &StoragePartWire) -> Result<(), FsError> {
+pub fn unlock_storage_part_rw(
+    part: &StoragePartWire,
+    explicit_admin_mkfs: bool,
+) -> Result<(), FsError> {
     let key = (part.pack_disk_id() as u64) | ((part.part_idx as u64) << 32);
-    let rep = sys_call_words(CAP_DRV_PEER_EP, OP_BLK_PART_UNLOCK_RW, [key, 0, 0, 0, 0]);
+    let admin_flag = u64::from(explicit_admin_mkfs);
+    let rep = sys_call_words(
+        CAP_DRV_PEER_EP,
+        OP_BLK_PART_UNLOCK_RW,
+        [key, admin_flag, 0, 0, 0],
+    );
     if rep.status == 0 {
         Ok(())
     } else if rep.status == -11 {

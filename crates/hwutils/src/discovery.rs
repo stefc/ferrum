@@ -76,9 +76,9 @@ static HW_COMMANDS: &[CommandDescriptor] = &[
         CommandCategory::Hw,
         CompletionKind::BlockDevice,
         0,
-        CAPS_HW_RO,
-        "gpt <disk>",
-        "",
+        CAPS_HW_CTRL,
+        "gpt [-p|-v|-n|-d|-c|-t] <disk>",
+        "-p|-v|-n|-d|-c|-t|--dry-run",
     ),
     CommandDescriptor::new(
         "blk",

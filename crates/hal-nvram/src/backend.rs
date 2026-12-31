@@ -290,6 +290,38 @@ impl EfiRuntimeNvramBackend {
             set_variable_addr,
         }
     }
+
+    /// Schreibt eine beliebige EFI-NVRAM-Variable unter expliziter `guid` & `attrs`
+    /// (z. B. Apple `efi-boot-device-data` oder UEFI `BootXXXX`/`BootNext`).
+    pub fn set_var_with_guid(
+        &mut self,
+        name_utf16: *const u16,
+        guid: &EfiGuid,
+        attrs: u32,
+        data: &[u8],
+    ) -> Result<(), NvramEfiError> {
+        if data.is_empty() {
+            return Err(NvramEfiError::EmptyWriteRejected);
+        }
+        if self.set_variable_addr == 0 {
+            return Err(NvramEfiError::Unavailable);
+        }
+        // SAFETY: Adresse stammt aus `EFI_RUNTIME_SERVICES::SetVariable`.
+        let set_fn: EfiSetVariableFn =
+            unsafe { core::mem::transmute(self.set_variable_addr as usize) };
+        let status = set_fn(
+            name_utf16,
+            guid,
+            attrs,
+            data.len(),
+            data.as_ptr() as *const c_void,
+        );
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(NvramEfiError::from_status(status))
+        }
+    }
 }
 
 #[cfg(feature = "write")]

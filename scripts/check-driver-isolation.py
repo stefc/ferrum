@@ -21,6 +21,7 @@ FORBIDDEN_CRATES = (
     "ferrum_hal_storage",
     "ferrum_hal_fs",
     "ferrum_hal_audio",
+    "ferrum_install_fs",
 )
 
 DEFAULT_KERNELS = [

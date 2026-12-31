@@ -23,9 +23,16 @@ pub const RIGHT_WRITE: u16 = 1 << 3;
 pub const RIGHT_DELEGATE: u16 = 1 << 4;
 /// Erlaubt `sys_spawn` aus einem `VerifiedElf`-Handle.
 pub const RIGHT_EXEC: u16 = 1 << 5;
+/// Exklusives Installationsrecht (`CAP_BIT_STORAGE_INSTALL`, nur für `install.elf`).
+pub const RIGHT_INSTALL: u16 = 1 << 6;
 /// Maske aller definierten Rechte-Bits.
-pub const RIGHTS_ALL: u16 =
-    RIGHT_CALL | RIGHT_PULSE | RIGHT_READ | RIGHT_WRITE | RIGHT_DELEGATE | RIGHT_EXEC;
+pub const RIGHTS_ALL: u16 = RIGHT_CALL
+    | RIGHT_PULSE
+    | RIGHT_READ
+    | RIGHT_WRITE
+    | RIGHT_DELEGATE
+    | RIGHT_EXEC
+    | RIGHT_INSTALL;
 
 /// Standardisierte negative Syscall-Fehlercodes gemäß `docs/spec/PROCESS_IPC_SPEC.md` §7.4.
 #[repr(i64)]

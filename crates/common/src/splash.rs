@@ -3452,8 +3452,52 @@ impl<'a> BootScreenRenderer<'a> {
         }
     }
 
+    /// Rekonstruiert den Renderer direkt in einen uninitialisierten Ziel-Slot (z. B. `Box::new_uninit`),
+    /// um den `BootScreenRenderer` im Kernel ohne Stack-Kopie auf dem Heap anzulegen (`[TD-46]` `#77`).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_handoff_into(
+        dst: &mut core::mem::MaybeUninit<Self>,
+        backbuffer: &'a mut [u32],
+        hero_scratch: &'a mut [u32],
+        logo_gear: &'a mut [u32],
+        logo_crab: &'a mut [u32],
+        fb: &FramebufferInfo,
+        version: &str,
+    ) -> bool {
+        let fb_w = fb.width as usize;
+        let fb_h = fb.height as usize;
+        let Some(pixels) = fb_w.checked_mul(fb_h) else {
+            return false;
+        };
+        let scratch_min = Self::hero_scratch_pixels(fb_w, fb_h);
+        let (_lw, _lh, lpx) = Self::logo_sprite_dims(fb_h);
+        if backbuffer.len() < pixels
+            || hero_scratch.len() < scratch_min
+            || logo_gear.len() < lpx
+            || logo_crab.len() < lpx
+        {
+            return false;
+        }
+        let masks = ColorMasks::from_fb(fb);
+        let r = dst.write(Self::new_layout(
+            &mut backbuffer[..pixels],
+            &mut hero_scratch[..scratch_min],
+            &mut logo_gear[..lpx],
+            &mut logo_crab[..lpx],
+            fb_w,
+            fb_h,
+            fb.format,
+            masks,
+            version,
+        ));
+        r.logo_alpha = 255;
+        true
+    }
+
     /// Rekonstruiert den Renderer zeigerfrei aus bereits validierten Handoff-Slices
     /// (die einmalige `unsafe`-Rekonstruktion aus `BootAnimState` liegt in `ferrum-hal-framebuf`).
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub fn from_handoff_slices(
         backbuffer: &'a mut [u32],

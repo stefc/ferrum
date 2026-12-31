@@ -81,36 +81,81 @@ fn block_rect_and_alpha(
     }
 }
 
-/// Rendert ein Unicode-Block-Element (`U+2580..=U+259F`) direkt in einen `0x00RRGGBB`-Puffer
-/// mit vertikalem Scroll-Clipping (`clip_top..clip_bot`).
+/// Gemeinsamer `8-B`-Referenz-Kontext (`&mut ClipSurface<'_>`) für den prozeduralen
+/// Block-, Box-Drawing- und `FeTerm`-Renderer (`[TD-46]` `#77`).
+pub struct ClipSurface<'a> {
+    /// Ziel-Pixelpuffer (`0x00RRGGBB`).
+    pub buf: &'a mut [u32],
+    /// Zeilenlänge in Pixeln.
+    pub stride: usize,
+    /// Sichtbare Panel-Breite in Pixeln (`<= stride`).
+    pub width: usize,
+    /// Sichtbare Panel-Höhe in Pixeln.
+    pub height: usize,
+    /// Obere vertikale Clip-Grenze (inklusive).
+    pub clip_y_min: usize,
+    /// Untere vertikale Clip-Grenze (exklusive).
+    pub clip_y_max: usize,
+}
+
+impl<'a> ClipSurface<'a> {
+    /// Erzeugt eine geclippte Zeichenfläche `[clip_y_min..clip_y_max)`.
+    #[inline]
+    pub fn new(
+        buf: &'a mut [u32],
+        stride: usize,
+        width: usize,
+        height: usize,
+        clip_y_min: usize,
+        clip_y_max: usize,
+    ) -> Self {
+        Self {
+            buf,
+            stride,
+            width,
+            height,
+            clip_y_min,
+            clip_y_max: clip_y_max.min(height),
+        }
+    }
+
+    /// Erzeugt eine ungeclippte Zeichenfläche über die gesamte Höhe `0..height`.
+    #[inline]
+    pub fn full(buf: &'a mut [u32], stride: usize, width: usize, height: usize) -> Self {
+        Self::new(buf, stride, width, height, 0, height)
+    }
+}
+
+/// Rendert ein Unicode-Block-Element (`U+2580..=U+259F`) direkt in eine [`ClipSurface`]
+/// mit vertikalem Scroll-Clipping (`surf.clip_y_min..surf.clip_y_max`).
 ///
 /// Gibt `true` zurück, wenn `ch` als Block-Element gerendert wurde.
-#[allow(clippy::too_many_arguments)]
 pub fn render_block_glyph_clipped(
-    buf: &mut [u32],
-    stride: usize,
-    buf_h: usize,
+    surf: &mut ClipSurface<'_>,
     cell_x: usize,
     cell_y: usize,
     cell_w: usize,
     cell_h: usize,
-    clip_top: usize,
-    clip_bot: usize,
     ch: char,
     fg_rgb: (u8, u8, u8),
 ) -> bool {
-    if !is_block_glyph(ch) || cell_w == 0 || cell_h == 0 || stride == 0 {
+    if !is_block_glyph(ch) || cell_w == 0 || cell_h == 0 || surf.stride == 0 || surf.height == 0 {
         return false;
     }
-    let y_min = cell_y.max(clip_top);
-    let y_max = cell_y.saturating_add(cell_h).min(clip_bot).min(buf_h);
-    if y_min >= y_max || cell_x >= stride {
+    let stride = surf.stride;
+    let x_lim = surf.width.min(stride);
+    let y_min = cell_y.max(surf.clip_y_min);
+    let y_max = cell_y
+        .saturating_add(cell_h)
+        .min(surf.clip_y_max)
+        .min(surf.height);
+    if y_min >= y_max || cell_x >= x_lim {
         return true;
     }
 
     if let Some((rx0, rx1, ry0, ry1, alpha)) = block_rect_and_alpha(ch, cell_w, cell_h) {
-        let px0 = cell_x.saturating_add(rx0).min(stride);
-        let px1 = cell_x.saturating_add(rx1).min(stride);
+        let px0 = cell_x.saturating_add(rx0).min(x_lim);
+        let px1 = cell_x.saturating_add(rx1).min(x_lim);
         let py0 = cell_y.saturating_add(ry0).max(y_min);
         let py1 = cell_y.saturating_add(ry1).min(y_max);
         let solid = sanitize_sprite_rgb(
@@ -118,16 +163,16 @@ pub fn render_block_glyph_clipped(
         );
         for py in py0..py1 {
             let row = py * stride;
-            if row + px1 > buf.len() {
+            if row + px1 > surf.buf.len() {
                 break;
             }
             if alpha == 255 {
                 for px in px0..px1 {
-                    buf[row + px] = solid;
+                    surf.buf[row + px] = solid;
                 }
             } else {
                 for px in px0..px1 {
-                    buf[row + px] = blend_rgb_alpha(buf[row + px], fg_rgb, alpha);
+                    surf.buf[row + px] = blend_rgb_alpha(surf.buf[row + px], fg_rgb, alpha);
                 }
             }
         }
@@ -163,17 +208,17 @@ pub fn render_block_glyph_clipped(
         if ((quad_mask >> bit) & 1) == 0 {
             continue;
         }
-        let px0 = cell_x.saturating_add(rx0).min(stride);
-        let px1 = cell_x.saturating_add(rx1).min(stride);
+        let px0 = cell_x.saturating_add(rx0).min(x_lim);
+        let px1 = cell_x.saturating_add(rx1).min(x_lim);
         let py0 = cell_y.saturating_add(ry0).max(y_min);
         let py1 = cell_y.saturating_add(ry1).min(y_max);
         for py in py0..py1 {
             let row = py * stride;
-            if row + px1 > buf.len() {
+            if row + px1 > surf.buf.len() {
                 break;
             }
             for px in px0..px1 {
-                buf[row + px] = solid;
+                surf.buf[row + px] = solid;
             }
         }
     }
@@ -194,15 +239,12 @@ mod tests {
             let mut prev_count = 0usize;
             for &gl in &eighths {
                 let mut fb = vec![0x0010_1418u32; cw * ch];
+                let mut surf = ClipSurface::full(&mut fb, cw, cw, ch);
                 assert!(render_block_glyph_clipped(
-                    &mut fb,
-                    cw,
-                    ch,
+                    &mut surf,
                     0,
                     0,
                     cw,
-                    ch,
-                    0,
                     ch,
                     gl,
                     (0xFF, 0x00, 0xFF), // Absichtlich exakt Color-Key!
@@ -221,15 +263,12 @@ mod tests {
             let mut lums = [0u32; 3];
             for (i, &sh) in ['░', '▒', '▓'].iter().enumerate() {
                 let mut fb = vec![0x0000_0000u32; cw * ch];
+                let mut surf = ClipSurface::full(&mut fb, cw, cw, ch);
                 assert!(render_block_glyph_clipped(
-                    &mut fb,
-                    cw,
-                    ch,
+                    &mut surf,
                     0,
                     0,
                     cw,
-                    ch,
-                    0,
                     ch,
                     sh,
                     (200, 200, 200),
@@ -240,16 +279,13 @@ mod tests {
 
             // Clipping respektiert obere/untere Grenzen exakt
             let mut fb_clip = vec![0x0000_0000u32; cw * ch];
+            let mut surf = ClipSurface::new(&mut fb_clip, cw, cw, ch, 4, ch - 4);
             assert!(render_block_glyph_clipped(
-                &mut fb_clip,
-                cw,
-                ch,
+                &mut surf,
                 0,
                 0,
                 cw,
                 ch,
-                4,
-                ch - 4,
                 '█',
                 (255, 128, 64),
             ));
@@ -257,5 +293,45 @@ mod tests {
             assert_eq!(fb_clip[(ch - 1) * cw], 0);
             assert_ne!(fb_clip[4 * cw], 0);
         }
+    }
+
+    #[test]
+    fn clip_surface_zero_and_out_of_bounds_never_panics() {
+        let mut empty = [];
+        let mut surf0 = ClipSurface::full(&mut empty, 0, 0, 0);
+        assert!(!render_block_glyph_clipped(
+            &mut surf0,
+            0,
+            0,
+            12,
+            26,
+            '█',
+            (255, 255, 255)
+        ));
+
+        let mut fb = vec![0u32; 16 * 16];
+        let mut surf = ClipSurface::new(&mut fb, 16, 8, 16, 10, 6);
+        assert!(render_block_glyph_clipped(
+            &mut surf,
+            0,
+            0,
+            12,
+            16,
+            '█',
+            (255, 255, 255)
+        ));
+        assert!(fb.iter().all(|&p| p == 0));
+
+        let mut surf_edge = ClipSurface::full(&mut fb, 16, 8, 16);
+        assert!(render_block_glyph_clipped(
+            &mut surf_edge,
+            10,
+            0,
+            12,
+            16,
+            '█',
+            (255, 255, 255)
+        ));
+        assert!(fb.iter().all(|&p| p == 0));
     }
 }

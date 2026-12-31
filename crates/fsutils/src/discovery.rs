@@ -19,7 +19,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::None,
         0,
         CAPS_RO,
-        "pwd",
+        "pwd [-L|-P]",
         "",
     ),
     CommandDescriptor::new(
@@ -29,7 +29,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_CHDIR,
-        "cd [path|-]",
+        "cd [path|~|-]",
         "",
     ),
     CommandDescriptor::new(
@@ -39,7 +39,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_RO,
-        "ls [-l|-a] [path]",
+        "ls [-l|-a|-h|-1|-r|-S] [path...]",
         "",
     ),
     CommandDescriptor::new(
@@ -49,7 +49,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_RO,
-        "cat <file> [-n] [--head N] [--hex]",
+        "cat [-n|-b|-s] [--head N] [--hex] <file>...",
         "",
     ),
     CommandDescriptor::new(
@@ -99,7 +99,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_RW,
-        "cp <src> <dst>",
+        "cp [-r|-f|-v] <src>... <dst>",
         "",
     ),
     CommandDescriptor::new(
@@ -109,7 +109,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_RW,
-        "mv <src> <dst>",
+        "mv [-f|-v] <src>... <dst>",
         "",
     ),
     CommandDescriptor::new(
@@ -119,7 +119,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_RW,
-        "mkdir <dir>",
+        "mkdir [-p|-v] <dir>...",
         "",
     ),
     CommandDescriptor::new(
@@ -129,7 +129,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_RW,
-        "touch <file>",
+        "touch <file>...",
         "",
     ),
     CommandDescriptor::new(
@@ -149,7 +149,7 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_RW,
-        "rm <file>",
+        "rm [-r|-f|-v] <path>...",
         "",
     ),
     CommandDescriptor::new(
@@ -159,8 +159,18 @@ static FS_COMMANDS: &[CommandDescriptor] = &[
         CompletionKind::VfsPath,
         0,
         CAPS_RW,
-        "rmdir <dir>",
+        "rmdir [-p|-v] <dir>...",
         "",
+    ),
+    CommandDescriptor::new(
+        "mkfs.exfat",
+        16,
+        CommandCategory::Fs,
+        CompletionKind::BlockDevice,
+        0,
+        CAPS_ADMIN,
+        "mkfs.exfat -L <lbl> <part>",
+        "-L|--cluster-size|--no-skeleton",
     ),
 ];
 
