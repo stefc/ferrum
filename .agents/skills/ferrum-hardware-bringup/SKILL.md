@@ -197,3 +197,8 @@ werden kann, muss jeder neue Hardware-Treiber diese Diagnose-Regeln erfüllen:
    - Verifikation mit `scripts/verify-ferrum.py`: Bei Dev-Builds (`FRLZ4K v1` / `target/dev-keys/`) immer
      `--allow-unsigned-dev --pubkey target/dev-keys/user-signing.pub` übergeben (ohne Flags prüft das
      Skript gegen den Release-Key in `config/user-signing.pub`).
+5. **Hardware-Test-Reihenfolge (immer `A1181` zuerst!):**
+   - Echte MacBook-Tests immer auf dem **`A1181` (`MacBook5,2`, 2009)** beginnen — er ist der strengste
+     Stresstest (`EHCI+OHCI`-Companions, USB-2.0-Latenz, Apple EFI `1.10`, Core 2 Duo ohne
+     `AVX`/`SSE4.1`/`ARAT`/`PCID`, Renesas-SMC). Erst wenn der `A1181` grün ist, die neueren Modelle
+     (`A1278` → `A1425` → `A1502`) gegentesten.
