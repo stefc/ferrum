@@ -95,10 +95,23 @@ bereits in der Planungs- und QEMU-Phase abzufangen.
      (`0x...400`/`0x...800`/`0x...C00`): Der Kernel muss
      `page_count = (bar_len + (bar_phys & 0xFFF)).div_ceil(4096)`
      mappen, und jeder Ring-3-Treiber muss `bar_va = bar_va_base + (bar_phys & 0xFFF)` addieren.
-   - **xHCI Post-`HCRST`-Debounce (`A1502` `8086:9CB1`):** Nach `HCRST` nicht beim allerersten `CCS=1` nach
-     `10 ms` abbrechen (USB-Stick erscheint früher als internes Apple-Topcase `05AC:0273` am USB-2-Port);
-     mind. `50 ms` auf eine über zwei `10-ms`-Messungen stabile `CCS`-Bitmaske warten (max. `100 ms`) und
-     `last_root_conn_mask` **vor** `enumerate_root_ports_into` festhalten.
+   - **xHCI Post-`HCRST`-Debounce (`A1502` `8086:9CB1`) & EHCI-Companion-Maske (`A1181`):** Nach `HCRST`
+     nicht beim allerersten `CCS=1` nach `10 ms` abbrechen (USB-Stick erscheint früher als internes
+     Apple-Topcase `05AC:0273` am USB-2-Port); mind. `50 ms` auf eine über zwei `10-ms`-Messungen stabile
+     `CCS`-Bitmaske warten (max. `100 ms`) und `last_root_conn_mask` **vor** `enumerate_root_ports_into`
+     festhalten — anschließend aber zwingend alle an OHCI-Companions übergebenen Ports (`owner_companion`)
+     wieder ausmaskieren (`mask_before & !companion_mask_after`, `compute_initial_root_conn_mask`), sonst
+     löst `A1181` beim ersten Hotplug-Tick einen Fehl-Rescan aus und zerstört `usb0`.
+   - **EHCI-Async-Ring-Invariante (`bulk_transfer` / `control_transfer`):** Beim Ausklinken eines
+     Bulk-QH darf `reclaim_qh.horizontal_link` **niemals** als Selbstschleife (`reclaim_phys`) enden,
+     sondern muss immer wieder auf `transfer_phys | LINK_TYPE_QH` zeigen (`reclaim_qh -> transfer_qh ->
+     reclaim_qh`). Vor dem Neuschreiben von `transfer_qh`/qTDs `CMD_ASE` sauber pausieren (`STS_ASS == 0`),
+     Ring-Invariante defensiv setzen und auf DATA-qTDs `alt_next_qtd = next_p` (EHCI 1.0 §4.10.2) setzen.
+   - **4-Modell-Regressionscheck & Zustandsübergangs-Tests:** Änderungen an gemeinsamem Treiber-,
+     Hotplug- oder IRQ-Code (`usb-drv`, `storage-drv`, `vtd`, `smp`) immer gegen alle 4 Topologien
+     (`A1181` EHCI+OHCI, `A1278`/`A1425` EHCI+xHCI, `A1502` xHCI-only) abgleichen und per
+     **Sequenz-Unit-Test** (`control -> bulk -> control`, `init -> companion_handoff -> hotplug_tick`)
+     absichern — nicht nur per isoliertem Einzelaufruf.
    - **Shared-Level-GSI-Scream-Guard (`999 fps`-Falle auf `A1278`):** `ack_interrupts()` darf **nur echte
      Interrupt-Bits** (`ack`, `STS_EINT`) zurückgeben — niemals Status-Bits wie `STS_PSS`/`STS_ASS`
      (`0xC000`).
@@ -109,9 +122,10 @@ bereits in der Planungs- und QEMU-Phase abzufangen.
 ## 2. QEMU-Topologie: Jeder Treiberpfad muss lokal DMA ausführen
 
 Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf echter Hardware getestet wird:
-- **Dual-USB (`xHCI` + `EHCI`):** Neben `-device qemu-xhci` + `usb-kbd` immer ein High-Speed-Gerät
-  direkt an `ich9-usb-ehci1` hängen (`-device usb-storage,bus=ehci.0,port=1,drive=...`; keinen
-  Full-Speed-`usb-hub` direkt an `ehci.0`).
+- **Dual-USB (`xHCI` + `EHCI`) inkl. Folge-Rescan:** Neben `-device qemu-xhci` + `usb-kbd` immer ein
+  High-Speed-Gerät direkt an `ich9-usb-ehci1` hängen (`-device usb-storage,bus=ehci.0,port=1,drive=...`;
+  keinen Full-Speed-`usb-hub` direkt an `ehci.0`). Nach Änderungen an Bulk-/Hotplug-Pfaden in QEMU nicht
+  nur den Erst-Mount, sondern auch einen Folge-Rescan (`usb --rescan`) + erneuten Block-Zugriff prüfen.
 - **Storage (ab M8):** Sowohl `ICH9 AHCI` als auch `-device nvme` ausschließlich mit separaten
   temporären Test-Images (`/tmp/*.raw`) in QEMU einbinden (niemals echte Host-/Mac-Volumes!).
 - **Core-2-Duo- & Ivy-Bridge-ISA-Gate (`A1181`–`A1425`):** `BOOTIA32.EFI` und
@@ -135,17 +149,26 @@ Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf ec
 ## 3. On-Screen „Flight-Recorder“ (MacBooks haben kein `COM1`!)
 
 Da `boot.log` bei `ExitBootServices()` endet und bei defekter Tastatur kein Shell-Befehl getippt
-werden kann, muss jeder neue Hardware-Treiber diese zwei Diagnose-Regeln erfüllen:
+werden kann, muss jeder neue Hardware-Treiber diese Diagnose-Regeln erfüllen:
 
-1. **First-Error-Freeze (keine Retry-Maskierung):**
+1. **„Measure-First“ statt Hypothesen-Patchen (max. 1 Diagnose-Run vor dem Fix):**
+   - Bei einem unklaren Fehler auf echter MacBook-Hardware ohne `COM1` **nicht** über mehrere
+     USB-Stick-Runden hinweg einzelne Vermutungen patchen.
+   - Stattdessen im allerersten Diagnose-Build genau **einen vollständigen Snapshot** ausgeben, der immer
+     alle drei Dimensionen zugleich liefert: (a) *Vorheriger Erfolg & Phase* (z. B. `ep0_ok_count`,
+     Initial-Boot vs. Rescan), (b) *Auslösendes Event* (z. B. `rescan reason`, alte/neue Port-Maske) und
+     (c) *Live-Hardware-Ring & Register* (`dma_phys`, `ASYNCLISTADDR`, `reclaim/transfer.hlink`,
+     `cur_qtd`, `token`, `USBCMD`/`USBSTS`). Erst nach Auswertung dieses Snapshots den gezielten Fix
+     bauen (**1 Diag-Stick → 1 Fix-Stick**).
+2. **First-Error-Freeze (keine Retry-Maskierung):**
    - Friere beim **allerersten** Fehler sofort `(step, attempt, err, raw_status_reg, raw_token_or_cmd)`
      im Controller-Struct ein – **bevor** `ack_interrupts()` Fehlerbits (wie `STS_HSE`) per RW1C
      löscht und **bevor** ein Retry Folgefehler produziert.
-2. **Ungekürzte 120-Zeichen-Zeile im HUD-Konsolenband:**
+3. **Ungekürzte 120-Zeichen-Zeile im HUD-Konsolenband:**
    - Schlägt ein Bring-up-Ziel fehl (z. B. `failed_ports > 0`, `KBD:0`, Disk/NIC offline), gib
      automatisch am Ende von `render_panel_once` eine ungekürzte `[<SUBSYS>-ERR]`-Zeile über
      `tty_srv.push_log_str(...)` aus (volle Panelbreite ~120–140 Zeichen statt 45-Zeichen-Card).
-3. **Eigene `BootScreenRenderer`-Zwischenstufen vor Hardware-Phasen:**
+4. **Eigene `BootScreenRenderer`-Zwischenstufen vor Hardware-Phasen:**
    - Vor jeder größeren frühen Kernel-Initialisierung (`7` `mm::init`, `7b` `ACPI/APIC/SMP`,
      `8` `PCI/USB/Storage/AutoMount`) eine eigene sichtbare Bootscreen-Statuszeile ausgeben, damit
      ein Hänger auf echter Hardware ohne `COM1` sofort das exakte Subsystem benennt.
@@ -171,3 +194,6 @@ werden kann, muss jeder neue Hardware-Treiber diese zwei Diagnose-Regeln erfüll
      vollständige Utility-Tests auf echter Hardware daher den Einzel-`FERRUMOS`-Stick verwenden.
    - Eingebetteten Versionsstring (`0.X.Y+<hash>`) in `BOOTX64.EFI` und `boot.efi` gegenprüfen,
      `sync` ausführen und per `udisksctl unmount -b /dev/sdX1` sauber aushängen.
+   - Verifikation mit `scripts/verify-ferrum.py`: Bei Dev-Builds (`FRLZ4K v1` / `target/dev-keys/`) immer
+     `--allow-unsigned-dev --pubkey target/dev-keys/user-signing.pub` übergeben (ohne Flags prüft das
+     Skript gegen den Release-Key in `config/user-signing.pub`).
