@@ -1255,6 +1255,66 @@ unsafe fn try_load_and_jump_kernel(
     "ExitBootServices failed"
 }
 
+struct HwDumpContext<'a> {
+    hw_prefix: &'a str,
+    target: HardwareTarget,
+    smbios: Option<&'a sysinfo::SmbiosInfo>,
+    cpu: &'a sysinfo::CpuInfo,
+    gop: Option<&'a GopFramebuffer>,
+    tsc_hz: u64,
+    done: bool,
+    cached: bool,
+    written_ok: bool,
+}
+
+/// Führt den Read-Only-Hardware-YAML-Dump (`<MODELL>-hardware.yaml`) höchstens einmalig vor
+/// `ExitBootServices()` aus (`Esc`-Konsolenmodus oder explizites `RefreshHwDump` per `F2`).
+unsafe fn maybe_write_hw_inventory(
+    image_handle: Handle,
+    st: &SystemTable,
+    ctx: &mut HwDumpContext<'_>,
+    force_hw_dump: bool,
+    bg_audio: &mut Option<BackgroundAudio>,
+    boot_log: &mut StackBuf<2560>,
+) {
+    if ctx.done {
+        return;
+    }
+    ctx.done = true;
+    if let Some(ref mut player) = bg_audio {
+        player.pump();
+    }
+    let hw_cached = !force_hw_dump
+        && unsafe { hw_dump::check_existing_hw_inventory_version(image_handle, st, ctx.hw_prefix) };
+    if hw_cached {
+        ctx.cached = true;
+        let _ = writeln!(boot_log, "hw_dump: cached (skip)");
+    } else {
+        let hw_status = unsafe {
+            hw_dump::write_hardware_inventory(
+                image_handle,
+                st,
+                ctx.hw_prefix,
+                ctx.target,
+                ctx.smbios,
+                ctx.cpu,
+                ctx.gop,
+                ctx.tsc_hz,
+            )
+        };
+        ctx.written_ok = matches!(hw_status, BootLogStatus::Written);
+        let _ = writeln!(
+            boot_log,
+            "{}-hardware.yaml: {}",
+            ctx.hw_prefix,
+            if ctx.written_ok { "ok" } else { "n/a" }
+        );
+    }
+    if let Some(ref mut player) = bg_audio {
+        player.pump();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn run_gop_bootscreen(
     image_handle: Handle,
@@ -1267,6 +1327,7 @@ unsafe fn run_gop_bootscreen(
     nvram_handoff: &NvramBootHandoff,
     tsc_hz: u64,
     bg_audio: &mut Option<BackgroundAudio>,
+    hw_ctx: &mut HwDumpContext<'_>,
     log_name_utf16: &[u16; 48],
     boot_log: &mut StackBuf<2560>,
 ) -> Option<BootKeyEvent> {
@@ -1416,6 +1477,11 @@ unsafe fn run_gop_bootscreen(
     }
     if boot_mode == BootMode::Graphics && polled_key == BootKeyEvent::Esc {
         return Some(BootKeyEvent::Esc);
+    }
+    if polled_key == BootKeyEvent::RefreshHwDump {
+        unsafe {
+            maybe_write_hw_inventory(image_handle, st, hw_ctx, true, bg_audio, boot_log);
+        }
     }
     let mut final_boot_mode = boot_mode;
     if final_boot_mode == BootMode::Graphics {
@@ -2116,47 +2182,35 @@ pub unsafe extern "efiapi" fn efi_main(
         }
     }
 
-    // Vollständiges Read-Only-Hardware-Inventar (`<MODELL>-hardware.txt`) vor dem GOP-Fade-In
-    // auf das Boot-Volume schreiben (0 Auswirkungen auf Splash-Pacing; 2s Audio-Puffer aktiv).
-    if let Some(ref mut player) = bg_audio {
-        player.pump();
-    }
-    let hw_prefix = model_log_prefix(smbios.as_ref());
-    let force_hw_dump = boot_key == BootKeyEvent::RefreshHwDump;
-    let hw_cached = !force_hw_dump
-        && unsafe { hw_dump::check_existing_hw_inventory_version(image_handle, st, hw_prefix) };
-    if hw_cached {
-        let _ = writeln!(boot_log, "hw_dump: cached (skip)");
-    } else {
-        let hw_status = unsafe {
-            hw_dump::write_hardware_inventory(
+    // Vollständiges Read-Only-Hardware-Inventar (`<MODELL>-hardware.yaml`) nur im
+    // `Esc`-Konsolenmodus oder bei explizitem `RefreshHwDump` (`F2`) vor `ExitBootServices()`.
+    let mut hw_ctx = HwDumpContext {
+        hw_prefix: model_log_prefix(smbios.as_ref()),
+        target,
+        smbios: smbios.as_ref(),
+        cpu: &cpu,
+        gop: gop.as_ref(),
+        tsc_hz,
+        done: false,
+        cached: false,
+        written_ok: false,
+    };
+    if console_mode || boot_key == BootKeyEvent::RefreshHwDump {
+        unsafe {
+            maybe_write_hw_inventory(
                 image_handle,
                 st,
-                hw_prefix,
-                target,
-                smbios.as_ref(),
-                &cpu,
-                gop.as_ref(),
-                tsc_hz,
-            )
-        };
-        let _ = writeln!(
-            boot_log,
-            "{}-hardware.txt: {}",
-            hw_prefix,
-            match hw_status {
-                BootLogStatus::Written => "ok",
-                _ => "n/a",
-            }
-        );
-    }
-    if let Some(ref mut player) = bg_audio {
-        player.pump();
+                &mut hw_ctx,
+                boot_key == BootKeyEvent::RefreshHwDump,
+                &mut bg_audio,
+                &mut boot_log,
+            );
+        }
     }
 
     // Boot-Log im Konsolenmodus sofort auf das FAT32-Volume schreiben;
     // im Grafikpfad erfolgt genau ein einzelner Flush kurz vor `ExitBootServices`.
-    let log_status = if console_mode {
+    let mut log_status = if console_mode {
         unsafe {
             write_boot_log(
                 image_handle,
@@ -2173,11 +2227,13 @@ pub unsafe extern "efiapi" fn efi_main(
     }
 
     // Letzte Chance auf Boot-Tasten direkt vor dem Wechsel in den Grafikmodus.
+    let mut printed_full_boot_log = false;
     if !console_mode {
         let k = unsafe { poll_boot_key(st.con_in) };
         if k == BootKeyEvent::Esc {
             boot_key = k;
             console_mode = true;
+            let _ = unsafe { ensure_text_console(st.boot_services) };
             unsafe {
                 play_esc_feedback_if_enabled(
                     &mut bg_audio,
@@ -2185,8 +2241,16 @@ pub unsafe extern "efiapi" fn efi_main(
                     st.boot_services,
                     &mut boot_log,
                 );
+                maybe_write_hw_inventory(
+                    image_handle,
+                    st,
+                    &mut hw_ctx,
+                    false,
+                    &mut bg_audio,
+                    &mut boot_log,
+                );
             }
-            let _ = unsafe {
+            log_status = unsafe {
                 write_boot_log(
                     image_handle,
                     st.boot_services,
@@ -2200,14 +2264,41 @@ pub unsafe extern "efiapi" fn efi_main(
                 con.clear();
                 con.enable_cursor(true);
                 let _ = con.write_str(boot_log.as_str());
+                printed_full_boot_log = true;
             }
         } else if k != BootKeyEvent::None {
             boot_key = k;
+            if k == BootKeyEvent::RefreshHwDump {
+                unsafe {
+                    maybe_write_hw_inventory(
+                        image_handle,
+                        st,
+                        &mut hw_ctx,
+                        true,
+                        &mut bg_audio,
+                        &mut boot_log,
+                    );
+                }
+            }
         }
     }
 
     if console_mode {
         if let Some(ref mut con) = maybe_console {
+            if !printed_full_boot_log && hw_ctx.done {
+                let _ = writeln!(
+                    con,
+                    "Hardware-YAML: {}-hardware.yaml -> {}",
+                    hw_ctx.hw_prefix,
+                    if hw_ctx.cached {
+                        "cached (skip)"
+                    } else if hw_ctx.written_ok {
+                        "gespeichert (OK)"
+                    } else {
+                        "n/v"
+                    }
+                );
+            }
             let _ = write!(con, "Boot-Log: {} -> ", log_name.as_str());
             let _ = match log_status {
                 BootLogStatus::Written => writeln!(con, "gespeichert (OK)"),
@@ -2254,6 +2345,7 @@ pub unsafe extern "efiapi" fn efi_main(
                 &nvram_handoff,
                 tsc_hz,
                 &mut bg_audio,
+                &mut hw_ctx,
                 &log_name_utf16,
                 &mut boot_log,
             )
@@ -2265,6 +2357,14 @@ pub unsafe extern "efiapi" fn efi_main(
                         &mut bg_audio,
                         &nvram_handoff,
                         st.boot_services,
+                        &mut boot_log,
+                    );
+                    maybe_write_hw_inventory(
+                        image_handle,
+                        st,
+                        &mut hw_ctx,
+                        false,
+                        &mut bg_audio,
                         &mut boot_log,
                     );
                 }

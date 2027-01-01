@@ -14,10 +14,10 @@ bereits in der Planungs- und QEMU-Phase abzufangen.
 
 ## 1. Pflicht-Checkliste in der Milestone-/Phasen-Planung (vor dem ersten Code)
 
-1. **`<MODELL>-hardware.txt` der Ziel-MacBooks auswerten:**
-   - Prüfe vorab echte Registerwerte aus `A1181-hardware.txt`, `A1278-hardware.txt`,
-     `A1425-hardware.txt`, `A1502-hardware.txt` (vom Bootloader in `crates/boot/src/hw_dump.rs`
-     rein lesend vor `ExitBootServices()` erzeugt):
+1. **`<MODELL>-hardware.yaml` der Ziel-MacBooks auswerten:**
+   - Prüfe vorab echte Registerwerte aus `A1181-hardware.yaml`, `A1278-hardware.yaml`,
+     `A1425-hardware.yaml`, `A1502-hardware.yaml` (vom Bootloader in `crates/boot/src/hw_dump.rs`
+     im `Esc`-Textmodus bzw. bei `F2` rein lesend vor `ExitBootServices()` erzeugt):
      - **VT-d / IOMMU (`DMAR`):** Ist `VT-d_DMA_TRANSLATION_ACTIVE=1` (`DRHD.GSTS.TES`)?
        Falls aktiv (z. B. Broadwell `A1502`), darf kein ungemapptes `ZoneDma32`-RAM für
        DMA ohne `RMRR`/`EFI_PCI_IO_PROTOCOL` bzw. eigenes IOMMU-Setup vorausgesetzt werden.
@@ -179,7 +179,7 @@ werden kann, muss jeder neue Hardware-Treiber diese Diagnose-Regeln erfüllen:
    schreiben!
 2. In nicht-interaktiven Agent-Sessions `udisksctl mount -b /dev/sdX1` (`BypassSandbox: true`) statt `sudo`
    nutzen.
-3. **Vor dem Überschreiben** neueste `<MODELL>-*-boot.log` und `<MODELL>-hardware.txt` vom Stick
+3. **Vor dem Überschreiben** neueste `<MODELL>-*-boot.log` und `<MODELL>-hardware.yaml` vom Stick
    prüfen/auswerten.
 4. **Alle** Bootpfade aktualisieren und jede Datei mit `cmp -s` verifizieren:
    - `EFI/BOOT/BOOTX64.EFI` + `EFI/BOOT/BOOTIA32.EFI`

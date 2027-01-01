@@ -3,7 +3,7 @@ name: ferrum-milestone-kickoff
 description: >-
   Use this skill when preparing and planning the next FerrumOS milestone (M8+): auditing
   `dev` readiness, reviewing `docs/roadmap.md`, `docs/backlog-plan.md`, and the previous
-  closeout report, running the hardware/datasheet pre-audit (`<MODELL>-hardware.txt`),
+  closeout report, running the hardware/datasheet pre-audit (`<MODELL>-hardware.yaml`),
   drafting `docs/planning/M<N>.md` with phased tasks, QEMU topologies, and acceptance gates,
   and getting user sign-off before writing implementation code.
 ---
@@ -38,7 +38,7 @@ ergänzend den Skill `ferrum-hardware-bringup` heranziehen). Nutze zur token-spa
 den MCP-Server `rust-analyzer` (`rust_workspace_map`, `rust_file_outline`, `rust_find_symbol`,
 `rust_find_usages`, `rust_ferrum_audit`) statt großer Volltext-`read_file`-Aufrufe:
 
-1. **Echte Ziel-Hardware (`<MODELL>-hardware.txt`) auswerten:**
+1. **Echte Ziel-Hardware (`<MODELL>-hardware.yaml`) auswerten:**
    - Register-, PCI-ID-, BAR-, `MSI-X`/`MSI`- und `DMAR`/`VT-d`-Werte für `A1181`, `A1278`, `A1425`,
      `A1502` prüfen (`VT-d_DMA_TRANSLATION_ACTIVE=1` auf `A1502`!).
    - Datenblatt-Fallen vorab identifizieren: `64-Bit`-Deskriptoren (`AC64`), `64-B`-Cacheline-Alignment,

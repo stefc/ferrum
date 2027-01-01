@@ -26,7 +26,7 @@ Nebenrolle, z. B. `ferrum-tech-debt` als Qualitäts-/Performance-Berater):
 | --- | --- | --- |
 | **Product Owner (PO) & Triage** | Anforderungen als kurze Tickets erfassen, nach `Type`/`Priority`/`Effort` klassifizieren, `refined`-Tickets bewerten & einplanen, Backlog-Abgleich | `product-owner`, `github-triager-watcher`, `backlog-maintain` |
 | **Architekt & Planung** | Cleanroom-Recherche, technische Spezifikationen, Blueprint-Skizzen, Tech-Debt-Audits, Ticket-Refinement und Milestone-Planung | `refine`, `research`, `ferrum-tech-debt`, `ferrum-milestone-kickoff` |
-| **Hardware-Engineer** | 1-Loop-Bring-up, `<MODELL>-hardware.txt`-Audit, `RW1C`/`ZoneDma32Only`-Checklisten, CPU-/SMP-Grenzen (`A1181`–`A1708`), USB-Stick-Diagnose | `ferrum-hardware-bringup` |
+| **Hardware-Engineer** | 1-Loop-Bring-up, `<MODELL>-hardware.yaml`-Audit, `RW1C`/`ZoneDma32Only`-Checklisten, CPU-/SMP-Grenzen (`A1181`–`A1708`), USB-Stick-Diagnose | `ferrum-hardware-bringup` |
 | **Entwickler (Dev)** | Autonome PR-Implementierung in isolierten Git-Worktrees für Einzel-Tickets/Features (Modus A), Milestones `M<N>` (Modus B) und Release-Hotfixes (Modus C) | `ticket-implementer` |
 | **Qualitätssicherung (QA) & Closeout** | Build-/Stack-/ISA-/Isolations-Prüfungen, QEMU/OVMF-Smoke-Matrix, Ed25519-Tamper-Tests, Milestone-Abschlussbericht, Top-5-Tech-Debt-Audit | `ferrum-qemu-testing`, `ferrum-milestone-closeout` |
 | **Release-Manager (DevOps)** | `release.yml`-Audit, PR `dev` → `main`, `release/vX.Y`-Push & SemVer-Tag `vX.Y.Z`, Signatur-/Asset-Prüfung, Screenshot, Version-/Icon-Bump | `ferrum-release-workflow` |
@@ -196,7 +196,7 @@ flowchart TD
 
 - **`ferrum-milestone-kickoff`** ([`SKILL.md`](../../.agents/skills/ferrum-milestone-kickoff/SKILL.md))
   - **Zweck:** Startet den nächsten Milestone `M<N>` auf `dev`: prüft Versionsstand/Roadmap/Vorbericht,
-    wertet `<MODELL>-hardware.txt` und Feature-Flags pro `kernel.<modell>` aus, erstellt den Master-Plan
+    wertet `<MODELL>-hardware.yaml` und Feature-Flags pro `kernel.<modell>` aus, erstellt den Master-Plan
     `docs/planning/M<N>.md`, Einzelphasen `M<N>-phase-<P>-<slug>.md` und mindestens eine Pflicht-Blueprint-PNG
     unter `assets/m<N>-*.png`.
   - **Abhängigkeiten:** Folgt auf `ferrum-release-workflow` (Post-Release-Bump), zieht bei
@@ -244,7 +244,7 @@ flowchart TD
 - **`ferrum-qemu-testing`** ([`SKILL.md`](../../.agents/skills/ferrum-qemu-testing/SKILL.md))
   - **Zweck:** Zentrales Verifikations-Runbook für Dual-EFI-/Kernel-Builds, `kernel.ld`-Rebuilds,
     Host-Clippy (`--lib`), GPT/FAT32-Images, Intel-HDA-/MacBook-Audio-Quirks (`A1181`–`A1502`),
-    `.VolumeIcon.icns`/`.disk_label*`, `boot.log`/`<MODELL>-hardware.txt`, `check-stack-sizes.py`,
+    `.VolumeIcon.icns`/`.disk_label*`, `boot.log`/`<MODELL>-hardware.yaml`, `check-stack-sizes.py`,
     Ed25519-`FRLZ4K v2`- und Utility-Tamper-Tests, Dual-Partition-`FAT32`+`exFAT`-Tests, ISA-Gates sowie
     `make test-qemu-smoke` (`10/10` inkl. High-RAM `5G` und HT `-smp 4`).
   - **Abhängigkeiten:** Baut auf dem globalen Host-Skill `rust-uefi-qemu-testing` auf; wird von allen
@@ -341,7 +341,7 @@ Die vier Standardabläufe entsprechen den horizontalen Bändern in der
 | **Planung & Priorisierung** | Auswahl der `/refine`-Tickets; `planned`-Checkboxen; Freigabe von `docs/planning/M<N>.md` & Tech-Debt-Übernahme | Read-only-Planung (`refine`), `Priority / Effort`-Berechnung, Cleanroom-Recherche & Blueprint-Rendering |
 | **Implementierung** | Startauftrag (`/implement`, `#<N>`, `/feature`, `/hotfix`); Klärung bei Blockern oder schmutzigen Worktrees | Code-Edits, Unit-Tests, Clippy, Stack-/ISA-/Isolation-Checks, `10/10` QEMU-Smoke, Phasen-Commits, PR-Konflikte & CI-Fixes (bis 3 Versuche) |
 | **Git- & Release-Hoheit** | PR-Review & Merge auf GitHub; Freigabe von `git push`, Merges nach `dev`/`main`, `merge -s ours`, Issue-Close & Release-Trigger | Erstellung des PR, CI-Monitoring (`gh event listen`), Release-Asset-/Signatur-Prüfung, QEMU-Screenshot & Post-Release-Bump |
-| **Physische Hardware** | `FERRUMOS`-USB-Stick anstecken, echte MacBooks (`A1181`–`A1502`) booten, Display-/Audio-/Tastatur-Verhalten prüfen | `boot.log`/`<MODELL>-hardware.txt` auswerten, read-only Stick-Partitionen prüfen und sauber aushängen (`sync && udisksctl unmount`) |
+| **Physische Hardware** | `FERRUMOS`-USB-Stick anstecken, echte MacBooks (`A1181`–`A1502`) booten, Display-/Audio-/Tastatur-Verhalten prüfen | `boot.log`/`<MODELL>-hardware.yaml` auswerten, read-only Stick-Partitionen prüfen und sauber aushängen (`sync && udisksctl unmount`) |
 | **Eskalation** | Fachliche Entscheidung bei widersprüchlichen Anforderungen, fehlendem Pflicht-Modell (`Claude Sonnet Low`) oder `3×` gleicher roter CI | Reaktive Benachrichtigung per `send_message` ohne Polling |
 
 ---

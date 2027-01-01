@@ -153,8 +153,8 @@ Ideen** (mit geschätztem Effekt, Komplexität `S`/`M`/`L` und passendem Milesto
   - Frühes `IA32_PAT`-Write-Combining für den GOP-Framebuffer bereits im Bootloader aktivieren
     (auf Retina `A1425`/`A1502` läuft GOP unter Apple-EFI noch als `MTRR = UC` → `1,0–1,5 s`
     allein in `splash_init_ms`),
-  - `<MODELL>-hardware.txt` bedarfsgesteuert schreiben (z. B. nur wenn Datei fehlt, bei neuem
-    Build-Hash oder per Diagnose-Taste) statt bei jedem Boot langsam über UEFI-FAT32/USB 2.0.
+  - `<MODELL>-hardware.yaml` ausschließlich bedarfsgesteuert (nur bei `Esc`-Textmodus oder `F2`)
+    schreiben statt bei jedem Boot langsam über UEFI-FAT32/USB 2.0.
 - **Überlappte Hardware-Init-State-Machines (`crates/kernel`):**
   - Elektrische Wartezeiten (`100 ms` USB-Hub-Power-Good, `10–50 ms` Port-Resets auf `xHCI`/`EHCI`)
     über unabhängige Controller/Ports zeitlich verschränken (nur USB-Adresse `0` serialisieren) und

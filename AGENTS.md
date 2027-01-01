@@ -27,7 +27,7 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 - **Hardware-Ziele:** **A1181** (`MacBook5,2`), **A1278** (`MacBookPro9,2`), **A1425** (`MacBookPro10,2`),
   **A1502** (`MacBookPro12,1`), später **A1708**.
 - **Hardware-Bring-up (M8+):** Skill `.agents/skills/ferrum-hardware-bringup/SKILL.md` anwenden
-  (`<Modell>-hardware.txt`-Audit vorab, RW1C/64-Bit-Checkliste, aktives QEMU-Gerät, First-Error-Freeze).
+  (`<Modell>-hardware.yaml`-Audit vorab, RW1C/64-Bit-Checkliste, aktives QEMU-Gerät, First-Error-Freeze).
 
 ## Build- & Repo-Invarianten
 - Kein Default-Target in `.cargo/config.toml` (Host-Tests:
@@ -68,7 +68,8 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
   `System/Library/CoreServices/boot.efi` aktualisieren** (Apple EFI bootet diesen Pfad vorrangig). In
   Agent-Sessions `udisksctl mount/unmount` + `cp` + `cmp -s` + `scripts/verify-ferrum.py` + `sync` nutzen.
 - **Boot-Logs & Konsole:** `ferrum-boot` schreibt vor `ExitBootServices()`
-  `<Modell>-<YYYYMMDD-HHMMSS>-boot.log` und `<Modell>-hardware.txt`. `ϜerrumΩΣ` nur im GOP-Renderer nutzen,
+  `<Modell>-<YYYYMMDD-HHMMSS>-boot.log` sowie ausschließlich im `Esc`-Textmodus bzw. bei `F2`
+  (`<MODELL>-hardware.yaml`). `ϜerrumΩΣ` nur im GOP-Renderer nutzen,
   auf `con_out`/Logs immer ASCII `FerrumOS`. Vor `QueryVariableInfo`
   `revision >= 0x0002_0000 && header_size >= 136` prüfen (fehlt auf Apple EFI `0x0001000A`).
 - **BootInfo-ABI (v8) & Bootscreen:** Cross-Bitness-`#[repr(C)]` ohne `Option`/`usize`

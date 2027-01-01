@@ -64,7 +64,7 @@ nachfolgenden `make`- und `scripts/check-*.py`-Befehle):
      Hardware verifiziert wurde und welche Tests noch offen sind (niemals vermuten oder stillschweigend
      abhaken).
    - Falls der `FERRUMOS`-Stick steckt: sowohl **Partition 1** (`FAT32`, `*-boot.log` &
-     `*-hardware.txt`) **als auch Partition 2** (`exFAT` `FERRUM-DATA`, z. B. `*.bootchart.txt` &
+     `*-hardware.yaml`) **als auch Partition 2** (`exFAT` `FERRUM-DATA`, z. B. `*.bootchart.txt` &
      `*.ipcbench.txt`) rein lesend (`udisksctl mount -o ro -b /dev/sdX1` & `/dev/sdX2`,
      `BypassSandbox: true`) auslesen, die Messwerte über alle 4 MacBooks systematisch auf
      Performance-Ausreißer (z. B. `Block-Storage`, `USB-Enum`, Retina-Splash-Overhead) vergleichen und
