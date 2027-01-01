@@ -40,8 +40,13 @@ pub struct InputSubsystem {
 impl InputSubsystem {
     /// Erstellt ein neues Subsystem mit `AutoDe` und Standard-Repeat-Raten.
     pub const fn new() -> Self {
+        Self::with_layout_policy(LayoutPolicy::AutoDe)
+    }
+
+    /// Erstellt ein neues Subsystem mit vorgegebener [`LayoutPolicy`] (z. B. aus NVRAM).
+    pub const fn with_layout_policy(layout_policy: LayoutPolicy) -> Self {
         Self {
-            layout_policy: LayoutPolicy::AutoDe,
+            layout_policy,
             keymap: KeymapState::new(),
             repeat: KeyRepeatEngine::new(),
             queue: InputEventQueue::new(),

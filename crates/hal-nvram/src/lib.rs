@@ -13,6 +13,7 @@ pub mod boot_config;
 pub mod boot_device;
 #[cfg(feature = "geo")]
 pub mod geo;
+pub mod keyboard_layout;
 pub mod volume;
 
 #[cfg(feature = "geo")]
@@ -29,6 +30,7 @@ pub use boot_config::{
 };
 #[cfg(feature = "write")]
 pub use boot_config::{encode_boot_time, update_boot_time, with_chime};
+pub use keyboard_layout::{KeyboardLayoutId, KEYBOARD_LAYOUT_DEFAULT};
 pub use volume::{
     chime_muted, chime_volume, should_play, should_play_available_asset, volume_to_gain_q15,
     MUTE_MASK, VOLUME_DEFAULT, VOLUME_MASK,
@@ -69,6 +71,25 @@ pub const VAR_BOOT_CONFIG_UTF16: [u16; 11] = [
     b'f' as u16,
     b'i' as u16,
     b'g' as u16,
+    0,
+];
+
+/// UTF-16LE-Name der NVRAM-Variable `"KeyboardLayout"` (1 Byte).
+pub const VAR_KEYBOARD_LAYOUT_UTF16: [u16; 15] = [
+    b'K' as u16,
+    b'e' as u16,
+    b'y' as u16,
+    b'b' as u16,
+    b'o' as u16,
+    b'a' as u16,
+    b'r' as u16,
+    b'd' as u16,
+    b'L' as u16,
+    b'a' as u16,
+    b'y' as u16,
+    b'o' as u16,
+    b'u' as u16,
+    b't' as u16,
     0,
 ];
 
