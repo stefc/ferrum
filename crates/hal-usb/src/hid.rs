@@ -142,6 +142,23 @@ impl HidBootKeyboard {
         self.apple_fn
     }
 
+    /// Setzt den internen Tasten-, Modifier- und Apple-`Fn`-Zustand auf ungedrückt zurück.
+    ///
+    /// Die Geräte-Eigenschaft [`Self::is_apple`] bleibt erhalten.
+    pub fn reset(&mut self) {
+        self.prev_mods = 0;
+        self.prev_keys = [0; 6];
+        self.apple_fn = false;
+    }
+
+    /// Erzeugt Release-Übergänge für alle aktuell gehaltenen Modifier und Tasten nach
+    /// `out` und setzt den internen Zustand anschließend vollständig zurück.
+    pub fn drain_releases(&mut self, out: &mut [HidKeyTransition; 16]) -> usize {
+        let count = self.diff_report(&[0u8; 9], out);
+        self.reset();
+        count
+    }
+
     /// Vergleicht `raw` (8-Byte-Standard- oder 9+-Byte-Apple-Boot-Report) mit dem
     /// letzten Zustand und schreibt bis zu 16 diskrete Übergänge nach `out`.
     ///
@@ -338,5 +355,66 @@ mod tests {
         assert_eq!(leds.b_request, REQ_HID_SET_REPORT);
         assert_eq!(leds.w_value, 0x0200);
         assert_eq!(leds.w_length, 1);
+    }
+
+    #[test]
+    fn reset_and_drain_releases_clear_all_held_keys_modifiers_and_apple_fn() {
+        let mut kb = HidBootKeyboard::new(true);
+        let mut out = empty_out();
+
+        // LCtrl + LShift + 'a' + 'b' + Apple-Fn drücken
+        let n = kb.diff_report(
+            &[
+                HID_MOD_LCTRL | HID_MOD_LSHIFT,
+                0,
+                0x04,
+                0x05,
+                0,
+                0,
+                0,
+                0,
+                0x01,
+            ],
+            &mut out,
+        );
+        assert_eq!(n, 4);
+        assert!(kb.apple_fn());
+        assert_eq!(kb.modifiers(), HID_MOD_LCTRL | HID_MOD_LSHIFT);
+
+        // drain_releases liefert 4 Release-Übergänge (2 Modifier + 2 Tasten) und räumt Fn/Mods auf
+        let rel = kb.drain_releases(&mut out);
+        assert_eq!(rel, 4);
+        assert_eq!(out[0].usage, 0xE0);
+        assert!(!out[0].pressed);
+        assert_eq!(out[0].modifiers, 0);
+        assert!(out[0].is_apple);
+        assert!(!out[0].apple_fn);
+        assert_eq!(out[1].usage, 0xE1);
+        assert!(!out[1].pressed);
+        assert_eq!(out[2].usage, 0x04);
+        assert!(!out[2].pressed);
+        assert_eq!(out[3].usage, 0x05);
+        assert!(!out[3].pressed);
+        assert_eq!(kb.modifiers(), 0);
+        assert!(!kb.apple_fn());
+        assert!(kb.is_apple());
+
+        // Zweiter drain_releases-Aufruf liefert 0 (kein Doppel-Release)
+        assert_eq!(kb.drain_releases(&mut out), 0);
+
+        // Direktes reset() löscht gehaltene Tasten, bewahrt aber is_apple
+        let n = kb.diff_report(&[HID_MOD_RALT, 0, 0x06, 0, 0, 0, 0, 0, 0x01], &mut out);
+        assert_eq!(n, 2);
+        kb.reset();
+        assert_eq!(kb.modifiers(), 0);
+        assert!(!kb.apple_fn());
+        assert!(kb.is_apple());
+        assert_eq!(kb.drain_releases(&mut out), 0);
+
+        // Danach erneutes Drücken von 'c' (0x06) wird wieder als Press erkannt
+        let n = kb.diff_report(&[0, 0, 0x06, 0, 0, 0, 0, 0], &mut out);
+        assert_eq!(n, 1);
+        assert_eq!(out[0].usage, 0x06);
+        assert!(out[0].pressed);
     }
 }

@@ -46,6 +46,12 @@ pub struct HcEntry {
     pub last_root_conn_mask: u32,
 }
 
+impl ferrum_usb_drv::hid::UsbControllerSlot for HcEntry {
+    fn as_ctrl_mut(&mut self) -> &mut dyn UsbHostController {
+        self.hc.as_ctrl_mut()
+    }
+}
+
 pub fn ensure_pci_d0_user(
     pci: &mut UserPciBus,
     plat: &mut UserHalPlatform,

@@ -3,6 +3,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod hid;
+
 use core::fmt::Write;
 
 use ferrum_hal_usb::{UsbError, UsbRouteInfo};

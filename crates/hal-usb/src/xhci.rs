@@ -92,10 +92,8 @@ const TRB_TYPE_DISABLE_SLOT: u32 = 10;
 const TRB_TYPE_ADDRESS_DEVICE: u32 = 11;
 const TRB_TYPE_CONFIGURE_ENDPOINT: u32 = 12;
 const TRB_TYPE_EVALUATE_CONTEXT: u32 = 13;
-#[cfg(feature = "storage")]
 const TRB_TYPE_RESET_ENDPOINT: u32 = 14;
 const TRB_TYPE_STOP_ENDPOINT: u32 = 15;
-#[cfg(feature = "storage")]
 const TRB_TYPE_SET_TR_DEQUEUE: u32 = 16;
 const TRB_TYPE_TRANSFER_EVENT: u32 = 32;
 const TRB_TYPE_CMD_COMPLETION: u32 = 33;
@@ -409,7 +407,7 @@ impl IntrPipeState {
         }
     }
 
-    fn push_normal(&mut self, buf_dma: u64, max_packet: u16) {
+    fn push_normal(&mut self, buf_dma: u64, max_packet: u16) -> (u64, bool) {
         let mut ring = TrbRing {
             cpu_base: self.ring_cpu,
             dma_base: self.ring_dma,
@@ -417,13 +415,15 @@ impl IntrPipeState {
             enqueue: self.ring_enqueue,
             cycle: self.ring_cycle,
         };
-        let _ = ring.push(Trb {
+        let trb_dma = ring.push(Trb {
             param: buf_dma,
             status: max_packet as u32,
             control: (TRB_TYPE_NORMAL << 10) | TRB_ISP | TRB_IOC,
         });
+        let trb_cycle = ring.cycle;
         self.ring_enqueue = ring.enqueue;
         self.ring_cycle = ring.cycle;
+        (trb_dma, trb_cycle)
     }
 }
 
@@ -977,6 +977,30 @@ impl XhciController {
             .position(|s| s.active && s.slot_id == slot_id)
     }
 
+    /// Baut einen `RESET_ENDPOINT`-Command-TRB (`TRB Type 14`, `TSP = 0`) für `(slot_id, dci)`.
+    #[inline]
+    pub const fn build_reset_endpoint_trb(slot_id: u8, dci: u8) -> Trb {
+        Trb {
+            param: 0,
+            status: 0,
+            control: (TRB_TYPE_RESET_ENDPOINT << 10)
+                | (((dci & 0x1F) as u32) << 16)
+                | ((slot_id as u32) << 24),
+        }
+    }
+
+    /// Baut einen `SET_TR_DEQUEUE`-Command-TRB (`TRB Type 16`) für `(slot_id, dci, deq_ptr_dcs)`.
+    #[inline]
+    pub const fn build_set_tr_dequeue_trb(slot_id: u8, dci: u8, deq_ptr_dcs: u64) -> Trb {
+        Trb {
+            param: deq_ptr_dcs,
+            status: 0,
+            control: (TRB_TYPE_SET_TR_DEQUEUE << 10)
+                | (((dci & 0x1F) as u32) << 16)
+                | ((slot_id as u32) << 24),
+        }
+    }
+
     /// Baut einen `STOP_ENDPOINT`-Command-TRB (`TRB Type 15`) für `(slot_id, dci)`.
     #[inline]
     pub const fn build_stop_endpoint_trb(slot_id: u8, dci: u8) -> Trb {
@@ -1005,6 +1029,49 @@ impl XhciController {
         memory_barrier();
         self.ring_doorbell(0, 0);
         self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)
+    }
+
+    /// Prüft im xHCI-Device-Context (`EP State` = Bits `2:0`), ob Endpoint `dci` im Zustand `Halted` (`2`) steht.
+    fn is_endpoint_halted(&self, slot_id: u8, dci: u8) -> bool {
+        let Some(slot_idx) = self.slot_index(slot_id) else {
+            return false;
+        };
+        let dev_ctx_cpu = self.slots[slot_idx].dev_ctx_cpu;
+        if dev_ctx_cpu == 0 || dci == 0 {
+            return false;
+        }
+        let ep_ctx = (dev_ctx_cpu + (self.ctx_size * dci as usize) as u64) as usize as *const u32;
+        unsafe {
+            cache_flush_range(ep_ctx as usize as u64, 4);
+            (core::ptr::read_volatile(ep_ctx) & 0x7) == 2
+        }
+    }
+
+    /// Stellt einen fehlgeschlagenen Interrupt-IN-Endpoint wieder her (optionales `RESET_ENDPOINT`
+    /// + `SET_TR_DEQUEUE` bei `Halted`/`CC_STALL`) und re-armt den Transfer-Ring mit einem Normal-TRB.
+    fn recover_and_rearm_intr_pipe(
+        &mut self,
+        idx: usize,
+        reset_halted: bool,
+        plat: &mut dyn HalPlatform,
+    ) {
+        let slot_id = self.intr_pipes[idx].slot_id;
+        let dci = self.intr_pipes[idx].dci;
+        let buf_dma = self.intr_pipes[idx].buf_dma;
+        let max_pkt = self.intr_pipes[idx].max_packet;
+
+        if reset_halted {
+            let _ = self.run_command_trb(Self::build_reset_endpoint_trb(slot_id, dci), plat);
+        }
+        let (trb_dma, trb_cycle) = self.intr_pipes[idx].push_normal(buf_dma, max_pkt);
+        if reset_halted {
+            let deq_ptr_dcs = trb_dma | u64::from(trb_cycle);
+            let _ = self.run_command_trb(
+                Self::build_set_tr_dequeue_trb(slot_id, dci, deq_ptr_dcs),
+                plat,
+            );
+        }
+        self.ring_doorbell(slot_id, dci as u32);
     }
 
     /// Stoppt alle aktiven Interrupt-Pipes eines Slots und gibt den Hardware-Slot inkl.
@@ -1570,7 +1637,7 @@ impl UsbHostController for XhciController {
             completed_cc: 0,
             completed_residual: 0,
         };
-        pipe.push_normal(buf_dma, max_pkt);
+        let _ = pipe.push_normal(buf_dma, max_pkt);
         self.intr_pipes[pipe_idx] = pipe;
         self.ring_doorbell(slot_id, dci as u32);
         Ok(UsbPipeHandle(pipe_idx as u8))
@@ -1580,7 +1647,7 @@ impl UsbHostController for XhciController {
         &mut self,
         pipe: UsbPipeHandle,
         out: &mut [u8],
-        _plat: &mut dyn HalPlatform,
+        plat: &mut dyn HalPlatform,
     ) -> Result<Option<usize>, UsbError> {
         let idx = pipe.0 as usize;
         if idx >= MAX_INTERRUPT_PIPES_PER_HC || !self.intr_pipes[idx].active {
@@ -1616,14 +1683,28 @@ impl UsbHostController for XhciController {
                         );
                     }
                 }
-                self.intr_pipes[idx].push_normal(buf_dma, max_pkt);
+                let _ = self.intr_pipes[idx].push_normal(buf_dma, max_pkt);
                 self.ring_doorbell(slot_id, dci as u32);
                 Ok(Some(actual))
             }
-            CC_STALL => Err(UsbError::Stall),
-            CC_BABBLE => Err(UsbError::Babble),
-            CC_USB_TX_ERR => Err(UsbError::TransactionError),
-            _ => Err(UsbError::ProtocolError),
+            CC_STALL => {
+                self.recover_and_rearm_intr_pipe(idx, true, plat);
+                Err(UsbError::Stall)
+            }
+            CC_BABBLE | CC_USB_TX_ERR => {
+                let halted = self.is_endpoint_halted(slot_id, dci);
+                self.recover_and_rearm_intr_pipe(idx, halted, plat);
+                Err(if cc == CC_BABBLE {
+                    UsbError::Babble
+                } else {
+                    UsbError::TransactionError
+                })
+            }
+            _ => {
+                let halted = self.is_endpoint_halted(slot_id, dci);
+                self.recover_and_rearm_intr_pipe(idx, halted, plat);
+                Err(UsbError::ProtocolError)
+            }
         }
     }
 
@@ -1901,15 +1982,7 @@ impl UsbHostController for XhciController {
             (ep.ep_num, ep.dci, ep.ring_dma, ep.enqueue, ep.cycle)
         };
 
-        let _ = self.cmd_ring.push(Trb {
-            param: 0,
-            status: 0,
-            control: (TRB_TYPE_RESET_ENDPOINT << 10)
-                | ((dci as u32) << 16)
-                | ((slot_id as u32) << 24),
-        });
-        self.ring_doorbell(0, 0);
-        let _ = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat);
+        let _ = self.run_command_trb(Self::build_reset_endpoint_trb(slot_id, dci), plat);
 
         let ep_addr = ep_num | if direction_in { 0x80 } else { 0x00 };
         let mut empty = [];
@@ -1925,15 +1998,10 @@ impl UsbHostController for XhciController {
         );
 
         let deq_ptr = ring_dma + (enqueue * 16) as u64;
-        let _ = self.cmd_ring.push(Trb {
-            param: deq_ptr | if cycle { 1 } else { 0 },
-            status: 0,
-            control: (TRB_TYPE_SET_TR_DEQUEUE << 10)
-                | ((dci as u32) << 16)
-                | ((slot_id as u32) << 24),
-        });
-        self.ring_doorbell(0, 0);
-        let _ = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat);
+        let _ = self.run_command_trb(
+            Self::build_set_tr_dequeue_trb(slot_id, dci, deq_ptr | if cycle { 1 } else { 0 }),
+            plat,
+        );
         Ok(())
     }
 
@@ -2207,5 +2275,335 @@ mod tests {
         }
         assert_eq!(plat.total_allocs, 300);
         assert_eq!(plat.total_frees, 300);
+    }
+
+    struct NopPlat;
+    impl HalPlatform for NopPlat {
+        fn stall_us(&mut self, _us: u64) {}
+        fn alloc_dma_pages(&mut self, _pages: usize) -> Option<u64> {
+            None
+        }
+        fn alloc_pages(&mut self, _pages: usize) -> Option<u64> {
+            None
+        }
+        fn free_pages(&mut self, _phys: u64, _pages: usize) {}
+        fn read_tsc(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn poll_interrupt_in_rearms_on_transient_errors_and_recovers_on_stall() {
+        let mut db_mem = [0u32; 16];
+        let mut ir0_mem = [0u64; 8];
+        let mut cmd_ring_mem = [Trb::default(); CMD_RING_TRBS];
+        let mut evt_ring_mem = [Trb::default(); EVT_RING_TRBS];
+        let mut intr_ring_mem = [Trb::default(); INTR_RING_TRBS];
+        let mut intr_buf = [0u8; 64];
+        let mut dev_ctx_mem = [0u32; 128];
+
+        let cmd_base = cmd_ring_mem.as_mut_ptr() as usize as u64;
+        let evt_base = evt_ring_mem.as_mut_ptr() as usize as u64;
+        let intr_base = intr_ring_mem.as_mut_ptr() as usize as u64;
+        let buf_base = intr_buf.as_mut_ptr() as usize as u64;
+        let dev_ctx_base = dev_ctx_mem.as_mut_ptr() as usize as u64;
+
+        let cmd_ring = unsafe { TrbRing::new(cmd_base, cmd_base, CMD_RING_TRBS) };
+        let mut ctrl = XhciController {
+            op_base: 0,
+            db_base: db_mem.as_mut_ptr() as usize as u64,
+            ir0_base: ir0_mem.as_mut_ptr() as usize as u64,
+            port_count: 4,
+            ctx_size: 32,
+            scratchpad_count: 0,
+            protocol_ranges: [PortProtocolRange {
+                first_port: 0,
+                port_count: 0,
+                major_rev: 0,
+            }; MAX_PROTOCOL_RANGES],
+            protocol_range_count: 0,
+            dcbaa_cpu: 0,
+            cmd_ring,
+            evt_ring_cpu: evt_base,
+            evt_ring_dma: evt_base,
+            evt_dequeue: 0,
+            evt_cycle: true,
+            slots: [SlotState::empty(); MAX_TRACKED_SLOTS],
+            intr_page_cpu: 0,
+            intr_page_dma: 0,
+            intr_pipes: [IntrPipeState::empty(); MAX_INTERRUPT_PIPES_PER_HC],
+            #[cfg(feature = "storage")]
+            bulk_pairs: [XhciBulkPairState::empty(); crate::MAX_BULK_PAIRS_PER_HC],
+        };
+
+        let slot_id = 1u8;
+        let dci = 3u8;
+        ctrl.slots[0] = SlotState {
+            active: true,
+            slot_id,
+            dev_ctx_cpu: dev_ctx_base,
+            dev_ctx_dma: dev_ctx_base,
+            ..SlotState::empty()
+        };
+        let ctx_size = ctrl.ctx_size;
+        let db_base = ctrl.db_base;
+        let write_evt = |idx: usize, trb: Trb| unsafe {
+            core::ptr::write_volatile((evt_base + (idx * 16) as u64) as usize as *mut Trb, trb);
+        };
+        let write_ep_state = |state: u32| unsafe {
+            let ptr = (dev_ctx_base + (ctx_size * dci as usize) as u64) as usize as *mut u32;
+            core::ptr::write_volatile(ptr, state);
+        };
+        let write_db = |slot: usize, val: u32| unsafe {
+            core::ptr::write_volatile((db_base + (slot * 4) as u64) as usize as *mut u32, val);
+        };
+        let read_db = |slot: usize| unsafe {
+            core::ptr::read_volatile((db_base + (slot * 4) as u64) as usize as *const u32)
+        };
+        let read_cmd = |idx: usize| unsafe {
+            core::ptr::read_volatile((cmd_base + (idx * 16) as u64) as usize as *const Trb)
+        };
+        let read_intr = |idx: usize| unsafe {
+            core::ptr::read_volatile((intr_base + (idx * 16) as u64) as usize as *const Trb)
+        };
+
+        // Endpoint Context[dci=3] zunächst im Zustand Running (1).
+        write_ep_state(1);
+
+        unsafe {
+            let _ = TrbRing::new(intr_base, intr_base, INTR_RING_TRBS);
+        }
+        ctrl.intr_pipes[0] = IntrPipeState {
+            active: true,
+            slot_id,
+            dci,
+            max_packet: 8,
+            ring_cpu: intr_base,
+            ring_dma: intr_base,
+            ring_enqueue: 0,
+            ring_cycle: true,
+            buf_cpu: buf_base,
+            buf_dma: buf_base,
+            event_ready: false,
+            completed_cc: 0,
+            completed_residual: 0,
+        };
+        let _ = ctrl.intr_pipes[0].push_normal(buf_base, 8);
+        let pipe = UsbPipeHandle(0);
+        let mut plat = NopPlat;
+        let mut out = [0u8; 8];
+
+        // 1. Transientes Babble ohne Halted-Endpoint: neuer Normal-TRB + Doorbell, kein Command-TRB.
+        write_evt(
+            0,
+            Trb {
+                param: 0,
+                status: ((CC_BABBLE as u32) << 24) | 8,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                    | ((dci as u32) << 16)
+                    | ((slot_id as u32) << 24)
+                    | TRB_CYCLE,
+            },
+        );
+        write_db(slot_id as usize, 0);
+        assert_eq!(
+            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            Err(UsbError::Babble)
+        );
+        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 2);
+        assert_eq!(read_intr(1).trb_type(), TRB_TYPE_NORMAL);
+        assert_eq!(read_db(slot_id as usize), dci as u32);
+        assert_eq!(ctrl.cmd_ring.enqueue_index(), 0);
+
+        // 2. Transientes TransactionError ohne Halted-Endpoint: re-armt ebenfalls sauber.
+        write_evt(
+            1,
+            Trb {
+                param: 0,
+                status: ((CC_USB_TX_ERR as u32) << 24) | 8,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                    | ((dci as u32) << 16)
+                    | ((slot_id as u32) << 24)
+                    | TRB_CYCLE,
+            },
+        );
+        write_db(slot_id as usize, 0);
+        assert_eq!(
+            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            Err(UsbError::TransactionError)
+        );
+        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 3);
+        assert_eq!(read_intr(2).trb_type(), TRB_TYPE_NORMAL);
+        assert_eq!(read_db(slot_id as usize), dci as u32);
+        assert_eq!(ctrl.cmd_ring.enqueue_index(), 0);
+
+        // 3. CC_STALL: RESET_ENDPOINT (14) + SET_TR_DEQUEUE (16) + neuer Normal-TRB + Doorbell.
+        write_evt(
+            2,
+            Trb {
+                param: 0,
+                status: ((CC_STALL as u32) << 24) | 8,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                    | ((dci as u32) << 16)
+                    | ((slot_id as u32) << 24)
+                    | TRB_CYCLE,
+            },
+        );
+        write_evt(
+            3,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
+            },
+        );
+        write_evt(
+            4,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
+            },
+        );
+        write_db(0, 0);
+        write_db(slot_id as usize, 0);
+        assert_eq!(
+            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            Err(UsbError::Stall)
+        );
+        assert_eq!(ctrl.cmd_ring.enqueue_index(), 2);
+        assert_eq!(read_cmd(0).trb_type(), TRB_TYPE_RESET_ENDPOINT);
+        assert_eq!(read_cmd(0).slot_id(), slot_id);
+        assert_eq!(read_cmd(0).endpoint_id(), dci);
+        assert_eq!(read_cmd(1).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
+        assert_eq!(read_cmd(1).slot_id(), slot_id);
+        assert_eq!(read_cmd(1).endpoint_id(), dci);
+        let expected_deq = (intr_base + 3 * 16) | 1;
+        assert_eq!(read_cmd(1).param, expected_deq);
+        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 4);
+        assert_eq!(read_intr(3).trb_type(), TRB_TYPE_NORMAL);
+        assert_eq!(read_db(slot_id as usize), dci as u32);
+
+        // 4. Nachfolgender gültiger Tastatur-Report kommt wieder normal an.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                [0x02u8, 0, 0x04, 0, 0, 0, 0, 0].as_ptr(),
+                buf_base as usize as *mut u8,
+                8,
+            );
+        }
+        write_evt(
+            5,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                    | ((dci as u32) << 16)
+                    | ((slot_id as u32) << 24)
+                    | TRB_CYCLE,
+            },
+        );
+        assert_eq!(
+            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            Ok(Some(8))
+        );
+        assert_eq!(out, [0x02, 0, 0x04, 0, 0, 0, 0, 0]);
+
+        // 5. CC_BABBLE mit Halted (EP State == 2) im Device Context löst ebenfalls Recovery aus.
+        write_ep_state(2);
+        write_evt(
+            6,
+            Trb {
+                param: 0,
+                status: ((CC_BABBLE as u32) << 24) | 8,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                    | ((dci as u32) << 16)
+                    | ((slot_id as u32) << 24)
+                    | TRB_CYCLE,
+            },
+        );
+        write_evt(
+            7,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
+            },
+        );
+        write_evt(
+            8,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
+            },
+        );
+        assert_eq!(
+            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            Err(UsbError::Babble)
+        );
+        assert_eq!(ctrl.cmd_ring.enqueue_index(), 4);
+        assert_eq!(read_cmd(2).trb_type(), TRB_TYPE_RESET_ENDPOINT);
+        assert_eq!(read_cmd(3).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
+
+        // 6. CC_STALL am Link-TRB-Wraparound (ring_enqueue == 31): SET_TR_DEQUEUE zeigt auf Slot 0 mit DCS=0.
+        ctrl.intr_pipes[0].ring_enqueue = INTR_RING_TRBS - 1;
+        ctrl.intr_pipes[0].ring_cycle = true;
+        write_evt(
+            9,
+            Trb {
+                param: 0,
+                status: ((CC_STALL as u32) << 24) | 8,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                    | ((dci as u32) << 16)
+                    | ((slot_id as u32) << 24)
+                    | TRB_CYCLE,
+            },
+        );
+        write_evt(
+            10,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
+            },
+        );
+        write_evt(
+            11,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
+            },
+        );
+        assert_eq!(
+            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            Err(UsbError::Stall)
+        );
+        assert_eq!(read_cmd(5).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
+        assert_eq!(read_cmd(5).param, intr_base);
+        assert!(!ctrl.intr_pipes[0].ring_cycle);
+        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 1);
+        assert_eq!(read_intr(0).trb_type(), TRB_TYPE_NORMAL);
+        assert_eq!(read_intr(0).control & TRB_CYCLE, 0);
+
+        // 7. Sonstiger Fehlercode (z. B. Data Buffer Error = 2) ohne Halt re-armt ebenfalls.
+        write_ep_state(1);
+        write_evt(
+            12,
+            Trb {
+                param: 0,
+                status: (2u32 << 24) | 8,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                    | ((dci as u32) << 16)
+                    | ((slot_id as u32) << 24)
+                    | TRB_CYCLE,
+            },
+        );
+        assert_eq!(
+            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            Err(UsbError::ProtocolError)
+        );
+        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 2);
     }
 }
