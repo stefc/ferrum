@@ -1166,6 +1166,7 @@ def main() -> int:
             ("ls /boot/efi", ["EFI", "FERRUM"]),
             ("lsblk", ["SATA-AHCI", "USB-BOT", "EFI-SYS"]),
             ("usb", ["xHCI"]),
+            ("kbd", ["[KBD] 1 active", "usb-drv(R3)"]),
             ("ps", ["[PS]"]),
         ]
         cases.append(
