@@ -93,7 +93,7 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
 ## 3. Backlog-Eintrag in `docs/backlog-plan.md` (`<= 4` Sätze)
 
 - Ergänze das neue Ticket (`[TD-XX]`, `[PERF-XX]` oder `[UX-XX]`) im passenden Abschnitt von
-  `<wt>/docs/backlog-plan.md` gemäß `ferrum-tech-debt`:
+  `<wt>/docs/backlog-plan.md` gemäß `architect` (Abschnitt 8):
   - Strikt **maximal 4 Sätze** (keine Unterlisten; alle Details stehen in `docs/research/<slug>-plan.md`).
   - Ehrlicher Code-IST-Abgleich + Querverweise auf verwandte Tickets (`vgl. [UX-01]` usw.).
   - Relative Verlinkung auf `[`docs/research/<slug>-plan.md`](research/<slug>-plan.md)` (ggf. PNG unter

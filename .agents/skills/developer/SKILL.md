@@ -1,8 +1,8 @@
 ---
-name: ticket-implementer
+name: developer
 description: >-
   Use whenever the user asks to implement, fix, or work on GitHub issues or tickets
-  (e.g. "implementiere #<N>", "fix #<N>", "Ticket(s) umsetzen", "/ticket-implementer").
+  (e.g. "implementiere #<N>", "fix #<N>", "Ticket(s) umsetzen", "/developer", "/ticket-implementer").
   Unified implementation workflow for `stefc/ferrum` covering single GitHub issues/features
   (`#<N>` / `feature/<slug>`), planned milestones (`M<N>`, phased), and release hotfixes
   (`hotfix/<slug>`): all modes work via Pull Requests with autonomous merge-conflict, CI,
@@ -10,7 +10,7 @@ description: >-
   Hotfix branches from and PRs into `release/vX.Y` with cherry-pick backport to `dev`.
 ---
 
-# FerrumOS Einheitlicher Implementierungs-Workflow (`ticket-implementer`)
+# FerrumOS Einheitlicher Implementierungs-Workflow (`developer`)
 
 Konsolidiertes Runbook für **alle** Code-Umsetzungen in `stefc/ferrum`: Einzel-Tickets/Features (`#<N>`),
 Milestones (`M<N>`) und Release-Hotfixes (`hotfix/<slug>`). **Alle Modi arbeiten über Pull Requests** mit
@@ -133,7 +133,7 @@ nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback.
     und `git branch -D feature/<slug>`.
   - **Modus B:** `git -C <orig> pull --ff-only origin dev`; auf Wunsch Übergabe an
     `ferrum-milestone-closeout`.
-  - **Modus C (Hotfix):** Auf Wunsch Patch-Release-Tag `vX.Y.(Z+1)` auf `release/vX.Y` via
-    `ferrum-release-workflow` sowie **Pflicht-Backport** des reinen Fix-Commits nach `dev` per
+  - **Modus C (Hotfix):** Auf Wunsch Patch-Release-Tag `vX.Y.(Z+1)` auf `release/vX.Y` via `devop`
+    sowie **Pflicht-Backport** des reinen Fix-Commits nach `dev` per
     `git -C <orig> cherry-pick -x <fix_commit_sha>` (ohne Patch-Versions-Bump) + Gegenprüfung auf `dev`;
     Issue `#<N>` schließen und Worktree auf Wunsch entfernen.

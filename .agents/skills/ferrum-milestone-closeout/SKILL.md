@@ -8,13 +8,13 @@ description: >-
   replacement, writing `docs/report/milestone-<N>-abschlussbericht.md`, documenting the sprint's
   updating `docs/roadmap.md` and project docs, setting today's end date (`due_on`) on the
   GitHub milestone, recording honest hardware test status, committing cleanly on `dev`,
-  verifying a green CI run on `dev`, and handing off to `ferrum-release-workflow`.
+  verifying a green CI run on `dev`, and handing off to `devop`.
 ---
 
 # FerrumOS Milestone-Abschluss (Closeout-Workflow)
 
 Verbindliche Checkliste, um einen FerrumOS-Milestone auf `dev` vollständig, ehrlich verifiziert
-und dokumentiert abzuschließen, bevor das GitHub-Release über `ferrum-release-workflow` erfolgt.
+und dokumentiert abzuschließen, bevor das GitHub-Release über `devop` erfolgt.
 
 ## 0. Delegation (verbindlich)
 
@@ -32,7 +32,7 @@ Der komplette Milestone-Closeout läuft **immer** in einem Subagenten mit dem Mo
 ## 1. Qualitäts-, Build- & Verifikations-Gates auf `dev`
 
 Alle Gates müssen vor dem Abschlussbericht **grün** sein (in Sandbox mit direktem Rust-Nightly-`PATH`,
-vgl. Skills `ferrum-qemu-testing` & `rust-uefi-qemu-testing`; bei verbundenem MCP-Server `ferrum-build-elf`
+vgl. Skills `qa` & `rust-uefi-qemu-testing`; bei verbundenem MCP-Server `ferrum-build-elf`
 bevorzugt `cargo_gate`, `elf_stack_audit` und `elf_isa_and_irq_audit` nutzen, sonst direkt über die
 nachfolgenden `make`- und `scripts/check-*.py`-Befehle):
 
@@ -178,5 +178,5 @@ Schwerpunkte** des Sprints an:
   fachlich abgeschlossen.
 - **Nicht eigenmächtig zum nächsten Milestone springen.**
 - Wenn der Nutzer anschließend das GitHub-Release (`v0.<N>.0`) durchführen möchte, nahtlos an den
-  Skill `ferrum-release-workflow` übergeben (`dev` → `main` → `release/vX.Y.Z` → QEMU-Screenshot →
+  Skill `devop` übergeben (`dev` → `main` → `release/vX.Y.Z` → QEMU-Screenshot →
   Versions- & Icon-Bump auf `dev`).

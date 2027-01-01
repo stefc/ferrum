@@ -1,5 +1,5 @@
 ---
-name: ferrum-qemu-testing
+name: qa
 description: >-
   Use this skill when building, verifying, or QEMU/OVMF-testing FerrumOS specifically:
   dual-EFI/kernel builds (`kernel.ld` rebuilds, host clippy `--lib`), GPT/FAT32 images
