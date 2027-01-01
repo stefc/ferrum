@@ -60,7 +60,7 @@ impl UsbServerState {
     pub fn teardown_pipes(&mut self, plat: &mut UserHalPlatform) {
         for old in self.keyboards.drain(..) {
             if let Some(hc) = self.controllers.get_mut(old.hc_idx) {
-                hc.hc.as_ctrl_mut().close_interrupt_pipe(old.pipe);
+                hc.hc.as_ctrl_mut().close_interrupt_pipe(old.pipe, plat);
             }
         }
         for old in self.bot_devs.drain(..) {

@@ -1271,7 +1271,7 @@ impl UsbHostController for EhciController {
         }
     }
 
-    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
+    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle, _plat: &mut dyn HalPlatform) {
         let slot = pipe.0 as usize;
         if slot >= MAX_INTERRUPT_PIPES_PER_HC || !self.intr_pipes[slot].active {
             return;

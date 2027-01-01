@@ -432,8 +432,8 @@ pub trait UsbHostController {
     }
 
     /// Schließt eine zuvor geöffnete `Interrupt-IN`-Pipe und gibt den Schedule-Slot frei.
-    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
-        let _ = pipe;
+    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle, plat: &mut dyn HalPlatform) {
+        let _ = (pipe, plat);
     }
 
     /// Öffnet ein `Bulk-IN`/`Bulk-OUT`-Pipe-Paar für USB-Mass-Storage (`BOT`).
