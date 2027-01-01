@@ -1678,17 +1678,28 @@ fn apply_shell_action(
             rt.hud.panel_rendered_once = false;
         }
         crate::shell::ShellAction::PowerOff => {
-            let _ = crate::ipc::driver_rpc::call_service_words(
-                crate::proc::supervisor::ServiceId::Audio,
-                ferrum_common::drv_ipc::OP_AUDIO_STOP_FOR_SHUTDOWN,
-                [0; 5],
-            );
-            rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
-            drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
-            arch::power::poweroff(&rt.acpi_info);
+            execute_poweroff(rt, plat);
         }
         crate::shell::ShellAction::None => {}
     }
+}
+
+/// Führt den kontrollierten ACPI-S5-Shutdown inklusive Audio-Stopp und Storage-Sync aus.
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+fn execute_poweroff(rt: &mut KernelRuntimeState, plat: &mut KernelHalPlatform) {
+    let _ = crate::ipc::driver_rpc::call_service_words(
+        crate::proc::supervisor::ServiceId::Audio,
+        ferrum_common::drv_ipc::OP_AUDIO_STOP_FOR_SHUTDOWN,
+        [0; 5],
+    );
+    rt.vfs.sync_all(&mut rt.storage, &mut rt.usb, plat);
+    drivers::storage::shutdown_notify_all(&mut rt.storage, &mut rt.usb, plat);
+    arch::power::poweroff(&rt.acpi_info);
 }
 
 /// Führt eine abgeschlossene Shell-Befehlszeile für Session `dir` aus.
@@ -1945,9 +1956,14 @@ pub(crate) fn poll_shell_and_commands(
 ) {
     let scroll_cap = rt.hud.console_visible_rows.saturating_sub(1).max(1);
 
-    // 1. USB-HID-Events: erst Cmd-Shortcuts (ohne Ctrl/Alt), dann Vim-Modus, dann `ldisc`.
+    // 1. USB-HID-Events: erst Fn+PowerOn-Shutdown (#32), dann Cmd-Shortcuts, Vim-Modus, `ldisc`.
     while let Some(ev) = rt.input.pop_event() {
         if ev.action == crate::input::KeyAction::Release {
+            continue;
+        }
+        if ev.usage == crate::input::HID_USAGE_POWER && ev.action == crate::input::KeyAction::Press
+        {
+            execute_poweroff(rt, plat);
             continue;
         }
         if ev.modifiers.gui() && !ev.modifiers.ctrl() && !ev.modifiers.alt() {

@@ -11,10 +11,10 @@ pub mod keymap;
 pub mod repeat;
 
 pub use event::{
-    DecodedKey, InputEvent, InputEventQueue, KeyAction, KeyboardLayoutKind, LayoutPolicy,
-    Modifiers, RawEventLogEntry, RecentRawEventRing, MOD_LEFT_ALT, MOD_LEFT_CTRL, MOD_LEFT_GUI,
-    MOD_LEFT_SHIFT, MOD_RIGHT_ALT, MOD_RIGHT_CTRL, MOD_RIGHT_GUI, MOD_RIGHT_SHIFT,
-    RECENT_RAW_EVENT_CAP,
+    is_fn_power_shutdown, DecodedKey, InputEvent, InputEventQueue, KeyAction, KeyboardLayoutKind,
+    LayoutPolicy, Modifiers, RawEventLogEntry, RecentRawEventRing, HID_USAGE_POWER, MOD_LEFT_ALT,
+    MOD_LEFT_CTRL, MOD_LEFT_GUI, MOD_LEFT_SHIFT, MOD_RIGHT_ALT, MOD_RIGHT_CTRL, MOD_RIGHT_GUI,
+    MOD_RIGHT_SHIFT, RECENT_RAW_EVENT_CAP,
 };
 pub use keymap::{DeadKey, KeyDecodeResult, KeymapState};
 pub use repeat::{
@@ -119,6 +119,17 @@ impl InputSubsystem {
         let layout = self.layout_policy.resolve(is_apple);
 
         if pressed {
+            if is_fn_power_shutdown(usage, apple_fn, KeyAction::Press) {
+                self.repeat.stop();
+                let _ = self.queue.push(InputEvent {
+                    usage,
+                    action: KeyAction::Press,
+                    modifiers: new_mods,
+                    decoded: DecodedKey::None,
+                    timestamp_ms: now_ms,
+                });
+                return self.led_mask != old_led_mask;
+            }
             let result = self
                 .keymap
                 .process_usage_with_fn(usage, new_mods, layout, apple_fn);
@@ -204,5 +215,47 @@ impl InputSubsystem {
 impl Default for InputSubsystem {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fn_power_shutdown_requires_fn_and_press() {
+        assert!(is_fn_power_shutdown(
+            HID_USAGE_POWER,
+            true,
+            KeyAction::Press
+        ));
+        assert!(!is_fn_power_shutdown(
+            HID_USAGE_POWER,
+            false,
+            KeyAction::Press
+        ));
+        assert!(!is_fn_power_shutdown(
+            HID_USAGE_POWER,
+            true,
+            KeyAction::Release
+        ));
+        assert!(!is_fn_power_shutdown(
+            HID_USAGE_POWER,
+            true,
+            KeyAction::Repeat
+        ));
+        assert!(!is_fn_power_shutdown(0x04, true, KeyAction::Press));
+    }
+
+    #[test]
+    fn input_subsystem_enqueues_power_event_only_with_fn() {
+        let mut sub = InputSubsystem::new();
+        let _ = sub.handle_transition_with_fn(HID_USAGE_POWER, true, 0, true, false, 100);
+        assert!(sub.pop_event().is_none());
+
+        let _ = sub.handle_transition_with_fn(HID_USAGE_POWER, true, 0, true, true, 200);
+        let ev = sub.pop_event().expect("Fn+PowerOn event expected");
+        assert_eq!(ev.usage, HID_USAGE_POWER);
+        assert_eq!(ev.action, KeyAction::Press);
     }
 }
