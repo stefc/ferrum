@@ -861,7 +861,7 @@ pub enum BootKeyEvent {
     FaultPf,
 }
 
-/// Prüft nicht-blockierend auf Boot-Tasten (`Esc`, `F8`, `F9`, `Del`/`⌫`).
+/// Prüft nicht-blockierend auf Boot-Tasten (`Esc`, `F2`, `F8`, `F9`, `Del`/`⌫`).
 ///
 /// # Safety
 /// `con_in` muss null oder ein gültiger Zeiger auf `EFI_SIMPLE_TEXT_INPUT_PROTOCOL` sein.
@@ -1170,7 +1170,7 @@ pub unsafe fn write_boot_log_opts(
         ) == EFI_SUCCESS
         && !file.is_null()
     {
-        // Vorhandene Datei löschen, damit kürzere Überschreibungen (z. B. `hardware.txt`)
+        // Vorhandene Datei löschen, damit kürzere Überschreibungen (z. B. `hardware.yaml`)
         // niemals alte Rest-Bytes am Dateiende stehen lassen (`Delete` schließt das Handle).
         let old_ref = unsafe { &mut *file };
         let _ = (old_ref.delete)(old_ref);

@@ -41,8 +41,10 @@ make test-qemu-smoke
 - **MacBook-Hardware (`A1181`–`A1502`):**
   1. `FERRUMOS`-USB-Stick anstecken, MacBook einschalten und **`Alt`/`Option`** gedrückt halten.
   2. Im Apple-Startup-Manager das Volumen **FerrumOS** auswählen.
-  3. Boot-Optionen: `Esc` wechselt in die klassische UEFI-Textkonsole; im regulären Grafikboot erscheint
-     der animierte Forge-Glass-Bootscreen, gefolgt vom 120-Hz-`FeTerm`-HUD.
+  3. Boot-Optionen: `Esc` wechselt in die klassische UEFI-Textkonsole und schreibt
+     `<MODELL>-hardware.yaml` (`F2` erzwingt einen Hardware-YAML-Refresh vor dem Grafikboot); im regulären
+     Grafikboot erscheint direkt der animierte Forge-Glass-Bootscreen ohne Textmodus und ohne
+     Hardware-Dump, gefolgt vom 120-Hz-`FeTerm`-HUD.
 
 ## 3. Modellspezifische Hinweise & Sicherheitsgarantien
 
@@ -55,6 +57,7 @@ make test-qemu-smoke
 - **`A1278` / `A1425` (Ivy Bridge):** `AHCI` + `xHCI`/`EHCI`, `VT-d` aktiv, `CS4206`/`CS4207` Audio.
 - **`A1502` (Broadwell Retina):** `PCIe-NVMe` (Bus `04`, `512 B`/`4Kn`) + `xHCI`, `VT-d` mit
   `INTR_REMAP`, `CS4208` Audio, adaptives NVMe-Micro-Polling (`[PERF-08]`).
-- **Automatische Boot-Logs:** Der Bootloader schreibt `<MODELL>-<TS>-boot.log` und `<MODELL>-hardware.txt`
-  auf die ESP; der Kernel persistiert nach `UiSettled` automatisch `<MODELL>-<TS>-kernel.log` nach
-  `/var/log/` (SSD) bzw. `/mnt/data/` (USB-Datenpartition).
+- **Automatische Boot-Logs:** Der Bootloader schreibt im regulären Boot ausschließlich
+  `<MODELL>-<TS>-boot.log` auf die ESP (sowie `<MODELL>-hardware.yaml` nur bei `Esc` oder `F2`); der Kernel
+  persistiert nach `UiSettled` automatisch `<MODELL>-<TS>-kernel.log` nach `/var/log/` (SSD) bzw.
+  `/mnt/data/` (USB-Datenpartition).

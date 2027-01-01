@@ -4,7 +4,7 @@ description: >-
   Use this skill when building, verifying, or QEMU/OVMF-testing FerrumOS specifically:
   dual-EFI/kernel builds (`kernel.ld` rebuilds, host clippy `--lib`), GPT/FAT32 images
   (`scripts/make-usb-img.sh`, `.VolumeIcon.icns`, `.disk_label*`), Intel-HDA/MacBook audio
-  quirks (`A1181`..`A1502`), GOP bootscreen/`boot.log`/`<MODELL>-hardware.txt`, stack &
+  quirks (`A1181`..`A1502`), GOP bootscreen/`boot.log`/`<MODELL>-hardware.yaml`, stack &
   call-chain checks, Ed25519 `FRLZ4K v2` tamper tests, dual-partition `FAT32`+`exFAT` USB
   tests, Core-2-Duo ISA audits, and `make test-qemu-smoke` (`-smp 1` & `-smp 2`).
 ---
@@ -121,12 +121,13 @@ mtype -i target/ferrumos.img@@1048576 ::/FERRUM.TXT
   Startup-Manager an **1. Stelle** und lädt **`::/.disk_label` aus dem ESP-Root**; auf einem
   nicht geblessten Port landet FAT32-USB als generischer UEFI-Fallback (`"EFI Boot"`) an 2. Stelle.
 
-## 5. GOP-Bootscreen, `boot.log`, `<MODELL>-hardware.txt` & Boot-Tasten
+## 5. GOP-Bootscreen, `boot.log`, `<MODELL>-hardware.yaml` & Boot-Tasten
 
 ```bash
 LOGFILE=$(mdir -b -i /tmp/test.img@@1048576 ::/ | grep -i "boot.log" | head -n 1 | tr -d '\r')
 test -n "$LOGFILE" && mtype -i /tmp/test.img@@1048576 "$LOGFILE" || echo "Kein boot.log gefunden"
-mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.txt | head -n 40
+# `<MODELL>-hardware.yaml` wird ausschließlich im `Esc`-Textmodus oder bei `F2` erzeugt:
+mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.yaml | head -n 40
 ```
 
 - **OVMF-Retina-Grenze:** Solange der Bootloader kein `GOP::SetMode` aufruft, bleibt OVMF trotz
