@@ -15,11 +15,11 @@ use ferrum_user_rt::hal_plat::UserHalPlatform;
 use ferrum_user_rt::irq_wait::IrqPulseHandle;
 use ferrum_user_rt::pci_proxy::UserPciBus;
 
-use crate::bot::{try_bind_bot_device, BoundBotDevice};
 use crate::hc::{
     alloc_inventory_boxed, ensure_pci_d0_user, format_route_path, init_xhci_boxed, ActiveHc,
     HcEntry, PROGIF_EHCI, PROGIF_OHCI, PROGIF_XHCI,
 };
+use ferrum_usb_drv::bot::{apply_bot_bind_result, try_bind_bot_device, BoundBotDevice};
 use ferrum_usb_drv::hid::{try_bind_keyboard, BoundKeyboard};
 
 pub struct UsbServerState {
@@ -100,11 +100,12 @@ impl UsbServerState {
 
                 // 2. USB Mass-Storage BOT Bulk-Pair öffnen
                 if self.bot_devs.len() < MAX_USB_BOT_DEVICES {
-                    if let Some(bot_dev) =
-                        try_bind_bot_device(ci, &dev, self.controllers[ci].hc.as_ctrl_mut(), plat)
-                    {
-                        self.bot_devs.push(bot_dev);
-                    }
+                    apply_bot_bind_result(
+                        try_bind_bot_device(ci, &dev, self.controllers[ci].hc.as_ctrl_mut(), plat),
+                        |bot_dev| self.bot_devs.push(bot_dev),
+                        &mut self.bind_fail_count,
+                        &mut self.last_bind_err,
+                    );
                 }
             }
         }
