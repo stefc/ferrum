@@ -65,6 +65,10 @@ sowie `rust_find_usages` vor Signatur-, Trait- oder `#[repr(C)]`-ABI-Änderungen
 
 ## 2. Pflicht-Gates vor jedem Push (keins auslassen!)
 
+*(Sofern der MCP-Server `ferrum-build-elf` verbunden ist, bevorzugt `cargo_gate` (`workspace_root` auf den
+Worktree), `elf_stack_audit` und `elf_isa_and_irq_audit` für token-effiziente Prüfläufe nutzen; die
+nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback.)*
+
 1. `cargo fmt --all -- --check`
 2. `make test`
 3. `make clippy` (inkl. `cargo clippy -p ferrum-kernel --lib -- -D warnings`)

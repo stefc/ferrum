@@ -61,7 +61,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release user-signing-key fonts fonts-release coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release kernel-a1181 kernel-a1278 kernel-a1425 kernel-a1502 stack-check driver-isolation-check isa-check esp esp-release image image-release run run-debug test-qemu-smoke test-qemu-tamper test check fmt clippy clippy-host clippy-targets clean
+.PHONY: help build release user-signing-key fonts fonts-release coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release kernel-a1181 kernel-a1278 kernel-a1425 kernel-a1502 stack-check driver-isolation-check isa-check esp esp-release image image-release run run-debug test-qemu-smoke test-qemu-tamper test check fmt clippy clippy-host clippy-targets mcp-tools clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -81,6 +81,7 @@ help:
 	@echo "  make check           - Prüft Formatierung und Workspace-Builds"
 	@echo "  make fmt             - Formatiert den Code mit rustfmt"
 	@echo "  make clippy          - Startet Clippy für Host-, Kernel- und UEFI-Crates"
+	@echo "  make mcp-tools       - Baut den Standalone-MCP-Server ferrum-build-elf (release)"
 	@echo "  make clean           - Entfernt Build-Artefakte"
 
 build:
@@ -394,6 +395,9 @@ clippy-targets:
 		--target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
 
 clippy: clippy-host clippy-targets
+
+mcp-tools:
+	cargo build --release --manifest-path tools/ferrum-build-elf/Cargo.toml
 
 clean:
 	cargo clean
