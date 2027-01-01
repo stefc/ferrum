@@ -1235,7 +1235,7 @@ def main() -> int:
             ("gpt -p sata0", ["EFI-SYS", "Apple-APFS"]),
             ("gpt -v sata0", ["[GPT-VERIFY]", "status=OK"]),
             (
-                "gpt sata0 -d 2 --yes-confirm-disk=sata0",
+                "gpt sata0 -d 1 --yes-confirm-disk=sata0",
                 ["[GPT-WPROT]", "write-protected"],
             ),
             (
@@ -1244,8 +1244,8 @@ def main() -> int:
             ),
             ("gpt -v sata0", ["[GPT-VERIFY]", "status=OK"]),
             (
-                "mkfs.exfat -L X sata0p2 --yes-confirm-part=sata0p2",
-                ["[MKFS] sata0p2 failed: read-only filesystem"],
+                "mkfs.exfat -L X sata0p1 --yes-confirm-part=sata0p1",
+                ["[MKFS] sata0p1 failed: read-only filesystem"],
             ),
             (
                 "mkfs.exfat -L FerrumOS sata0p3 --yes-confirm-part=sata0p3",

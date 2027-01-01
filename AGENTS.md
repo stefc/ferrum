@@ -16,6 +16,8 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 - **MCP-Server-Hinweis:** MCP-Server lassen sich durch Agenten nicht selbst initialisieren. Ist ein
   benötigter MCP-Server (z. B. `github`) beim Aufgabenstart nicht verfügbar/initialisiert, den Nutzer
   sofort kurz darüber informieren, bevor auf CLI-Fallbacks (`gh` mit `BypassSandbox`) ausgewichen wird.
+  Read-Only-Subagenten, die MCP-Tools nutzen sollen, per `define_subagent` (`EnableWriteTools: false`,
+  `EnableMCPTools: true`) statt dem MCP-losen Built-in-`research`-Typ starten.
 
 ## Scope & Hardware-Sicherheit
 - Immer nur den explizit angefragten Milestone/Sprint implementieren (`docs/roadmap.md`), nicht eigenmächtig
@@ -36,6 +38,9 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 - `rust-toolchain.toml` (`nightly`, `rust-src`, `x86_64-unknown-uefi`), `LICENSE-APACHE` und `efi_main`
   (`pub unsafe extern "efiapi" fn efi_main(...)` + `# Safety`) unverändert lassen. Keine Build-Artefakte
   (`target/`, `dist/`, `*.efi`, `*.img`) oder lokalen Benutzerpfade committen; `Cargo.lock` wird getrackt.
+- **Standalone-Host-Tools (`tools/<name>/`):** Native Rust-Hilfswerkzeuge und MCP-Server außerhalb des
+  Bare-Metal-Workspaces als eigenes Crate mit leerem `[workspace]`, `MIT OR Apache-2.0`-Dependencies und
+  `/tools/*/target/` in `.gitignore` anlegen, ohne Root-`Cargo.toml` oder Root-`Cargo.lock` zu ändern.
 - **Cleanroom (`MIT OR Apache-2.0`):** Shell-Befehle, Treiber und Subsysteme strikt aus öffentlichen
   Spezifikationen, Manpages (`search_web`) und Datenblättern entwickeln — niemals lokale Host-Binaries
   (`--help`, `strings`, Disassembly) oder GPL-Code inspizieren.
