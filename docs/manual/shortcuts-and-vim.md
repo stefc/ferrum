@@ -53,3 +53,15 @@ Scrollback ohne Maus); mit **`i`** oder **`a`** kehrt es in den Eingabemodus zur
 | `:fs` / `:fullscreen` | Vollbildmodus umschalten |
 | `:layout de` / `:layout us` | Tastaturlayout explizit setzen |
 | `:reboot` / `:poweroff` | System sauber synchronisieren und neu starten bzw. ausschalten |
+
+## 4. Komfort-Umlaute, `ß` & `€` auf US-Tastaturen (`US`-Layout)
+
+Im US-Tastaturlayout (`UsAnsi` / `MacUsAnsi`) stehen deutsche Umlaute (`äöüÄÖÜ`), `ß` und `€` über drei
+additive Eingabewege zur Verfügung (das Standardverhalten von `Left Alt` für Terminal-Shortcuts bleibt
+unberührt):
+
+| Eingabeweg | Tasten / Verhalten |
+| :--- | :--- |
+| **`Right Alt` (`Option`) / `Fn`-Ebene** | `Right Alt` (bzw. `Fn`) + `a`/`o`/`u` → `ä`/`ö`/`ü` (mit `Shift`/`CapsLock` groß), `+ s` → `ß`, `+ e` → `€` |
+| **`"`-Compose (`DeadKey::Diaeresis`)** | `"` gefolgt von `a`/`o`/`u`/`A`/`O`/`U`/`s` → `ä`/`ö`/`ü`/`Ä`/`Ö`/`Ü`/`ß`; `"` + `Space`/`"` → `"`; sonst `"` + Zeichen |
+| **Zeitbasiertes `Fast-ss`** | Doppeltes `s` innerhalb von `180 ms` → ersetzt das erste `s` automatisch durch `ß` |

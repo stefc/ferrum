@@ -12,6 +12,8 @@ pub enum DeadKey {
     Acute,
     /// Gravis (`` ` ``).
     Grave,
+    /// Trema / Anführungszeichen-Compose (`"`).
+    Diaeresis,
 }
 
 impl DeadKey {
@@ -22,6 +24,7 @@ impl DeadKey {
             Self::Circumflex => '^',
             Self::Acute => '´',
             Self::Grave => '`',
+            Self::Diaeresis => '"',
         }
     }
 }
@@ -140,6 +143,16 @@ impl KeymapState {
                     self.pending_dead = Some(next_dead);
                     KeyDecodeResult::one(DecodedKey::Unicode(dead.as_char()))
                 }
+                RawMap::Key(DecodedKey::Unicode(ch)) if dead == DeadKey::Diaeresis => {
+                    if let Some(composed) = compose_diaeresis(ch) {
+                        KeyDecodeResult::one(DecodedKey::Unicode(composed))
+                    } else {
+                        KeyDecodeResult::two(
+                            DecodedKey::Unicode(dead.as_char()),
+                            DecodedKey::Unicode(ch),
+                        )
+                    }
+                }
                 RawMap::Key(other) => {
                     KeyDecodeResult::two(DecodedKey::Unicode(dead.as_char()), other)
                 }
@@ -196,7 +209,9 @@ fn translate_usage_raw(
     match layout {
         KeyboardLayoutKind::DeIso => map_de_iso(eff_usage, mods, false),
         KeyboardLayoutKind::MacDeIso => map_de_iso(eff_usage, mods, true),
-        KeyboardLayoutKind::UsAnsi | KeyboardLayoutKind::MacUsAnsi => map_us_ansi(eff_usage, mods),
+        KeyboardLayoutKind::UsAnsi | KeyboardLayoutKind::MacUsAnsi => {
+            map_us_ansi(eff_usage, mods, apple_fn)
+        }
     }
 }
 
@@ -432,10 +447,42 @@ fn map_de_iso(usage: u8, mods: Modifiers, is_mac: bool) -> RawMap {
     }
 }
 
-/// US-Englisches ANSI-Layout (QWERTY).
-fn map_us_ansi(usage: u8, mods: Modifiers) -> RawMap {
+/// Löst `"`-Compose (`DeadKey::Diaeresis`) für deutsche Umlaute und `ß` auf.
+#[inline]
+const fn compose_diaeresis(ch: char) -> Option<char> {
+    match ch {
+        'a' => Some('ä'),
+        'A' => Some('Ä'),
+        'o' => Some('ö'),
+        'O' => Some('Ö'),
+        'u' => Some('ü'),
+        'U' => Some('Ü'),
+        's' => Some('ß'),
+        _ => None,
+    }
+}
+
+/// US-Englisches ANSI-Layout (QWERTY) mit additiver Komfort-Ebene für Umlaute, `ß` und `€`.
+fn map_us_ansi(usage: u8, mods: Modifiers, apple_fn: bool) -> RawMap {
     let shift = mods.shift();
     let caps = mods.caps_lock();
+
+    if (mods.right_alt() || apple_fn) && !mods.ctrl() {
+        match usage {
+            0x04 => {
+                return RawMap::Key(DecodedKey::Unicode(apply_alpha_case('ä', 'Ä', shift, caps)));
+            }
+            0x12 => {
+                return RawMap::Key(DecodedKey::Unicode(apply_alpha_case('ö', 'Ö', shift, caps)));
+            }
+            0x18 => {
+                return RawMap::Key(DecodedKey::Unicode(apply_alpha_case('ü', 'Ü', shift, caps)));
+            }
+            0x16 => return char_key('ß'),
+            0x08 => return char_key('€'),
+            _ => {}
+        }
+    }
 
     if let Some(lower) = letter_base(usage, false) {
         let upper = lower.to_ascii_uppercase();
@@ -461,7 +508,13 @@ fn map_us_ansi(usage: u8, mods: Modifiers) -> RawMap {
         0x30 => char_key(if shift { '}' } else { ']' }),
         0x31 | 0x32 | 0x64 => char_key(if shift { '|' } else { '\\' }),
         0x33 => char_key(if shift { ':' } else { ';' }),
-        0x34 => char_key(if shift { '"' } else { '\'' }),
+        0x34 => {
+            if shift {
+                RawMap::Dead(DeadKey::Diaeresis)
+            } else {
+                char_key('\'')
+            }
+        }
         0x35 => char_key(if shift { '~' } else { '`' }),
         0x36 => char_key(if shift { '<' } else { ',' }),
         0x37 => char_key(if shift { '>' } else { '.' }),
@@ -704,6 +757,122 @@ mod tests {
         assert_eq!(
             km.process_usage(0x4F, cmd, mac_us).as_slice(),
             &[DecodedKey::End]
+        );
+    }
+
+    #[test]
+    fn us_ansi_right_alt_and_fn_umlauts() {
+        let mut km = KeymapState::new();
+        let ralt = Modifiers::from_raw(MOD_RIGHT_ALT);
+        let ralt_shift = Modifiers::from_raw(MOD_RIGHT_ALT | MOD_LEFT_SHIFT);
+        let lalt = Modifiers::from_raw(MOD_LEFT_ALT);
+
+        for layout in [KeyboardLayoutKind::UsAnsi, KeyboardLayoutKind::MacUsAnsi] {
+            assert_eq!(
+                km.process_usage(0x04, ralt, layout).as_slice(),
+                &[DecodedKey::Unicode('ä')]
+            );
+            assert_eq!(
+                km.process_usage(0x04, ralt_shift, layout).as_slice(),
+                &[DecodedKey::Unicode('Ä')]
+            );
+            assert_eq!(
+                km.process_usage(0x12, ralt, layout).as_slice(),
+                &[DecodedKey::Unicode('ö')]
+            );
+            assert_eq!(
+                km.process_usage(0x12, ralt_shift, layout).as_slice(),
+                &[DecodedKey::Unicode('Ö')]
+            );
+            assert_eq!(
+                km.process_usage(0x18, ralt, layout).as_slice(),
+                &[DecodedKey::Unicode('ü')]
+            );
+            assert_eq!(
+                km.process_usage(0x18, ralt_shift, layout).as_slice(),
+                &[DecodedKey::Unicode('Ü')]
+            );
+            assert_eq!(
+                km.process_usage(0x16, ralt, layout).as_slice(),
+                &[DecodedKey::Unicode('ß')]
+            );
+            assert_eq!(
+                km.process_usage(0x08, ralt, layout).as_slice(),
+                &[DecodedKey::Unicode('€')]
+            );
+
+            // apple_fn-Fallback
+            assert_eq!(
+                km.process_usage_with_fn(0x04, Modifiers::default(), layout, true)
+                    .as_slice(),
+                &[DecodedKey::Unicode('ä')]
+            );
+            assert_eq!(
+                km.process_usage_with_fn(0x08, Modifiers::default(), layout, true)
+                    .as_slice(),
+                &[DecodedKey::Unicode('€')]
+            );
+
+            // Left Alt bleibt unberührt für Terminal-Shortcuts
+            assert_eq!(
+                km.process_usage(0x04, lalt, layout).as_slice(),
+                &[DecodedKey::Unicode('a')]
+            );
+        }
+    }
+
+    #[test]
+    fn us_ansi_diaeresis_compose() {
+        let mut km = KeymapState::new();
+        let shift = Modifiers::from_raw(MOD_LEFT_SHIFT);
+        let layout = KeyboardLayoutKind::UsAnsi;
+
+        // " + a -> ä
+        assert!(km.process_usage(0x34, shift, layout).as_slice().is_empty());
+        assert_eq!(km.pending_dead(), Some(DeadKey::Diaeresis));
+        assert_eq!(
+            km.process_usage(0x04, Modifiers::default(), layout)
+                .as_slice(),
+            &[DecodedKey::Unicode('ä')]
+        );
+        assert!(km.pending_dead().is_none());
+
+        // " + A -> Ä
+        assert!(km.process_usage(0x34, shift, layout).as_slice().is_empty());
+        assert_eq!(
+            km.process_usage(0x04, shift, layout).as_slice(),
+            &[DecodedKey::Unicode('Ä')]
+        );
+
+        // " + s -> ß
+        assert!(km.process_usage(0x34, shift, layout).as_slice().is_empty());
+        assert_eq!(
+            km.process_usage(0x16, Modifiers::default(), layout)
+                .as_slice(),
+            &[DecodedKey::Unicode('ß')]
+        );
+
+        // " + Space -> "
+        assert!(km.process_usage(0x34, shift, layout).as_slice().is_empty());
+        assert_eq!(
+            km.process_usage(0x2C, Modifiers::default(), layout)
+                .as_slice(),
+            &[DecodedKey::Unicode('"')]
+        );
+
+        // " + " -> "
+        assert!(km.process_usage(0x34, shift, layout).as_slice().is_empty());
+        assert_eq!(
+            km.process_usage(0x34, shift, layout).as_slice(),
+            &[DecodedKey::Unicode('"')]
+        );
+
+        // " + x -> ", x
+        assert!(km.process_usage(0x34, shift, layout).as_slice().is_empty());
+        assert_eq!(
+            km.process_usage(0x1B, Modifiers::default(), layout)
+                .as_slice(),
+            &[DecodedKey::Unicode('"'), DecodedKey::Unicode('x')]
         );
     }
 }

@@ -65,6 +65,34 @@ impl LayoutPolicy {
         }
     }
 
+    /// Dekodiert ein `KeyboardLayout`-Byte aus NVRAM (`NVRAM_SPEC.md` v1.2) in eine [`LayoutPolicy`].
+    /// Reservierte Werte (`0x06..=0xFF`) fallen sicher auf [`Self::AutoDe`] zurück.
+    #[inline]
+    pub const fn from_nvram_byte(byte: u8) -> Self {
+        match byte {
+            0x00 => Self::AutoDe,
+            0x01 => Self::AutoUs,
+            0x02 => Self::Fixed(KeyboardLayoutKind::DeIso),
+            0x03 => Self::Fixed(KeyboardLayoutKind::MacDeIso),
+            0x04 => Self::Fixed(KeyboardLayoutKind::UsAnsi),
+            0x05 => Self::Fixed(KeyboardLayoutKind::MacUsAnsi),
+            _ => Self::AutoDe,
+        }
+    }
+
+    /// Kodiert die [`LayoutPolicy`] als 1-Byte-ID für die NVRAM-Variable `KeyboardLayout`.
+    #[inline]
+    pub const fn to_nvram_byte(self) -> u8 {
+        match self {
+            Self::AutoDe => 0x00,
+            Self::AutoUs => 0x01,
+            Self::Fixed(KeyboardLayoutKind::DeIso) => 0x02,
+            Self::Fixed(KeyboardLayoutKind::MacDeIso) => 0x03,
+            Self::Fixed(KeyboardLayoutKind::UsAnsi) => 0x04,
+            Self::Fixed(KeyboardLayoutKind::MacUsAnsi) => 0x05,
+        }
+    }
+
     /// Kurzes Layout-Badge für HUD & Prompt (`"DE"` vs. `"US"`).
     #[inline]
     pub const fn badge_str(self) -> &'static str {

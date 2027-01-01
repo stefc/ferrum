@@ -149,6 +149,16 @@ impl<B: NvramReadBackend> NvramReader<B> {
             self.read_exact_u8(VAR_BOOT_CONFIG_UTF16.as_ptr(), BOOT_DEFAULT);
         let (chime_volume, _, chime_volume_status) =
             self.read_exact_u8(VAR_CHIME_VOLUME_UTF16.as_ptr(), VOLUME_DEFAULT);
+        let (kb_raw, _, kb_status) = self.read_exact_u8(
+            crate::VAR_KEYBOARD_LAYOUT_UTF16.as_ptr(),
+            crate::KEYBOARD_LAYOUT_DEFAULT,
+        );
+        let (keyboard_layout, keyboard_layout_status) =
+            if crate::KeyboardLayoutId::from_byte(kb_raw).is_some() {
+                (kb_raw, kb_status)
+            } else {
+                (crate::KEYBOARD_LAYOUT_DEFAULT, NvramVarStatus::Malformed)
+            };
 
         NvramBootHandoff {
             boot_config,
@@ -160,7 +170,9 @@ impl<B: NvramReadBackend> NvramReader<B> {
             geo_preloaded: 0,
             _pad: 0,
             geo_raw: [0xFF, 0xFF, 0xFF],
-            _pad2: [0; 5],
+            keyboard_layout,
+            keyboard_layout_status,
+            _pad2: [0; 3],
         }
     }
 
@@ -396,6 +408,34 @@ impl<B: NvramWriteBackend> NvramKernelStore<B> {
 
     pub const fn handoff(&self) -> &NvramBootHandoff {
         &self.handoff
+    }
+
+    /// Persistiert eine gültige `KeyboardLayout`-ID (`0x00..=0x05`), sofern sie sich vom
+    /// aktuellen NVRAM-Zustand unterscheidet. Gibt `Ok(true)` bei tatsächlichem Write zurück.
+    pub fn commit_keyboard_layout(&mut self, layout_id: u8) -> Result<bool, NvramEfiError> {
+        if crate::KeyboardLayoutId::from_byte(layout_id).is_none() {
+            return Err(NvramEfiError::EfiStatus(0x8000_0000_0000_0002));
+        }
+        if self.handoff.keyboard_layout_status == NvramVarStatus::Valid
+            && self.handoff.keyboard_layout == layout_id
+        {
+            return Ok(false);
+        }
+        match self
+            .backend
+            .set_var(crate::VAR_KEYBOARD_LAYOUT_UTF16.as_ptr(), &[layout_id])
+        {
+            Ok(()) => {
+                self.handoff.keyboard_layout = layout_id;
+                self.handoff.keyboard_layout_status = NvramVarStatus::Valid;
+                self.last_write_error = None;
+                Ok(true)
+            }
+            Err(err) => {
+                self.last_write_error = Some(err);
+                Err(err)
+            }
+        }
     }
 
     /// Speichert die gemessene Bootdauer maximal **einmal** pro Boot und nur bei
