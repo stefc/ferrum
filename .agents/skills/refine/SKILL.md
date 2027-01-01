@@ -71,13 +71,14 @@ Für jedes vom Nutzer bestätigte Ticket wird anschließend `invoke_subagent` mi
 | Alle anderen (`High`, `effort:high`, unbekannt) | `Gemini Helium (High)` |
 
 **Auftrag an den Subagenten:**
-- **Token-Budget-Disziplin (MCP-First / Skeleton-Before-Body):** Nutze für Rust-Code immer zuerst den
-  MCP-Server `rust-analyzer` (`rust_workspace_map`, `rust_find_symbol`, `rust_file_outline`,
-  `rust_find_usages`, `rust_ferrum_audit`). Lies `.rs`-Dateien `> 200` Zeilen niemals pauschal ab Zeile 1
-  über `read_file`: hole zuerst per `rust_file_outline` die Signaturen & Zeilenbereiche und lade danach
-  ausschließlich benötigte Items per `rust_read_symbol` (oder engem `StartLine`..`EndLine`-Fenster). Ist
-  `rust-analyzer` nicht initialisiert, melde dies kurz und falle auf gezielte Suchen + enge
-  `read_file`-Fenster zurück.
+- **Token-Budget-Disziplin (MCP-First / Skeleton-Before-Body):** Nutze für Rust-Code zuerst den
+  MCP-Server `rust-analyzer` (`rust_find_symbol`, `rust_file_outline`, `rust_find_usages`, optional
+  `rust_workspace_map`/`rust_ferrum_audit`; lies nur die Schemas der Tools, die du direkt brauchst).
+  Lies `.rs`-Dateien `> 200` Zeilen **niemals** pauschal ab Zeile 1 über `read_file`: hole zuerst per
+  `rust_file_outline` die Signaturen & Zeilenbereiche und lade einzelne Funktionen/Structs anschließend
+  gezielt per `rust_read_symbol` statt `read_file` (`read_file` nur noch für `docs/`, `scripts/` oder
+  einzelne Zeilenbereiche, die kein einzelnes Item sind). Ist `rust-analyzer` nicht initialisiert, melde
+  dies kurz und falle auf gezielte Suchen + enge `read_file`-Fenster zurück.
 - Lies die relevanten Stellen in der Codebase und Doku (`docs/`, `AGENTS.md`, betroffene Crates) rein lesend
   — **keine Datei-Änderungen**.
 - Erstelle einen konkreten, umsetzbaren Implementierungsplan auf Deutsch:

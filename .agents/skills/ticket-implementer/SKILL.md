@@ -39,9 +39,10 @@ räumt auf (§6).
 ## 1. Worktree vorbereiten & Vorab-Checks
 
 *(Zur Orientierung in `.rs`-Dateien `> 200` LOC zuerst den MCP-Server `rust-analyzer` mit `workspace_root`
-auf den aktiven Worktree-Pfad nutzen: `rust_file_outline` / `rust_read_symbol` für gezieltes Editieren
-sowie `rust_find_usages` vor Signatur-, Trait- oder `#[repr(C)]`-ABI-Änderungen über alle 29 Crates und
-`#[cfg]`-Targets — inkl. Review-Fix-Runden in §5 und Hotfixes in Modus C.)*
+auf den aktiven Worktree-Pfad nutzen: `rust_file_outline` → gezielt `rust_read_symbol` statt großer
+`read_file`-Blöcke für einzelne Funktionen/Structs, sowie `rust_find_usages` vor Signatur-, Trait- oder
+`#[repr(C)]`-ABI-Änderungen über alle 29 Crates und `#[cfg]`-Targets — inkl. Review-Fix-Runden in §5 und
+Hotfixes in Modus C.)*
 
 - **Modus A (Einzel-Ticket / Feature):**
   - Bei `#<N>` vorab kurz gegen `origin/dev` prüfen (`git log --grep="#<N>"` bzw. betroffene Datei), ob
