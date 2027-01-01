@@ -502,24 +502,24 @@ pub fn dispatch_kernel_service(
                 let backend = KernelFrameBackend;
                 let got =
                     read_lease_into_kernel_buf(client_pml4, lease, 0, &mut tmp, max_pa, &backend)?;
-                let text = core::str::from_utf8(&tmp[..got]).unwrap_or("");
-                if !text.is_empty() {
+                if got > 0 {
                     let (echo, capture_only) = {
                         let mut cap = USER_TTY_CAPTURE.lock();
-                        cap.append(text.as_bytes());
+                        cap.append(&tmp[..got]);
                         (cap.echo_serial(), cap.capture_only())
                     };
                     if !capture_only {
+                        let text = alloc::string::String::from_utf8_lossy(&tmp[..got]);
                         if echo {
                             if text.contains("ϜerrumΩΣ") {
                                 let mut ascii_buf =
                                     alloc::string::String::with_capacity(text.len());
-                                crate::shell::uname::transliterate_com1_ascii(text, |b| {
+                                crate::shell::uname::transliterate_com1_ascii(&text, |b| {
                                     ascii_buf.push(b as char);
                                 });
                                 crate::platform::serial_write_str(&ascii_buf);
                             } else {
-                                crate::platform::serial_write_str(text);
+                                crate::platform::serial_write_str(&text);
                             }
                         }
                         let mut inbox = crate::services::TTY_LOG_INBOX.lock();

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import signal
 import struct
@@ -37,6 +38,8 @@ FATAL_MARKERS = [
     "PAGE FAULT",
     "GENERAL PROTECTION",
 ]
+
+ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;:]*m")
 
 
 def find_first(candidates: list[str]) -> str | None:
@@ -470,9 +473,10 @@ def run_case(
         boot_ok = False
         while time.monotonic() < deadline:
             text = pump_output()
+            plain_text = ANSI_SGR_RE.sub("", text)
             if any(bad in text for bad in bad_markers):
                 return False, f"Fatal/forbidden marker detected:\n{tail_lines(text, 20)}"
-            if all(m in text for m in boot_markers):
+            if all((m in text or m in plain_text) for m in boot_markers):
                 boot_ok = True
                 break
             if proc.poll() is not None:
@@ -480,7 +484,8 @@ def run_case(
             time.sleep(0.05)
         if not boot_ok:
             text = pump_output()
-            missing = [m for m in boot_markers if m not in text]
+            plain_text = ANSI_SGR_RE.sub("", text)
+            missing = [m for m in boot_markers if m not in text and m not in plain_text]
             return False, f"Missing markers {missing} after {timeout_s:.1f}s:\n{tail_lines(text, 20)}"
 
         if not interactive_commands:
@@ -508,11 +513,14 @@ def run_case(
             while time.monotonic() < cmd_deadline:
                 text = pump_output()
                 segment = text[offset:]
+                plain_segment = ANSI_SGR_RE.sub("", segment)
                 if any(bad in segment for bad in bad_markers):
                     return False, (
                         f"Fatal/forbidden marker during '{cmd_line}':\n{tail_lines(segment, 20)}"
                     )
-                if "ferrum> " in segment and all(m in segment for m in expect_markers):
+                if "ferrum> " in segment and all(
+                    (m in segment or m in plain_segment) for m in expect_markers
+                ):
                     cmd_ok = True
                     break
                 if proc.poll() is not None:
@@ -521,7 +529,10 @@ def run_case(
             if not cmd_ok:
                 text = pump_output()
                 segment = text[offset:]
-                missing = [m for m in expect_markers if m not in segment]
+                plain_segment = ANSI_SGR_RE.sub("", segment)
+                missing = [
+                    m for m in expect_markers if m not in segment and m not in plain_segment
+                ]
                 if "ferrum> " not in segment:
                     missing.append("ferrum> ")
                 return False, (
@@ -758,21 +769,57 @@ def main() -> int:
             (
                 "ipcbench",
                 [
-                    "[IPCBENCH]",
+                    "[IPC]",
+                    "tsc hz",
                     "ClockPage Seqlock read",
                     "Cold spawn->date->park",
                     "Warm rebirth->date->park",
                     "Ring-3 mem (RPC+Lease)",
+                    "us",
                 ],
+            ),
+            (
+                "ipcbench --json",
+                [
+                    '"schema_version": 1',
+                    '"tsc_hz":',
+                    '"clock_page":',
+                    '"ring3_available": true',
+                    '"cold_spawn":',
+                    '"warm_rebirth":',
+                    '"mem_rpc":',
+                ],
+            ),
+            (
+                "ipcbench --yaml",
+                [
+                    "schema_version: 1",
+                    "tsc_hz:",
+                    "clock_page:",
+                    "ring3_available: true",
+                    "cold_spawn:",
+                    "warm_rebirth:",
+                    "mem_rpc:",
+                ],
+            ),
+            (
+                "ipcbench --help",
+                ["Usage: ipcbench [--json|-j | --yaml|-y | --help|-h]"],
+            ),
+            (
+                "ipcbench --json --yaml",
+                ["ipcbench: conflicting output flags"],
             ),
             (
                 "ipcbench",
                 [
-                    "[IPCBENCH]",
+                    "[IPC]",
+                    "tsc hz",
                     "ClockPage Seqlock read",
                     "Cold spawn->date->park",
                     "Warm rebirth->date->park",
                     "Ring-3 mem (RPC+Lease)",
+                    "us",
                 ],
             ),
             (
@@ -793,11 +840,13 @@ def main() -> int:
             (
                 "ipcbench",
                 [
-                    "[IPCBENCH]",
+                    "[IPC]",
+                    "tsc hz",
                     "ClockPage Seqlock read",
                     "Cold spawn->date->park",
                     "Warm rebirth->date->park",
                     "Ring-3 mem (RPC+Lease)",
+                    "us",
                 ],
             ),
             ("version", ["FerrumOS v0.14.", "kernel.a1278"]),

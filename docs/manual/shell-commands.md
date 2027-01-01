@@ -70,8 +70,8 @@ Mit `help <befehl>` zeigt die Shell jederzeit die kompakte Syntax, Kategorie und
 
 ## 5. Prozesse, CPU, Eingabe & HUD (`procutils`, `cpuutils`, `kbdutils`, `hudutils` & Ring-0-Builtins)
 
-- **`procutils.elf`:** `ps`, `capls`, `ipctrace`, `ipcbench`, `sched`/`tasks`, `faulttest`,
-  `drvkill <usb|storage|vfs|audio>` (Live-Self-Healing-Test).
+- **`procutils.elf`:** `ps`, `capls`, `ipctrace`, `ipcbench [--json|--yaml]`, `sched`/`tasks`,
+  `faulttest`, `drvkill <usb|storage|vfs|audio>` (Live-Self-Healing-Test).
 - **`cpuutils.elf`:** `cpuid`, `msr`, `ptwalk <vaddr>`, `elfinfo <pfad>` (Ed25519- & `W^X`-Prüfung).
 - **`kbdutils.elf`:** `kbd [layout de|us|auto-de]` (Tastaturlayout umschalten).
 - **`hudutils.elf`:** `fps [60|120|240|uncapped]`, `gpu`, `light [HH:MM|auto]`, `hud`, `fonts`

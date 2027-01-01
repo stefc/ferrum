@@ -19,7 +19,7 @@ use crate::proc::handle::{Errno, KernelServiceKind, RIGHT_READ, RIGHT_WRITE};
 use crate::proc::sched_proc::PROCESS_TABLE;
 use crate::proc::table::LeaseDesc;
 use crate::shell::proc_cmds::{
-    format_capls_entries, format_ipctrace_ring, format_ps_table, run_ipcbench,
+    format_capls_entries, format_ipctrace_ring, format_ps_table, run_ipcbench, IpcBenchFormat,
 };
 
 /// Zwischenspeicher für den letzten `ipcbench`-Report (verhindert Mehrfach-Ausführung beim Chunk-Lesen).
@@ -136,6 +136,7 @@ pub fn dispatch(
             if (rights & RIGHT_WRITE) == 0 {
                 return Err(Errno::InvalidHandle);
             }
+            let format = IpcBenchFormat::from_u64(words[1]).ok_or(Errno::InvalidArgs)?;
             let byte_offset = words[0] as usize;
             if byte_offset == 0 {
                 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -144,7 +145,7 @@ pub fn dispatch(
                 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
                 let tsc_hz = 0u64;
                 let mut report = String::new();
-                run_ipcbench(tsc_hz, &mut report);
+                run_ipcbench(tsc_hz, format, &mut report);
                 *LAST_IPCBENCH_REPORT.lock() = report;
             }
             let text = LAST_IPCBENCH_REPORT.lock().clone();
@@ -245,5 +246,16 @@ mod tests {
                 Err(Errno::InvalidHandle)
             );
         }
+        assert_eq!(
+            dispatch(
+                KernelServiceKind::ProcGateway,
+                RIGHT_CALL | RIGHT_WRITE,
+                OP_PROC_IPCBENCH,
+                [0, 3, 0, 0, 0],
+                0,
+                &[],
+            ),
+            Err(Errno::InvalidArgs)
+        );
     }
 }

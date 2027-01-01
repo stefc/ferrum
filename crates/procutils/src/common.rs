@@ -3,7 +3,8 @@
 use ferrum_user_rt::io::BufWriter;
 use ferrum_user_rt::syscall::{sys_call_leases, LeaseDesc, LEASE_WRITE};
 
-pub fn stream_gateway_text(handle: u32, op: u16, prefix: [u64; 2], off_slot: usize) -> i64 {
+/// Streamt Text aus einem Ring-0-Gateway-Lease (`args` füllt alle Slots außer `off_slot`).
+pub fn stream_gateway_text(handle: u32, op: u16, args: [u64; 2], off_slot: usize) -> i64 {
     let mut out = BufWriter::<512>::new();
     let mut chunk = [0u8; 1024];
     let mut off = 0u64;
@@ -14,12 +15,14 @@ pub fn stream_gateway_text(handle: u32, op: u16, prefix: [u64; 2], off_slot: usi
             flags: LEASE_WRITE,
         }];
         let mut words = [0u64; 4];
-        for (i, &w) in prefix.iter().enumerate() {
-            if i < off_slot {
+        for (i, &w) in args.iter().enumerate() {
+            if i != off_slot {
                 words[i] = w;
             }
         }
-        words[off_slot] = off;
+        if off_slot < words.len() {
+            words[off_slot] = off;
+        }
         let rep = sys_call_leases(handle, op, &lease, words);
         if rep.status < 0 {
             let _ = out.flush_stdout();
