@@ -35,7 +35,7 @@ use ferrum_user_rt::syscall::sys_call_words;
 use crate::disk::{
     alloc_gpt_layout_boxed, fmt_size_human, with_disk_io, DiskBackend, DiskId, RegisteredDisk,
 };
-use crate::usb_bot::{usb_bot_ipc_scsi, UsbBotHandle, UsbBotIpcBorrow};
+use ferrum_storage_drv::usb_bot::{usb_bot_ipc_scsi, UsbBotHandle, UsbBotIpcBorrow};
 
 pub struct StorageServerState {
     pub disks: Vec<RegisteredDisk>,
@@ -116,126 +116,151 @@ impl StorageServerState {
         let mut usb_idx = 0usize;
         let mut bound = 0usize;
         for d in bot_devs {
-            let mut handle = Box::new(UsbBotHandle {
-                bot_idx: d.bot_idx,
-                info: BlockDeviceInfo {
-                    transport: StorageTransport::UsbBot,
-                    logical_block_size: 512,
-                    physical_block_size: 512,
-                    total_blocks: 0,
-                    max_transfer_blocks: 128,
-                    removable: true,
-                    hw_read_only: false,
-                    model: [0; 40],
-                    model_len: 0,
-                    serial: [0; 20],
-                    serial_len: 0,
-                },
-                first_err: None,
-            });
+            for lun in 0..=d.max_lun.min(15) {
+                let mut handle = Box::new(UsbBotHandle {
+                    bot_idx: d.bot_idx,
+                    lun,
+                    info: BlockDeviceInfo {
+                        transport: StorageTransport::UsbBot,
+                        logical_block_size: 512,
+                        physical_block_size: 512,
+                        total_blocks: 0,
+                        max_transfer_blocks: 128,
+                        removable: true,
+                        hw_read_only: false,
+                        model: [0; 40],
+                        model_len: 0,
+                        serial: [0; 20],
+                        serial_len: 0,
+                    },
+                    first_err: None,
+                });
 
-            let inq_cdb = cdb_inquiry(36);
-            let mut ibuf = [0u8; 36];
-            if usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &inq_cdb, &mut ibuf, true).is_ok() {
-                if let Some(inq) = parse_inquiry(&ibuf) {
-                    let mut combined = [0u8; 25];
-                    combined[0..8].copy_from_slice(&inq.vendor);
-                    combined[8] = b' ';
-                    combined[9..25].copy_from_slice(&inq.product);
-                    handle.info.model_len =
-                        BlockDeviceInfo::copy_trimmed_ascii(&combined, &mut handle.info.model);
-                    handle.info.removable = true;
-                }
-            }
-
-            let tur_cdb = cdb_test_unit_ready();
-            // [PERF-08] TUR-Fastpath: erster Versuch ohne Vorab-Sleep; Backoff nur bei realem NOT READY.
-            const TUR_BACKOFF_US: [u64; 5] = [5_000, 10_000, 25_000, 25_000, 25_000];
-            let mut ready =
-                usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true).is_ok();
-            if !ready {
-                for &delay_us in &TUR_BACKOFF_US {
-                    plat.stall_us(delay_us);
-                    if usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true).is_ok() {
-                        ready = true;
-                        break;
+                let inq_cdb = cdb_inquiry(36);
+                let mut ibuf = [0u8; 36];
+                if unsafe { usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &inq_cdb, &mut ibuf, true) }
+                    .is_ok()
+                {
+                    if lun > 0 && ((ibuf[0] >> 5) & 0x07) == 0b011 {
+                        continue;
+                    }
+                    if let Some(inq) = parse_inquiry(&ibuf) {
+                        let mut combined = [0u8; 25];
+                        combined[0..8].copy_from_slice(&inq.vendor);
+                        combined[8] = b' ';
+                        combined[9..25].copy_from_slice(&inq.product);
+                        handle.info.model_len =
+                            BlockDeviceInfo::copy_trimmed_ascii(&combined, &mut handle.info.model);
+                        handle.info.removable = true;
                     }
                 }
-            }
 
-            let mut cap_ok = false;
-            if ready {
-                let c10 = cdb_read_capacity10();
-                let mut cb = [0u8; 8];
-                if usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &c10, &mut cb, true).is_ok() {
-                    if let Some((tot_opt, bs)) = parse_read_capacity10(&cb) {
-                        if let Some(total) = tot_opt {
-                            handle.info.total_blocks = total;
-                            handle.info.logical_block_size = bs;
-                            handle.info.physical_block_size = bs;
-                            handle.info.max_transfer_blocks = (64 * 1024 / bs.max(512)).max(1);
-                            cap_ok = true;
-                        } else {
-                            let c16 = cdb_read_capacity16(32);
-                            let mut cb16 = [0u8; 32];
-                            if usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &c16, &mut cb16, true)
+                let tur_cdb = cdb_test_unit_ready();
+                // [PERF-08] TUR-Fastpath: erster Versuch ohne Vorab-Sleep; Backoff nur bei realem NOT READY.
+                const TUR_BACKOFF_US: [u64; 5] = [5_000, 10_000, 25_000, 25_000, 25_000];
+                let mut ready =
+                    unsafe { usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true) }
+                        .is_ok();
+                if !ready {
+                    for &delay_us in &TUR_BACKOFF_US {
+                        plat.stall_us(delay_us);
+                        if unsafe {
+                            usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &tur_cdb, &mut [], true)
+                        }
+                        .is_ok()
+                        {
+                            ready = true;
+                            break;
+                        }
+                    }
+                }
+
+                let mut cap_ok = false;
+                if ready {
+                    let c10 = cdb_read_capacity10();
+                    let mut cb = [0u8; 8];
+                    if unsafe { usb_bot_ipc_scsi(usb_shm_ptr, &mut handle, &c10, &mut cb, true) }
+                        .is_ok()
+                    {
+                        if let Some((tot_opt, bs)) = parse_read_capacity10(&cb) {
+                            if let Some(total) = tot_opt {
+                                handle.info.total_blocks = total;
+                                handle.info.logical_block_size = bs;
+                                handle.info.physical_block_size = bs;
+                                handle.info.max_transfer_blocks = (64 * 1024 / bs.max(512)).max(1);
+                                cap_ok = true;
+                            } else {
+                                let c16 = cdb_read_capacity16(32);
+                                let mut cb16 = [0u8; 32];
+                                if unsafe {
+                                    usb_bot_ipc_scsi(
+                                        usb_shm_ptr,
+                                        &mut handle,
+                                        &c16,
+                                        &mut cb16,
+                                        true,
+                                    )
+                                }
                                 .is_ok()
-                            {
-                                if let Some((total, bs16)) = parse_read_capacity16(&cb16) {
-                                    handle.info.total_blocks = total;
-                                    handle.info.logical_block_size = bs16;
-                                    handle.info.physical_block_size = bs16;
-                                    handle.info.max_transfer_blocks =
-                                        (64 * 1024 / bs16.max(512)).max(1);
-                                    cap_ok = true;
+                                {
+                                    if let Some((total, bs16)) = parse_read_capacity16(&cb16) {
+                                        handle.info.total_blocks = total;
+                                        handle.info.logical_block_size = bs16;
+                                        handle.info.physical_block_size = bs16;
+                                        handle.info.max_transfer_blocks =
+                                            (64 * 1024 / bs16.max(512)).max(1);
+                                        cap_ok = true;
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if !cap_ok {
-                let mut msg = String::new();
-                let _ = write!(
-                    msg,
-                    "[BLK-ERR] USB-BOT HC{} A{} {:04X}:{:04X} ready={} cap_failed",
-                    d.hc_idx, d.dev_addr, d.vendor_id, d.product_id, ready
-                );
-                self.diag_errors.push(msg);
-                continue;
-            }
-
-            let info = handle.info;
-            let mut layout = alloc_gpt_layout_boxed();
-            {
-                let mut borrow = UsbBotIpcBorrow {
-                    handle: &mut handle,
-                    usb_shm_ptr,
-                };
-                if read_partitions_into(&mut borrow, plat, scratch, &mut layout).is_err() {
-                    layout.scheme = PartitionScheme::None;
-                    layout.count = 0;
+                if !cap_ok {
+                    if lun == 0 {
+                        let mut msg = String::new();
+                        let _ = write!(
+                            msg,
+                            "[BLK-ERR] USB-BOT HC{} A{} {:04X}:{:04X} ready={} cap_failed",
+                            d.hc_idx, d.dev_addr, d.vendor_id, d.product_id, ready
+                        );
+                        self.diag_errors.push(msg);
+                    }
+                    continue;
                 }
+
+                let info = handle.info;
+                let mut layout = alloc_gpt_layout_boxed();
+                {
+                    let mut borrow = UsbBotIpcBorrow {
+                        handle: &mut handle,
+                        usb_shm_ptr,
+                    };
+                    if read_partitions_into(&mut borrow, plat, scratch, &mut layout).is_err() {
+                        layout.scheme = PartitionScheme::None;
+                        layout.count = 0;
+                    }
+                }
+                let mut nbuf = String::new();
+                let _ = write!(nbuf, "usb{}", usb_idx);
+                usb_idx += 1;
+                let (name, name_len) = RegisteredDisk::set_name(&nbuf);
+                let id = self.alloc_disk_id();
+                self.disks.push(RegisteredDisk {
+                    id,
+                    name,
+                    name_len,
+                    info,
+                    layout,
+                    write_mode: WriteProtectPolicy::initial_mode(&info),
+                    part_tokens: [PartitionAccessToken::ReadOnly;
+                        ferrum_hal_storage::gpt::MAX_GPT_PARTITIONS],
+                    hw_loc: 0,
+                    backend: DiskBackend::UsbBot(handle),
+                });
+                bound += 1;
             }
-            let mut nbuf = String::new();
-            let _ = write!(nbuf, "usb{}", usb_idx);
-            usb_idx += 1;
-            let (name, name_len) = RegisteredDisk::set_name(&nbuf);
-            let id = self.alloc_disk_id();
-            self.disks.push(RegisteredDisk {
-                id,
-                name,
-                name_len,
-                info,
-                layout,
-                write_mode: WriteProtectPolicy::initial_mode(&info),
-                part_tokens: [PartitionAccessToken::ReadOnly;
-                    ferrum_hal_storage::gpt::MAX_GPT_PARTITIONS],
-                hw_loc: 0,
-                backend: DiskBackend::UsbBot(handle),
-            });
-            bound += 1;
         }
         bound
     }

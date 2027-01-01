@@ -50,6 +50,39 @@ pub const OP_USB_DIAG_SNAPSHOT: u16 = 0x0017;
 pub const OP_USB_BOT_LIST: u16 = 0x0020;
 pub const OP_USB_BOT_SCSI_CMD: u16 = 0x0021;
 
+/// Gepackte `words[0]`-Steuerflags für [`OP_USB_BOT_SCSI_CMD`] (ohne ABI-Bruch rückwärtskompatibel):
+/// - Bits `0..15`: `bot_idx` (`0..MAX_USB_BOT_DEVICES`)
+/// - Bits `16..23`: `dir_in` (`0` = OUT, `!= 0` = IN)
+/// - Bits `24..31`: `use_peer` (`0` = `xfer_shmem`, `!= 0` = `usb_storage_mem`)
+/// - Bits `32..39`: `lun` (SCSI Logical Unit Number `0..=max_lun`)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbBotScsiFlags {
+    pub bot_idx: u16,
+    pub dir_in: bool,
+    pub use_peer: bool,
+    pub lun: u8,
+}
+
+impl UsbBotScsiFlags {
+    /// Kodiert alle Steuerfelder in das 64-Bit-IPC-Wort `words[0]`.
+    pub const fn to_word0(self) -> u64 {
+        (self.bot_idx as u64)
+            | ((self.dir_in as u64) << 16)
+            | ((self.use_peer as u64) << 24)
+            | ((self.lun as u64) << 32)
+    }
+
+    /// Dekodiert `words[0]` einer `OP_USB_BOT_SCSI_CMD`-Anfrage.
+    pub const fn from_word0(w0: u64) -> Self {
+        Self {
+            bot_idx: (w0 & 0xFFFF) as u16,
+            dir_in: ((w0 >> 16) & 0xFF) != 0,
+            use_peer: ((w0 >> 24) & 0xFF) != 0,
+            lun: ((w0 >> 32) & 0xFF) as u8,
+        }
+    }
+}
+
 /// Maximale Anzahl gleichzeitig delegierter USB-Controller an `usb-drv.elf`.
 pub const MAX_USB_DRV_CONTROLLERS: usize = 4;
 
@@ -581,5 +614,22 @@ mod tests {
         let mut extended = [0xFFu8; 40];
         extended[..32].copy_from_slice(&raw);
         assert_eq!(UsbDiagSnapshot::from_le_bytes(&extended), Some(decoded));
+    }
+
+    #[test]
+    fn usb_bot_scsi_flags_word0_roundtrip() {
+        for lun in [0u8, 1, 7, 15, 255] {
+            let flags = UsbBotScsiFlags {
+                bot_idx: 0x1234,
+                dir_in: lun % 2 == 0,
+                use_peer: true,
+                lun,
+            };
+            let w0 = flags.to_word0();
+            assert_eq!((w0 >> 32) & 0xFF, lun as u64);
+            assert_eq!(w0 & 0xFFFF, 0x1234);
+            assert!(((w0 >> 24) & 0xFF) != 0);
+            assert_eq!(UsbBotScsiFlags::from_word0(w0), flags);
+        }
     }
 }

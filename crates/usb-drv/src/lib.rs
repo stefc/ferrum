@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod bot;
 pub mod hid;
 
 use core::fmt::Write;
