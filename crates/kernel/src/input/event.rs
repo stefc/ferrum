@@ -105,11 +105,21 @@ impl LayoutPolicy {
     }
 }
 
+/// USB-HID-Usage-Code für `Keyboard Power` (HID Usage Tables, Page `0x07`).
+pub const HID_USAGE_POWER: u8 = 0x66;
+
 /// Prüft, ob ein USB-HID-Tastendruck der globale `Cmd + Space`-Layout-Umschalter (`#29`) ist
 /// (nur bei `Press` mit `GUI`/`Cmd` und ohne `Ctrl`/`Alt`).
 #[inline]
 pub const fn is_cmd_space_toggle(usage: u8, mods: Modifiers, action: KeyAction) -> bool {
     matches!(action, KeyAction::Press) && usage == 0x2C && mods.gui() && !mods.ctrl() && !mods.alt()
+}
+
+/// Prüft, ob `Fn + PowerOn` (`#32`) einen kontrollierten ACPI-S5-Shutdown auslösen soll
+/// (nur bei eindeutigem `Press`-Übergang mit aktivem Apple-`Fn` und Usage `0x66`).
+#[inline]
+pub const fn is_fn_power_shutdown(usage: u8, apple_fn: bool, action: KeyAction) -> bool {
+    matches!(action, KeyAction::Press) && apple_fn && usage == HID_USAGE_POWER
 }
 
 /// Art einer Tastenaktion.

@@ -13,6 +13,7 @@ anordnen und flüssig animiert umschalten:
 | `Cmd+A` | Aktive Session zwischen Panel-Ansicht und **Vollbild** umschalten |
 | `Cmd+Q` | Aktive Kompass-Session schließen |
 | `Cmd+Space` | Tastaturlayout live zwischen **Deutsch (`DE`)** und **US-Englisch (`US`)** umschalten |
+| `Fn+PowerOn` | System sauber synchronisieren und per ACPI S5 kontrolliert ausschalten |
 
 ## 2. Zeilen-Editor, Verlauf & Scrollback
 
