@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use ferrum_common::drv_ipc::{
-    StoragePartWire, PART_FLAG_IS_ESP, PART_FLAG_IS_FERRUM_TEST, PART_FLAG_IS_PROTECTED,
-    PART_FLAG_REMOVABLE, PART_FLAG_RW_ALLOWED,
+    StoragePartWire, VfsAutomountReq, PART_FLAG_IS_ESP, PART_FLAG_IS_FERRUM_TEST,
+    PART_FLAG_IS_PROTECTED, PART_FLAG_RW_ALLOWED,
 };
 use ferrum_common::uabi::copy_fixed_str;
 use ferrum_common::uabi_wire::VfsMountWire;
@@ -16,7 +16,9 @@ use ferrum_hal_fs::{
     PartitionIo,
 };
 
-use crate::mount::{classify_esp_candidate, EspMatchTier, MountEntry, MountMode, MAX_MOUNTS};
+use crate::mount::{
+    classify_esp_candidate_with_hint, EspMatchTier, MountEntry, MountMode, MAX_MOUNTS,
+};
 use crate::path::{immediate_virtual_child, resolve_canonical_path, strip_mount_prefix};
 use crate::storage_io::{query_storage_parts, unlock_storage_part_rw, StorageIpcPartitionIo};
 
@@ -258,16 +260,49 @@ impl VfsServerState {
         clear_existing: bool,
         peer_shm_ptr: *mut u8,
     ) -> (String, usize) {
-        let mut backend = IpcPartBackend { peer_shm_ptr };
-        self.mount_boot_esp_with(clear_existing, &mut backend)
+        self.mount_boot_esp_with_req(
+            VfsAutomountReq {
+                clear_existing,
+                boot_part_guid: None,
+                boot_part_start_lba: None,
+            },
+            peer_shm_ptr,
+        )
     }
 
-    /// Testbare Kernlogik für [`Self::mount_boot_esp_internal`].
+    /// Hängt Boot-ESP (`/boot/efi`) inkl. optionalem GUID-/Start-LBA-Hint aus [`VfsAutomountReq`] ein.
+    pub fn mount_boot_esp_with_req(
+        &mut self,
+        req: VfsAutomountReq,
+        peer_shm_ptr: *mut u8,
+    ) -> (String, usize) {
+        let mut backend = IpcPartBackend { peer_shm_ptr };
+        self.mount_boot_esp_with_req_backend(req, &mut backend)
+    }
+
+    /// Testbare Kernlogik für [`Self::mount_boot_esp_internal`] (ohne GUID-/LBA-Hint).
     pub fn mount_boot_esp_with(
         &mut self,
         clear_existing: bool,
         backend: &mut impl VfsPartBackend,
     ) -> (String, usize) {
+        self.mount_boot_esp_with_req_backend(
+            VfsAutomountReq {
+                clear_existing,
+                boot_part_guid: None,
+                boot_part_start_lba: None,
+            },
+            backend,
+        )
+    }
+
+    /// Testbare Kernlogik für [`Self::mount_boot_esp_with_req`] (GUID + LBA-Tie-Breaker + 3-Stufen-Fallback).
+    pub fn mount_boot_esp_with_req_backend(
+        &mut self,
+        req: VfsAutomountReq,
+        backend: &mut impl VfsPartBackend,
+    ) -> (String, usize) {
+        let clear_existing = req.clear_existing;
         let mut log = String::new();
         if clear_existing {
             // Bestehende Auto-Mounts bei Re-Init (z. B. nach `drvkill storage`/`drvkill usb`) sauber erneuern.
@@ -297,6 +332,7 @@ impl VfsServerState {
         } else {
             let mut best: Option<(
                 EspMatchTier,
+                bool,
                 StoragePartWire,
                 FsVolumeStats,
                 u64,
@@ -309,7 +345,6 @@ impl VfsServerState {
                 if !is_esp_or_data {
                     continue;
                 }
-                let removable = (part.flags & PART_FLAG_REMOVABLE) != 0;
                 let probed = backend.with_io(part, true, |io| {
                     let Ok(mut vol) = probe_and_mount(io, true) else {
                         return None;
@@ -335,21 +370,27 @@ impl VfsServerState {
                     continue;
                 };
 
-                if let Some(tier) =
-                    classify_esp_candidate(removable, &stats.label, has_ferrum_marker, has_efi_bin)
-                {
+                if let Some((tier, lba_match)) = classify_esp_candidate_with_hint(
+                    &part,
+                    &stats.label,
+                    has_ferrum_marker,
+                    has_efi_bin,
+                    &req,
+                ) {
                     let size_mib = part
                         .block_count()
                         .saturating_mul(part.logical_block_size as u64)
                         / (1024 * 1024);
-                    let replace = best.as_ref().is_none_or(|(bt, _, _, _, _)| tier > *bt);
+                    let replace = best
+                        .as_ref()
+                        .is_none_or(|(bt, blba, _, _, _, _)| (tier, lba_match) > (*bt, *blba));
                     if replace {
-                        best = Some((tier, part, stats, size_mib, vol));
+                        best = Some((tier, lba_match, part, stats, size_mib, vol));
                     }
                 }
             }
 
-            let Some((_, boot_part, boot_stats, size_mib, boot_vol)) = best else {
+            let Some((tier, lba_match, boot_part, boot_stats, size_mib, boot_vol)) = best else {
                 let _ = writeln!(
                     log,
                     "[FS-ERR] automount /boot/efi failed: no FERRUMOS FAT32 ESP found ({} disk(s) scanned)",
@@ -358,6 +399,17 @@ impl VfsServerState {
                 return (log, self.mounts.len());
             };
 
+            let match_src = match tier {
+                EspMatchTier::ExactBootGuid => {
+                    if lba_match {
+                        "guid+lba"
+                    } else {
+                        "guid"
+                    }
+                }
+                _ if lba_match => "lba",
+                _ => "tier",
+            };
             let dev_name = String::from(boot_part.dev_name_str());
             let boot_label = boot_stats.label.clone();
             match self.adopt_mounted_volume_with(
@@ -371,7 +423,7 @@ impl VfsServerState {
                 Ok((stats, _)) => {
                     let _ = writeln!(
                         log,
-                        "[FS] /boot/efi -> {} ({} '{}', {} MiB, ro)",
+                        "[FS] /boot/efi -> {} ({} '{}', {} MiB, ro, match={})",
                         dev_name,
                         stats.kind.as_str(),
                         if boot_label.is_empty() {
@@ -379,7 +431,8 @@ impl VfsServerState {
                         } else {
                             boot_label.as_str()
                         },
-                        size_mib
+                        size_mib,
+                        match_src
                     );
                 }
                 Err(e) => {
@@ -852,6 +905,7 @@ impl Default for VfsServerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrum_common::drv_ipc::PART_FLAG_REMOVABLE;
     use ferrum_hal_fs::exfat::format::format_exfat_and_skeleton;
 
     struct MemDiskPart {
@@ -1072,7 +1126,7 @@ mod tests {
         data
     }
 
-    fn make_part_wire(
+    fn make_part_wire_with_guid(
         slot: u16,
         gen: u16,
         part_idx: u16,
@@ -1081,6 +1135,7 @@ mod tests {
         blocks: u64,
         dev_name: &str,
         part_name: &str,
+        unique_guid: [u8; 16],
     ) -> StoragePartWire {
         StoragePartWire {
             disk_slot: slot,
@@ -1093,7 +1148,23 @@ mod tests {
             last_lba: first_lba + blocks - 1,
             dev_name: copy_fixed_str::<16>(dev_name),
             part_name: copy_fixed_str::<16>(part_name),
+            unique_guid,
         }
+    }
+
+    fn make_part_wire(
+        slot: u16,
+        gen: u16,
+        part_idx: u16,
+        flags: u16,
+        first_lba: u64,
+        blocks: u64,
+        dev_name: &str,
+        part_name: &str,
+    ) -> StoragePartWire {
+        make_part_wire_with_guid(
+            slot, gen, part_idx, flags, first_lba, blocks, dev_name, part_name, [0u8; 16],
+        )
     }
 
     #[test]
@@ -1393,5 +1464,194 @@ mod tests {
         assert_eq!(total, 2);
         assert!(vfs.mounts.iter().any(|m| m.mountpoint == "/boot/efi"));
         assert!(vfs.mounts.iter().any(|m| m.mountpoint == "/"));
+    }
+
+    #[test]
+    fn multi_image_stick_mounts_exact_boot_guid_and_shared_exfat_and_survives_respawn() {
+        let mut backend = MockBackend::new();
+        let p1_guid = [0x11; 16];
+        let p2_guid = [0x22; 16];
+        let p3_guid = [0x33; 16];
+        let mac_esp_guid = [0x44; 16];
+
+        let p1 = make_part_wire_with_guid(
+            0,
+            1,
+            0,
+            PART_FLAG_REMOVABLE | PART_FLAG_IS_ESP | PART_FLAG_IS_PROTECTED,
+            2048,
+            44,
+            "usb0p1",
+            "Ferrum-v0.1.0",
+            p1_guid,
+        );
+        let p2 = make_part_wire_with_guid(
+            0,
+            1,
+            1,
+            PART_FLAG_REMOVABLE | PART_FLAG_IS_ESP | PART_FLAG_IS_PROTECTED,
+            129_024,
+            44,
+            "usb0p2",
+            "Ferrum-v0.14.0",
+            p2_guid,
+        );
+        let p3 = make_part_wire_with_guid(
+            0,
+            1,
+            2,
+            PART_FLAG_REMOVABLE | PART_FLAG_RW_ALLOWED | PART_FLAG_IS_FERRUM_TEST,
+            256_000,
+            2048,
+            "usb0p3",
+            "FERRUM-TEST",
+            p3_guid,
+        );
+        // Interne macOS-ESP darf ohne GUID-Match niemals ausgewählt werden.
+        let mac_esp = make_part_wire_with_guid(
+            1,
+            1,
+            0,
+            PART_FLAG_IS_ESP | PART_FLAG_IS_PROTECTED,
+            2048,
+            44,
+            "sata0p1",
+            "EFI System",
+            mac_esp_guid,
+        );
+
+        backend.add_part(p1, build_minimal_fat32(b"FERRUMOS   ", true));
+        backend.add_part(p2, build_minimal_fat32(b"FERRUMOS   ", true));
+        backend.add_part(p3, build_exfat("FERRUM-DATA"));
+        backend.add_part(mac_esp, build_minimal_fat32(b"EFI        ", false));
+
+        // 1. Gezielter Boot von Partition 2 (GUID + Start-LBA)
+        let req_p2 = VfsAutomountReq {
+            clear_existing: true,
+            boot_part_guid: Some(p2_guid),
+            boot_part_start_lba: Some(129_024),
+        };
+        let mut vfs = VfsServerState::new();
+        let (log, cnt) = vfs.mount_boot_esp_with_req_backend(req_p2, &mut backend);
+        assert_eq!(cnt, 2);
+        assert!(log.contains("[FS] /boot/efi -> usb0p2"), "log={log}");
+        assert!(log.contains("match=guid+lba"), "log={log}");
+        assert!(log.contains("[FS] /mnt/data -> usb0p3"), "log={log}");
+        assert_eq!(
+            vfs.mounts
+                .iter()
+                .find(|m| m.mountpoint == "/boot/efi")
+                .map(|m| (m.device_name.as_str(), m.mode)),
+            Some(("usb0p2", MountMode::ReadOnly))
+        );
+        assert_eq!(
+            vfs.mounts
+                .iter()
+                .find(|m| m.mountpoint == "/mnt/data")
+                .map(|m| (m.device_name.as_str(), m.mode)),
+            Some(("usb0p3", MountMode::ReadWrite))
+        );
+
+        // 2. Schreib-/Leseprobe auf gemeinsamem /mnt/data (rw)
+        let mut rw_buf = [0u8; 8];
+        let rw_entry = vfs
+            .mounts
+            .iter_mut()
+            .find(|m| m.mountpoint == "/mnt/data")
+            .unwrap();
+        let rw_part = rw_entry.part;
+        backend
+            .with_io(rw_part, false, |io| {
+                rw_entry.volume.write_file("/shared.txt", b"multi-ok", io)?;
+                rw_entry
+                    .volume
+                    .read_file_range("/shared.txt", 0, &mut rw_buf, io)
+            })
+            .expect("write/read on /mnt/data");
+        assert_eq!(&rw_buf, b"multi-ok");
+
+        // 3. Simulierter `drvkill storage`-Respawn (clear_existing=true mit gleichem GUID-Hint)
+        let (respawn_log, respawn_cnt) = vfs.mount_boot_esp_with_req_backend(req_p2, &mut backend);
+        assert_eq!(respawn_cnt, 2);
+        assert!(
+            respawn_log.contains("[FS] /boot/efi -> usb0p2"),
+            "respawn={respawn_log}"
+        );
+        assert!(
+            respawn_log.contains("[FS] /mnt/data -> usb0p3"),
+            "respawn={respawn_log}"
+        );
+
+        // 4. Ohne GUID (Single-Image-Stick-Fallback) greift weiterhin p1 (`RemovableFerrumOs`) und
+        //    macOS-ESP bleibt ausgeschlossen.
+        let (fallback_log, fb_cnt) = vfs.mount_boot_esp_with(true, &mut backend);
+        assert_eq!(fb_cnt, 2);
+        assert!(
+            fallback_log.contains("[FS] /boot/efi -> usb0p1"),
+            "fb={fallback_log}"
+        );
+        assert!(fallback_log.contains("match=tier"), "fb={fallback_log}");
+    }
+
+    #[test]
+    fn cloned_guid_uses_start_lba_tie_breaker_and_no_guid_uses_lba_fallback() {
+        let mut backend = MockBackend::new();
+        let shared_guid = [0x77; 16];
+        let p1 = make_part_wire_with_guid(
+            0,
+            1,
+            0,
+            PART_FLAG_REMOVABLE | PART_FLAG_IS_ESP | PART_FLAG_IS_PROTECTED,
+            2048,
+            44,
+            "usb0p1",
+            "Ferrum-A",
+            shared_guid,
+        );
+        let p2 = make_part_wire_with_guid(
+            0,
+            1,
+            1,
+            PART_FLAG_REMOVABLE | PART_FLAG_IS_ESP | PART_FLAG_IS_PROTECTED,
+            129_024,
+            44,
+            "usb0p2",
+            "Ferrum-B",
+            shared_guid,
+        );
+        backend.add_part(p1, build_minimal_fat32(b"FERRUMOS   ", true));
+        backend.add_part(p2, build_minimal_fat32(b"FERRUMOS   ", true));
+
+        let mut vfs = VfsServerState::new();
+        // Geklonte GUIDs: Start-LBA 129_024 entscheidet eindeutig zugunsten usb0p2.
+        let (log_cloned, _) = vfs.mount_boot_esp_with_req_backend(
+            VfsAutomountReq {
+                clear_existing: true,
+                boot_part_guid: Some(shared_guid),
+                boot_part_start_lba: Some(129_024),
+            },
+            &mut backend,
+        );
+        assert!(
+            log_cloned.contains("[FS] /boot/efi -> usb0p2"),
+            "log={log_cloned}"
+        );
+        assert!(log_cloned.contains("match=guid+lba"), "log={log_cloned}");
+
+        // Fehlende GUID (Apple-EFI-Fallback): Start-LBA 129_024 bricht Gleichstand zwischen
+        // zwei `RemovableFerrumOs`-Partitionen zugunsten usb0p2.
+        let (log_lba, _) = vfs.mount_boot_esp_with_req_backend(
+            VfsAutomountReq {
+                clear_existing: true,
+                boot_part_guid: None,
+                boot_part_start_lba: Some(129_024),
+            },
+            &mut backend,
+        );
+        assert!(
+            log_lba.contains("[FS] /boot/efi -> usb0p2"),
+            "log={log_lba}"
+        );
+        assert!(log_lba.contains("match=lba"), "log={log_lba}");
     }
 }

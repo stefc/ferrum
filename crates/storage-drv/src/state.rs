@@ -8,12 +8,11 @@ use core::fmt::Write;
 
 use ferrum_common::drv_ipc::{
     StorageCtrlSpecWire, StoragePartWire, UsbBotDevWire, MAX_STORAGE_PART_ENTRIES,
-    MAX_USB_BOT_DEVICES, OP_USB_BOT_LIST, PART_FLAG_IS_ESP, PART_FLAG_IS_FERRUM_TEST,
-    PART_FLAG_IS_PROTECTED, PART_FLAG_REMOVABLE, PART_FLAG_RW_ALLOWED, STORAGE_CTRL_KIND_AHCI,
-    STORAGE_CTRL_KIND_NOTE_PCIE_AHCI, STORAGE_CTRL_KIND_NVME,
+    MAX_USB_BOT_DEVICES, OP_USB_BOT_LIST, STORAGE_CTRL_KIND_AHCI, STORAGE_CTRL_KIND_NOTE_PCIE_AHCI,
+    STORAGE_CTRL_KIND_NVME,
 };
 use ferrum_common::kimg::crc32_ieee;
-use ferrum_common::uabi::{copy_fixed_str, CAP_DRV_PEER_EP};
+use ferrum_common::uabi::CAP_DRV_PEER_EP;
 use ferrum_common::HalPlatform;
 use ferrum_hal_storage::gpt::{format_guid, read_partitions_into};
 use ferrum_hal_storage::nvme::NvmeNamespaceDrive;
@@ -26,7 +25,8 @@ use ferrum_hal_storage::{
     WriteGuardMode, WriteProtectPolicy,
 };
 use ferrum_storage_drv::wprot::{
-    authorize_write, is_immutable_protected_guid, PartitionAccessToken, PartitionPolicyEntry,
+    authorize_write, build_storage_part_wire, is_immutable_protected_guid, PartitionAccessToken,
+    PartitionPolicyEntry,
 };
 use ferrum_user_rt::hal_plat::UserHalPlatform;
 use ferrum_user_rt::pci_proxy::UserPciBus;
@@ -1119,42 +1119,15 @@ impl StorageServerState {
                 if out.len() >= MAX_STORAGE_PART_ENTRIES {
                     break;
                 }
-                let is_protected = WriteProtectPolicy::is_protected_partition_kind(p.kind)
-                    || is_immutable_protected_guid(&p.type_guid);
-                let is_ferrum_test =
-                    p.kind == GptPartitionKind::FerrumTest || p.name_str() == "FERRUM-TEST";
-                let is_ferrum_root = p.name_str().eq_ignore_ascii_case("FerrumOS");
-                let rw_allowed =
-                    !is_protected && (d.info.removable || is_ferrum_test || is_ferrum_root);
-                let mut flags = 0u16;
-                if d.info.removable {
-                    flags |= PART_FLAG_REMOVABLE;
-                }
-                if rw_allowed {
-                    flags |= PART_FLAG_RW_ALLOWED;
-                }
-                if p.kind == GptPartitionKind::EfiSystem {
-                    flags |= PART_FLAG_IS_ESP;
-                }
-                if is_ferrum_test {
-                    flags |= PART_FLAG_IS_FERRUM_TEST;
-                }
-                if is_protected {
-                    flags |= PART_FLAG_IS_PROTECTED;
-                }
                 let dev_name = d.format_part_name(i);
-                out.push(StoragePartWire {
-                    disk_slot: d.id.slot,
-                    disk_gen: d.id.generation,
-                    part_idx: i as u16,
-                    flags,
-                    logical_block_size: d.info.logical_block_size,
-                    _pad: 0,
-                    first_lba: p.first_lba,
-                    last_lba: p.last_lba,
-                    dev_name: copy_fixed_str::<16>(&dev_name),
-                    part_name: copy_fixed_str::<16>(p.name_str()),
-                });
+                out.push(build_storage_part_wire(
+                    d.id,
+                    i as u16,
+                    d.info.logical_block_size,
+                    d.info.removable,
+                    &dev_name,
+                    p,
+                ));
             }
         }
         out

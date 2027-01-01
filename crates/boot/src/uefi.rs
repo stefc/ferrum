@@ -133,6 +133,14 @@ pub const FILE_INFO_GUID: Guid = Guid {
     data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
 };
 
+/// GUID des `EFI_DEVICE_PATH_PROTOCOL` (`09576E91-6D3F-11D2-8E39-00A0C969723B`).
+pub const DEVICE_PATH_PROTOCOL_GUID: Guid = Guid {
+    data1: 0x0957_6E91,
+    data2: 0x6D3F,
+    data3: 0x11D2,
+    data4: [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B],
+};
+
 /// GUID des `EFI_PCI_IO_PROTOCOL` (`4CF5B200-68B8-4CA5-9EEC-B23E3F50029A`).
 pub const PCI_IO_PROTOCOL_GUID: Guid = Guid {
     data1: 0x4CF5_B200,
@@ -1867,5 +1875,271 @@ pub unsafe fn get_memory_map_raw(
         Ok((map_size, map_key, desc_size, desc_version))
     } else {
         Err(status)
+    }
+}
+
+/// Generischer Header jedes UEFI-`EFI_DEVICE_PATH_PROTOCOL`-Nodes (`4 B`, byte-aligned).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DevicePathProtocolHeader {
+    pub dp_type: u8,
+    pub sub_type: u8,
+    pub length: [u8; 2],
+}
+
+impl DevicePathProtocolHeader {
+    /// Liest den 4-Byte-Header sicher aus einem unaligned Byte-Slice.
+    #[inline]
+    pub const fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < 4 {
+            return None;
+        }
+        Some(Self {
+            dp_type: b[0],
+            sub_type: b[1],
+            length: [b[2], b[3]],
+        })
+    }
+
+    /// Dekodiert die Node-Länge in Bytes (Little-Endian).
+    #[inline]
+    pub const fn node_len(self) -> usize {
+        u16::from_le_bytes(self.length) as usize
+    }
+
+    /// Liefert `true`, falls der End-Node des gesamten DevicePath (`0x7F/0xFF`) erreicht ist.
+    #[inline]
+    pub const fn is_end_entire(self) -> bool {
+        self.dp_type == 0x7F && self.sub_type == 0xFF
+    }
+}
+
+/// Maximal zulässige DevicePath-Nodes beim Traversal (Schutz gegen kaputte Firmware-Ketten).
+const MAX_DEVICE_PATH_NODES: usize = 64;
+/// Maximale Gesamtgröße eines UEFI-DevicePath-Blobs beim Auslesen (`4 KiB`).
+const MAX_DEVICE_PATH_BYTES: usize = 4096;
+
+/// Extrahiert `(unique_guid, start_lba)` aus einem rohen UEFI-`EFI_DEVICE_PATH_PROTOCOL`-Puffer,
+/// sobald ein Media-Hard-Drive-Node (`0x04/0x01`) im GPT-Format (`0x02`) mit 128-Bit-GUID-Signatur
+/// (`0x02`) erreicht wird.
+///
+/// Rein byte-basiert ohne `usize`-Pointer-Annahmen (identisch für `BOOTIA32.EFI` und `BOOTX64.EFI`).
+pub fn parse_gpt_harddrive_dp(bytes: &[u8]) -> Option<([u8; 16], u64)> {
+    let mut offset = 0usize;
+    for _ in 0..MAX_DEVICE_PATH_NODES {
+        let Some(hdr) = DevicePathProtocolHeader::from_bytes(&bytes[offset..]) else {
+            break;
+        };
+        let dp_len = hdr.node_len();
+        if dp_len < 4 || offset.saturating_add(dp_len) > bytes.len() {
+            break;
+        }
+        if hdr.is_end_entire() {
+            break;
+        }
+        if hdr.dp_type == 0x04 && hdr.sub_type == 0x01 && dp_len >= 42 {
+            let node = &bytes[offset..offset + dp_len];
+            if node[40] == 0x02 && node[41] == 0x02 {
+                let start_lba = u64::from_le_bytes([
+                    node[8], node[9], node[10], node[11], node[12], node[13], node[14], node[15],
+                ]);
+                let mut unique_guid = [0u8; 16];
+                unique_guid.copy_from_slice(&node[24..40]);
+                return Some((unique_guid, start_lba));
+            }
+        }
+        offset += dp_len;
+    }
+    None
+}
+
+/// Liest über `LoadedImage::device_handle` und `EFI_DEVICE_PATH_PROTOCOL` die GPT-`UniquePartitionGUID`
+/// sowie die Start-LBA der tatsächlich gebooteten Partition aus (`0` USB-/Storage-Treibercode).
+///
+/// Liefert bei Fehlern oder Non-GPT-Bootmedien sauber `([0u8; 16], 0)` für den Fallback im VFS-Server.
+///
+/// # Safety
+/// `image_handle` und `boot_services` müssen vor `ExitBootServices` gültig sein.
+pub unsafe fn query_boot_partition_hint(
+    image_handle: Handle,
+    boot_services: *mut BootServices,
+) -> ([u8; 16], u64) {
+    let Some(bs) = (unsafe { boot_services.as_ref() }) else {
+        return ([0; 16], 0);
+    };
+    let min_bs = offset_of!(BootServices, handle_protocol) + core::mem::size_of::<usize>();
+    if image_handle.is_null() || (bs.hdr.header_size as usize) < min_bs {
+        return ([0; 16], 0);
+    }
+
+    let mut li_ptr: *mut c_void = core::ptr::null_mut();
+    if (bs.handle_protocol)(image_handle, &LOADED_IMAGE_PROTOCOL_GUID, &mut li_ptr) != EFI_SUCCESS
+        || li_ptr.is_null()
+    {
+        return ([0; 16], 0);
+    }
+    let li = unsafe { &*(li_ptr as *const LoadedImageProtocol) };
+    if li.device_handle.is_null() {
+        return ([0; 16], 0);
+    }
+
+    let mut dp_ptr: *mut c_void = core::ptr::null_mut();
+    if (bs.handle_protocol)(li.device_handle, &DEVICE_PATH_PROTOCOL_GUID, &mut dp_ptr)
+        != EFI_SUCCESS
+        || dp_ptr.is_null()
+    {
+        return ([0; 16], 0);
+    }
+
+    let base = dp_ptr as *const u8;
+    let mut total_len = 0usize;
+    for _ in 0..MAX_DEVICE_PATH_NODES {
+        if total_len.saturating_add(4) > MAX_DEVICE_PATH_BYTES {
+            break;
+        }
+        let raw_hdr = unsafe { core::slice::from_raw_parts(base.add(total_len), 4) };
+        let Some(hdr) = DevicePathProtocolHeader::from_bytes(raw_hdr) else {
+            break;
+        };
+        let dp_len = hdr.node_len();
+        if dp_len < 4 || total_len.saturating_add(dp_len) > MAX_DEVICE_PATH_BYTES {
+            break;
+        }
+        total_len += dp_len;
+        if hdr.is_end_entire() {
+            break;
+        }
+    }
+    if total_len < 4 {
+        return ([0; 16], 0);
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(base, total_len) };
+    parse_gpt_harddrive_dp(bytes).unwrap_or(([0; 16], 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn append_gpt_hd_node(
+        buf: &mut [u8],
+        pos: &mut usize,
+        part_num: u32,
+        start_lba: u64,
+        size_lba: u64,
+        guid: &[u8; 16],
+        part_fmt: u8,
+        sig_type: u8,
+    ) {
+        let p = *pos;
+        buf[p] = 0x04;
+        buf[p + 1] = 0x01;
+        buf[p + 2..p + 4].copy_from_slice(&42u16.to_le_bytes());
+        buf[p + 4..p + 8].copy_from_slice(&part_num.to_le_bytes());
+        buf[p + 8..p + 16].copy_from_slice(&start_lba.to_le_bytes());
+        buf[p + 16..p + 24].copy_from_slice(&size_lba.to_le_bytes());
+        buf[p + 24..p + 40].copy_from_slice(guid);
+        buf[p + 40] = part_fmt;
+        buf[p + 41] = sig_type;
+        *pos += 42;
+    }
+
+    fn append_end_node(buf: &mut [u8], pos: &mut usize, sub_type: u8) {
+        let p = *pos;
+        buf[p] = 0x7F;
+        buf[p + 1] = sub_type;
+        buf[p + 2..p + 4].copy_from_slice(&4u16.to_le_bytes());
+        *pos += 4;
+    }
+
+    #[test]
+    fn parses_pci_usb_gpt_harddrive_device_path() {
+        let expected_guid = [
+            0x16, 0x78, 0x19, 0xA4, 0xAD, 0x64, 0x16, 0x4D, 0xB3, 0xAA, 0xF8, 0x12, 0x34, 0x56,
+            0x78, 0x9A,
+        ];
+        let mut dp = [0u8; 128];
+        let mut pos = 0usize;
+        // ACPI PciRoot (12 B)
+        dp[pos] = 0x02;
+        dp[pos + 1] = 0x01;
+        dp[pos + 2..pos + 4].copy_from_slice(&12u16.to_le_bytes());
+        pos += 12;
+        // PCI (6 B)
+        dp[pos] = 0x01;
+        dp[pos + 1] = 0x01;
+        dp[pos + 2..pos + 4].copy_from_slice(&6u16.to_le_bytes());
+        pos += 6;
+        // Messaging USB (6 B)
+        dp[pos] = 0x03;
+        dp[pos + 1] = 0x05;
+        dp[pos + 2..pos + 4].copy_from_slice(&6u16.to_le_bytes());
+        pos += 6;
+        // HardDrive Media GPT Node (42 B)
+        append_gpt_hd_node(
+            &mut dp,
+            &mut pos,
+            2,
+            129_024,
+            126_976,
+            &expected_guid,
+            0x02,
+            0x02,
+        );
+        // End Entire Device Path
+        append_end_node(&mut dp, &mut pos, 0xFF);
+
+        assert_eq!(
+            parse_gpt_harddrive_dp(&dp[..pos]),
+            Some((expected_guid, 129_024))
+        );
+    }
+
+    #[test]
+    fn rejects_mbr_short_truncated_and_overlong_device_paths() {
+        let guid = [0xAAu8; 16];
+        let mut dp = [0u8; 512];
+
+        // 1. MBR-HD-Node (`partition_format = 0x01`, `signature_type = 0x01`) ignorieren
+        let mut pos = 0usize;
+        append_gpt_hd_node(&mut dp, &mut pos, 1, 2048, 4096, &guid, 0x01, 0x01);
+        append_end_node(&mut dp, &mut pos, 0xFF);
+        assert_eq!(parse_gpt_harddrive_dp(&dp[..pos]), None);
+
+        // 2. End-Node vor HD-Node beendet Traversal sofort
+        pos = 0;
+        append_end_node(&mut dp, &mut pos, 0xFF);
+        append_gpt_hd_node(&mut dp, &mut pos, 1, 2048, 4096, &guid, 0x02, 0x02);
+        assert_eq!(parse_gpt_harddrive_dp(&dp[..pos]), None);
+
+        // 3. Zu kurzer Node (`len < 4` oder `len < 42` bei HD) wird sicher verworfen
+        assert_eq!(parse_gpt_harddrive_dp(&[0x04, 0x01, 0x03, 0x00]), None);
+        assert_eq!(
+            parse_gpt_harddrive_dp(&[0x04, 0x01, 0x10, 0x00, 0, 0, 0, 0]),
+            None
+        );
+
+        // 4. Fehlender End-Node ohne HD-Node crasht nicht
+        let no_end = [0x01, 0x01, 0x06, 0x00, 0x00, 0x1D];
+        assert_eq!(parse_gpt_harddrive_dp(&no_end), None);
+
+        // 5. End-This-Instance (0x7F/0x01) überqueren
+        pos = 0;
+        append_end_node(&mut dp, &mut pos, 0x01);
+        append_gpt_hd_node(&mut dp, &mut pos, 3, 258_048, 1024, &guid, 0x02, 0x02);
+        append_end_node(&mut dp, &mut pos, 0xFF);
+        assert_eq!(parse_gpt_harddrive_dp(&dp[..pos]), Some((guid, 258_048)));
+
+        // 6. Node-Deckel (64 Nodes) stoppt vor Node #65
+        pos = 0;
+        for _ in 0..MAX_DEVICE_PATH_NODES {
+            dp[pos] = 0x01;
+            dp[pos + 1] = 0x01;
+            dp[pos + 2..pos + 4].copy_from_slice(&6u16.to_le_bytes());
+            pos += 6;
+        }
+        append_gpt_hd_node(&mut dp, &mut pos, 1, 2048, 4096, &guid, 0x02, 0x02);
+        append_end_node(&mut dp, &mut pos, 0xFF);
+        assert_eq!(parse_gpt_harddrive_dp(&dp[..pos]), None);
     }
 }
