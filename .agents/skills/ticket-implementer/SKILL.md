@@ -85,6 +85,9 @@ sowie `rust_find_usages` vor Signatur-, Trait- oder `#[repr(C)]`-ABI-Änderungen
 ## 4. Backlog, PR & Meldung (alle Modi)
 
 - Falls ein Backlog-Eintrag in `docs/backlog-plan.md` existiert (Modus A/B), auf `- [x]` setzen.
+- **Dokumentation mitziehen:** Betroffene Benutzer- und Projekt-Doku (z. B. `docs/manual/*`,
+  `README.md`, `docs/spec/*`) immer prüfen und bei neuen/geänderten Befehlen, Shortcuts oder
+  Verhalten direkt im selben PR aktualisieren (`wrap-markdown.py -w 110 --check`).
 - Branch pushen (`git push -u origin <branch>`) und Pull Request gegen `<base>` (`dev` in Modus A/B,
   `release/vX.Y` in Modus C) öffnen:
   `gh pr create --base <base> ... --body-file <tmp-Datei>` (Body mit `Refs #<N>` immer per Datei oder ohne
@@ -99,7 +102,7 @@ sowie `rust_find_usages` vor Signatur-, Trait- oder `#[repr(C)]`-ABI-Änderungen
   `NotificationTimeoutSeconds: 600`, `BypassSandbox: true`) starten.
 - Nach der PR-Meldung **nicht beenden**, sondern den PR (auch in Modus B und Modus C!) überwachen, bis er
   `MERGED` oder `CLOSED` ist (Hintergrund-Task, `BypassSandbox: true`):
-  `gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 15m`
+  `gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 5m`
   und direkt nach PR-Erstellung sowie nach jedem Event/Timeout (Exit `8`) prüfen:
   - `gh pr view <PR> --json state,mergeable,mergeStateStatus,statusCheckRollup,comments,reviews`
   - `gh api repos/stefc/ferrum/pulls/<PR>/comments`
