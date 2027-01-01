@@ -436,6 +436,13 @@ pub trait UsbHostController {
         let _ = (pipe, plat);
     }
 
+    /// Baut alle aktiven Controller-Hardware-Slots ab (z. B. `xHCI` vor einem Bus-Rescan)
+    /// und gibt zugehörige DMA-Seiten frei; liefert die Anzahl abgebauter Slots.
+    fn teardown_all_slots(&mut self, plat: &mut dyn HalPlatform) -> usize {
+        let _ = plat;
+        0
+    }
+
     /// Öffnet ein `Bulk-IN`/`Bulk-OUT`-Pipe-Paar für USB-Mass-Storage (`BOT`).
     #[cfg(feature = "storage")]
     fn open_bulk_pair(
