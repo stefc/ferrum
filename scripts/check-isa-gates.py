@@ -11,11 +11,12 @@ Prüft per `llvm-objdump -d` alle relevanten Release-Binaries auf verbotene Inst
      `0` AVX2/FMA3/`lzcnt`/`tzcnt`/`invpcid`
   4. `kernel.a1502` (`target/x86_64-unknown-none-broadwell/release/ferrum-kernel`):
      Existenz & gültiges ELF64
-  5. Alle `12` Ring-3-ELFs (`target/userutils/*.elf` + `target/drivers/*.elf`):
+  5. Alle `13` Ring-3-ELFs (`9` unter `target/userutils/*.elf` + `4` unter `target/drivers/*.elf`):
      `0` AVX/VEX/SSE4.1/`lzcnt`/`tzcnt`/`rdtscp`
 
 Aufruf:
     python3 scripts/check-isa-gates.py
+    python3 scripts/check-isa-gates.py --require-all
     python3 scripts/check-isa-gates.py --self-test
 """
 
@@ -31,6 +32,24 @@ import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(SCRIPT_DIR, ".."))
+
+EXPECTED_USERUTILS = (
+    "coreutils.elf",
+    "shellutils.elf",
+    "procutils.elf",
+    "fsutils.elf",
+    "hwutils.elf",
+    "cpuutils.elf",
+    "kbdutils.elf",
+    "hudutils.elf",
+    "install.elf",
+)
+EXPECTED_DRIVERS = (
+    "usb-drv.elf",
+    "storage-drv.elf",
+    "vfs-server.elf",
+    "audio-drv.elf",
+)
 
 # Strikte Verbots-Regexe (AT&T-Syntax aus `llvm-objdump -d`):
 # Hinweis: `pextrw`, `pminub`, `pmaxub` sind SSE2 und bleiben erlaubt; `pextr[bdq]` ist SSE4.1!
@@ -156,6 +175,11 @@ def run_self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Prüft alle FerrumOS-Binaries gegen Core-2-Duo/Ivy-ISA-Gates.")
     parser.add_argument("--self-test", action="store_true", help="Führt synthetische Regex-Selbsttests aus.")
+    parser.add_argument(
+        "--require-all",
+        action="store_true",
+        help="Erzwingt Existenz von kernel.a1425 sowie aller 13 erwarteten Ring-3-ELFs (userutils + drivers).",
+    )
     args = parser.parse_args()
 
     if args.self_test:
@@ -185,12 +209,28 @@ def main() -> int:
     a1425_sep = os.path.join(
         REPO_ROOT, "target", "kernel-a1425", "x86_64-unknown-none-ivy", "release", "ferrum-kernel"
     )
-    if os.path.isfile(a1425_sep):
+    if args.require_all or os.path.isfile(a1425_sep):
         targets.append((a1425_sep, "kernel.a1425 (Ivy)", RE_FORBIDDEN_IVY))
 
-    for elf in sorted(glob.glob(os.path.join(REPO_ROOT, "target", "userutils", "*.elf"))):
+    userutils_elves = sorted(glob.glob(os.path.join(REPO_ROOT, "target", "userutils", "*.elf")))
+    driver_elves = sorted(glob.glob(os.path.join(REPO_ROOT, "target", "drivers", "*.elf")))
+    if args.require_all:
+        found_user = {os.path.basename(p) for p in userutils_elves}
+        missing_user = [name for name in EXPECTED_USERUTILS if name not in found_user]
+        if missing_user:
+            raise FileNotFoundError(
+                f"Fehlende Ring-3-Userutils-ELFs unter target/userutils/: {', '.join(missing_user)}"
+            )
+        found_drv = {os.path.basename(p) for p in driver_elves}
+        missing_drv = [name for name in EXPECTED_DRIVERS if name not in found_drv]
+        if missing_drv:
+            raise FileNotFoundError(
+                f"Fehlende Ring-3-Driver-ELFs unter target/drivers/: {', '.join(missing_drv)}"
+            )
+
+    for elf in userutils_elves:
         targets.append((elf, f"user/{os.path.basename(elf)}", RE_FORBIDDEN_CORE2))
-    for elf in sorted(glob.glob(os.path.join(REPO_ROOT, "target", "drivers", "*.elf"))):
+    for elf in driver_elves:
         targets.append((elf, f"drv/{os.path.basename(elf)}", RE_FORBIDDEN_CORE2))
 
     checked = 0

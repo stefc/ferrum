@@ -61,7 +61,7 @@ EFI32_NAMED       := target/ferrumOs.efi32
 EFI32_DEST        := $(ESP_DIR)/EFI/BOOT/BOOTIA32.EFI
 IMG_OUT           := target/ferrumos.img
 
-.PHONY: help build release user-signing-key fonts fonts-release coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release stack-check driver-isolation-check isa-check esp esp-release image image-release run run-debug test-qemu-smoke test-qemu-tamper test check fmt clippy mcp-tools clean
+.PHONY: help build release user-signing-key fonts fonts-release coreutils coreutils-release userutils userutils-release drivers drivers-release kernels kernels-release kernel-a1181 kernel-a1278 kernel-a1425 kernel-a1502 stack-check driver-isolation-check isa-check esp esp-release image image-release run run-debug test-qemu-smoke test-qemu-tamper test check fmt clippy clippy-host clippy-targets mcp-tools clean
 
 help:
 	@echo "FerrumOS Build-Ziele:"
@@ -173,17 +173,28 @@ drivers: user-signing-key
 drivers-release:
 	$(MAKE) PROFILE=release drivers
 
-kernels: user-signing-key
+kernel-a1181: user-signing-key
 	mkdir -p $(KERNELS_DIR)
-	rm -f $(KERNELS_DIR)/*-kernel.img
 	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_CORE2_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1181
+
+kernel-a1278: user-signing-key
+	mkdir -p $(KERNELS_DIR)
 	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1278
+
+kernel-a1425: user-signing-key
+	mkdir -p $(KERNELS_DIR)
 	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) --target-dir target/kernel-a1425 $(BUILD_STD) --no-default-features --features target-a1425 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/kernel-a1425/$(KERNEL_IVY_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1425
+
+kernel-a1502: user-signing-key
+	mkdir -p $(KERNELS_DIR)
 	$(USER_SIGN_PUB_ENV) cargo build -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502 $(CARGO_FLAGS)
 	python3 scripts/pack-kernel.py target/$(KERNEL_BDW_NAME)/$(PROFILE)/ferrum-kernel $(KERNELS_DIR)/kernel.a1502
+
+kernels: kernel-a1181 kernel-a1278 kernel-a1425 kernel-a1502
+	rm -f $(KERNELS_DIR)/*-kernel.img
 
 stack-check:
 	python3 scripts/check-stack-sizes.py
@@ -243,8 +254,7 @@ test:
 	cargo test -p ferrum-font --no-default-features --features tier1
 	cargo test -p ferrum-font --no-default-features --features tier2
 	cargo test -p ferrum-font --no-default-features --features tier3
-	cargo test -p ferrum-uabi
-	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
+	cargo test -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -p ferrum-uabi
 	cargo test -p ferrum-user-rt --features alloc
 	cargo test -p ferrum-boot --lib
 	cargo test -p ferrum-common --features splash
@@ -288,8 +298,7 @@ check:
 	cargo check -p ferrum-font --no-default-features --features tier1
 	cargo check -p ferrum-font --no-default-features --features tier2
 	cargo check -p ferrum-font --no-default-features --features tier3
-	cargo check -p ferrum-uabi
-	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt
+	cargo check -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -p ferrum-uabi
 	cargo check -p ferrum-common --features splash
 	cargo check -p ferrum-hal-nvram --no-default-features
 	cargo check -p ferrum-hal-nvram --no-default-features --features "write,geo"
@@ -321,29 +330,23 @@ check:
 	cargo check -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_BDW_TARGET) $(BUILD_STD) --no-default-features --features target-a1502
 	cargo check -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD)
 	cargo check -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD)
-	cargo check -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
-	cargo check -p ferrum-shellutils --bin shellutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
-	cargo check -p ferrum-procutils --bin procutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
-	cargo check -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
-	cargo check -p ferrum-hwutils --bin hwutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
-	cargo check -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
-	cargo check -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
-	cargo check -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
-	cargo check -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
-	cargo check -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
-	cargo check -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
-	cargo check -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
+	cargo check \
+		-p ferrum-coreutils -p ferrum-shellutils -p ferrum-procutils -p ferrum-fsutils \
+		-p ferrum-hwutils -p ferrum-cpuutils -p ferrum-kbdutils -p ferrum-hudutils \
+		--target $(USER_SSE2_TARGET) $(USER_BUILD_STD)
+	cargo check \
+		-p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv \
+		--target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD)
 
 fmt:
 	cargo fmt --all
 
-clippy:
+clippy-host:
 	cargo clippy -p ferrum-font --no-default-features --features tier0 -- -D warnings
 	cargo clippy -p ferrum-font --no-default-features --features tier1 -- -D warnings
 	cargo clippy -p ferrum-font --no-default-features --features tier2 -- -D warnings
 	cargo clippy -p ferrum-font --no-default-features --features tier3 -- -D warnings
-	cargo clippy -p ferrum-uabi -- -D warnings
-	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -- -D warnings
+	cargo clippy -p ferrum-common -p ferrum-hal -p ferrum-hal-clock -p ferrum-hal-framebuf -p ferrum-user-rt -p ferrum-uabi -- -D warnings
 	cargo clippy -p ferrum-user-rt --features alloc -- -D warnings
 	cargo clippy -p ferrum-common --features splash -- -D warnings
 	cargo clippy -p ferrum-hal-nvram --no-default-features -- -D warnings
@@ -372,6 +375,9 @@ clippy:
 	cargo clippy -p ferrum-hal-fs --no-default-features --features exfat -- -D warnings
 	cargo clippy -p ferrum-hal-fs --no-default-features --features "fat32,exfat" -- -D warnings
 	cargo clippy -p ferrum-install-fs -- -D warnings
+	cargo clippy -p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv -p ferrum-coreutils -p ferrum-shellutils -p ferrum-fsutils -p ferrum-hudutils -p ferrum-hwutils --lib -- -D warnings
+
+clippy-targets:
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_CORE2_TARGET) $(BUILD_STD) --no-default-features --features target-a1181 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1278 -- -D warnings
 	cargo clippy -p ferrum-kernel --bin ferrum-kernel --target $(KERNEL_IVY_TARGET) $(BUILD_STD) --no-default-features --features target-a1425 -- -D warnings
@@ -380,20 +386,15 @@ clippy:
 	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
 	cargo clippy -p ferrum-boot --target $(UEFI32_TARGET) $(BUILD_STD) --features require-signed-kernel -- -D warnings
-	cargo clippy -p ferrum-coreutils --bin coreutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-shellutils --bin shellutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-procutils --bin procutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-fsutils --bin fsutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-hwutils --bin hwutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-cpuutils --bin cpuutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-kbdutils --bin kbdutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-hudutils --bin hudutils --target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-install-util --bin install-util --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-usb-drv --bin usb-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-storage-drv --bin storage-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-vfs-server --bin vfs-server --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-audio-drv --bin audio-drv --target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
-	cargo clippy -p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv -p ferrum-coreutils -p ferrum-shellutils -p ferrum-fsutils -p ferrum-hudutils -p ferrum-hwutils --lib -- -D warnings
+	cargo clippy \
+		-p ferrum-coreutils -p ferrum-shellutils -p ferrum-procutils -p ferrum-fsutils \
+		-p ferrum-hwutils -p ferrum-cpuutils -p ferrum-kbdutils -p ferrum-hudutils \
+		--target $(USER_SSE2_TARGET) $(USER_BUILD_STD) -- -D warnings
+	cargo clippy \
+		-p ferrum-install-util -p ferrum-usb-drv -p ferrum-storage-drv -p ferrum-vfs-server -p ferrum-audio-drv \
+		--target $(USER_SSE2_TARGET) $(DRIVER_BUILD_STD) -- -D warnings
+
+clippy: clippy-host clippy-targets
 
 mcp-tools:
 	cargo build --release --manifest-path tools/ferrum-build-elf/Cargo.toml
