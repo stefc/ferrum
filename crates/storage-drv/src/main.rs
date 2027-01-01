@@ -12,7 +12,6 @@ extern crate alloc;
 mod disk;
 mod rpc;
 mod state;
-mod usb_bot;
 
 use core::panic::PanicInfo;
 

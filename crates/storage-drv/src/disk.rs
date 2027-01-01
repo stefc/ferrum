@@ -13,7 +13,7 @@ use ferrum_storage_drv::wprot::PartitionAccessToken;
 
 pub use ferrum_storage_drv::{fmt_size_human, DiskId};
 
-use crate::usb_bot::{UsbBotHandle, UsbBotIpcBorrow};
+use ferrum_storage_drv::usb_bot::{UsbBotHandle, UsbBotIpcBorrow};
 
 pub enum DiskBackend {
     Ahci(Box<AhciDiskPort>),

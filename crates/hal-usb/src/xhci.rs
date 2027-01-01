@@ -914,30 +914,69 @@ impl XhciController {
         }
     }
 
+    /// Liest den nächsten Event-Ring-TRB, sofern sein Cycle-Bit zu `evt_cycle` passt.
+    fn try_pop_event(&mut self, update_erdp: bool) -> Option<Trb> {
+        if self.evt_ring_cpu == 0 {
+            return None;
+        }
+        let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
+        unsafe { cache_flush_range(ptr as usize as u64, 16) };
+        let ev = unsafe { core::ptr::read_volatile(ptr) };
+        let ev_cycle = (ev.control & TRB_CYCLE) != 0;
+        if ev_cycle != self.evt_cycle {
+            return None;
+        }
+        self.evt_dequeue += 1;
+        if self.evt_dequeue >= EVT_RING_TRBS {
+            self.evt_dequeue = 0;
+            self.evt_cycle = !self.evt_cycle;
+        }
+        if update_erdp && self.ir0_base != 0 {
+            let erdp = self.evt_ring_dma + (self.evt_dequeue * 16) as u64;
+            unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
+        }
+        Some(ev)
+    }
+
     /// Draint alle anstehenden Event-Ring-Einträge ohne `stall_us` (strikt nicht-blockierend).
     fn drain_events_nonblocking(&mut self) -> bool {
         let mut drained = false;
         for _ in 0..EVT_RING_TRBS {
-            let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
-            unsafe { cache_flush_range(ptr as usize as u64, 16) };
-            let ev = unsafe { core::ptr::read_volatile(ptr) };
-            let ev_cycle = (ev.control & TRB_CYCLE) != 0;
-            if ev_cycle != self.evt_cycle {
+            let Some(ev) = self.try_pop_event(false) else {
                 break;
-            }
+            };
             drained = true;
-            self.evt_dequeue += 1;
-            if self.evt_dequeue >= EVT_RING_TRBS {
-                self.evt_dequeue = 0;
-                self.evt_cycle = !self.evt_cycle;
-            }
             self.record_intr_event(ev);
         }
-        if drained {
+        if drained && self.ir0_base != 0 {
             let erdp = self.evt_ring_dma + (self.evt_dequeue * 16) as u64;
             unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
         }
         drained
+    }
+
+    fn poll_event_matching<F>(
+        &mut self,
+        plat: &mut dyn HalPlatform,
+        mut matches: F,
+    ) -> Result<Trb, UsbError>
+    where
+        F: FnMut(&Trb) -> bool,
+    {
+        for _ in 0..500 {
+            if let Some(ev) = self.try_pop_event(true) {
+                if ev.trb_type() == TRB_TYPE_TRANSFER_EVENT && ev.endpoint_id() >= 3 {
+                    self.record_intr_event(ev);
+                    continue;
+                }
+                if matches(&ev) {
+                    return Ok(ev);
+                }
+                continue;
+            }
+            plat.stall_us(1_000);
+        }
+        Err(UsbError::Timeout)
     }
 
     fn poll_event(
@@ -945,30 +984,21 @@ impl XhciController {
         expected_type: u32,
         plat: &mut dyn HalPlatform,
     ) -> Result<Trb, UsbError> {
-        for _ in 0..500 {
-            let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
-            unsafe { cache_flush_range(ptr as usize as u64, 16) };
-            let ev = unsafe { core::ptr::read_volatile(ptr) };
-            let ev_cycle = (ev.control & TRB_CYCLE) != 0;
-            if ev_cycle == self.evt_cycle {
-                self.evt_dequeue += 1;
-                if self.evt_dequeue >= EVT_RING_TRBS {
-                    self.evt_dequeue = 0;
-                    self.evt_cycle = !self.evt_cycle;
-                }
-                let erdp = self.evt_ring_dma + (self.evt_dequeue * 16) as u64;
-                unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
-                if ev.trb_type() == TRB_TYPE_TRANSFER_EVENT && ev.endpoint_id() >= 3 {
-                    self.record_intr_event(ev);
-                    continue;
-                }
-                if ev.trb_type() == expected_type {
-                    return Ok(ev);
-                }
-            }
-            plat.stall_us(1_000);
-        }
-        Err(UsbError::Timeout)
+        self.poll_event_matching(plat, |ev| ev.trb_type() == expected_type)
+    }
+
+    /// Wartet auf das `Command Completion Event` genau des Command-TRBs an `cmd_trb_dma`.
+    ///
+    /// Stale `TRB_TYPE_CMD_COMPLETION`-Events mit abweichendem TRB-Pointer werden verworfen;
+    /// Interrupt-`Transfer Events` (`dci >= 3`) bleiben im Pipe-Stash erhalten.
+    fn poll_cmd_completion(
+        &mut self,
+        cmd_trb_dma: u64,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<Trb, UsbError> {
+        self.poll_event_matching(plat, |ev| {
+            ev.trb_type() == TRB_TYPE_CMD_COMPLETION && (ev.param & !0x0F) == cmd_trb_dma
+        })
     }
 
     fn slot_index(&self, slot_id: u8) -> Option<usize> {
@@ -1023,12 +1053,12 @@ impl XhciController {
         }
     }
 
-    /// Sendet einen Command-TRB auf dem Command-Ring, läutet Doorbell 0 und wartet auf Completion.
+    /// Sendet einen Command-TRB auf dem Command-Ring, läutet Doorbell 0 und wartet auf dessen Completion.
     fn run_command_trb(&mut self, trb: Trb, plat: &mut dyn HalPlatform) -> Result<Trb, UsbError> {
-        let _ = self.cmd_ring.push(trb);
+        let cmd_trb_dma = self.cmd_ring.push(trb);
         memory_barrier();
         self.ring_doorbell(0, 0);
-        self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)
+        self.poll_cmd_completion(cmd_trb_dma, plat)
     }
 
     /// Prüft im xHCI-Device-Context (`EP State` = Bits `2:0`), ob Endpoint `dci` im Zustand `Halted` (`2`) steht.
@@ -1074,8 +1104,87 @@ impl XhciController {
         self.ring_doorbell(slot_id, dci as u32);
     }
 
-    /// Stoppt alle aktiven Interrupt-Pipes eines Slots und gibt den Hardware-Slot inkl.
-    /// `STOP_ENDPOINT`, `DISABLE_SLOT`, `DCBAA[slot_id] = 0` und DMA-Seiten sauber frei (`[TD-01]`).
+    /// Nullt `DCBAA[slot_id]` (`slot_id >= 1`) und flusht die zugehörige Cacheline.
+    fn clear_dcbaa_entry(&self, slot_id: u8) {
+        if slot_id != 0 && self.dcbaa_cpu != 0 {
+            let entry_ptr = (self.dcbaa_cpu + (slot_id as u64) * 8) as usize as *mut u64;
+            unsafe {
+                core::ptr::write_volatile(entry_ptr, 0);
+                cache_flush_range(entry_ptr as usize as u64, 8);
+            }
+            memory_barrier();
+        }
+    }
+
+    fn close_interrupt_pipe_idx(&mut self, idx: usize, plat: &mut dyn HalPlatform) {
+        if idx >= MAX_INTERRUPT_PIPES_PER_HC {
+            return;
+        }
+        let p = self.intr_pipes[idx];
+        self.intr_pipes[idx] = IntrPipeState::empty();
+        if p.active && p.slot_id != 0 {
+            // Synchronisiertes `STOP_ENDPOINT` + Event-Ring-Drain vor Freigabe des Pipe-Slots
+            // (verhindert unverbrauchte `TRB_TYPE_CMD_COMPLETION`-Events beim nächsten Befehl).
+            let trb = Self::build_stop_endpoint_trb(p.slot_id, p.dci);
+            let _ = self.run_command_trb(trb, plat);
+            let _ = self.drain_events_nonblocking();
+        }
+    }
+
+    #[cfg(feature = "storage")]
+    fn close_bulk_pair_idx(&mut self, idx: usize, plat: &mut dyn HalPlatform) {
+        if idx >= crate::MAX_BULK_PAIRS_PER_HC || !self.bulk_pairs[idx].active {
+            return;
+        }
+        let slot_id = self.bulk_pairs[idx].slot_id;
+        let out_dci = self.bulk_pairs[idx].ep_out.dci;
+        let in_dci = self.bulk_pairs[idx].ep_in.dci;
+        let cpu = self.bulk_pairs[idx].dma_cpu;
+        let dma = self.bulk_pairs[idx].dma_phys;
+
+        if slot_id != 0 {
+            if out_dci != 0 {
+                let _ = self.run_command_trb(Self::build_stop_endpoint_trb(slot_id, out_dci), plat);
+            }
+            if in_dci != 0 {
+                let _ = self.run_command_trb(Self::build_stop_endpoint_trb(slot_id, in_dci), plat);
+            }
+        }
+        let _ = self.drain_events_nonblocking();
+
+        if dma != 0 {
+            plat.free_dma_buffer(cpu, dma, 1);
+        }
+        self.bulk_pairs[idx] = XhciBulkPairState::empty();
+    }
+
+    /// Macht eine halbfertige xHCI-Slot-Allokation nach `ENABLE_SLOT` sauber rückgängig
+    /// (`DISABLE_SLOT` + Event-Drain, optional `DCBAA[slot_id] = 0` und DMA-Freigabe).
+    fn rollback_slot_alloc(
+        &mut self,
+        slot_id: u8,
+        clear_dcbaa: bool,
+        ctx_alloc: Option<ferrum_common::DmaAllocation>,
+        ring_alloc: Option<ferrum_common::DmaAllocation>,
+        plat: &mut dyn HalPlatform,
+    ) {
+        if slot_id != 0 {
+            let _ = self.run_command_trb(Self::build_disable_slot_trb(slot_id), plat);
+            let _ = self.drain_events_nonblocking();
+        }
+        if clear_dcbaa {
+            self.clear_dcbaa_entry(slot_id);
+        }
+        if let Some(ctx) = ctx_alloc {
+            plat.free_dma_region(ctx);
+        }
+        if let Some(ring) = ring_alloc {
+            plat.free_dma_region(ring);
+        }
+    }
+
+    /// Stoppt alle aktiven Interrupt- und Bulk-Endpoints sowie `EP0` eines Slots und gibt den
+    /// Hardware-Slot inkl. `DISABLE_SLOT`, `DCBAA[slot_id] = 0` und DMA-Seiten sauber frei (`[TD-01]`).
     pub fn teardown_slot_and_free_dma(
         &mut self,
         slot_idx: usize,
@@ -1084,35 +1193,33 @@ impl XhciController {
         if slot_idx >= self.slots.len() || !self.slots[slot_idx].active {
             return false;
         }
-        let slot_id = self.slots[slot_idx].slot_id;
+        let s = self.slots[slot_idx];
+        let slot_id = s.slot_id;
 
-        // 1. Alle aktiven Interrupt-Pipes dieses Slots per `STOP_ENDPOINT` anhalten.
-        let mut active_dcis = [0u8; MAX_INTERRUPT_PIPES_PER_HC];
-        let mut dci_count = 0usize;
-        for pipe in self.intr_pipes.iter_mut() {
-            if pipe.active && pipe.slot_id == slot_id {
-                active_dcis[dci_count] = pipe.dci;
-                dci_count += 1;
-                *pipe = IntrPipeState::empty();
+        // 1. Alle aktiven Interrupt-Pipes und Bulk-Paare dieses Slots anhalten & freigeben.
+        for idx in 0..MAX_INTERRUPT_PIPES_PER_HC {
+            if self.intr_pipes[idx].active && self.intr_pipes[idx].slot_id == slot_id {
+                self.close_interrupt_pipe_idx(idx, plat);
             }
         }
-        for &dci in &active_dcis[..dci_count] {
-            let _ = self.run_command_trb(Self::build_stop_endpoint_trb(slot_id, dci), plat);
+        #[cfg(feature = "storage")]
+        for idx in 0..crate::MAX_BULK_PAIRS_PER_HC {
+            if self.bulk_pairs[idx].active && self.bulk_pairs[idx].slot_id == slot_id {
+                self.close_bulk_pair_idx(idx, plat);
+            }
         }
+
         // 2. EP0 (`DCI = 1`) anhalten und anschließend `DISABLE_SLOT` absetzen.
-        let _ = self.run_command_trb(Self::build_stop_endpoint_trb(slot_id, 1), plat);
-        let _ = self.run_command_trb(Self::build_disable_slot_trb(slot_id), plat);
+        if slot_id != 0 {
+            let _ = self.run_command_trb(Self::build_stop_endpoint_trb(slot_id, 1), plat);
+            let _ = self.run_command_trb(Self::build_disable_slot_trb(slot_id), plat);
+            let _ = self.drain_events_nonblocking();
+        }
 
         // 3. DCBAA[slot_id] nullen und Cacheline flushen.
-        if self.dcbaa_cpu != 0 && (slot_id as usize) < 256 {
-            let entry_ptr = (self.dcbaa_cpu + (slot_id as u64) * 8) as usize as *mut u64;
-            unsafe { core::ptr::write_volatile(entry_ptr, 0) };
-            unsafe { cache_flush_range(entry_ptr as u64, 8) };
-            memory_barrier();
-        }
+        self.clear_dcbaa_entry(slot_id);
 
         // 4. Alle dem Slot zugeordneten `ZoneDma32`-Seiten (`dev_ctx`/`input_ctx` & `ep0_ring`) freigeben!
-        let s = self.slots[slot_idx];
         if s.dev_ctx_dma != 0 {
             plat.free_dma_buffer(s.dev_ctx_cpu, s.dev_ctx_dma, 1);
         }
@@ -1121,6 +1228,22 @@ impl XhciController {
         }
         self.slots[slot_idx] = SlotState::empty();
         true
+    }
+
+    /// Baut alle aktiven Hardware-Slots dieses Controllers sauber ab und liefert die Anzahl
+    /// abgebauter Slots zurück.
+    pub fn teardown_all_slots(&mut self, plat: &mut dyn HalPlatform) -> usize {
+        self.teardown_all_slots_inner(plat)
+    }
+
+    fn teardown_all_slots_inner(&mut self, plat: &mut dyn HalPlatform) -> usize {
+        let mut torn_down = 0usize;
+        for idx in 0..self.slots.len() {
+            if self.slots[idx].active && self.teardown_slot_and_free_dma(idx, plat) {
+                torn_down += 1;
+            }
+        }
+        torn_down
     }
 }
 
@@ -1247,29 +1370,32 @@ impl UsbHostController for XhciController {
         plat: &mut dyn HalPlatform,
     ) -> Result<Option<u8>, UsbError> {
         // 1. Enable Slot Command.
-        let _ = self.cmd_ring.push(Trb {
-            param: 0,
-            status: 0,
-            control: TRB_TYPE_ENABLE_SLOT << 10,
-        });
-        self.ring_doorbell(0, 0);
-        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        let ev = self.run_command_trb(
+            Trb {
+                param: 0,
+                status: 0,
+                control: TRB_TYPE_ENABLE_SLOT << 10,
+            },
+            plat,
+        )?;
         if ev.completion_code() != CC_SUCCESS || ev.slot_id() == 0 {
             return Err(UsbError::NoSlots);
         }
         let slot_id = ev.slot_id();
 
-        let free_idx = self
-            .slots
-            .iter()
-            .position(|s| !s.active)
-            .ok_or(UsbError::NoSlots)?;
+        let Some(free_idx) = self.slots.iter().position(|s| !s.active) else {
+            self.rollback_slot_alloc(slot_id, false, None, None, plat);
+            return Err(UsbError::NoSlots);
+        };
 
         // 2. 1× 4-KiB-Seite für Device Context (0x000), Input Context (0x800) +
         //    1× 4-KiB-Seite für EP0-Ring (0x000) und Data-Bounce (0x400).
-        let ctx_alloc = plat.alloc_dma_region(1).ok_or(UsbError::DmaAllocFailed)?;
+        let Some(ctx_alloc) = plat.alloc_dma_region(1) else {
+            self.rollback_slot_alloc(slot_id, false, None, None, plat);
+            return Err(UsbError::DmaAllocFailed);
+        };
         let Some(ring_alloc) = plat.alloc_dma_region(1) else {
-            plat.free_dma_region(ctx_alloc);
+            self.rollback_slot_alloc(slot_id, false, Some(ctx_alloc), None, plat);
             return Err(UsbError::DmaAllocFailed);
         };
         unsafe {
@@ -1287,9 +1413,11 @@ impl UsbHostController for XhciController {
 
         unsafe {
             let _ = TrbRing::new(ep0_ring_cpu, ep0_ring_dma, EP0_RING_TRBS);
-            let dcbaa_entry = (self.dcbaa_cpu as usize as *mut u64).add(slot_id as usize);
-            core::ptr::write_volatile(dcbaa_entry, dev_ctx_dma);
-            cache_flush_range(dcbaa_entry as usize as u64, 8);
+            if self.dcbaa_cpu != 0 {
+                let dcbaa_entry = (self.dcbaa_cpu + (slot_id as u64) * 8) as usize as *mut u64;
+                core::ptr::write_volatile(dcbaa_entry, dev_ctx_dma);
+                cache_flush_range(dcbaa_entry as usize as u64, 8);
+            }
         }
 
         // Input Control Context (Add Slot + EP0), Slot Context & EP0 Context füllen.
@@ -1323,14 +1451,22 @@ impl UsbHostController for XhciController {
         }
 
         // 3. Address Device Command (BSR = 0).
-        let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_dma,
-            status: 0,
-            control: (TRB_TYPE_ADDRESS_DEVICE << 10) | ((slot_id as u32) << 24),
-        });
-        self.ring_doorbell(0, 0);
-        let addr_ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        let addr_ev = match self.run_command_trb(
+            Trb {
+                param: input_ctx_dma,
+                status: 0,
+                control: (TRB_TYPE_ADDRESS_DEVICE << 10) | ((slot_id as u32) << 24),
+            },
+            plat,
+        ) {
+            Ok(ev) => ev,
+            Err(err) => {
+                self.rollback_slot_alloc(slot_id, true, Some(ctx_alloc), Some(ring_alloc), plat);
+                return Err(err);
+            }
+        };
         if addr_ev.completion_code() != CC_SUCCESS {
+            self.rollback_slot_alloc(slot_id, true, Some(ctx_alloc), Some(ring_alloc), plat);
             return Err(UsbError::TransactionError);
         }
 
@@ -1388,13 +1524,14 @@ impl UsbHostController for XhciController {
             cache_flush_range(input_ctx_cpu, cs * 3);
         }
 
-        let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_dma,
-            status: 0,
-            control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
-        });
-        self.ring_doorbell(0, 0);
-        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        let ev = self.run_command_trb(
+            Trb {
+                param: input_ctx_dma,
+                status: 0,
+                control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
+            },
+            plat,
+        )?;
         if ev.completion_code() != CC_SUCCESS {
             return Err(UsbError::TransactionError);
         }
@@ -1426,13 +1563,14 @@ impl UsbHostController for XhciController {
             cache_flush_range(input_ctx_cpu, cs * 3);
         }
 
-        let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_dma,
-            status: 0,
-            control: (TRB_TYPE_EVALUATE_CONTEXT << 10) | ((slot_id as u32) << 24),
-        });
-        self.ring_doorbell(0, 0);
-        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        let ev = self.run_command_trb(
+            Trb {
+                param: input_ctx_dma,
+                status: 0,
+                control: (TRB_TYPE_EVALUATE_CONTEXT << 10) | ((slot_id as u32) << 24),
+            },
+            plat,
+        )?;
         if ev.completion_code() != CC_SUCCESS {
             return Err(UsbError::TransactionError);
         }
@@ -1611,13 +1749,14 @@ impl UsbHostController for XhciController {
             cache_flush_range(input_ctx_cpu, ctx_bytes);
         }
 
-        let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_dma,
-            status: 0,
-            control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
-        });
-        self.ring_doorbell(0, 0);
-        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        let ev = self.run_command_trb(
+            Trb {
+                param: input_ctx_dma,
+                status: 0,
+                control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
+            },
+            plat,
+        )?;
         if ev.completion_code() != CC_SUCCESS {
             return Err(UsbError::TransactionError);
         }
@@ -1708,19 +1847,12 @@ impl UsbHostController for XhciController {
         }
     }
 
-    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle) {
-        let idx = pipe.0 as usize;
-        if idx < MAX_INTERRUPT_PIPES_PER_HC {
-            let p = self.intr_pipes[idx];
-            if p.active && p.slot_id != 0 {
-                // `STOP_ENDPOINT`-TRB direkt in den Command-Ring einreihen und Doorbell 0 läuten
-                // (verhindert laufenden Endpoint-DMA / `Context State Error` ohne `HalPlatform`!).
-                let trb = Self::build_stop_endpoint_trb(p.slot_id, p.dci);
-                let _ = self.cmd_ring.push(trb);
-                self.ring_doorbell(0, 0);
-            }
-            self.intr_pipes[idx] = IntrPipeState::empty();
-        }
+    fn close_interrupt_pipe(&mut self, pipe: UsbPipeHandle, plat: &mut dyn HalPlatform) {
+        self.close_interrupt_pipe_idx(pipe.0 as usize, plat);
+    }
+
+    fn teardown_all_slots(&mut self, plat: &mut dyn HalPlatform) -> usize {
+        self.teardown_all_slots_inner(plat)
     }
 
     #[cfg(feature = "storage")]
@@ -1813,13 +1945,20 @@ impl UsbHostController for XhciController {
             cache_flush_range(input_ctx_cpu, ctx_bytes);
         }
 
-        let _ = self.cmd_ring.push(Trb {
-            param: input_ctx_dma,
-            status: 0,
-            control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
-        });
-        self.ring_doorbell(0, 0);
-        let ev = self.poll_event(TRB_TYPE_CMD_COMPLETION, plat)?;
+        let ev = match self.run_command_trb(
+            Trb {
+                param: input_ctx_dma,
+                status: 0,
+                control: (TRB_TYPE_CONFIGURE_ENDPOINT << 10) | ((slot_id as u32) << 24),
+            },
+            plat,
+        ) {
+            Ok(ev) => ev,
+            Err(e) => {
+                plat.free_dma_region(dma_alloc);
+                return Err(e);
+            }
+        };
         if ev.completion_code() != CC_SUCCESS {
             plat.free_dma_region(dma_alloc);
             return Err(UsbError::TransactionError);
@@ -1918,18 +2057,7 @@ impl UsbHostController for XhciController {
 
         let polls = timeout_ms.max(100) * 10;
         for _ in 0..polls {
-            let ptr = (self.evt_ring_cpu + (self.evt_dequeue * 16) as u64) as usize as *const Trb;
-            unsafe { cache_flush_range(ptr as usize as u64, 16) };
-            let ev = unsafe { core::ptr::read_volatile(ptr) };
-            let ev_cycle = (ev.control & TRB_CYCLE) != 0;
-            if ev_cycle == self.evt_cycle {
-                self.evt_dequeue += 1;
-                if self.evt_dequeue >= EVT_RING_TRBS {
-                    self.evt_dequeue = 0;
-                    self.evt_cycle = !self.evt_cycle;
-                }
-                let erdp = self.evt_ring_dma + (self.evt_dequeue * 16) as u64;
-                unsafe { mmio_write64(self.ir0_base + IR_ERDP, erdp | (1 << 3)) };
+            if let Some(ev) = self.try_pop_event(true) {
                 if ev.trb_type() == TRB_TYPE_TRANSFER_EVENT {
                     if ev.slot_id() == slot_id && ev.endpoint_id() == dci {
                         let cc = ev.completion_code();
@@ -2007,15 +2135,7 @@ impl UsbHostController for XhciController {
 
     #[cfg(feature = "storage")]
     fn close_bulk_pair(&mut self, pair: crate::UsbBulkPairHandle, plat: &mut dyn HalPlatform) {
-        let idx = pair.0 as usize;
-        if idx < crate::MAX_BULK_PAIRS_PER_HC && self.bulk_pairs[idx].active {
-            let cpu = self.bulk_pairs[idx].dma_cpu;
-            let dma = self.bulk_pairs[idx].dma_phys;
-            if dma != 0 {
-                plat.free_dma_buffer(cpu, dma, 1);
-            }
-            self.bulk_pairs[idx] = XhciBulkPairState::empty();
-        }
+        self.close_bulk_pair_idx(pair.0 as usize, plat);
     }
 
     fn ack_interrupts(&mut self) -> u32 {
@@ -2292,109 +2412,213 @@ mod tests {
         }
     }
 
+    struct TestXhciMem {
+        db_mem: [u32; 16],
+        ir0_mem: [u64; 8],
+        dcbaa_mem: [u64; 32],
+        cmd_ring_mem: [Trb; CMD_RING_TRBS],
+        evt_ring_mem: [Trb; EVT_RING_TRBS],
+        intr_ring_mem: [Trb; INTR_RING_TRBS],
+        intr_buf: [u8; 64],
+        dev_ctx_mem: [u32; 128],
+    }
+
+    struct TestXhciHarness {
+        ctrl: XhciController,
+        mem_ptr: *mut TestXhciMem,
+        dcbaa_base: u64,
+        cmd_base: u64,
+        evt_base: u64,
+        intr_base: u64,
+        buf_base: u64,
+        dev_ctx_base: u64,
+    }
+
+    impl Drop for TestXhciHarness {
+        fn drop(&mut self) {
+            unsafe { drop(std::boxed::Box::from_raw(self.mem_ptr)) };
+        }
+    }
+
+    impl TestXhciHarness {
+        fn new() -> Self {
+            let mem_ptr = std::boxed::Box::into_raw(std::boxed::Box::new(TestXhciMem {
+                db_mem: [0u32; 16],
+                ir0_mem: [0u64; 8],
+                dcbaa_mem: [0u64; 32],
+                cmd_ring_mem: [Trb::default(); CMD_RING_TRBS],
+                evt_ring_mem: [Trb::default(); EVT_RING_TRBS],
+                intr_ring_mem: [Trb::default(); INTR_RING_TRBS],
+                intr_buf: [0u8; 64],
+                dev_ctx_mem: [0u32; 128],
+            }));
+            unsafe {
+                let db_base = core::ptr::addr_of_mut!((*mem_ptr).db_mem) as usize as u64;
+                let ir0_base = core::ptr::addr_of_mut!((*mem_ptr).ir0_mem) as usize as u64;
+                let dcbaa_base = core::ptr::addr_of_mut!((*mem_ptr).dcbaa_mem) as usize as u64;
+                let cmd_base = core::ptr::addr_of_mut!((*mem_ptr).cmd_ring_mem) as usize as u64;
+                let evt_base = core::ptr::addr_of_mut!((*mem_ptr).evt_ring_mem) as usize as u64;
+                let intr_base = core::ptr::addr_of_mut!((*mem_ptr).intr_ring_mem) as usize as u64;
+                let buf_base = core::ptr::addr_of_mut!((*mem_ptr).intr_buf) as usize as u64;
+                let dev_ctx_base = core::ptr::addr_of_mut!((*mem_ptr).dev_ctx_mem) as usize as u64;
+
+                let cmd_ring = TrbRing::new(cmd_base, cmd_base, CMD_RING_TRBS);
+                let _ = TrbRing::new(intr_base, intr_base, INTR_RING_TRBS);
+                let ctrl = XhciController {
+                    op_base: 0,
+                    db_base,
+                    ir0_base,
+                    port_count: 4,
+                    ctx_size: 32,
+                    scratchpad_count: 0,
+                    protocol_ranges: [PortProtocolRange {
+                        first_port: 0,
+                        port_count: 0,
+                        major_rev: 0,
+                    }; MAX_PROTOCOL_RANGES],
+                    protocol_range_count: 0,
+                    dcbaa_cpu: dcbaa_base,
+                    cmd_ring,
+                    evt_ring_cpu: evt_base,
+                    evt_ring_dma: evt_base,
+                    evt_dequeue: 0,
+                    evt_cycle: true,
+                    slots: [SlotState::empty(); MAX_TRACKED_SLOTS],
+                    intr_page_cpu: 0,
+                    intr_page_dma: 0,
+                    intr_pipes: [IntrPipeState::empty(); MAX_INTERRUPT_PIPES_PER_HC],
+                    #[cfg(feature = "storage")]
+                    bulk_pairs: [XhciBulkPairState::empty(); crate::MAX_BULK_PAIRS_PER_HC],
+                };
+                Self {
+                    ctrl,
+                    mem_ptr,
+                    dcbaa_base,
+                    cmd_base,
+                    evt_base,
+                    intr_base,
+                    buf_base,
+                    dev_ctx_base,
+                }
+            }
+        }
+
+        fn read_dcbaa(&self, slot_id: u8) -> u64 {
+            unsafe {
+                core::ptr::read_volatile(
+                    (self.dcbaa_base + (slot_id as u64) * 8) as usize as *const u64,
+                )
+            }
+        }
+
+        fn write_dcbaa(&self, slot_id: u8, val: u64) {
+            unsafe {
+                core::ptr::write_volatile(
+                    (self.dcbaa_base + (slot_id as u64) * 8) as usize as *mut u64,
+                    val,
+                );
+            }
+        }
+
+        fn write_evt(&self, idx: usize, trb: Trb) {
+            unsafe {
+                core::ptr::write_volatile(
+                    (self.evt_base + (idx * 16) as u64) as usize as *mut Trb,
+                    trb,
+                );
+            }
+        }
+
+        fn read_cmd(&self, idx: usize) -> Trb {
+            unsafe {
+                core::ptr::read_volatile((self.cmd_base + (idx * 16) as u64) as usize as *const Trb)
+            }
+        }
+
+        fn read_intr(&self, idx: usize) -> Trb {
+            unsafe {
+                core::ptr::read_volatile(
+                    (self.intr_base + (idx * 16) as u64) as usize as *const Trb,
+                )
+            }
+        }
+
+        fn write_ep_state(&self, dci: u8, state: u32) {
+            unsafe {
+                let ptr = (self.dev_ctx_base + (self.ctrl.ctx_size * dci as usize) as u64) as usize
+                    as *mut u32;
+                core::ptr::write_volatile(ptr, state);
+            }
+        }
+
+        fn write_db(&self, slot: usize, val: u32) {
+            unsafe {
+                core::ptr::write_volatile(
+                    (self.ctrl.db_base + (slot * 4) as u64) as usize as *mut u32,
+                    val,
+                );
+            }
+        }
+
+        fn read_db(&self, slot: usize) -> u32 {
+            unsafe {
+                core::ptr::read_volatile(
+                    (self.ctrl.db_base + (slot * 4) as u64) as usize as *const u32,
+                )
+            }
+        }
+
+        fn read_erdp(&self) -> u64 {
+            unsafe {
+                let lo =
+                    core::ptr::read_volatile((self.ctrl.ir0_base + IR_ERDP) as usize as *const u32)
+                        as u64;
+                let hi = core::ptr::read_volatile(
+                    (self.ctrl.ir0_base + IR_ERDP + 4) as usize as *const u32,
+                ) as u64;
+                lo | (hi << 32)
+            }
+        }
+    }
+
     #[test]
     fn poll_interrupt_in_rearms_on_transient_errors_and_recovers_on_stall() {
-        let mut db_mem = [0u32; 16];
-        let mut ir0_mem = [0u64; 8];
-        let mut cmd_ring_mem = [Trb::default(); CMD_RING_TRBS];
-        let mut evt_ring_mem = [Trb::default(); EVT_RING_TRBS];
-        let mut intr_ring_mem = [Trb::default(); INTR_RING_TRBS];
-        let mut intr_buf = [0u8; 64];
-        let mut dev_ctx_mem = [0u32; 128];
-
-        let cmd_base = cmd_ring_mem.as_mut_ptr() as usize as u64;
-        let evt_base = evt_ring_mem.as_mut_ptr() as usize as u64;
-        let intr_base = intr_ring_mem.as_mut_ptr() as usize as u64;
-        let buf_base = intr_buf.as_mut_ptr() as usize as u64;
-        let dev_ctx_base = dev_ctx_mem.as_mut_ptr() as usize as u64;
-
-        let cmd_ring = unsafe { TrbRing::new(cmd_base, cmd_base, CMD_RING_TRBS) };
-        let mut ctrl = XhciController {
-            op_base: 0,
-            db_base: db_mem.as_mut_ptr() as usize as u64,
-            ir0_base: ir0_mem.as_mut_ptr() as usize as u64,
-            port_count: 4,
-            ctx_size: 32,
-            scratchpad_count: 0,
-            protocol_ranges: [PortProtocolRange {
-                first_port: 0,
-                port_count: 0,
-                major_rev: 0,
-            }; MAX_PROTOCOL_RANGES],
-            protocol_range_count: 0,
-            dcbaa_cpu: 0,
-            cmd_ring,
-            evt_ring_cpu: evt_base,
-            evt_ring_dma: evt_base,
-            evt_dequeue: 0,
-            evt_cycle: true,
-            slots: [SlotState::empty(); MAX_TRACKED_SLOTS],
-            intr_page_cpu: 0,
-            intr_page_dma: 0,
-            intr_pipes: [IntrPipeState::empty(); MAX_INTERRUPT_PIPES_PER_HC],
-            #[cfg(feature = "storage")]
-            bulk_pairs: [XhciBulkPairState::empty(); crate::MAX_BULK_PAIRS_PER_HC],
-        };
-
+        let mut h = TestXhciHarness::new();
         let slot_id = 1u8;
         let dci = 3u8;
-        ctrl.slots[0] = SlotState {
+        h.ctrl.slots[0] = SlotState {
             active: true,
             slot_id,
-            dev_ctx_cpu: dev_ctx_base,
-            dev_ctx_dma: dev_ctx_base,
+            dev_ctx_cpu: h.dev_ctx_base,
+            dev_ctx_dma: h.dev_ctx_base,
             ..SlotState::empty()
-        };
-        let ctx_size = ctrl.ctx_size;
-        let db_base = ctrl.db_base;
-        let write_evt = |idx: usize, trb: Trb| unsafe {
-            core::ptr::write_volatile((evt_base + (idx * 16) as u64) as usize as *mut Trb, trb);
-        };
-        let write_ep_state = |state: u32| unsafe {
-            let ptr = (dev_ctx_base + (ctx_size * dci as usize) as u64) as usize as *mut u32;
-            core::ptr::write_volatile(ptr, state);
-        };
-        let write_db = |slot: usize, val: u32| unsafe {
-            core::ptr::write_volatile((db_base + (slot * 4) as u64) as usize as *mut u32, val);
-        };
-        let read_db = |slot: usize| unsafe {
-            core::ptr::read_volatile((db_base + (slot * 4) as u64) as usize as *const u32)
-        };
-        let read_cmd = |idx: usize| unsafe {
-            core::ptr::read_volatile((cmd_base + (idx * 16) as u64) as usize as *const Trb)
-        };
-        let read_intr = |idx: usize| unsafe {
-            core::ptr::read_volatile((intr_base + (idx * 16) as u64) as usize as *const Trb)
         };
 
         // Endpoint Context[dci=3] zunächst im Zustand Running (1).
-        write_ep_state(1);
+        h.write_ep_state(dci, 1);
 
-        unsafe {
-            let _ = TrbRing::new(intr_base, intr_base, INTR_RING_TRBS);
-        }
-        ctrl.intr_pipes[0] = IntrPipeState {
+        h.ctrl.intr_pipes[0] = IntrPipeState {
             active: true,
             slot_id,
             dci,
             max_packet: 8,
-            ring_cpu: intr_base,
-            ring_dma: intr_base,
+            ring_cpu: h.intr_base,
+            ring_dma: h.intr_base,
             ring_enqueue: 0,
             ring_cycle: true,
-            buf_cpu: buf_base,
-            buf_dma: buf_base,
+            buf_cpu: h.buf_base,
+            buf_dma: h.buf_base,
             event_ready: false,
             completed_cc: 0,
             completed_residual: 0,
         };
-        let _ = ctrl.intr_pipes[0].push_normal(buf_base, 8);
+        let _ = h.ctrl.intr_pipes[0].push_normal(h.buf_base, 8);
         let pipe = UsbPipeHandle(0);
         let mut plat = NopPlat;
         let mut out = [0u8; 8];
 
         // 1. Transientes Babble ohne Halted-Endpoint: neuer Normal-TRB + Doorbell, kein Command-TRB.
-        write_evt(
+        h.write_evt(
             0,
             Trb {
                 param: 0,
@@ -2405,18 +2629,18 @@ mod tests {
                     | TRB_CYCLE,
             },
         );
-        write_db(slot_id as usize, 0);
+        h.write_db(slot_id as usize, 0);
         assert_eq!(
-            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            h.ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
             Err(UsbError::Babble)
         );
-        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 2);
-        assert_eq!(read_intr(1).trb_type(), TRB_TYPE_NORMAL);
-        assert_eq!(read_db(slot_id as usize), dci as u32);
-        assert_eq!(ctrl.cmd_ring.enqueue_index(), 0);
+        assert_eq!(h.ctrl.intr_pipes[0].ring_enqueue, 2);
+        assert_eq!(h.read_intr(1).trb_type(), TRB_TYPE_NORMAL);
+        assert_eq!(h.read_db(slot_id as usize), dci as u32);
+        assert_eq!(h.ctrl.cmd_ring.enqueue_index(), 0);
 
         // 2. Transientes TransactionError ohne Halted-Endpoint: re-armt ebenfalls sauber.
-        write_evt(
+        h.write_evt(
             1,
             Trb {
                 param: 0,
@@ -2427,18 +2651,18 @@ mod tests {
                     | TRB_CYCLE,
             },
         );
-        write_db(slot_id as usize, 0);
+        h.write_db(slot_id as usize, 0);
         assert_eq!(
-            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            h.ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
             Err(UsbError::TransactionError)
         );
-        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 3);
-        assert_eq!(read_intr(2).trb_type(), TRB_TYPE_NORMAL);
-        assert_eq!(read_db(slot_id as usize), dci as u32);
-        assert_eq!(ctrl.cmd_ring.enqueue_index(), 0);
+        assert_eq!(h.ctrl.intr_pipes[0].ring_enqueue, 3);
+        assert_eq!(h.read_intr(2).trb_type(), TRB_TYPE_NORMAL);
+        assert_eq!(h.read_db(slot_id as usize), dci as u32);
+        assert_eq!(h.ctrl.cmd_ring.enqueue_index(), 0);
 
         // 3. CC_STALL: RESET_ENDPOINT (14) + SET_TR_DEQUEUE (16) + neuer Normal-TRB + Doorbell.
-        write_evt(
+        h.write_evt(
             2,
             Trb {
                 param: 0,
@@ -2449,50 +2673,50 @@ mod tests {
                     | TRB_CYCLE,
             },
         );
-        write_evt(
+        h.write_evt(
             3,
             Trb {
-                param: 0,
+                param: h.cmd_base,
                 status: (CC_SUCCESS as u32) << 24,
                 control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
             },
         );
-        write_evt(
+        h.write_evt(
             4,
             Trb {
-                param: 0,
+                param: h.cmd_base + 16,
                 status: (CC_SUCCESS as u32) << 24,
                 control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
             },
         );
-        write_db(0, 0);
-        write_db(slot_id as usize, 0);
+        h.write_db(0, 0);
+        h.write_db(slot_id as usize, 0);
         assert_eq!(
-            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            h.ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
             Err(UsbError::Stall)
         );
-        assert_eq!(ctrl.cmd_ring.enqueue_index(), 2);
-        assert_eq!(read_cmd(0).trb_type(), TRB_TYPE_RESET_ENDPOINT);
-        assert_eq!(read_cmd(0).slot_id(), slot_id);
-        assert_eq!(read_cmd(0).endpoint_id(), dci);
-        assert_eq!(read_cmd(1).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
-        assert_eq!(read_cmd(1).slot_id(), slot_id);
-        assert_eq!(read_cmd(1).endpoint_id(), dci);
-        let expected_deq = (intr_base + 3 * 16) | 1;
-        assert_eq!(read_cmd(1).param, expected_deq);
-        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 4);
-        assert_eq!(read_intr(3).trb_type(), TRB_TYPE_NORMAL);
-        assert_eq!(read_db(slot_id as usize), dci as u32);
+        assert_eq!(h.ctrl.cmd_ring.enqueue_index(), 2);
+        assert_eq!(h.read_cmd(0).trb_type(), TRB_TYPE_RESET_ENDPOINT);
+        assert_eq!(h.read_cmd(0).slot_id(), slot_id);
+        assert_eq!(h.read_cmd(0).endpoint_id(), dci);
+        assert_eq!(h.read_cmd(1).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
+        assert_eq!(h.read_cmd(1).slot_id(), slot_id);
+        assert_eq!(h.read_cmd(1).endpoint_id(), dci);
+        let expected_deq = (h.intr_base + 3 * 16) | 1;
+        assert_eq!(h.read_cmd(1).param, expected_deq);
+        assert_eq!(h.ctrl.intr_pipes[0].ring_enqueue, 4);
+        assert_eq!(h.read_intr(3).trb_type(), TRB_TYPE_NORMAL);
+        assert_eq!(h.read_db(slot_id as usize), dci as u32);
 
         // 4. Nachfolgender gültiger Tastatur-Report kommt wieder normal an.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 [0x02u8, 0, 0x04, 0, 0, 0, 0, 0].as_ptr(),
-                buf_base as usize as *mut u8,
+                h.buf_base as usize as *mut u8,
                 8,
             );
         }
-        write_evt(
+        h.write_evt(
             5,
             Trb {
                 param: 0,
@@ -2504,14 +2728,14 @@ mod tests {
             },
         );
         assert_eq!(
-            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            h.ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
             Ok(Some(8))
         );
         assert_eq!(out, [0x02, 0, 0x04, 0, 0, 0, 0, 0]);
 
         // 5. CC_BABBLE mit Halted (EP State == 2) im Device Context löst ebenfalls Recovery aus.
-        write_ep_state(2);
-        write_evt(
+        h.write_ep_state(dci, 2);
+        h.write_evt(
             6,
             Trb {
                 param: 0,
@@ -2522,34 +2746,34 @@ mod tests {
                     | TRB_CYCLE,
             },
         );
-        write_evt(
+        h.write_evt(
             7,
             Trb {
-                param: 0,
+                param: h.cmd_base + 2 * 16,
                 status: (CC_SUCCESS as u32) << 24,
                 control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
             },
         );
-        write_evt(
+        h.write_evt(
             8,
             Trb {
-                param: 0,
+                param: h.cmd_base + 3 * 16,
                 status: (CC_SUCCESS as u32) << 24,
                 control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
             },
         );
         assert_eq!(
-            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            h.ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
             Err(UsbError::Babble)
         );
-        assert_eq!(ctrl.cmd_ring.enqueue_index(), 4);
-        assert_eq!(read_cmd(2).trb_type(), TRB_TYPE_RESET_ENDPOINT);
-        assert_eq!(read_cmd(3).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
+        assert_eq!(h.ctrl.cmd_ring.enqueue_index(), 4);
+        assert_eq!(h.read_cmd(2).trb_type(), TRB_TYPE_RESET_ENDPOINT);
+        assert_eq!(h.read_cmd(3).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
 
         // 6. CC_STALL am Link-TRB-Wraparound (ring_enqueue == 31): SET_TR_DEQUEUE zeigt auf Slot 0 mit DCS=0.
-        ctrl.intr_pipes[0].ring_enqueue = INTR_RING_TRBS - 1;
-        ctrl.intr_pipes[0].ring_cycle = true;
-        write_evt(
+        h.ctrl.intr_pipes[0].ring_enqueue = INTR_RING_TRBS - 1;
+        h.ctrl.intr_pipes[0].ring_cycle = true;
+        h.write_evt(
             9,
             Trb {
                 param: 0,
@@ -2560,36 +2784,36 @@ mod tests {
                     | TRB_CYCLE,
             },
         );
-        write_evt(
+        h.write_evt(
             10,
             Trb {
-                param: 0,
+                param: h.cmd_base + 4 * 16,
                 status: (CC_SUCCESS as u32) << 24,
                 control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
             },
         );
-        write_evt(
+        h.write_evt(
             11,
             Trb {
-                param: 0,
+                param: h.cmd_base + 5 * 16,
                 status: (CC_SUCCESS as u32) << 24,
                 control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
             },
         );
         assert_eq!(
-            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            h.ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
             Err(UsbError::Stall)
         );
-        assert_eq!(read_cmd(5).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
-        assert_eq!(read_cmd(5).param, intr_base);
-        assert!(!ctrl.intr_pipes[0].ring_cycle);
-        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 1);
-        assert_eq!(read_intr(0).trb_type(), TRB_TYPE_NORMAL);
-        assert_eq!(read_intr(0).control & TRB_CYCLE, 0);
+        assert_eq!(h.read_cmd(5).trb_type(), TRB_TYPE_SET_TR_DEQUEUE);
+        assert_eq!(h.read_cmd(5).param, h.intr_base);
+        assert!(!h.ctrl.intr_pipes[0].ring_cycle);
+        assert_eq!(h.ctrl.intr_pipes[0].ring_enqueue, 1);
+        assert_eq!(h.read_intr(0).trb_type(), TRB_TYPE_NORMAL);
+        assert_eq!(h.read_intr(0).control & TRB_CYCLE, 0);
 
         // 7. Sonstiger Fehlercode (z. B. Data Buffer Error = 2) ohne Halt re-armt ebenfalls.
-        write_ep_state(1);
-        write_evt(
+        h.write_ep_state(dci, 1);
+        h.write_evt(
             12,
             Trb {
                 param: 0,
@@ -2601,9 +2825,1062 @@ mod tests {
             },
         );
         assert_eq!(
-            ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
+            h.ctrl.poll_interrupt_in(pipe, &mut out, &mut plat),
             Err(UsbError::ProtocolError)
         );
-        assert_eq!(ctrl.intr_pipes[0].ring_enqueue, 2);
+        assert_eq!(h.ctrl.intr_pipes[0].ring_enqueue, 2);
+    }
+
+    #[test]
+    fn poll_cmd_completion_skips_stale_completions_and_matches_trb_pointer() {
+        let mut h = TestXhciHarness::new();
+        let mut plat = NopPlat;
+
+        // Aktive Interrupt-Pipe (Slot 1, DCI 3) darf bei einem Command-Poll ihr Event nicht verlieren.
+        h.ctrl.intr_pipes[0] = IntrPipeState {
+            active: true,
+            slot_id: 1,
+            dci: 3,
+            max_packet: 8,
+            ring_cpu: h.intr_base,
+            ring_dma: h.intr_base,
+            ring_enqueue: 0,
+            ring_cycle: true,
+            buf_cpu: h.buf_base,
+            buf_dma: h.buf_base,
+            event_ready: false,
+            completed_cc: 0,
+            completed_residual: 0,
+        };
+
+        // Event 0: Stale Command Completion mit falschem TRB-Pointer (z. B. vorheriges STOP_ENDPOINT).
+        h.write_evt(
+            0,
+            Trb {
+                param: h.cmd_base + 3 * 16,
+                status: (CC_STALL as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | (9u32 << 24) | TRB_CYCLE,
+            },
+        );
+        // Event 1: Asynchrones Interrupt-Transfer-Event für Pipe 0 -> muss im Pipe-Stash landen.
+        h.write_evt(
+            1,
+            Trb {
+                param: 0,
+                status: ((CC_SUCCESS as u32) << 24) | 2,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10) | (3u32 << 16) | (1u32 << 24) | TRB_CYCLE,
+            },
+        );
+        // Event 2: Weiteres Stale Command Completion mit Pointer = 0.
+        h.write_evt(
+            2,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | (8u32 << 24) | TRB_CYCLE,
+            },
+        );
+        // Event 3: Passende Completion für cmd_ring[0] (mit Low-Nibble-RsvdZ-Bits zur `& !0x0F`-Prüfung).
+        h.write_evt(
+            3,
+            Trb {
+                param: h.cmd_base | 0x05,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | (2u32 << 24) | TRB_CYCLE,
+            },
+        );
+
+        let ev = h
+            .ctrl
+            .run_command_trb(
+                Trb {
+                    param: 0,
+                    status: 0,
+                    control: TRB_TYPE_ENABLE_SLOT << 10,
+                },
+                &mut plat,
+            )
+            .expect("matching command completion");
+        assert_eq!(ev.slot_id(), 2);
+        assert_eq!(ev.completion_code(), CC_SUCCESS);
+        assert_eq!(h.ctrl.evt_dequeue, 4);
+        assert_eq!(h.read_erdp(), (h.evt_base + 4 * 16) | (1 << 3));
+        assert!(h.ctrl.intr_pipes[0].event_ready);
+        assert_eq!(h.ctrl.intr_pipes[0].completed_residual, 2);
+
+        // Negativprobe: Nur Stale Completion für anderen TRB-Pointer -> Timeout statt Falsch-Match.
+        h.write_evt(
+            4,
+            Trb {
+                param: h.cmd_base, // passt nicht auf cmd_ring[1] (cmd_base + 16)!
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | (5u32 << 24) | TRB_CYCLE,
+            },
+        );
+        assert!(matches!(
+            h.ctrl.run_command_trb(
+                Trb {
+                    param: 0,
+                    status: 0,
+                    control: TRB_TYPE_ENABLE_SLOT << 10,
+                },
+                &mut plat,
+            ),
+            Err(UsbError::Timeout)
+        ));
+        assert_eq!(h.ctrl.evt_dequeue, 5);
+    }
+
+    #[test]
+    fn close_interrupt_pipe_waits_for_stop_endpoint_and_drains_events_before_clear() {
+        let mut h = TestXhciHarness::new();
+        let mut plat = NopPlat;
+
+        // Zwei aktive Interrupt-Pipes: Pipe 0 wird geschlossen, Pipe 1 bleibt aktiv.
+        h.ctrl.intr_pipes[0] = IntrPipeState {
+            active: true,
+            slot_id: 1,
+            dci: 3,
+            max_packet: 8,
+            ring_cpu: h.intr_base,
+            ring_dma: h.intr_base,
+            ring_enqueue: 1,
+            ring_cycle: true,
+            buf_cpu: h.buf_base,
+            buf_dma: h.buf_base,
+            event_ready: false,
+            completed_cc: 0,
+            completed_residual: 0,
+        };
+        h.ctrl.intr_pipes[1] = IntrPipeState {
+            active: true,
+            slot_id: 2,
+            dci: 5,
+            max_packet: 8,
+            ring_cpu: h.intr_base,
+            ring_dma: h.intr_base,
+            ring_enqueue: 1,
+            ring_cycle: true,
+            buf_cpu: h.buf_base,
+            buf_dma: h.buf_base,
+            event_ready: false,
+            completed_cc: 0,
+            completed_residual: 0,
+        };
+
+        // Event 0: Altes Stale-Command-Completion-Event vor STOP_ENDPOINT.
+        h.write_evt(
+            0,
+            Trb {
+                param: h.cmd_base + 8 * 16,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
+            },
+        );
+        // Event 1: Passende Command Completion für STOP_ENDPOINT auf cmd_ring[0].
+        h.write_evt(
+            1,
+            Trb {
+                param: h.cmd_base,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | (1u32 << 24) | TRB_CYCLE,
+            },
+        );
+        // Event 2: Nachlaufendes Transfer-Event der geschlossenen Pipe 0 -> wird gedraint.
+        h.write_evt(
+            2,
+            Trb {
+                param: 0,
+                status: (26u32 << 24) | 8, // CC_STOPPED
+                control: (TRB_TYPE_TRANSFER_EVENT << 10) | (3u32 << 16) | (1u32 << 24) | TRB_CYCLE,
+            },
+        );
+        // Event 3: Transfer-Event der weiterhin aktiven Pipe 1 -> muss beim Drain gesichert werden.
+        h.write_evt(
+            3,
+            Trb {
+                param: 0,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_TRANSFER_EVENT << 10) | (5u32 << 16) | (2u32 << 24) | TRB_CYCLE,
+            },
+        );
+
+        h.ctrl.close_interrupt_pipe(UsbPipeHandle(0), &mut plat);
+
+        assert_eq!(h.read_cmd(0).trb_type(), TRB_TYPE_STOP_ENDPOINT);
+        assert_eq!(h.read_cmd(0).slot_id(), 1);
+        assert_eq!(h.read_cmd(0).endpoint_id(), 3);
+        assert!(!h.ctrl.intr_pipes[0].active);
+        assert!(!h.ctrl.intr_pipes[0].event_ready);
+        assert!(h.ctrl.intr_pipes[1].active);
+        assert!(h.ctrl.intr_pipes[1].event_ready);
+        assert_eq!(h.ctrl.evt_dequeue, 4);
+        assert_eq!(h.read_erdp(), (h.evt_base + 4 * 16) | (1 << 3));
+
+        // Nachfolgendes Kommando (z. B. neues Configure Endpoint / Enable Slot) bleibt synchronisiert.
+        h.write_evt(
+            4,
+            Trb {
+                param: h.cmd_base + 16,
+                status: (CC_SUCCESS as u32) << 24,
+                control: (TRB_TYPE_CMD_COMPLETION << 10) | (4u32 << 24) | TRB_CYCLE,
+            },
+        );
+        let next_ev = h
+            .ctrl
+            .run_command_trb(
+                Trb {
+                    param: 0,
+                    status: 0,
+                    control: TRB_TYPE_ENABLE_SLOT << 10,
+                },
+                &mut plat,
+            )
+            .expect("next command stays synchronized");
+        assert_eq!(next_ev.slot_id(), 4);
+        assert_eq!(h.ctrl.evt_dequeue, 5);
+    }
+
+    #[cfg(feature = "storage")]
+    #[test]
+    fn close_bulk_pair_stops_both_endpoints_and_drains_before_dma_free() {
+        const STEP_STOP_OUT: u8 = 1;
+        const STEP_STOP_IN: u8 = 2;
+        const STEP_FREE_DMA: u8 = 3;
+
+        struct BulkTeardownOrderPlat {
+            cmd_base: u64,
+            evt_base: u64,
+            ir0_base: u64,
+            slot_id: u8,
+            out_dci: u8,
+            in_dci: u8,
+            expected_cpu: u64,
+            expected_dma: u64,
+            stage: u8,
+            log: [u8; 8],
+            log_len: usize,
+            free_calls: usize,
+            erdp_at_free: u64,
+        }
+
+        impl BulkTeardownOrderPlat {
+            fn push_log(&mut self, step: u8) {
+                if self.log_len < self.log.len() {
+                    self.log[self.log_len] = step;
+                    self.log_len += 1;
+                }
+            }
+
+            fn write_evt(&self, idx: usize, trb: Trb) {
+                unsafe {
+                    core::ptr::write_volatile(
+                        (self.evt_base + (idx * 16) as u64) as usize as *mut Trb,
+                        trb,
+                    );
+                }
+            }
+
+            fn read_cmd(&self, idx: usize) -> Trb {
+                unsafe {
+                    core::ptr::read_volatile(
+                        (self.cmd_base + (idx * 16) as u64) as usize as *const Trb,
+                    )
+                }
+            }
+        }
+
+        impl HalPlatform for BulkTeardownOrderPlat {
+            fn stall_us(&mut self, _us: u64) {
+                if self.stage == 0 {
+                    let cmd0 = self.read_cmd(0);
+                    if (cmd0.control & TRB_CYCLE) != 0 {
+                        assert_eq!(cmd0.trb_type(), TRB_TYPE_STOP_ENDPOINT);
+                        assert_eq!(cmd0.slot_id(), self.slot_id);
+                        assert_eq!(cmd0.endpoint_id(), self.out_dci);
+                        // Event 0: stale Completion (wird übersprungen), Event 1: echte Completion.
+                        self.write_evt(
+                            0,
+                            Trb {
+                                param: self.cmd_base + 12 * 16,
+                                status: (CC_SUCCESS as u32) << 24,
+                                control: (TRB_TYPE_CMD_COMPLETION << 10) | TRB_CYCLE,
+                            },
+                        );
+                        self.write_evt(
+                            1,
+                            Trb {
+                                param: self.cmd_base,
+                                status: (CC_SUCCESS as u32) << 24,
+                                control: (TRB_TYPE_CMD_COMPLETION << 10)
+                                    | ((self.slot_id as u32) << 24)
+                                    | TRB_CYCLE,
+                            },
+                        );
+                        self.push_log(STEP_STOP_OUT);
+                        self.stage = 1;
+                    }
+                } else if self.stage == 1 {
+                    let cmd1 = self.read_cmd(1);
+                    if (cmd1.control & TRB_CYCLE) != 0 {
+                        assert_eq!(cmd1.trb_type(), TRB_TYPE_STOP_ENDPOINT);
+                        assert_eq!(cmd1.slot_id(), self.slot_id);
+                        assert_eq!(cmd1.endpoint_id(), self.in_dci);
+                        // Event 2: Completion für IN-Stop; Event 3: ausstehendes Bulk-Transfer-Event.
+                        self.write_evt(
+                            2,
+                            Trb {
+                                param: self.cmd_base + 16,
+                                status: (CC_SUCCESS as u32) << 24,
+                                control: (TRB_TYPE_CMD_COMPLETION << 10)
+                                    | ((self.slot_id as u32) << 24)
+                                    | TRB_CYCLE,
+                            },
+                        );
+                        self.write_evt(
+                            3,
+                            Trb {
+                                param: 0,
+                                status: (26u32 << 24) | 64, // CC_STOPPED auf Bulk-IN
+                                control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                                    | ((self.in_dci as u32) << 16)
+                                    | ((self.slot_id as u32) << 24)
+                                    | TRB_CYCLE,
+                            },
+                        );
+                        self.push_log(STEP_STOP_IN);
+                        self.stage = 2;
+                    }
+                }
+            }
+
+            fn alloc_dma_pages(&mut self, _pages: usize) -> Option<u64> {
+                None
+            }
+            fn alloc_pages(&mut self, _pages: usize) -> Option<u64> {
+                None
+            }
+            fn free_pages(&mut self, _phys: u64, _pages: usize) {}
+
+            fn free_dma_buffer(&mut self, cpu: u64, dma: u64, pages: usize) {
+                assert_eq!(cpu, self.expected_cpu);
+                assert_eq!(dma, self.expected_dma);
+                assert_eq!(pages, 1);
+                let erdp = unsafe {
+                    let lo =
+                        core::ptr::read_volatile((self.ir0_base + IR_ERDP) as usize as *const u32)
+                            as u64;
+                    let hi = core::ptr::read_volatile(
+                        (self.ir0_base + IR_ERDP + 4) as usize as *const u32,
+                    ) as u64;
+                    lo | (hi << 32)
+                };
+                self.erdp_at_free = erdp;
+                self.free_calls += 1;
+                self.push_log(STEP_FREE_DMA);
+            }
+
+            fn read_tsc(&self) -> u64 {
+                0
+            }
+        }
+
+        let mut h = TestXhciHarness::new();
+        let slot_id = 3u8;
+        let out_dci = 2u8;
+        let in_dci = 3u8;
+        let bulk_cpu = 0xDEAD_BEEF_0000_1000u64;
+        let bulk_dma = 0x0200_0000u64;
+
+        h.ctrl.bulk_pairs[0] = XhciBulkPairState {
+            active: true,
+            dev_addr: slot_id,
+            slot_id,
+            route: UsbRouteInfo::from_root_port(1),
+            speed: UsbSpeed::High,
+            dma_cpu: bulk_cpu,
+            dma_phys: bulk_dma,
+            ep_out: XhciBulkEpRing {
+                ep_num: 1,
+                dci: out_dci,
+                max_packet: 512,
+                ring_cpu: bulk_cpu,
+                ring_dma: bulk_dma,
+                enqueue: 0,
+                cycle: true,
+            },
+            ep_in: XhciBulkEpRing {
+                ep_num: 1,
+                dci: in_dci,
+                max_packet: 512,
+                ring_cpu: bulk_cpu + 0x400,
+                ring_dma: bulk_dma + 0x400,
+                enqueue: 0,
+                cycle: true,
+            },
+        };
+
+        let mut plat = BulkTeardownOrderPlat {
+            cmd_base: h.cmd_base,
+            evt_base: h.evt_base,
+            ir0_base: h.ctrl.ir0_base,
+            slot_id,
+            out_dci,
+            in_dci,
+            expected_cpu: bulk_cpu,
+            expected_dma: bulk_dma,
+            stage: 0,
+            log: [0; 8],
+            log_len: 0,
+            free_calls: 0,
+            erdp_at_free: 0,
+        };
+
+        h.ctrl
+            .close_bulk_pair(crate::UsbBulkPairHandle(0), &mut plat);
+
+        assert_eq!(
+            &plat.log[..plat.log_len],
+            &[STEP_STOP_OUT, STEP_STOP_IN, STEP_FREE_DMA]
+        );
+        assert_eq!(plat.free_calls, 1);
+        assert_eq!(
+            plat.erdp_at_free,
+            (h.evt_base + 4 * 16) | (1 << 3),
+            "Alle STOP_ENDPOINT-Completions und Transfer-Events müssen vor free_dma_buffer gedraint sein"
+        );
+        assert!(!h.ctrl.bulk_pairs[0].active);
+        assert_eq!(h.ctrl.evt_dequeue, 4);
+    }
+
+    struct SimDmaAlloc {
+        cpu: u64,
+        dma: u64,
+        pages: usize,
+        freed: bool,
+    }
+
+    struct SimXhciPlat {
+        cmd_base: u64,
+        evt_base: u64,
+        cmd_dequeue: usize,
+        cmd_ccs: bool,
+        evt_enqueue: usize,
+        evt_pcs: bool,
+        hw_slots: [bool; 32],
+        next_phys: u64,
+        allocs: std::vec::Vec<SimDmaAlloc>,
+        live_pages: usize,
+        total_allocs: usize,
+        total_frees: usize,
+        fail_alloc_on_call: Option<usize>,
+        alloc_calls: usize,
+        addr_dev_cc_override: Option<u8>,
+        timeout_addr_dev: bool,
+        timeout_disable_slot: bool,
+        forced_enable_slot_id: Option<u8>,
+        inject_stop_transfer_event_for: Option<(u8, u8)>,
+        recorded_cmds: std::vec::Vec<(u32, u8, u8)>,
+        freed_dmas: std::vec::Vec<(u64, u64, usize)>,
+    }
+
+    impl SimXhciPlat {
+        fn new(cmd_base: u64, evt_base: u64) -> Self {
+            Self {
+                cmd_base,
+                evt_base,
+                cmd_dequeue: 0,
+                cmd_ccs: true,
+                evt_enqueue: 0,
+                evt_pcs: true,
+                hw_slots: [false; 32],
+                next_phys: 0x2000_0000,
+                allocs: std::vec::Vec::new(),
+                live_pages: 0,
+                total_allocs: 0,
+                total_frees: 0,
+                fail_alloc_on_call: None,
+                alloc_calls: 0,
+                addr_dev_cc_override: None,
+                timeout_addr_dev: false,
+                timeout_disable_slot: false,
+                forced_enable_slot_id: None,
+                inject_stop_transfer_event_for: None,
+                recorded_cmds: std::vec::Vec::new(),
+                freed_dmas: std::vec::Vec::new(),
+            }
+        }
+
+        fn push_evt(&mut self, mut ev: Trb) {
+            ev.control = (ev.control & !TRB_CYCLE) | if self.evt_pcs { TRB_CYCLE } else { 0 };
+            unsafe {
+                core::ptr::write_volatile(
+                    (self.evt_base + (self.evt_enqueue * 16) as u64) as usize as *mut Trb,
+                    ev,
+                );
+            }
+            self.evt_enqueue += 1;
+            if self.evt_enqueue >= EVT_RING_TRBS {
+                self.evt_enqueue = 0;
+                self.evt_pcs = !self.evt_pcs;
+            }
+        }
+
+        fn step_commands(&mut self) {
+            for _ in 0..CMD_RING_TRBS {
+                let cmd_trb_dma = self.cmd_base + (self.cmd_dequeue * 16) as u64;
+                let trb = unsafe {
+                    core::ptr::read_volatile(
+                        (self.cmd_base + (self.cmd_dequeue * 16) as u64) as usize as *const Trb,
+                    )
+                };
+                if ((trb.control & TRB_CYCLE) != 0) != self.cmd_ccs {
+                    break;
+                }
+                if trb.trb_type() == TRB_TYPE_LINK {
+                    if (trb.control & TRB_TC) != 0 {
+                        self.cmd_ccs = !self.cmd_ccs;
+                    }
+                    self.cmd_dequeue = 0;
+                    continue;
+                }
+                self.cmd_dequeue += 1;
+                if self.cmd_dequeue >= CMD_RING_TRBS - 1 {
+                    // `TrbRing::push` legt den Link-TRB an Index `capacity - 1` ab, sobald der
+                    // nächste Push folgt; hier lesen wir im nächsten Schritt zuerst Slot 63.
+                }
+
+                let ttype = trb.trb_type();
+                let slot = trb.slot_id();
+                let ep = trb.endpoint_id();
+                self.recorded_cmds.push((ttype, slot, ep));
+
+                match ttype {
+                    TRB_TYPE_ENABLE_SLOT => {
+                        let picked = if let Some(forced) = self.forced_enable_slot_id.take() {
+                            Some(forced)
+                        } else {
+                            (1..=16u8).find(|&id| !self.hw_slots[id as usize])
+                        };
+                        if let Some(id) = picked {
+                            self.hw_slots[id as usize] = true;
+                            self.push_evt(Trb {
+                                param: cmd_trb_dma,
+                                status: (CC_SUCCESS as u32) << 24,
+                                control: (TRB_TYPE_CMD_COMPLETION << 10) | ((id as u32) << 24),
+                            });
+                        } else {
+                            self.push_evt(Trb {
+                                param: cmd_trb_dma,
+                                status: (9u32) << 24, // CC_NO_SLOTS_AVAILABLE
+                                control: TRB_TYPE_CMD_COMPLETION << 10,
+                            });
+                        }
+                    }
+                    TRB_TYPE_ADDRESS_DEVICE => {
+                        if !self.timeout_addr_dev {
+                            let cc = self.addr_dev_cc_override.unwrap_or(CC_SUCCESS);
+                            self.push_evt(Trb {
+                                param: cmd_trb_dma,
+                                status: (cc as u32) << 24,
+                                control: (TRB_TYPE_CMD_COMPLETION << 10) | ((slot as u32) << 24),
+                            });
+                        }
+                    }
+                    TRB_TYPE_STOP_ENDPOINT => {
+                        if let Some((t_slot, t_dci)) = self.inject_stop_transfer_event_for {
+                            if t_slot == slot && t_dci == ep {
+                                self.inject_stop_transfer_event_for = None;
+                                self.push_evt(Trb {
+                                    param: 0,
+                                    status: (26u32 << 24) | 64, // CC_STOPPED
+                                    control: (TRB_TYPE_TRANSFER_EVENT << 10)
+                                        | ((t_dci as u32) << 16)
+                                        | ((t_slot as u32) << 24),
+                                });
+                            }
+                        }
+                        self.push_evt(Trb {
+                            param: cmd_trb_dma,
+                            status: (CC_SUCCESS as u32) << 24,
+                            control: (TRB_TYPE_CMD_COMPLETION << 10) | ((slot as u32) << 24),
+                        });
+                    }
+                    TRB_TYPE_DISABLE_SLOT => {
+                        if (slot as usize) < self.hw_slots.len() {
+                            self.hw_slots[slot as usize] = false;
+                        }
+                        if !self.timeout_disable_slot {
+                            self.push_evt(Trb {
+                                param: cmd_trb_dma,
+                                status: (CC_SUCCESS as u32) << 24,
+                                control: (TRB_TYPE_CMD_COMPLETION << 10) | ((slot as u32) << 24),
+                            });
+                        }
+                    }
+                    _ => {
+                        self.push_evt(Trb {
+                            param: cmd_trb_dma,
+                            status: (CC_SUCCESS as u32) << 24,
+                            control: (TRB_TYPE_CMD_COMPLETION << 10) | ((slot as u32) << 24),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for SimXhciPlat {
+        fn drop(&mut self) {
+            for a in &self.allocs {
+                if !a.freed {
+                    let layout = std::alloc::Layout::from_size_align(a.pages * 4096, 4096).unwrap();
+                    unsafe { std::alloc::dealloc(a.cpu as usize as *mut u8, layout) };
+                }
+            }
+        }
+    }
+
+    impl HalPlatform for SimXhciPlat {
+        fn stall_us(&mut self, _us: u64) {
+            self.step_commands();
+        }
+
+        fn alloc_dma_pages(&mut self, pages: usize) -> Option<u64> {
+            self.alloc_calls += 1;
+            if self.fail_alloc_on_call == Some(self.alloc_calls) {
+                return None;
+            }
+            let layout = std::alloc::Layout::from_size_align(pages * 4096, 4096).unwrap();
+            let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+            assert!(!ptr.is_null(), "Host-Test-Allokation fehlgeschlagen");
+            let dma = self.next_phys;
+            self.next_phys += (pages as u64) * 4096;
+            self.allocs.push(SimDmaAlloc {
+                cpu: ptr as usize as u64,
+                dma,
+                pages,
+                freed: false,
+            });
+            self.live_pages += pages;
+            self.total_allocs += pages;
+            Some(dma)
+        }
+
+        fn alloc_pages(&mut self, pages: usize) -> Option<u64> {
+            self.alloc_dma_pages(pages)
+        }
+
+        fn phys_to_virt(&self, phys: u64) -> usize {
+            for a in &self.allocs {
+                if !a.freed && phys >= a.dma && phys < a.dma + (a.pages as u64) * 4096 {
+                    return (a.cpu + (phys - a.dma)) as usize;
+                }
+            }
+            0
+        }
+
+        fn free_pages(&mut self, phys: u64, pages: usize) {
+            self.free_dma_buffer(phys, phys, pages);
+        }
+
+        fn free_dma_buffer(&mut self, cpu: u64, dma: u64, pages: usize) {
+            let entry = self
+                .allocs
+                .iter_mut()
+                .find(|a| !a.freed && a.cpu == cpu && a.dma == dma && a.pages == pages)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "Ungültiges free_dma_buffer(cpu=0x{cpu:X}, dma=0x{dma:X}, pages={pages})"
+                    )
+                });
+            entry.freed = true;
+            let layout = std::alloc::Layout::from_size_align(pages * 4096, 4096).unwrap();
+            unsafe { std::alloc::dealloc(cpu as usize as *mut u8, layout) };
+            self.live_pages -= pages;
+            self.total_frees += pages;
+            self.freed_dmas.push((cpu, dma, pages));
+        }
+
+        fn read_tsc(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn teardown_slot_and_free_dma_cleans_intr_bulk_ep0_dcbaa_and_distinct_dma_pages() {
+        let mut h = TestXhciHarness::new();
+        let mut plat = SimXhciPlat::new(h.cmd_base, h.evt_base);
+
+        // DCBAA[0] trägt den Scratchpad-Array-Pointer und darf nie genullt werden.
+        h.write_dcbaa(0, 0xCAFE_BABE_0000_1000);
+
+        let dev1_ctx = plat.alloc_dma_region(1).unwrap();
+        let ep0_1 = plat.alloc_dma_region(1).unwrap();
+        let dev2_ctx = plat.alloc_dma_region(1).unwrap();
+        let ep0_2 = plat.alloc_dma_region(1).unwrap();
+
+        plat.hw_slots[3] = true;
+        plat.hw_slots[5] = true;
+        h.write_dcbaa(3, dev1_ctx.dma_phys);
+        h.write_dcbaa(5, dev2_ctx.dma_phys);
+
+        h.ctrl.slots[0] = SlotState {
+            active: true,
+            slot_id: 3,
+            dev_ctx_cpu: dev1_ctx.cpu_virt as u64,
+            dev_ctx_dma: dev1_ctx.dma_phys,
+            input_ctx_cpu: dev1_ctx.cpu_virt as u64 + 0x800,
+            input_ctx_dma: dev1_ctx.dma_phys + 0x800,
+            ep0_ring_cpu: ep0_1.cpu_virt as u64,
+            ep0_ring_dma: ep0_1.dma_phys,
+            ep0_enqueue: 0,
+            ep0_cycle: true,
+            data_cpu: ep0_1.cpu_virt as u64 + 0x400,
+            data_dma: ep0_1.dma_phys + 0x400,
+        };
+        h.ctrl.slots[1] = SlotState {
+            active: true,
+            slot_id: 5,
+            dev_ctx_cpu: dev2_ctx.cpu_virt as u64,
+            dev_ctx_dma: dev2_ctx.dma_phys,
+            input_ctx_cpu: dev2_ctx.cpu_virt as u64 + 0x800,
+            input_ctx_dma: dev2_ctx.dma_phys + 0x800,
+            ep0_ring_cpu: ep0_2.cpu_virt as u64,
+            ep0_ring_dma: ep0_2.dma_phys,
+            ep0_enqueue: 0,
+            ep0_cycle: true,
+            data_cpu: ep0_2.cpu_virt as u64 + 0x400,
+            data_dma: ep0_2.dma_phys + 0x400,
+        };
+        h.ctrl.intr_pipes[0] = IntrPipeState {
+            active: true,
+            slot_id: 3,
+            dci: 3,
+            max_packet: 8,
+            ..IntrPipeState::empty()
+        };
+        h.ctrl.intr_pipes[1] = IntrPipeState {
+            active: true,
+            slot_id: 5,
+            dci: 5,
+            max_packet: 8,
+            ..IntrPipeState::empty()
+        };
+
+        #[cfg(feature = "storage")]
+        let (bulk1, bulk2) = {
+            let b1 = plat.alloc_dma_region(1).unwrap();
+            let b2 = plat.alloc_dma_region(1).unwrap();
+            h.ctrl.bulk_pairs[0] = XhciBulkPairState {
+                active: true,
+                dev_addr: 3,
+                slot_id: 3,
+                dma_cpu: b1.cpu_virt as u64,
+                dma_phys: b1.dma_phys,
+                ep_out: XhciBulkEpRing {
+                    ep_num: 1,
+                    dci: 2,
+                    max_packet: 512,
+                    ring_cpu: b1.cpu_virt as u64,
+                    ring_dma: b1.dma_phys,
+                    enqueue: 0,
+                    cycle: true,
+                },
+                ep_in: XhciBulkEpRing {
+                    ep_num: 1,
+                    dci: 3,
+                    max_packet: 512,
+                    ring_cpu: b1.cpu_virt as u64 + 0x400,
+                    ring_dma: b1.dma_phys + 0x400,
+                    enqueue: 0,
+                    cycle: true,
+                },
+                ..XhciBulkPairState::empty()
+            };
+            h.ctrl.bulk_pairs[1] = XhciBulkPairState {
+                active: true,
+                dev_addr: 5,
+                slot_id: 5,
+                dma_cpu: b2.cpu_virt as u64,
+                dma_phys: b2.dma_phys,
+                ep_out: XhciBulkEpRing {
+                    ep_num: 2,
+                    dci: 4,
+                    max_packet: 512,
+                    ring_cpu: b2.cpu_virt as u64,
+                    ring_dma: b2.dma_phys,
+                    enqueue: 0,
+                    cycle: true,
+                },
+                ep_in: XhciBulkEpRing {
+                    ep_num: 2,
+                    dci: 5,
+                    max_packet: 512,
+                    ring_cpu: b2.cpu_virt as u64 + 0x400,
+                    ring_dma: b2.dma_phys + 0x400,
+                    enqueue: 0,
+                    cycle: true,
+                },
+                ..XhciBulkPairState::empty()
+            };
+            plat.inject_stop_transfer_event_for = Some((3, 3));
+            (b1, b2)
+        };
+
+        assert!(h.ctrl.teardown_slot_and_free_dma(0, &mut plat));
+        assert!(!h.ctrl.teardown_slot_and_free_dma(0, &mut plat));
+        assert!(!h.ctrl.teardown_slot_and_free_dma(99, &mut plat));
+
+        assert!(!h.ctrl.slots[0].active);
+        assert!(!h.ctrl.intr_pipes[0].active);
+        assert!(h.ctrl.slots[1].active);
+        assert!(h.ctrl.intr_pipes[1].active);
+        assert!(!plat.hw_slots[3]);
+        assert!(plat.hw_slots[5]);
+        assert_eq!(h.read_dcbaa(0), 0xCAFE_BABE_0000_1000);
+        assert_eq!(h.read_dcbaa(3), 0);
+        assert_eq!(h.read_dcbaa(5), dev2_ctx.dma_phys);
+
+        #[cfg(feature = "storage")]
+        {
+            assert!(!h.ctrl.bulk_pairs[0].active);
+            assert!(h.ctrl.bulk_pairs[1].active);
+            assert_eq!(
+                plat.recorded_cmds,
+                std::vec![
+                    (TRB_TYPE_STOP_ENDPOINT, 3, 3),
+                    (TRB_TYPE_STOP_ENDPOINT, 3, 2),
+                    (TRB_TYPE_STOP_ENDPOINT, 3, 3),
+                    (TRB_TYPE_STOP_ENDPOINT, 3, 1),
+                    (TRB_TYPE_DISABLE_SLOT, 3, 0),
+                ]
+            );
+            assert_eq!(
+                plat.freed_dmas,
+                std::vec![
+                    (bulk1.cpu_virt as u64, bulk1.dma_phys, 1),
+                    (dev1_ctx.cpu_virt as u64, dev1_ctx.dma_phys, 1),
+                    (ep0_1.cpu_virt as u64, ep0_1.dma_phys, 1),
+                ]
+            );
+            assert_eq!(plat.live_pages, 3);
+            let _ = bulk2;
+        }
+        #[cfg(not(feature = "storage"))]
+        {
+            assert_eq!(
+                plat.recorded_cmds,
+                std::vec![
+                    (TRB_TYPE_STOP_ENDPOINT, 3, 3),
+                    (TRB_TYPE_STOP_ENDPOINT, 3, 1),
+                    (TRB_TYPE_DISABLE_SLOT, 3, 0),
+                ]
+            );
+            assert_eq!(
+                plat.freed_dmas,
+                std::vec![
+                    (dev1_ctx.cpu_virt as u64, dev1_ctx.dma_phys, 1),
+                    (ep0_1.cpu_virt as u64, ep0_1.dma_phys, 1),
+                ]
+            );
+            assert_eq!(plat.live_pages, 2);
+        }
+
+        // Restlichen Slot 1 ebenfalls komplett abbauen -> 0 lebende Seiten.
+        assert_eq!(h.ctrl.teardown_all_slots(&mut plat), 1);
+        assert_eq!(h.ctrl.teardown_all_slots(&mut plat), 0);
+        assert_eq!(plat.live_pages, 0);
+        assert_eq!(h.read_dcbaa(5), 0);
+        assert!(!plat.hw_slots[5]);
+    }
+
+    #[test]
+    fn teardown_all_slots_over_120_rescan_cycles_never_exhausts_slots_or_leaks_dma() {
+        let mut h = TestXhciHarness::new();
+        let mut plat = SimXhciPlat::new(h.cmd_base, h.evt_base);
+        h.write_dcbaa(0, 0xDEAD_C0DE_0000_2000);
+
+        // 120 Rescan-Zyklen × 4 Geräte = 480 Slot-Allokationen (weit über MAX_TRACKED_SLOTS = 16).
+        for cycle in 0..120usize {
+            for port in 1..=4u8 {
+                let assigned = h
+                    .ctrl
+                    .assign_hardware_address_routed(
+                        UsbRouteInfo::from_root_port(port),
+                        UsbSpeed::High,
+                        port,
+                        64,
+                        &mut plat,
+                    )
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "Slot-Allokation fehlgeschlagen in Zyklus {cycle} Port {port}: {e:?}"
+                        )
+                    });
+                let slot_id = assigned.expect("xHCI muss Slot-ID liefern");
+                assert_ne!(h.read_dcbaa(slot_id), 0);
+            }
+            assert_eq!(plat.live_pages, 8);
+
+            let hc: &mut dyn UsbHostController = &mut h.ctrl;
+            assert_eq!(hc.teardown_all_slots(&mut plat), 4);
+            assert_eq!(plat.live_pages, 0, "DMA-Leak in Zyklus {cycle}");
+            assert_eq!(hc.teardown_all_slots(&mut plat), 0);
+            for slot_id in 1..=16u8 {
+                assert_eq!(h.read_dcbaa(slot_id), 0);
+                assert!(!plat.hw_slots[slot_id as usize]);
+            }
+        }
+
+        assert_eq!(h.read_dcbaa(0), 0xDEAD_C0DE_0000_2000);
+        assert_eq!(plat.total_allocs, 120 * 4 * 2);
+        assert_eq!(plat.total_frees, plat.total_allocs);
+        let disable_cnt = plat
+            .recorded_cmds
+            .iter()
+            .filter(|&&(t, _, _)| t == TRB_TYPE_DISABLE_SLOT)
+            .count();
+        assert_eq!(disable_cnt, 120 * 4);
+    }
+
+    #[test]
+    fn assign_hardware_address_routed_rolls_back_on_no_slots_dma_and_address_device_failures() {
+        // 1. SW-Slot-Tabelle voll (`free_idx == None`) -> `NoSlots` + `DISABLE_SLOT`.
+        {
+            let mut h = TestXhciHarness::new();
+            let mut plat = SimXhciPlat::new(h.cmd_base, h.evt_base);
+            for i in 0..MAX_TRACKED_SLOTS {
+                h.ctrl.slots[i].active = true;
+                h.ctrl.slots[i].slot_id = (i + 1) as u8;
+                plat.hw_slots[i + 1] = true;
+            }
+            plat.forced_enable_slot_id = Some(17);
+
+            let res = h.ctrl.assign_hardware_address_routed(
+                UsbRouteInfo::from_root_port(1),
+                UsbSpeed::High,
+                1,
+                64,
+                &mut plat,
+            );
+            assert_eq!(res, Err(UsbError::NoSlots));
+            assert!(!plat.hw_slots[17]);
+            assert_eq!(plat.live_pages, 0);
+            assert_eq!(
+                plat.recorded_cmds,
+                std::vec![(TRB_TYPE_ENABLE_SLOT, 0, 0), (TRB_TYPE_DISABLE_SLOT, 17, 0),]
+            );
+        }
+
+        // 2. `ctx_alloc == None` -> `DmaAllocFailed` + `DISABLE_SLOT`.
+        {
+            let mut h = TestXhciHarness::new();
+            let mut plat = SimXhciPlat::new(h.cmd_base, h.evt_base);
+            plat.fail_alloc_on_call = Some(1);
+
+            let res = h.ctrl.assign_hardware_address_routed(
+                UsbRouteInfo::from_root_port(1),
+                UsbSpeed::High,
+                1,
+                64,
+                &mut plat,
+            );
+            assert_eq!(res, Err(UsbError::DmaAllocFailed));
+            assert!(!plat.hw_slots[1]);
+            assert!(!h.ctrl.slots[0].active);
+            assert_eq!(plat.live_pages, 0);
+            assert_eq!(
+                plat.recorded_cmds,
+                std::vec![(TRB_TYPE_ENABLE_SLOT, 0, 0), (TRB_TYPE_DISABLE_SLOT, 1, 0),]
+            );
+        }
+
+        // 3. `ring_alloc == None` -> `DmaAllocFailed` + `DISABLE_SLOT` + `ctx_alloc` freigegeben.
+        {
+            let mut h = TestXhciHarness::new();
+            let mut plat = SimXhciPlat::new(h.cmd_base, h.evt_base);
+            plat.fail_alloc_on_call = Some(2);
+
+            let res = h.ctrl.assign_hardware_address_routed(
+                UsbRouteInfo::from_root_port(1),
+                UsbSpeed::High,
+                1,
+                64,
+                &mut plat,
+            );
+            assert_eq!(res, Err(UsbError::DmaAllocFailed));
+            assert!(!plat.hw_slots[1]);
+            assert!(!h.ctrl.slots[0].active);
+            assert_eq!(plat.total_allocs, 1);
+            assert_eq!(plat.total_frees, 1);
+            assert_eq!(plat.live_pages, 0);
+            assert_eq!(
+                plat.recorded_cmds,
+                std::vec![(TRB_TYPE_ENABLE_SLOT, 0, 0), (TRB_TYPE_DISABLE_SLOT, 1, 0),]
+            );
+        }
+
+        // 4. `ADDRESS_DEVICE` meldet Fehlercode (`!= CC_SUCCESS`) -> `TransactionError` +
+        //    `DISABLE_SLOT` + `DCBAA[slot_id] = 0` + beide DMA-Seiten freigegeben.
+        {
+            let mut h = TestXhciHarness::new();
+            let mut plat = SimXhciPlat::new(h.cmd_base, h.evt_base);
+            plat.addr_dev_cc_override = Some(CC_USB_TX_ERR);
+
+            let res = h.ctrl.assign_hardware_address_routed(
+                UsbRouteInfo::from_root_port(1),
+                UsbSpeed::High,
+                1,
+                64,
+                &mut plat,
+            );
+            assert_eq!(res, Err(UsbError::TransactionError));
+            assert!(!plat.hw_slots[1]);
+            assert!(!h.ctrl.slots[0].active);
+            assert_eq!(h.read_dcbaa(1), 0);
+            assert_eq!(plat.total_allocs, 2);
+            assert_eq!(plat.total_frees, 2);
+            assert_eq!(plat.live_pages, 0);
+            assert_eq!(
+                plat.recorded_cmds,
+                std::vec![
+                    (TRB_TYPE_ENABLE_SLOT, 0, 0),
+                    (TRB_TYPE_ADDRESS_DEVICE, 1, 0),
+                    (TRB_TYPE_DISABLE_SLOT, 1, 0),
+                ]
+            );
+        }
+
+        // 5. `ADDRESS_DEVICE` läuft in Timeout (`Err(Timeout)`), auch Rollback-`DISABLE_SLOT`
+        //    timet out -> Originalfehler `Timeout` bleibt erhalten, DCBAA & DMA sauber bereinigt.
+        {
+            let mut h = TestXhciHarness::new();
+            let mut plat = SimXhciPlat::new(h.cmd_base, h.evt_base);
+            plat.timeout_addr_dev = true;
+            plat.timeout_disable_slot = true;
+
+            let res = h.ctrl.assign_hardware_address_routed(
+                UsbRouteInfo::from_root_port(1),
+                UsbSpeed::High,
+                1,
+                64,
+                &mut plat,
+            );
+            assert_eq!(res, Err(UsbError::Timeout));
+            assert!(!h.ctrl.slots[0].active);
+            assert_eq!(h.read_dcbaa(1), 0);
+            assert_eq!(plat.total_allocs, 2);
+            assert_eq!(plat.total_frees, 2);
+            assert_eq!(plat.live_pages, 0);
+            assert_eq!(
+                plat.recorded_cmds,
+                std::vec![
+                    (TRB_TYPE_ENABLE_SLOT, 0, 0),
+                    (TRB_TYPE_ADDRESS_DEVICE, 1, 0),
+                    (TRB_TYPE_DISABLE_SLOT, 1, 0),
+                ]
+            );
+        }
     }
 }

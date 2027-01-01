@@ -15,11 +15,11 @@ use ferrum_user_rt::hal_plat::UserHalPlatform;
 use ferrum_user_rt::irq_wait::IrqPulseHandle;
 use ferrum_user_rt::pci_proxy::UserPciBus;
 
-use crate::bot::{try_bind_bot_device, BoundBotDevice};
 use crate::hc::{
     alloc_inventory_boxed, ensure_pci_d0_user, format_route_path, init_xhci_boxed, ActiveHc,
     HcEntry, PROGIF_EHCI, PROGIF_OHCI, PROGIF_XHCI,
 };
+use ferrum_usb_drv::bot::{apply_bot_bind_result, try_bind_bot_device, BoundBotDevice};
 use ferrum_usb_drv::hid::{try_bind_keyboard, BoundKeyboard};
 
 pub struct UsbServerState {
@@ -60,7 +60,7 @@ impl UsbServerState {
     pub fn teardown_pipes(&mut self, plat: &mut UserHalPlatform) {
         for old in self.keyboards.drain(..) {
             if let Some(hc) = self.controllers.get_mut(old.hc_idx) {
-                hc.hc.as_ctrl_mut().close_interrupt_pipe(old.pipe);
+                hc.hc.as_ctrl_mut().close_interrupt_pipe(old.pipe, plat);
             }
         }
         for old in self.bot_devs.drain(..) {
@@ -69,6 +69,13 @@ impl UsbServerState {
             }
             plat.free_dma_region(old.bounce_alloc);
             plat.free_dma_region(old.cmd_alloc);
+        }
+    }
+
+    fn teardown_pipes_and_slots(&mut self, plat: &mut UserHalPlatform) {
+        self.teardown_pipes(plat);
+        for entry in &mut self.controllers {
+            entry.hc.as_ctrl_mut().teardown_all_slots(plat);
         }
     }
 
@@ -100,18 +107,19 @@ impl UsbServerState {
 
                 // 2. USB Mass-Storage BOT Bulk-Pair öffnen
                 if self.bot_devs.len() < MAX_USB_BOT_DEVICES {
-                    if let Some(bot_dev) =
-                        try_bind_bot_device(ci, &dev, self.controllers[ci].hc.as_ctrl_mut(), plat)
-                    {
-                        self.bot_devs.push(bot_dev);
-                    }
+                    apply_bot_bind_result(
+                        try_bind_bot_device(ci, &dev, self.controllers[ci].hc.as_ctrl_mut(), plat),
+                        |bot_dev| self.bot_devs.push(bot_dev),
+                        &mut self.bind_fail_count,
+                        &mut self.last_bind_err,
+                    );
                 }
             }
         }
     }
 
     pub fn init_controllers(&mut self, specs: &[UsbCtrlSpecWire], plat: &mut UserHalPlatform) {
-        self.teardown_pipes(plat);
+        self.teardown_pipes_and_slots(plat);
         self.controllers.clear();
         self.next_usb_addr = 1;
 
@@ -223,7 +231,7 @@ impl UsbServerState {
     }
 
     pub fn rescan_all(&mut self, plat: &mut UserHalPlatform) {
-        self.teardown_pipes(plat);
+        self.teardown_pipes_and_slots(plat);
         let mut next_addr = 1u8;
         for entry in &mut self.controllers {
             enumerate_root_ports_into(

@@ -3,8 +3,11 @@
 
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 use core::fmt::Write;
 
+pub mod usb_bot;
 pub mod wprot;
 
 /// Eindeutige Generationen-ID eines registrierten Blockgeräts.

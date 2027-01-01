@@ -2,7 +2,7 @@
 
 use alloc::vec;
 
-use ferrum_common::drv_ipc::OP_USB_BOT_SCSI_CMD;
+use ferrum_common::drv_ipc::{UsbBotScsiFlags, OP_USB_BOT_SCSI_CMD};
 use ferrum_common::uabi::{CAP_DRV_PEER_EP, DRV_XFER_SHMEM_BYTES};
 use ferrum_common::HalPlatform;
 use ferrum_hal_storage::scsi::{
@@ -13,25 +13,21 @@ use ferrum_user_rt::syscall::sys_call_words;
 
 pub struct UsbBotHandle {
     pub bot_idx: u16,
+    pub lun: u8,
     pub info: BlockDeviceInfo,
     pub first_err: Option<FirstStorageError>,
 }
 
-/// Führt eine SCSI-BOT-Transaktion per Ring-3-IPC (`CAP_DRV_PEER_EP` → `usb-drv.elf`) aus.
-pub fn usb_bot_ipc_scsi(
-    usb_shm_ptr: *mut u8,
-    handle: &mut UsbBotHandle,
+/// Kodiert CDB, Länge, Richtung und Ziel-LUN (`Bits 32..39` in `w0`) in `[u64; 5]` für
+/// [`OP_USB_BOT_SCSI_CMD`].
+pub fn pack_bot_scsi_words(
+    handle: &UsbBotHandle,
     cdb: &[u8],
-    data: &mut [u8],
+    data_len: usize,
     dir_in: bool,
-) -> Result<(), StorageError> {
-    if usb_shm_ptr.is_null() || data.len() > DRV_XFER_SHMEM_BYTES || cdb.len() > 16 {
+) -> Result<[u64; 5], StorageError> {
+    if data_len > DRV_XFER_SHMEM_BYTES || cdb.len() > 16 {
         return Err(StorageError::UnalignedBuffer);
-    }
-    if !dir_in && !data.is_empty() {
-        unsafe {
-            core::ptr::copy_nonoverlapping(data.as_ptr(), usb_shm_ptr, data.len());
-        }
     }
     let mut cdb_pad = [0u8; 16];
     cdb_pad[..cdb.len()].copy_from_slice(cdb);
@@ -49,9 +45,39 @@ pub fn usb_bot_ipc_scsi(
         cdb_pad[14],
         cdb_pad[15],
     ]);
-    // Bit 16..23 = dir_in, Bit 24..31 = use_peer_shmem (1 -> usb_storage_mem!)
-    let w0 = (handle.bot_idx as u64) | ((u64::from(dir_in)) << 16) | (1u64 << 24);
-    let words = [w0, data.len() as u64, cdb_lo, cdb_hi, cdb.len() as u64];
+    // Bit 0..15 = bot_idx, Bit 16..23 = dir_in, Bit 24..31 = use_peer_shmem (1 -> usb_storage_mem!),
+    // Bit 32..39 = lun
+    let w0 = UsbBotScsiFlags {
+        bot_idx: handle.bot_idx,
+        dir_in,
+        use_peer: true,
+        lun: handle.lun,
+    }
+    .to_word0();
+    Ok([w0, data_len as u64, cdb_lo, cdb_hi, cdb.len() as u64])
+}
+
+/// Führt eine SCSI-BOT-Transaktion per Ring-3-IPC (`CAP_DRV_PEER_EP` → `usb-drv.elf`) aus.
+///
+/// # Safety
+/// Falls `usb_shm_ptr` nicht null ist, muss er mindestens auf `DRV_XFER_SHMEM_BYTES`
+/// beschreibbare Shared-Memory-Bytes zeigen.
+pub unsafe fn usb_bot_ipc_scsi(
+    usb_shm_ptr: *mut u8,
+    handle: &mut UsbBotHandle,
+    cdb: &[u8],
+    data: &mut [u8],
+    dir_in: bool,
+) -> Result<(), StorageError> {
+    if usb_shm_ptr.is_null() {
+        return Err(StorageError::UnalignedBuffer);
+    }
+    let words = pack_bot_scsi_words(handle, cdb, data.len(), dir_in)?;
+    if !dir_in && !data.is_empty() {
+        unsafe {
+            core::ptr::copy_nonoverlapping(data.as_ptr(), usb_shm_ptr, data.len());
+        }
+    }
     let rep = sys_call_words(CAP_DRV_PEER_EP, OP_USB_BOT_SCSI_CMD, words);
     if rep.status == 0 {
         let residue = rep.words[0];
@@ -117,22 +143,26 @@ impl BlockDevice for UsbBotIpcBorrow<'_> {
             let lba = start_lba + done;
             if lba > u32::MAX as u64 {
                 let cdb = cdb_read16(lba, chunk as u32);
-                usb_bot_ipc_scsi(
-                    self.usb_shm_ptr,
-                    self.handle,
-                    &cdb,
-                    &mut buf[dst_off..dst_off + bytes],
-                    true,
-                )?;
+                unsafe {
+                    usb_bot_ipc_scsi(
+                        self.usb_shm_ptr,
+                        self.handle,
+                        &cdb,
+                        &mut buf[dst_off..dst_off + bytes],
+                        true,
+                    )?;
+                }
             } else {
                 let cdb = cdb_read10(lba as u32, chunk as u16);
-                usb_bot_ipc_scsi(
-                    self.usb_shm_ptr,
-                    self.handle,
-                    &cdb,
-                    &mut buf[dst_off..dst_off + bytes],
-                    true,
-                )?;
+                unsafe {
+                    usb_bot_ipc_scsi(
+                        self.usb_shm_ptr,
+                        self.handle,
+                        &cdb,
+                        &mut buf[dst_off..dst_off + bytes],
+                        true,
+                    )?;
+                }
             }
             done += chunk;
         }
@@ -159,22 +189,26 @@ impl BlockDevice for UsbBotIpcBorrow<'_> {
             let lba = start_lba + done;
             if lba > u32::MAX as u64 {
                 let cdb = cdb_write16(lba, chunk as u32);
-                usb_bot_ipc_scsi(
-                    self.usb_shm_ptr,
-                    self.handle,
-                    &cdb,
-                    &mut tmp[..bytes],
-                    false,
-                )?;
+                unsafe {
+                    usb_bot_ipc_scsi(
+                        self.usb_shm_ptr,
+                        self.handle,
+                        &cdb,
+                        &mut tmp[..bytes],
+                        false,
+                    )?;
+                }
             } else {
                 let cdb = cdb_write10(lba as u32, chunk as u16);
-                usb_bot_ipc_scsi(
-                    self.usb_shm_ptr,
-                    self.handle,
-                    &cdb,
-                    &mut tmp[..bytes],
-                    false,
-                )?;
+                unsafe {
+                    usb_bot_ipc_scsi(
+                        self.usb_shm_ptr,
+                        self.handle,
+                        &cdb,
+                        &mut tmp[..bytes],
+                        false,
+                    )?;
+                }
             }
             done += chunk;
         }
@@ -183,10 +217,58 @@ impl BlockDevice for UsbBotIpcBorrow<'_> {
 
     fn flush(&mut self, _plat: &mut dyn HalPlatform) -> Result<(), StorageError> {
         let cdb = cdb_synchronize_cache10();
-        usb_bot_ipc_scsi(self.usb_shm_ptr, self.handle, &cdb, &mut [], false)
+        unsafe { usb_bot_ipc_scsi(self.usb_shm_ptr, self.handle, &cdb, &mut [], false) }
     }
 
     fn first_error(&self) -> Option<FirstStorageError> {
         self.handle.first_err
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrum_hal_storage::StorageTransport;
+
+    #[test]
+    fn pack_bot_scsi_words_encodes_lun_in_bits_32_to_39() {
+        let handle = UsbBotHandle {
+            bot_idx: 5,
+            lun: 7,
+            info: BlockDeviceInfo {
+                transport: StorageTransport::UsbBot,
+                logical_block_size: 512,
+                physical_block_size: 512,
+                total_blocks: 1024,
+                max_transfer_blocks: 128,
+                removable: true,
+                hw_read_only: false,
+                model: [0; 40],
+                model_len: 0,
+                serial: [0; 20],
+                serial_len: 0,
+            },
+            first_err: None,
+        };
+        let cdb = [0x28u8, 0, 0, 0, 0, 1, 0, 0, 2, 0];
+        let words = pack_bot_scsi_words(&handle, &cdb, 1024, true).expect("pack");
+        let decoded = UsbBotScsiFlags::from_word0(words[0]);
+        assert_eq!(decoded.bot_idx, 5);
+        assert!(decoded.dir_in);
+        assert!(decoded.use_peer);
+        assert_eq!(decoded.lun, 7);
+        assert_eq!((words[0] >> 32) & 0xFF, 7);
+        assert_eq!(words[1], 1024);
+        assert_eq!(words[4], 10);
+
+        // Zu großer Puffer oder zu langer CDB wird abgewiesen.
+        assert_eq!(
+            pack_bot_scsi_words(&handle, &cdb, DRV_XFER_SHMEM_BYTES + 1, true),
+            Err(StorageError::UnalignedBuffer)
+        );
+        assert_eq!(
+            pack_bot_scsi_words(&handle, &[0u8; 17], 0, false),
+            Err(StorageError::UnalignedBuffer)
+        );
     }
 }

@@ -10,7 +10,6 @@
 
 extern crate alloc;
 
-mod bot;
 mod hc;
 mod rpc;
 mod state;

@@ -3,10 +3,10 @@
 use alloc::vec::Vec;
 
 use ferrum_common::drv_ipc::{
-    UsbBotDevWire, UsbCtrlSpecWire, UsbDiagSnapshot, MAX_USB_BOT_DEVICES, MAX_USB_DRV_CONTROLLERS,
-    OP_USB_ACK_IRQ, OP_USB_BOOT_SUMMARY, OP_USB_BOT_LIST, OP_USB_BOT_SCSI_CMD,
-    OP_USB_CHECK_HOTPLUG, OP_USB_DIAG_SNAPSHOT, OP_USB_FORMAT_INFO, OP_USB_INIT_CONTROLLERS,
-    OP_USB_PING, OP_USB_POLL_HID, OP_USB_RESCAN, OP_USB_STATUS,
+    UsbBotDevWire, UsbBotScsiFlags, UsbCtrlSpecWire, UsbDiagSnapshot, MAX_USB_BOT_DEVICES,
+    MAX_USB_DRV_CONTROLLERS, OP_USB_ACK_IRQ, OP_USB_BOOT_SUMMARY, OP_USB_BOT_LIST,
+    OP_USB_BOT_SCSI_CMD, OP_USB_CHECK_HOTPLUG, OP_USB_DIAG_SNAPSHOT, OP_USB_FORMAT_INFO,
+    OP_USB_INIT_CONTROLLERS, OP_USB_PING, OP_USB_POLL_HID, OP_USB_RESCAN, OP_USB_STATUS,
 };
 use ferrum_common::uabi::{
     CAP_DRV_DMA_POOL, CAP_DRV_PEER_SHMEM, CAP_DRV_XFER_SHMEM, DRV_XFER_SHMEM_BYTES,
@@ -17,8 +17,8 @@ use ferrum_user_rt::hal_plat::UserHalPlatform;
 use ferrum_user_rt::irq_wait::IrqPulseHandle;
 use ferrum_user_rt::syscall::{sys_mem_map, sys_recv, sys_reply, sys_yield, MEM_MAP_FLAG_WRITE};
 
-use crate::bot::execute_bot_scsi_rpc;
 use crate::state::UsbServerState;
+use ferrum_usb_drv::bot::{execute_bot_scsi_rpc, BOT_RPC_ERR_INVALID_ARG};
 use ferrum_usb_drv::hid::poll_hid_batch;
 
 const PULSE_USB_IRQ: u64 = 1 << 0;
@@ -279,9 +279,11 @@ pub extern "C" fn drv_main() -> ! {
                 let _ = sys_reply(msg.reply_cap, 0, [count as u64, 0, 0, 0, 0]);
             }
             OP_USB_BOT_SCSI_CMD => {
-                let bot_idx = (msg.words[0] & 0xFFFF) as usize;
-                let dir_in = ((msg.words[0] >> 16) & 0xFF) != 0;
-                let use_peer = ((msg.words[0] >> 24) & 0xFF) != 0;
+                let flags = UsbBotScsiFlags::from_word0(msg.words[0]);
+                let bot_idx = flags.bot_idx as usize;
+                let dir_in = flags.dir_in;
+                let use_peer = flags.use_peer;
+                let lun = flags.lun;
                 let data_len = (msg.words[1] as usize).min(DRV_XFER_SHMEM_BYTES);
                 let mut cdb = [0u8; 16];
                 cdb[0..8].copy_from_slice(&msg.words[2].to_le_bytes());
@@ -290,16 +292,21 @@ pub extern "C" fn drv_main() -> ! {
 
                 let shm_ptr = if use_peer { peer_ptr } else { xfer_ptr };
                 if bot_idx >= state.bot_devs.len() || (data_len > 0 && shm_ptr.is_null()) {
-                    let _ = sys_reply(msg.reply_cap, -3, [0; 5]);
+                    let _ = sys_reply(msg.reply_cap, BOT_RPC_ERR_INVALID_ARG, [0; 5]);
                     continue;
                 }
+                let shm_buf = if data_len > 0 {
+                    unsafe { core::slice::from_raw_parts_mut(shm_ptr, data_len) }
+                } else {
+                    &mut []
+                };
 
                 let (status, words) = execute_bot_scsi_rpc(
                     &mut state.controllers,
                     &mut state.bot_devs[bot_idx],
+                    lun,
                     &cdb[..cdb_len],
-                    shm_ptr,
-                    data_len,
+                    shm_buf,
                     dir_in,
                     &mut plat,
                 );
