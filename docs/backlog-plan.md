@@ -418,7 +418,7 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   auf `prev-lang:kbd`) sowie eine historische Layout-ID-Tabelle ergänzen (`FERRUM_BOOT_ABI_VERSION`-Bump).
 
 ### `P3` – Eingabekomfort
-- [ ] **Komfort-Umlaute, `ß` & `€` auf US-Tastaturen (`Right Fn`/`Opt` + `a/o/u/e`, Ultra-Fast-`ss` → `ß`,
+- [x] **Komfort-Umlaute, `ß` & `€` auf US-Tastaturen (`Right Fn`/`Opt` + `a/o/u/e`, Ultra-Fast-`ss` → `ß`,
   `"A` → `Ä`):** ([#31](https://github.com/stefc/ferrum/issues/31))
   Drei optionale, shell-sichere Eingabewege für die im `GlyphAtlas` bereits gebackenen Zeichen
   (`ä ö ü Ä Ö Ü ß €`) über `Right Option`/`apple_fn`, eng getaktetes Double-Tap-`ss` (`<= 90..120 ms`, nur
