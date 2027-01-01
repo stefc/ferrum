@@ -6,7 +6,7 @@ description: >-
   `Technical Debt`, `Task`), Priority (`Urgent`, `High`, `Medium`, `Low`), and Effort
   (`High`, `Medium`, `Low`), adding the `ready` label once all three are set, notifying the
   caller, and polling every 30 minutes until 1 hour passes with no new unready issues
-  (issues labeled `Refined` count as already triaged).
+  (issues labeled `refined` or `planned` count as already triaged).
 ---
 
 # GitHub Issue Triager & Watcher
@@ -60,8 +60,8 @@ Repo-Dateien ändern.
 
 ## 2. Triage-Durchlauf
 
-Filter: offene Issues **ohne** `ready` und **ohne** `Refined` (`Refined` gilt als bereits triagiert). Pro
-Ticket fehlende Felder ergänzen (Basis: Titel, Body, ggf.
+Filter: offene Issues **ohne** `ready`, **ohne** `refined` und **ohne** `planned` (`refined` und `planned`
+gelten als bereits triagiert). Pro Ticket fehlende Felder ergänzen (Basis: Titel, Body, ggf.
 [`docs/backlog-plan.md`](../../../docs/backlog-plan.md)):
 
 1. **Issue Type** (MCP-Tool `update_issue` falls unterstützt, sonst GraphQL `updateIssue` → `issueTypeId`):
@@ -80,10 +80,10 @@ Ticket fehlende Felder ergänzen (Basis: Titel, Body, ggf.
 
 ## 3. Benachrichtigung & Watcher-Schleife
 
-1. Sobald alle offenen Tickets ohne `ready`/`Refined` bearbeitet sind, kompakte Zusammenfassung per
+1. Sobald alle offenen Tickets ohne `ready`/`refined`/`planned` bearbeitet sind, kompakte Zusammenfassung per
    `send_message` an den Aufrufer senden.
 2. Zähler `consecutive_empty_cycles`: bei bearbeiteten Tickets `= 0`, bei `0` neuen Tickets `+= 1`.
 3. Solange `consecutive_empty_cycles < 2` (< 1 Stunde = `2 × 30 min`):
-   `schedule(DurationSeconds=1800, Prompt="30-Minuten-Check: Suche erneut auf GitHub nach offenen Tickets ohne Label 'ready'.")`
+   `schedule(DurationSeconds=1800, Prompt="30-Minuten-Check: Suche erneut auf GitHub nach offenen Tickets ohne Label 'ready'/'refined'/'planned'.")`
    und Turn ohne weitere Tool-Calls beenden (kein `sleep`).
 4. Bei `consecutive_empty_cycles >= 2`: Watcher beenden und kurze Abschlussmeldung an den Aufrufer senden.

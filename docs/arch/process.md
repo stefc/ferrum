@@ -139,13 +139,13 @@ flowchart TD
   - **Abhängigkeiten:** Übergibt neue Tickets an `github-triager-watcher`; verweist auf `backlog-maintain`,
     `refine`, `research` und `ferrum-tech-debt`.
   - **HITL:** Nutzer formuliert die Aufgabe; Nutzer wählt per Checkbox-Liste (`ask_question`) aus, welche
-    `refined`-Tickets das Label `planned` erhalten.
+    `refined`-Tickets das Label `planned` erhalten (wobei `refined` direkt entfernt wird).
 
 - **`github-triager-watcher`** ([`SKILL.md`](../../.agents/skills/github-triager-watcher/SKILL.md))
-  - **Zweck:** Klassifiziert offene GitHub-Issues ohne `ready` und ohne `Refined` mit `Issue Type`,
-    `Priority` (`Urgent`/`High`/`Medium`/`Low`) und `Effort` (`High`/`Medium`/`Low`) und setzt anschließend
-    das Label `ready`. Überwacht danach per `schedule` alle `30` Minuten neue Tickets, bis `1` Stunde
-    (`2` leere Zyklen) ohne neue unready Issues vergangen ist.
+  - **Zweck:** Klassifiziert offene GitHub-Issues ohne `ready`, ohne `refined` und ohne `planned` mit
+    `Issue Type`, `Priority` (`Urgent`/`High`/`Medium`/`Low`) und `Effort` (`High`/`Medium`/`Low`) und
+    setzt anschließend das Label `ready`. Überwacht danach per `schedule` alle `30` Minuten neue Tickets,
+    bis `1` Stunde (`2` leere Zyklen) ohne neue unready Issues vergangen ist.
   - **Tooling:** Primär MCP-Server `github`; Fallback auf `gh api graphql` für native `issueFields`.
   - **Abhängigkeiten:** Empfängt Tickets aus `product-owner` (oder direkt auf GitHub), liest
     `docs/backlog-plan.md` als Kontext und speist `refine`.
@@ -364,8 +364,10 @@ Die vier Standardabläufe entsprechen den horizontalen Bändern in der
 - **GitHub-Tool-Priorität:** Die neueren Ticket-Skills (`github-triager-watcher`, `refine`,
   `product-owner`) nutzen primär den MCP-Server `github` und fallen nur für native `issueFields`
   (`Priority`, `Effort`) bzw. `issueTypeId` auf `gh api graphql` zurück.
-- **Label-Schreibweise `Refined` vs. `refined`:** `github-triager-watcher` nennt `Refined`, `refine`
-  und `product-owner` nutzen `refined` — GitHub-Labels sind case-insensitive und bezeichnen dasselbe Label.
+- **Label-Schreibweise & Übergang (`refined` → `planned`):** `github-triager-watcher`, `refine` und
+  `product-owner` verwenden durchgängig kleingeschriebenes `refined`; beim Setzen von `planned` entfernt
+  `product-owner` das Label `refined` (`refined` und `planned` gelten für den Triager als bereits
+  bearbeitet).
 - **ABI-Versionshinweis in `ferrum-milestone-kickoff`:**
   [`ferrum-milestone-kickoff`](../../.agents/skills/ferrum-milestone-kickoff/SKILL.md)
   erwähnt im Leitplankentext noch `BootInfo`-ABI v7, maßgeblich für den aktuellen Codebestand ist jedoch

@@ -34,8 +34,8 @@ vorgenommen. Der Plan wird ausschließlich an das jeweilige GitHub-Ticket angeh�
    - Fallback:
      `gh label create refined --repo stefc/ferrum --color "1D76DB" --description "Issue has an attached implementation plan"`
 2. **Offene `ready`-Issues abrufen:**
-   - Alle offenen Issues in `stefc/ferrum` mit Label `ready` (und ohne `refined`) laden — inkl. Nummer,
-     Titel, Body, Labels, `Issue Type`, `Priority` und **`Effort`**.
+   - Alle offenen Issues in `stefc/ferrum` mit Label `ready` (und ohne `refined`/`planned`) laden — inkl.
+     Nummer, Titel, Body, Labels, `Issue Type`, `Priority` und **`Effort`**.
    - Falls `Effort` weder als Label (`effort:low`, `effort:medium`, `effort:high`) noch in der MCP-Antwort
      steht, per `gh api graphql` (`issueFieldValues` → `Effort`) nachladen.
    - Falls keine offenen `ready`-Issues existieren, dies dem Nutzer kurz melden und beenden.
@@ -49,8 +49,8 @@ vielen offenen `ready`-Issues (z. B. > 20) sortiere die neuesten bzw. höchstpri
 in übersichtlichen Blöcken. Beginne erst nach der Auswahl mit der Planung.
 
 *(Falls der Nutzer bereits konkrete Issue-Nummern nennt, z. B. `refine #17, #64`, direkt diese prüfen:
-Tickets, die bereits `Refined` sind, nicht überschreiben sondern melden, und nur die verbleibenden
-`ready`-Tickets ohne erneute Rückfrage planen.)*
+Tickets, die bereits `refined` oder `planned` sind, nicht überschreiben, sondern melden, und nur die
+verbleibenden `ready`-Tickets ohne erneute Rückfrage planen.)*
 
 ## 3. Planung per Gemini-Helium-Subagent (Effort-Mapping)
 

@@ -5,7 +5,7 @@ description: >-
   refine new work items (create new GitHub issues in `stefc/ferrum` in plain language, <= 10
   sentences, with duplicate check and handoff to `github-triager-watcher`), OR to prioritize
   and plan `refined` issues by Priority/Effort quotient via a `Gemini Hydrogen (Low)` subagent,
-  present them as a checkbox list, and label selected tickets `planned`.
+  present them as a checkbox list, remove `refined`, and label selected tickets `planned`.
 ---
 
 # Product Owner (PO)
@@ -40,7 +40,7 @@ Wenn der Nutzer nach `refined`-Tickets bzw. der nächsten Einplanung fragt:
    - Primär MCP-Server `github` nutzen; für `issueFields` (`Priority`, `Effort`) bei Bedarf Fallback über
      `gh api graphql` (`BypassSandbox: true`). Keine Repo-Dateien ändern.
 2. **Offene `refined`-Tickets laden:**
-   - Alle offenen Issues in `stefc/ferrum` mit Label `Refined` / `refined` (und noch ohne Label `planned`)
+   - Alle offenen Issues in `stefc/ferrum` mit Label `refined` (und noch ohne Label `planned`)
      samt `Priority` und `Effort` abrufen.
 3. **Quotient (`Priority / Effort`) berechnen & absteigend sortieren:**
    - **Priority-Wert:** `Urgent = 4`, `High = 3`, `Medium = 2`, `Low = 1` (unbekannt `= 1`)
@@ -53,17 +53,18 @@ Wenn der Nutzer nach `refined`-Tickets bzw. der nächsten Einplanung fragt:
    - Stelle dem Nutzer die sortierte Liste als Mehrfachauswahl-Checkbox-Liste über `ask_question`
      (`is_multi_select: true`) dar — pro Eintrag mit `#<Nr>`, Quotient, `Priority`, `Effort` und Titel
      (z. B. `#73 [2.00 | Medium/Low] [Bug] Bootchart Ausgabe fehlerhaft`).
-5. **Label `planned` & Milestone setzen:**
+5. **Label `planned` setzen, `refined` entfernen & Milestone zuweisen:**
    - Prüfe, ob das Label `planned` in `stefc/ferrum` existiert; falls nicht, anlegen (Farbe `5319E7`,
      Beschreibung `"Issue is planned for upcoming implementation"`).
-   - Setze bei allen vom Nutzer ausgewählten Tickets das Label `planned` (MCP-Server `github` oder
-     Fallback `gh issue edit <N> --repo stefc/ferrum --add-label planned`).
+   - Setze bei allen vom Nutzer ausgewählten Tickets das Label `planned` und entferne gleichzeitig das Label
+     `refined` (MCP-Server `github` oder Fallback
+     `gh issue edit <N> --repo stefc/ferrum --add-label planned --remove-label refined`).
    - Falls ein Ziel-Milestone genannt wurde (z. B. `M14`), diesen direkt mit zuweisen (`--milestone
      "<Titel>"`). **Wichtig bei geschlossenen Milestones** (z. B. Nachtrag auf `M13`): `gh issue edit`
      findet nur offene Milestones — stattdessen `gh api -X PATCH repos/stefc/ferrum/issues/<N> -F
      milestone=<NR>` verwenden.
    - Melde die aktualisierten Tickets kurz zurück und weise bei `ready`-Tickets ohne Plan darauf hin, dass
-     zuvor `/refine` (technischer Plan → `Refined`) nötig ist, falls noch kein Implementierungsplan anhängt.
+     zuvor `/refine` (technischer Plan → `refined`) nötig ist, falls noch kein Implementierungsplan anhängt.
 
 ## 3. Weitere PO-Aufgaben
 
