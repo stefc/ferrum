@@ -61,7 +61,7 @@ auf `rg -n` + enge `read_file`-Fenster wechseln.)*
     `assets/<slug>*.png` in den Worktree übernehmen, damit Plan- und Asset-Links auf `dev` gültig bleiben).
 - **Modus B (Milestone `M<N>`):**
   - Prüfen, ob `docs/planning/M<N>.md` (und ggf. numerisch sortierte `M<N>-phase-*.md`) klare Phasen `1..n`
-    enthält; sonst stoppen und auf `ferrum-milestone-kickoff` verweisen.
+    enthält; sonst stoppen und auf `product-owner` (Teil B: Milestone-Kickoff) verweisen.
   - `.worktrees/implement` nach `git fetch origin dev` auf frischem `origin/dev` anlegen/zurücksetzen;
     strikt **Phase `1..n` nacheinander**
     umsetzen, pro Phase 1 Commit (`feat(m<N>): Phase <k> – <Kurztitel>`) + `send_message` an den Aufrufer.
@@ -143,7 +143,7 @@ nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback 
     `origin/dev` fertig vorgefunden wurde); danach **sequenziell** (nicht parallel!) zuerst
     `git worktree remove <orig>/.worktrees/feature-<N>` und anschließend `git branch -D feature/<slug>`.
   - **Modus B:** `git -C <orig> pull --ff-only origin dev`; auf Wunsch Übergabe an
-    `ferrum-milestone-closeout`.
+    `qa` (Teil B: Milestone-Closeout).
   - **Modus C (Hotfix):** Auf Wunsch Patch-Release-Tag `vX.Y.(Z+1)` auf `release/vX.Y` via `devop`
     sowie **Pflicht-Backport** des reinen Fix-Commits nach `dev` per
     `git -C <orig> cherry-pick -x <fix_commit_sha>` (ohne Patch-Versions-Bump) + Gegenprüfung auf `dev`;

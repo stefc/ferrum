@@ -45,11 +45,12 @@ Haupt-Checkout (`<orig>`):
    `gh run watch`), sowie für schreibende `git`-Befehle (`git push`, `git tag`) auf die CLI mit
    `BypassSandbox: true` zurückfallen.
 
-## 0. Pre-Flight-Checks & Übergang aus `ferrum-milestone-closeout`
+## 0. Pre-Flight-Checks & Übergang aus `qa` (Milestone-Closeout)
 
 Vor dem Start des Releases auf `dev` sicherstellen:
 
-1. **Milestone-Abschluss vollständig:** Der Skill `ferrum-milestone-closeout` ist durchlaufen
+1. **Milestone-Abschluss vollständig:** Der Skill `qa` (Teil B: Milestone-Closeout, ehem.
+   `ferrum-milestone-closeout`) ist durchlaufen
    (`docs/report/milestone-<N>-abschlussbericht.md` vorhanden, `docs/roadmap.md` aktualisiert, alle Gates
    `make check`, `make test`, `make clippy`, `make image-release` inkl. `scripts/check-stack-sizes.py`
    und Core-2-Duo-ISA-Check grün) **und** der GitHub-Actions-`CI`-Lauf auf `dev` ist für den

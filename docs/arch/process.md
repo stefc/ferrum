@@ -1,6 +1,6 @@
 # Entwicklungsprozess, Projekt-Skills & Human-in-the-Loop (ϜerrumΩΣ)
 
-Dieses Dokument beschreibt alle **12 Projekt-Skills** unter [`.agents/skills/`](../../.agents/skills/),
+Dieses Dokument beschreibt alle **10 Projekt-Skills** unter [`.agents/skills/`](../../.agents/skills/),
 ihre **Rollenzuordnung** (`PO`, `Architekt`, `Dev`, `QA`, `Hardware`, `Release`), ihre **GitHub- (`GH`)
 und Git-Operationen (`GIT`)**, ihre gegenseitigen **Abhängigkeiten** sowie die **typischen
 Prozessabläufe** inklusive aller bewussten **Human-in-the-Loop-(HITL)-Stopp-Gates**.
@@ -8,8 +8,7 @@ Prozessabläufe** inklusive aller bewussten **Human-in-the-Loop-(HITL)-Stopp-Gat
 ![Entwicklungsprozess, Projekt-Skills und Human-in-the-Loop](../../assets/ferrum-process-blueprint.png)
 
 > **Hinweis zum globalen Begleit-Skill:** Die Prüf- und Build-Runbooks
-> [`qa`](../../.agents/skills/qa/SKILL.md),
-> [`ferrum-milestone-closeout`](../../.agents/skills/ferrum-milestone-closeout/SKILL.md) und
+> [`qa`](../../.agents/skills/qa/SKILL.md) (inkl. Milestone-Closeout) und
 > [`developer`](../../.agents/skills/developer/SKILL.md) verweisen zusätzlich auf den
 > außerhalb des Repositories installierten Host-Skill `rust-uefi-qemu-testing` (u. a. Rust-Nightly-`PATH`
 > ohne Rustup-Proxy, OVMF-Pfade und `vvfat`-Workarounds auf Linux-Hosts). Er ist kein Bestandteil von
@@ -24,17 +23,17 @@ Nebenrolle, z. B. `architect` als Qualitäts-/Performance-Berater):
 
 | Rolle | Fokus & Verantwortung | Zugeordnete Skills |
 | --- | --- | --- |
-| **Product Owner (PO) & Triage** | Anforderungen als kurze Tickets erfassen, nach `Type`/`Priority`/`Effort` klassifizieren & überwachen, `refined`-Tickets bewerten & einplanen, Backlog-Abgleich | `product-owner`, `backlog-maintain` |
-| **Architekt & Planung** | Cleanroom-Recherche, technische Spezifikationen, Blueprint-Skizzen, Tech-Debt-Audits, Ticket-Refinement und Milestone-Planung | `architect`, `research`, `ferrum-milestone-kickoff` |
+| **Product Owner (PO), Triage & Kickoff** | Anforderungen als kurze Tickets erfassen, nach `Type`/`Priority`/`Effort` klassifizieren & überwachen, `refined`-Tickets bewerten & einplanen, Backlog-Abgleich, Milestone-Kickoff `M<N>` | `product-owner`, `backlog-maintain` |
+| **Architekt & Planung** | Cleanroom-Recherche, technische Spezifikationen, Blueprint-Skizzen, Tech-Debt-Audits und Ticket-Refinement | `architect`, `research` |
 | **Hardware-Engineer** | 1-Loop-Bring-up, `<MODELL>-hardware.yaml`-Audit, `RW1C`/`ZoneDma32Only`-Checklisten, CPU-/SMP-Grenzen (`A1181`–`A1708`), USB-Stick-Diagnose | `ferrum-hardware-bringup` |
 | **Entwickler (Dev)** | Autonome PR-Implementierung in isolierten Git-Worktrees für Einzel-Tickets/Features (Modus A), Milestones `M<N>` (Modus B) und Release-Hotfixes (Modus C) | `developer` |
-| **Qualitätssicherung (QA) & Closeout** | Build-/Stack-/ISA-/Isolations-Prüfungen, QEMU/OVMF-Smoke-Matrix, Ed25519-Tamper-Tests, Milestone-Abschlussbericht, Top-5-Tech-Debt-Audit | `qa`, `ferrum-milestone-closeout` |
+| **Qualitätssicherung (QA) & Closeout** | Build-/Stack-/ISA-/Isolations-Prüfungen, QEMU/OVMF-Smoke-Matrix, Ed25519-Tamper-Tests, Milestone-Abschlussbericht, Top-5-Tech-Debt-Audit | `qa` |
 | **Release-Manager (DevOps)** | `release.yml`-Audit, PR `dev` → `main`, `release/vX.Y`-Push & SemVer-Tag `vX.Y.Z`, Signatur-/Asset-Prüfung, Screenshot, Version-/Icon-Bump | `devop` |
 | **Human in the Loop (HITL)** | Scope-Hoheit, Priorisierung, Plan-Freigaben, Git-Push/Merge-Entscheidungen, PR-Review, Issue-Close und physische MacBook-Hardware-Tests | *(Nutzer / Reviewer)* |
 
 ---
 
-## 2. Gesamtübersicht aller 12 Projekt-Skills
+## 2. Gesamtübersicht der Projekt-Skills (Kern-Pipeline)
 
 Legende der Spalte **GitHub / Git**:
 - **`GH`** = nutzt GitHub (MCP-Server `github` und/oder `gh` CLI für Issues, Labels, PRs, Milestones, CI).
@@ -44,16 +43,18 @@ Legende der Spalte **GitHub / Git**:
 
 | Skill | Trigger | Rolle | GitHub / Git | Modell / Delegation | Worktree / Branch | Hauptartefakte |
 | --- | --- | --- | --- | --- | --- | --- |
-| [`product-owner`](../../.agents/skills/product-owner/SKILL.md) | `/product-owner` | PO & Triage | **`GH`** | `Gemini Hydrogen (Low)` (Anlage, Score & 30-min-Watcher) | *(kein Repo-Edit)* | Neue Issues (`<= 10` S.), `Type`/`Priority`/`Effort`, Label `ready`/`planned` |
+| [`product-owner`](../../.agents/skills/product-owner/SKILL.md) | `/product-owner` / Kickoff `M<N>` | PO, Triage & Kickoff | **`GH + GIT`** | Teil A: `Gemini Hydrogen (Low)` · Teil B: Direkt | Teil A: *(kein Repo-Edit)* · Teil B: `dev` | Neue Issues (`<= 10` S.), `ready`/`planned`, `docs/planning/M<N>.md`, Blueprint-PNG |
 | [`backlog-maintain`](../../.agents/skills/backlog-maintain/SKILL.md) | `/backlog-maintain` | PO / Kurator | **`GH + GIT`** | Direkt | `dev` + `.worktrees/research` (Abgleich) | Bereinigte GitHub-Issues (`stefc/ferrum`) & `docs/roadmap.md` |
 | [`architect`](../../.agents/skills/architect/SKILL.md) | `/architect` / Audit | Architekt (Nebenrolle QA) | **`GH`** | `architect-rust-researcher`: `Gemini Helium (Low\|Medium\|High)` (Teil A) · `Gemini Neon (Low)` (Teil B Audit) | *(Refinement & Audit read-only; Übergabe an PO nach Freigabe)* | 4-S.-Summary + `<details>`-Plan, Tech-Debt-/PERF-/UX-Befund |
 | [`research`](../../.agents/skills/research/SKILL.md) | `/research` (bzw. `/plan`) | Architekt | **`GH + GIT`** | Direkt | `.worktrees/research` (`research`) | `docs/research/<slug>-plan.md`, opt. PNG, Backlog & Issue |
-| [`ferrum-milestone-kickoff`](../../.agents/skills/ferrum-milestone-kickoff/SKILL.md) | Kickoff `M<N>` | Architekt | **`GIT`** | Direkt | `dev` | `docs/planning/M<N>.md`, Phasenpläne, Blueprint-PNG |
 | [`ferrum-hardware-bringup`](../../.agents/skills/ferrum-hardware-bringup/SKILL.md) | Treiber / HW-Debug | Hardware-Engineer | `—` | Querschnitts-Runbook | *(kein eigener Branch)* | HW-Audit, `RW1C`/DMA-Checkliste, USB-Deploy-Regeln |
-| [`developer`](../../.agents/skills/developer/SKILL.md) | `#<N>` / `M<N>` / Hotfix | Dev | **`GH + GIT`** | Implementer-Subagent (`self`) + Aufrufer (§6) | `.worktrees/feature-<N>`, `.worktrees/implement` (`dev`) · `.worktrees/hotfix` (`release/vX.Y`) | 7 Gates, PR + autonome Konflikt-/CI-/Kommentar-Wache (§5), Closeout (§6) |
-| [`qa`](../../.agents/skills/qa/SKILL.md) | Build / QEMU-Test | QA | `—` | Querschnitts-Runbook | *(aktueller Worktree)* | `make test-qemu-smoke` (`13/13`), ISA-/Stack-/Tamper-Checks |
-| [`ferrum-milestone-closeout`](../../.agents/skills/ferrum-milestone-closeout/SKILL.md) | `/ferrum-milestone-closeout` | QA / Closeout | **`GH + GIT`** | Verbindlich `Claude Sonnet (Low)` | `dev` | Abschlussbericht, `docs/topics/vX.Y.Z.md`, Top-5-TD-Issues, GH-Milestone `closed` (`due_on`), CI grün |
+| [`developer`](../../.agents/skills/developer/SKILL.md) | `#<N>` / `M<N>` / Hotfix | Dev | **`GH + GIT`** | Implementer-Subagent (`self`) + Aufrufer (§6) | `.worktrees/feature-<N>`, `.worktrees/implement` (`origin/dev`) · `.worktrees/hotfix` (`release/vX.Y`) | 7 Gates, PR + autonome Konflikt-/CI-/Kommentar-Wache (§5), Closeout (§6) |
+| [`qa`](../../.agents/skills/qa/SKILL.md) | `/qa` / Build / QEMU / Closeout | QA / Closeout | **`GH + GIT`** | Teil A: Querschnitts-Runbook · Teil B: verbindlich `Claude Sonnet (Low)` | `dev` bzw. aktiver Worktree | `make test-qemu-smoke`, ISA-/Stack-/Tamper-Checks, Abschlussbericht, `docs/topics/vX.Y.Z.md`, Top-5-TD-Issues, GH-Milestone `closed` |
 | [`devop`](../../.agents/skills/devop/SKILL.md) | Release / Patch | Release-Manager | **`GH + GIT`** | Verbindlich `Gemini Helium (Low)` | `.worktrees/release` (`dev` → `main` → `release/vX.Y`) | Tag `vX.Y.Z`, Assets, Screenshot, Bump auf `vX.(Y+1).0` |
+
+*(Ergänzende Spezial-Skills unter `.agents/skills/`: [`ceo`](../../.agents/skills/ceo/SKILL.md) für
+Skill-Usage-Reports und [`ferrum-mcp-dev`](../../.agents/skills/ferrum-mcp-dev/SKILL.md) für lokale
+Rust-MCP-Server.)*
 
 ---
 
@@ -66,25 +67,23 @@ verwendeten Systemen markiert: **`[GH]`** (GitHub), **`[GIT]`** (Git-Operationen
 
 ```mermaid
 flowchart TD
-    subgraph PO["PO & Backlog-Steuerung"]
-        PO_SK["product-owner\n[GH]"]
+    subgraph PO["PO, Backlog-Steuerung & Kickoff"]
+        PO_SK["product-owner\n[GH · GIT]\nA: Intake/Triage · B: Kickoff M<N>"]
         BM["backlog-maintain\n[GH · GIT]"]
     end
 
     subgraph ARCH["Architekt & Planung"]
         REF["architect\n[GH]"]
         RES["research\n[GH · GIT]"]
-        KO["ferrum-milestone-kickoff\n[GIT]"]
     end
 
     subgraph DEV["Dev (isolierte Worktrees, immer per PR)"]
         TI["developer\n[GH · GIT]\nA: Ticket/Feature (dev)\nB: Milestone M<N> (dev)\nC: Hotfix (release/vX.Y)"]
     end
 
-    subgraph QAREL["QA, Hardware & Release"]
+    subgraph QAREL["QA, Closeout, Hardware & Release"]
         HW["ferrum-hardware-bringup"]
-        QT["qa"]
-        CO["ferrum-milestone-closeout\n[GH · GIT]"]
+        QT["qa\n[GH · GIT]\nA: Gates · B: Closeout"]
         REL["devop\n[GH · GIT]"]
         EXT["rust-uefi-qemu-testing\n(globaler Host-Skill)"]
     end
@@ -100,21 +99,20 @@ flowchart TD
     RES -.->|"offene Research-Tickets"| BM
     REF -.->|"Audit-Befunde"| BM
     PO_SK -.->|"Ticket-Bestand"| BM
-    BM -.->|"priorisierte Kandidaten"| KO
-    REF -.->|"Top-5-Audit-Raster"| CO
+    BM -.->|"priorisierte Kandidaten"| PO_SK
+    REF -.->|"Top-5-Audit-Raster"| QT
 
     %% Milestone-Zyklus (Modus B) & Hotfix (Modus C)
-    KO -->|"docs/planning/M<N>.md (1..n)"| TI
-    TI -->|"PR -> dev gemergt (Modus B)"| CO
+    PO_SK -->|"docs/planning/M<N>.md (1..n)"| TI
+    TI -->|"PR -> dev gemergt (Modus B)"| QT
     TI -->|"PR -> release/vX.Y + Patch (Modus C)"| REL
-    CO -->|"CI gruen auf dev"| REL
-    REL -->|"Post-Release Bump"| KO
+    QT -->|"CI gruen auf dev"| REL
+    REL -->|"Post-Release Bump"| PO_SK
 
     %% Querschnitts-Abhaengigkeiten
-    HW -.->|"1-Loop-Checkliste"| KO
+    HW -.->|"1-Loop-Checkliste"| PO_SK
     HW -.->|"HW-/DMA-Regeln"| TI
     QT -.->|"7 Pflicht-Gates (A/B/C)"| TI
-    QT -.->|"Release- & Tamper-Checks"| CO
     QT -.->|"Asset- / HW-Checks"| REL
     EXT -.->|"Nightly-PATH / OVMF / vvfat"| QT
 ```
@@ -123,30 +121,34 @@ flowchart TD
 
 ## 4. Detailbeschreibung der Skills nach Rolle
 
-### 4.1 Product Owner (PO) & Triage
+### 4.1 Product Owner (PO), Triage & Milestone-Kickoff
 
 - **`product-owner`** ([`SKILL.md`](../../.agents/skills/product-owner/SKILL.md))
-  - **Zweck:** Übersetzt Nutzeraufgaben in kurze, klare GitHub-Issues in `stefc/ferrum` (`<= 10` Sätze,
-    Duplikat-Check, IST-Abgleich, ohne eigenmächtige Triage), übernimmt anschließend Triage (`Issue Type`,
-    `Priority`, `Effort`, Label `ready`) samt 30-Min.-Watcher (ehem. `github-triager-watcher`) und
-    priorisiert später `refined`-Issues über den Quotienten `Priority / Effort` (`Urgent=4..Low=1` geteilt
-    durch `Low=1..High=3`).
-  - **Delegation:** Ticket-Anlage, Triage/Watcher und Priorisierung/`planned` über
-    **`Gemini Hydrogen (Low)`**.
-  - **Abhängigkeiten:** Übergibt getriagte Tickets (`ready`) an `architect`; verweist auf
-    `backlog-maintain`, `architect` und `research`.
-  - **HITL:** Nutzer formuliert die Aufgabe; Nutzer erhält Triage-/Watcher-Meldungen und wählt per
-    Checkbox-Liste (`ask_question`) aus, welche `refined`-Tickets das Label `planned` erhalten (wobei
-    `refined` direkt entfernt wird).
+  - **Zweck:** Vereint Backlog-Steuerung und Milestone-Start:
+    - **Teil A (§1–§5):** Übersetzt Nutzeraufgaben in kurze GitHub-Issues in `stefc/ferrum` (`<= 10` Sätze,
+      Duplikat-Check, IST-Abgleich), übernimmt Triage (`Issue Type`, `Priority`, `Effort`, Label `ready`)
+      samt 30-Min.-Watcher und priorisiert `refined`-Issues per `Priority / Effort` als `planned`.
+    - **Teil B (§6–§9, ehem. `ferrum-milestone-kickoff`):** Startet den nächsten Milestone `M<N>` auf `dev`
+      (Versionsstand, Roadmap, Vorbericht, `<MODELL>-hardware.yaml`, Feature-Flags pro `kernel.<modell>`),
+      erstellt `docs/planning/M<N>.md`, Einzelphasen `M<N>-phase-<P>-<slug>.md` sowie die
+      Pflicht-Blueprint-PNG unter `assets/m<N>-*.png`.
+  - **Delegation:** Teil A (Ticket-Anlage, Triage/Watcher, Priorisierung/`planned`) über
+    **`Gemini Hydrogen (Low)`**; Teil B (Milestone-Kickoff) direkt unter Einbindung von `rust-analyzer`
+    und `ferrum-hardware-bringup`.
+  - **Abhängigkeiten:** Übergibt getriagte Tickets (`ready`) an `architect`; folgt beim Kickoff auf `devop`
+    (Post-Release-Bump), zieht `ferrum-hardware-bringup` hinzu und übergibt den freigegebenen Plan an
+    `developer` (Modus B).
+  - **HITL:** Nutzer formuliert Aufgaben, wählt per `ask_question` `planned`-Tickets aus und gibt vor dem
+    Commit von `docs/planning/M<N>*.md` offene Scope-/Design-Entscheidungen frei.
 
 - **`backlog-maintain`** ([`SKILL.md`](../../.agents/skills/backlog-maintain/SKILL.md))
   - **Zweck:** Führt den **4-Wege-Hygiene-Abgleich** des GitHub-Backlogs (`stefc/ferrum` — alleinige
     Wahrheit) gegen den Codebestand auf `dev`, `.worktrees/research/docs/research/*.md` und zukünftige
     Milestones in `docs/roadmap.md` durch (Triage-Lücken, Duplikate, bereits gelöste offene Issues,
     Milestone-Verlinkung).
-  - **Abhängigkeiten:** Konsumiert Ergebnisse aus `research`, `product-owner`, `architect` (Tech-Debt) und
-    `ferrum-milestone-closeout`; liefert eine bereinigte GitHub-Planungsbasis für
-    `ferrum-milestone-kickoff`.
+  - **Abhängigkeiten:** Konsumiert Ergebnisse aus `research`, `product-owner` (Teil A), `architect`
+    (Tech-Debt) und `qa` (Teil B: Closeout); liefert eine bereinigte GitHub-Planungsbasis für den
+    Milestone-Kickoff in `product-owner` (Teil B).
   - **HITL:** Code-seitig gelöste, auf GitHub aber noch offene Tickets werden **niemals** ungefragt
     geschlossen, sondern dem Nutzer gemeldet. `git add`/`commit`/`push` für `docs/roadmap.md` erst nach
     expliziter Freigabe.
@@ -166,7 +168,7 @@ flowchart TD
     Übergabe neuer Tickets an `product-owner` bzw. Planungs-Issues erfolgen durch den Aufrufer).
   - **Abhängigkeiten:** Baut für Refinement auf `product-owner` (§3 `ready`) auf, übergibt `refined`-Tickets
     an `product-owner` (§2), liefert Ticket-Layout/Kürze-Regeln für `research` und `backlog-maintain` sowie
-    das Audit-Raster für `ferrum-milestone-closeout`.
+    das Audit-Raster für `qa` (Teil B: Milestone-Closeout).
   - **HITL:** Der Nutzer wählt vorab explizit per `ask_question` (oder Klartext bei Einzelticket), welche
     `ready`-Tickets geplant werden dürfen; neue Tickets werden erst nach Zustimmung über `product-owner`
     auf GitHub angelegt.
@@ -181,17 +183,6 @@ flowchart TD
   - **HITL:** Nutzer gibt Thema bzw. `/plan`-Entwurf frei; `git push` nach `origin/research` erfolgt nur auf
     Nutzerwunsch.
 
-- **`ferrum-milestone-kickoff`** ([`SKILL.md`](../../.agents/skills/ferrum-milestone-kickoff/SKILL.md))
-  - **Zweck:** Startet den nächsten Milestone `M<N>` auf `dev`: prüft Versionsstand/Roadmap/Vorbericht,
-    wertet `<MODELL>-hardware.yaml` und Feature-Flags pro `kernel.<modell>` aus, erstellt den Master-Plan
-    `docs/planning/M<N>.md`, Einzelphasen `M<N>-phase-<P>-<slug>.md` und mindestens eine Pflicht-Blueprint-PNG
-    unter `assets/m<N>-*.png`.
-  - **Abhängigkeiten:** Folgt auf `devop` (Post-Release-Bump), zieht bei
-    Treiber-/PCI-/DMA-Milestones `ferrum-hardware-bringup` hinzu und übergibt den freigegebenen Plan an
-    `implement`.
-  - **HITL:** Offene Scope-/Design-Fragen klären und **explizite Plan-Freigabe** einholen, bevor
-    `docs/planning/M<N>*.md` committet und Phase 1 gestartet wird.
-
 ### 4.3 Hardware-Engineer
 
 - **`ferrum-hardware-bringup`** ([`SKILL.md`](../../.agents/skills/ferrum-hardware-bringup/SKILL.md))
@@ -200,8 +191,8 @@ flowchart TD
     `ZoneDma32Only` (`< 4 GiB`), `64-B`-Cacheline-Alignment, `RW1C`-Masken-Builder, Linux-Quirk-Abgleich,
     CPU-/HT-/SMP-Grenzen, Ring-3-Total-Isolation, On-Screen-Flight-Recorder (First-Error-Freeze) und
     verifizierter `FERRUMOS`-USB-Stick-Deploy.
-  - **Abhängigkeiten:** Pflicht-/Fachlektüre für `ferrum-milestone-kickoff`, `developer` und `hotfix`; nutzt
-    QEMU-Topologien aus `qa`.
+  - **Abhängigkeiten:** Pflicht-/Fachlektüre für `product-owner` (Teil B: Milestone-Kickoff), `developer`
+    und `hotfix`; nutzt QEMU-Topologien aus `qa`.
   - **HITL:** Physisches Stecken, Booten und Beobachten echter MacBooks (`A1181`–`A1502`) via
     `FERRUMOS`-USB-Stick.
 
@@ -220,36 +211,34 @@ flowchart TD
     per `gh event listen` (`15`-min-Timeout) autonom konfliktfrei, grün und beantwortet/bearbeitet neue
     PR-/Review-Kommentare bis zum Merge. Der Aufrufer (§6) wartet den Merge ab, schließt ggf. das Issue,
     übernimmt bei Hotfix den Backport nach `dev` und räumt Worktree + Branch auf.
-  - **Abhängigkeiten:** Nutzt Pläne aus `research`, `architect`, `product-owner` bzw.
-    `ferrum-milestone-kickoff` sowie `ferrum-hardware-bringup` und `qa`; übergibt nach
-    Milestone-PR-Merge an `ferrum-milestone-closeout` bzw. bei Hotfix an `devop`.
+  - **Abhängigkeiten:** Nutzt Pläne aus `research`, `architect`, `product-owner` (inkl. Teil B:
+    Milestone-Kickoff) sowie `ferrum-hardware-bringup` und `qa`; übergibt nach Milestone-PR-Merge an `qa`
+    (Teil B: Milestone-Closeout) bzw. bei Hotfix an `devop`.
   - **HITL:** Nutzer beauftragt `#<N>`, `M<N>` oder Hotfix; **PR-Review & Merge** erfolgen auf GitHub.
     Stoppt nur bei fachlich widersprüchlichen Konflikten/Kommentaren oder `3×` gleicher roter CI.
 
 ### 4.5 Qualitätssicherung (QA) & Closeout
 
 - **`qa`** ([`SKILL.md`](../../.agents/skills/qa/SKILL.md))
-  - **Zweck:** Zentrales Verifikations-Runbook für Dual-EFI-/Kernel-Builds, `kernel.ld`-Rebuilds,
-    Host-Clippy (`--lib`), GPT/FAT32-Images, Intel-HDA-/MacBook-Audio-Quirks (`A1181`–`A1502`),
-    `.VolumeIcon.icns`/`.disk_label*`, `boot.log`/`<MODELL>-hardware.yaml`, `check-stack-sizes.py`,
-    Ed25519-`FRLZ4K v2`- und Utility-Tamper-Tests, Dual-Partition-`FAT32`+`exFAT`-Tests, ISA-Gates sowie
-    `make test-qemu-smoke` (`10/10` inkl. High-RAM `5G` und HT `-smp 4`).
-  - **Abhängigkeiten:** Baut auf dem globalen Host-Skill `rust-uefi-qemu-testing` auf; wird von allen
-    Dev-, Closeout-, Hardware- und Release-Skills genutzt.
-  - **HITL:** Auswertung echter Hardware-Logs (z. B. Retina `height >= 1200`) auf dem `FERRUMOS`-Stick.
-
-- **`ferrum-milestone-closeout`** ([`SKILL.md`](../../.agents/skills/ferrum-milestone-closeout/SKILL.md))
-  - **Zweck:** Schließt einen Milestone auf `dev` sauber ab: Qualitäts-/Stack-/ISA-/Isolations-/QEMU-Gates,
-    ehrlicher Hardware-Status (inkl. read-only Auslesen beider Partitionen des `FERRUMOS`-Sticks samt
-    `unmount`), **Top-5-Tech-Debt-Audit** (direkt als GitHub-Issues `Technical Debt`, Abgleich abgeschlossener
-    Milestone-Issues auf GitHub), `docs/report/milestone-<N>-abschlussbericht.md`, `docs/topics/vX.Y.Z.md`,
-    `docs/roadmap.md`-Update, GitHub-Milestone `closed` + `due_on = heute`, Commit/Push auf `dev` und
-    **Pflicht-Gate: grüner CI-Lauf auf `dev`**.
-  - **Delegation:** Verbindlich Subagent **`Claude Sonnet (Low)`**.
-  - **Abhängigkeiten:** Folgt auf `developer` (Modus B), nutzt `qa` und übergibt an
+  - **Zweck:** Vereint Build-/QEMU-Verifikation und den Milestone-Abschluss auf `dev`:
+    - **Teil A (§1–§8):** Zentrales Verifikations-Runbook für Dual-EFI-/Kernel-Builds, `kernel.ld`-Rebuilds,
+      Host-Clippy (`--lib`), GPT/FAT32-Images, Intel-HDA-/MacBook-Audio-Quirks (`A1181`–`A1502`),
+      `.VolumeIcon.icns`/`.disk_label*`, `boot.log`/`<MODELL>-hardware.yaml`, `check-stack-sizes.py`,
+      Ed25519-`FRLZ4K v2`- und Utility-Tamper-Tests, Dual-Partition-`FAT32`+`exFAT`-Tests, ISA-Gates sowie
+      `make test-qemu-smoke`.
+    - **Teil B (§9–§15, ehem. `ferrum-milestone-closeout`):** Schließt einen Milestone auf `dev` sauber ab:
+      Qualitäts-/Stack-/ISA-/Isolations-/QEMU-Gates, ehrlicher Hardware-Status (inkl. read-only Auslesen
+      beider Partitionen des `FERRUMOS`-Sticks samt `unmount`), **Top-5-Tech-Debt-Audit** (direkt als
+      GitHub-Issues `Technical Debt`), `docs/report/milestone-<N>-abschlussbericht.md`,
+      `docs/topics/vX.Y.Z.md`, `docs/roadmap.md`-Update, GitHub-Milestone `closed` + `due_on = heute`,
+      Commit/Push auf `dev` und **Pflicht-Gate: grüner CI-Lauf auf `dev`**.
+  - **Delegation:** Teil A direkt als Querschnitts-Runbook; Teil B (Milestone-Closeout) verbindlich über
+    Subagent **`Claude Sonnet (Low)`**.
+  - **Abhängigkeiten:** Baut in Teil A auf dem globalen Host-Skill `rust-uefi-qemu-testing` auf und wird von
+    allen Dev-, Hardware- und Release-Skills genutzt; Teil B folgt auf `developer` (Modus B) und übergibt an
     `devop`.
-  - **HITL:** Rückfrage, falls `Claude Sonnet (Low)` nicht verfügbar ist; kein eigenmächtiger Sprung in den
-    nächsten Milestone; Release erst auf Nutzerwunsch.
+  - **HITL:** Auswertung echter Hardware-Logs (`A1181`–`A1502`) auf dem `FERRUMOS`-Stick; Rückfrage bei
+    Closeout nur, falls `Claude Sonnet (Low)` nicht verfügbar ist; Release erst auf Nutzerwunsch.
 
 ### 4.6 Release-Manager (DevOps)
 
@@ -259,9 +248,8 @@ flowchart TD
     `.github/workflows/release.yml` mit `REQUIRE_SIGNED=1` → Tag `vX.Y.Z`), Asset-/Checksum-/Signatur-Prüfung
     (`verify-ferrum.py`), QEMU-Screenshot + Release-Notes, Post-Release-Sync des `FERRUMOS`-USB-Sticks sowie
     Versions- & Icon-Farb-Bump auf `dev` für `vX.(Y+1).0`.
-  - **Abhängigkeiten:** Folgt auf `ferrum-milestone-closeout` (Minor-/Milestone-Release) oder `hotfix`
-    (Patch-Release `vX.Y.(Z+1)` auf demselben `release/vX.Y`-Branch); bereitet den nächsten
-    `ferrum-milestone-kickoff` vor.
+  - **Abhängigkeiten:** Folgt auf `qa` (Teil B: Milestone-Closeout) oder `developer` (Modus C: Hotfix);
+    bereitet den nächsten Milestone-Kickoff (`product-owner` Teil B) vor.
   - **HITL:** Rücksprache vor `git merge -s ours` bei Squash-Merge-Konflikten auf `main`; physischer
     USB-Stick-Sync; expliziter Start/Freigabe des Releases.
 
@@ -297,17 +285,17 @@ Die vier Standardabläufe entsprechen den horizontalen Bändern in der
       code-gelöster Issues frei.
 
 3. **Milestone-Zyklus (`M<N>`)**
-   1. `ferrum-milestone-kickoff` (+ `ferrum-hardware-bringup`) erstellt `docs/planning/M<N>.md`,
+   1. `product-owner` (Teil B: Kickoff) + `ferrum-hardware-bringup` erstellen `docs/planning/M<N>.md`,
       Phasenpläne `1..n` und Blueprint-PNG.
    2. *Mensch (`HITL`):* Klärt offene Scope-Fragen und gibt den Plan vor Commit / Phase 1 frei.
    3. `developer` (Modus B) setzt alle Phasen `1..n` autonom in `.worktrees/implement` um
       (1 Commit/Phase, Zwischenmeldungen, 7 Pflicht-Gates) und öffnet einen PR gegen `dev` (inkl. §5
       Konflikt-/CI-/Kommentar-Wache).
    4. *Mensch (`HITL`):* Reviewt und mergt den Milestone-PR auf GitHub.
-   5. `ferrum-milestone-closeout` (`Claude Sonnet Low`) führt alle Gates aus, liest ggf. den
-      `FERRUMOS`-Stick aus, legt Top-5-Tech-Debt-Issues an, streicht erledigte Backlog-Einträge ersatzlos,
-      schreibt Abschlussbericht + `docs/topics/vX.Y.Z.md`, schließt den GitHub-Milestone (`due_on = heute`)
-      und prüft **grüne CI auf `dev`**.
+   5. `qa` (Teil B: Closeout, `Claude Sonnet Low`) führt alle Gates aus, liest ggf. den
+      `FERRUMOS`-Stick aus, legt Top-5-Tech-Debt-Issues an, schreibt Abschlussbericht +
+      `docs/topics/vX.Y.Z.md`, schließt den GitHub-Milestone (`due_on = heute`) und prüft **grüne CI auf
+      `dev`**.
    6. `devop` mergt `dev` → `main`, pusht `release/vX.Y`, verifiziert Tag `vX.Y.Z` +
       Signaturen, erstellt QEMU-Screenshot + Release-Notes und bumpt `dev` auf `vX.(Y+1).0`.
    7. *Mensch (`HITL`):* Löst das Release aus, synchronisiert bzw. bootet echte MacBooks (`A1181`–`A1502`).
@@ -339,9 +327,9 @@ Die vier Standardabläufe entsprechen den horizontalen Bändern in der
 
 | Pfad | Branch-Schema | Skill(s) | Besonderheit |
 | --- | --- | --- | --- |
-| `<repo>` (Haupt-Checkout) | `dev` | `ferrum-milestone-kickoff`, `ferrum-milestone-closeout`, `backlog-maintain` | Integrations-Branch; `.worktrees/` steht lokal in `.git/info/exclude` |
+| `<repo>` (Haupt-Checkout) | `dev` | `product-owner` (Kickoff), `qa` (Closeout), `backlog-maintain` | Integrations-Branch; `.worktrees/` steht lokal in `.git/info/exclude` |
 | `.worktrees/research` | `research` | `research` (gelesen von `backlog-maintain`, `developer`) | **Kein** destruktiver `reset --hard dev` (enthält langlebige Planungs-Commits) |
-| `.worktrees/implement` | `implement` | `developer` (Modus B) | Wird zu Beginn frisch auf `dev` zurückgesetzt (`target/` bleibt erhalten) |
+| `.worktrees/implement` | `implement` | `developer` (Modus B) | Wird zu Beginn frisch auf `origin/dev` zurückgesetzt (`target/` bleibt erhalten) |
 | `.worktrees/feature-<N>` | `feature/<slug>` | `developer` (Modus A) | Ein eigener Worktree pro Ticket/Feature für parallele PRs; nach Merge entfernt |
 | `.worktrees/hotfix` | `hotfix/<slug>` | `developer` (Modus C) | Ab `origin/release/vX.Y` (Altbestand: `release/vX.Y.Z`), PR gegen `release/vX.Y` |
 | `.worktrees/release` | detached / `release/vX.Y` | `devop` | Isolierter Release-Worktree (`Gemini Helium Low`), tastet Haupt-Checkout `dev` nicht an |
@@ -355,10 +343,6 @@ Die vier Standardabläufe entsprechen den horizontalen Bändern in der
   `product-owner` verwenden durchgängig kleingeschriebenes `refined`; beim Setzen von `planned` entfernt
   `product-owner` das Label `refined` (`refined` und `planned` gelten für die Triage als bereits
   bearbeitet).
-- **ABI-Versionshinweis in `ferrum-milestone-kickoff`:**
-  [`ferrum-milestone-kickoff`](../../.agents/skills/ferrum-milestone-kickoff/SKILL.md)
-  erwähnt im Leitplankentext noch `BootInfo`-ABI v7, maßgeblich für den aktuellen Codebestand ist jedoch
-  [`AGENTS.md`](../../AGENTS.md) (`FERRUM_BOOT_ABI_VERSION = 8`, `400 B`).
 - **Release-Branch-Konvention:** Alle neuen Releases nutzen zweistellige Branches (`release/vX.Y`);
   Hotfixes landen auf demselben Branch und erhalten das Patch-Tag `vX.Y.(Z+1)`. Historische dreistellige
   Branches (`release/v0.1.0`..`release/v0.11.0`) bleiben unverändert.
