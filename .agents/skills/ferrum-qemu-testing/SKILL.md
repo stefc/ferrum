@@ -179,6 +179,10 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.txt | head -n 40
 
 ## 8. Verifikations-Gates
 
+- *(MCP-Shortcut: Bei verbundenem Server `ferrum-build-elf` prüfen `cargo_gate`, `elf_stack_audit`,
+  `elf_isa_and_irq_audit` und `elf_section_top` die nachfolgenden Build-, Stack-, ISA-,
+  Treiber-Isolations- und Zero-SIMD-IRQ-Checks direkt In-Process; bei Bedarf bleiben
+  `scripts/check-*.py` als Fallback nutzbar.)*
 - Bei Audio-Änderungen: `CORB rp == wp == RIRB wp`, keine Underruns (`ur=0`), nicht-triviale
   Roh-PCM-Samples ohne Clipping (`peak <= 32767`, beim Ring-DMA z. B. `ring_repeats=0`,
   `block_repeats=0`).

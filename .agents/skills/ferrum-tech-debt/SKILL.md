@@ -43,7 +43,8 @@ vermeiden. Untersuche den aktuellen Codebestand gezielt entlang dieser fünf Fer
    - Tote Cargo-Features, verwaiste `targets/*.json`, `TODO`/`FIXME` oder pauschale
      `#[allow(dead_code, clippy::all)]`-Attribute.
 2. **Stack-, `.bss`- & Speicher-Disziplin:**
-   - `python3 scripts/check-stack-sizes.py` prüfen: Einzelframes nahe der `2.048-B`-Grenze,
+   - MCP `ferrum-build-elf` (`elf_stack_audit`, `elf_section_top`) bzw. fallbackweise
+     `python3 scripts/check-stack-sizes.py` prüfen: Einzelframes nahe der `2.048-B`-Grenze,
      `kernel_main` (`<= 1.536 B`) und tiefe Aufrufketten gegen den `16-KiB`-Kernel-Stack.
    - Große `static mut`-Puffer in `.bss`, mögliche `alloc_zeroed`-Niche-Fallen bei `Option<Enum>`
      sowie fehlende Seiten-/Slot-/Pipe-Freigaben bei Hotplug, Rescan oder Fehler-Rollbacks.
@@ -51,8 +52,10 @@ vermeiden. Untersuche den aktuellen Codebestand gezielt entlang dieser fünf Fer
    - Rohe Read-Modify-Write-Zugriffe auf `RW1C`/`RW1CS`-Register, fehlende `64-B`-Cacheline-Isolation
      oder fehlende `64-Bit`-Deskriptor-Pfade (`AC64`),
    - `VT-d`-/IOMMU-Sicherheit auf `A1502` (`GSTS.TES`), blockierendes Polling statt MSI/MSI-X,
-   - Core-2-Duo-ISA-Reinheit (`0` AVX/SSE4.1 in `BOOTIA32.EFI` & `kernel.a1181`) und strikte
-     `0-B`-Feature-Isolation ausgeschlossener Treiber pro `kernel.<modell>`.
+   - Core-2-Duo-ISA-Reinheit (`0` AVX/SSE4.1 in `BOOTIA32.EFI` & `kernel.a1181`), Zero-SIMD-IRQ-Fastpaths
+     und strikte `0-B`-Feature-Isolation ausgeschlossener Treiber pro `kernel.<modell>` (per MCP
+     `elf_isa_and_irq_audit` oder Fallback `scripts/check-isa-gates.py` &
+     `scripts/check-driver-isolation.py --strict`).
 4. **Doku- & Release-Drift:**
    - Abweichungen zwischen Implementierung und `README.md`, `docs/arch/architecture.md`,
      `docs/spec/NVRAM_SPEC.md`, `docs/roadmap.md` oder `.github/workflows/*.yml`.
