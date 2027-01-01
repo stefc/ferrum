@@ -12,12 +12,14 @@ use ferrum_hal_usb::{UsbControllerKind, UsbHostController};
 use ferrum_user_rt::hal_plat::UserHalPlatform;
 use ferrum_user_rt::pci_proxy::UserPciBus;
 
-pub use ferrum_usb_drv::{format_route_path, PROGIF_EHCI, PROGIF_OHCI, PROGIF_XHCI};
+pub use crate::{format_route_path, PROGIF_EHCI, PROGIF_OHCI, PROGIF_XHCI};
 
 pub enum ActiveHc {
     Xhci(Box<XhciController>),
     Ehci(Box<EhciController>),
     Ohci(Box<OhciController>),
+    #[cfg(test)]
+    Mock(Box<dyn UsbHostController>),
 }
 
 impl ActiveHc {
@@ -26,6 +28,8 @@ impl ActiveHc {
             Self::Xhci(c) => c.as_ref(),
             Self::Ehci(c) => c.as_ref(),
             Self::Ohci(c) => c.as_ref(),
+            #[cfg(test)]
+            Self::Mock(c) => c.as_ref(),
         }
     }
 
@@ -34,6 +38,8 @@ impl ActiveHc {
             Self::Xhci(c) => c.as_mut(),
             Self::Ehci(c) => c.as_mut(),
             Self::Ohci(c) => c.as_mut(),
+            #[cfg(test)]
+            Self::Mock(c) => c.as_mut(),
         }
     }
 }
@@ -46,7 +52,7 @@ pub struct HcEntry {
     pub last_root_conn_mask: u32,
 }
 
-impl ferrum_usb_drv::hid::UsbControllerSlot for HcEntry {
+impl crate::hid::UsbControllerSlot for HcEntry {
     fn as_ctrl_mut(&mut self) -> &mut dyn UsbHostController {
         self.hc.as_ctrl_mut()
     }

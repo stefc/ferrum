@@ -17,9 +17,9 @@ use ferrum_user_rt::hal_plat::UserHalPlatform;
 use ferrum_user_rt::irq_wait::IrqPulseHandle;
 use ferrum_user_rt::syscall::{sys_mem_map, sys_recv, sys_reply, sys_yield, MEM_MAP_FLAG_WRITE};
 
-use crate::state::UsbServerState;
 use ferrum_usb_drv::bot::{execute_bot_scsi_rpc, BOT_RPC_ERR_INVALID_ARG};
 use ferrum_usb_drv::hid::poll_hid_batch;
+use ferrum_usb_drv::state::UsbServerState;
 
 const PULSE_USB_IRQ: u64 = 1 << 0;
 const PULSE_USB_TICK: u64 = 1 << 1;

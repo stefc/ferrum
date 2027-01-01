@@ -3,8 +3,12 @@
 
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 pub mod bot;
+pub mod hc;
 pub mod hid;
+pub mod state;
 
 use core::fmt::Write;
 

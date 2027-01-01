@@ -10,9 +10,7 @@
 
 extern crate alloc;
 
-mod hc;
 mod rpc;
-mod state;
 
 use core::panic::PanicInfo;
 
