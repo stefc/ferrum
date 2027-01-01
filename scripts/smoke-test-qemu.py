@@ -368,6 +368,158 @@ def prepare_gpt_test_disk(out_img: Path) -> None:
     out_img.write_bytes(buf)
 
 
+def prepare_multi_image_usb_disk(src_img: Path, out_img: Path) -> int:
+    """Erstellt eine 3-Partitionen-Multi-Image-GPT-USB-Disk (`p1`=Dummy-ESP, `p2`=FerrumOS, `p3`=exFAT).
+
+    Liefert die erwartete Start-LBA von Partition 2 (`p2_start`).
+    """
+    import zlib
+
+    mkfs_fat = shutil.which("mkfs.fat")
+    mcopy = shutil.which("mcopy")
+    mkfs_exfat = shutil.which("mkfs.exfat")
+    if not mkfs_fat or not mcopy or not mkfs_exfat:
+        raise RuntimeError(
+            "mkfs.fat/mcopy/mkfs.exfat fehlen — Multi-Image-USB-Smoke-Case benötigt dosfstools, mtools, exfatprogs"
+        )
+
+    with open(src_img, "rb") as sf:
+        sf.seek(512)
+        src_hdr = sf.read(92)
+        if len(src_hdr) < 92 or src_hdr[:8] != b"EFI PART":
+            raise RuntimeError(f"Ungültiger GPT-Header in {src_img}")
+        src_part_lba = struct.unpack_from("<Q", src_hdr, 72)[0]
+        src_entry_sz = struct.unpack_from("<I", src_hdr, 84)[0]
+        sf.seek(src_part_lba * 512)
+        src_p1 = sf.read(src_entry_sz)
+        esp_first_lba, esp_last_lba = struct.unpack_from("<QQ", src_p1, 32)
+        esp_blocks = esp_last_lba - esp_first_lba + 1
+        sf.seek(esp_first_lba * 512)
+        esp_bytes = sf.read(esp_blocks * 512)
+        if len(esp_bytes) != esp_blocks * 512:
+            raise RuntimeError(f"Unvollständige ESP in {src_img}")
+
+    p1_blocks = 40 * 2048  # 40 MiB (>= 65525 Sektoren für gültiges FAT32)
+    p1_start = 2048
+    p1_end = p1_start + p1_blocks - 1
+    p2_start = ((p1_end + 1 + 2047) // 2048) * 2048
+    p2_end = p2_start + esp_blocks - 1
+    p3_blocks = 32 * 2048
+    p3_start = ((p2_end + 1 + 2047) // 2048) * 2048
+    p3_end = p3_start + p3_blocks - 1
+    total_sectors = (((p3_end + 1 + 2047) // 2048) + 1) * 2048
+    last_lba = total_sectors - 1
+    first_usable = 34
+    last_usable = total_sectors - 34
+
+    buf = bytearray(total_sectors * 512)
+    struct.pack_into(
+        "<BBBBBBBBII",
+        buf,
+        446,
+        0x00,
+        0x00,
+        0x02,
+        0x00,
+        0xEE,
+        0xFF,
+        0xFF,
+        0xFF,
+        1,
+        min(0xFFFF_FFFF, last_lba),
+    )
+    buf[510] = 0x55
+    buf[511] = 0xAA
+
+    with tempfile.TemporaryDirectory(prefix="ferrum-multi-smoke-") as td:
+        tdir = Path(td)
+        p1_img = tdir / "p1-dummy.fat32"
+        p1_img.write_bytes(b"\x00" * (p1_blocks * 512))
+        subprocess.run(
+            [mkfs_fat, "-F", "32", "-s", "1", "-n", "FERRUMOS", str(p1_img)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        dummy_txt = tdir / "FERRUM.TXT"
+        dummy_txt.write_text("FerrumOS Version: 0.1.0-dummy\n", encoding="ascii")
+        subprocess.run(
+            [mcopy, "-o", "-i", str(p1_img), str(dummy_txt), "::/FERRUM.TXT"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        p3_img = tdir / "p3-data.exfat"
+        p3_img.write_bytes(b"\x00" * (p3_blocks * 512))
+        subprocess.run(
+            [mkfs_exfat, "-L", "FERRUM-DATA", str(p3_img)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        buf[p1_start * 512 : (p1_end + 1) * 512] = p1_img.read_bytes()
+        buf[p2_start * 512 : (p2_end + 1) * 512] = esp_bytes
+        buf[p3_start * 512 : (p3_end + 1) * 512] = p3_img.read_bytes()
+
+    entries = bytearray(128 * 128)
+    efi_guid = _gpt_guid_bytes("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
+    ferrum_test_guid = _gpt_guid_bytes("A4197816-64AD-4D16-B3AA-F80000000001")
+
+    def write_entry(
+        idx: int, type_guid: bytes, uniq_tag: int, start_lba: int, end_lba: int, name: str
+    ) -> None:
+        off = idx * 128
+        entries[off : off + 16] = type_guid
+        entries[off + 16 : off + 32] = struct.pack(
+            "<QQ", 0x9090_0000_0000_0000 | uniq_tag, 0xF014_0000_0000_0000 | uniq_tag
+        )
+        struct.pack_into("<QQQ", entries, off + 32, start_lba, end_lba, 0)
+        name_u16 = name.encode("utf-16le")[:72]
+        entries[off + 56 : off + 56 + len(name_u16)] = name_u16
+
+    write_entry(0, efi_guid, 1, p1_start, p1_end, "Ferrum-v0.1.0-Dummy")
+    write_entry(1, efi_guid, 2, p2_start, p2_end, "Ferrum-v0.14.0")
+    write_entry(2, ferrum_test_guid, 3, p3_start, p3_end, "FERRUM-TEST")
+    entries_crc = zlib.crc32(entries) & 0xFFFF_FFFF
+
+    disk_guid = _gpt_guid_bytes("A4197816-64AD-4D16-B3AA-F80000000090")
+
+    def make_hdr(cur_lba: int, bak_lba: int, part_lba: int) -> bytes:
+        h = bytearray(92)
+        struct.pack_into(
+            "<8sIIIIQQQQ16sQIII",
+            h,
+            0,
+            b"EFI PART",
+            0x0001_0000,
+            92,
+            0,
+            0,
+            cur_lba,
+            bak_lba,
+            first_usable,
+            last_usable,
+            disk_guid,
+            part_lba,
+            128,
+            128,
+            entries_crc,
+        )
+        hcrc = zlib.crc32(h) & 0xFFFF_FFFF
+        struct.pack_into("<I", h, 16, hcrc)
+        return bytes(h)
+
+    buf[512 : 512 + 92] = make_hdr(1, last_lba, 2)
+    buf[2 * 512 : 2 * 512 + len(entries)] = entries
+    buf[(last_lba - 32) * 512 : (last_lba - 32) * 512 + len(entries)] = entries
+    buf[last_lba * 512 : last_lba * 512 + 92] = make_hdr(last_lba, 1, last_lba - 32)
+
+    out_img.write_bytes(buf)
+    return p2_start
+
+
 def verify_gpt_and_exfat_host(disk_path: Path) -> tuple[bool, str]:
     """Prüft die von FerrumOS beschriebene GPT-Disk auf dem Host (CRC32 + optional sgdisk + fsck.exfat)."""
     import zlib
@@ -1438,6 +1590,104 @@ def main() -> int:
             )
         )
 
+        # 10/11) A1278 Multi-Image-USB-Stick (`#90`):
+        #        p1 = Dummy-FAT32 (`FERRUMOS`, `/FERRUM.TXT`, ohne `/EFI/FERRUM/*.elf` / `BOOTX64.EFI`)
+        #        p2 = aktuelles FerrumOS (`/boot/efi` muss exakt p2 per GUID+LBA wählen!)
+        #        p3 = gemeinsame exFAT-Partition (`FERRUM-TEST` / `FERRUM-DATA`, `/mnt/data` rw)
+        d_multi_s2 = tmp / "disk-multi-s2.img"
+        d_multi_s1 = tmp / "disk-multi-s1.img"
+        v_multi_s2 = tmp / "vars-a1278-multi-s2.fd"
+        v_multi_s1 = tmp / "vars-a1278-multi-s1.fd"
+        multi_s2_name = (
+            "a1278_multi_image_usb (GPT p1=Dummy-ESP p2=FerrumOS p3=exFAT + drvkill storage + Persistenz) -smp 2"
+        )
+        multi_s1_name = (
+            "a1278_multi_image_usb (GPT p1=Dummy-ESP p2=FerrumOS p3=exFAT) -smp 1"
+        )
+        p2_lba = 0
+        need_multi_s2 = args.filter is None or args.filter.lower() in multi_s2_name.lower()
+        need_multi_s1 = args.filter is None or args.filter.lower() in multi_s1_name.lower()
+        if need_multi_s2:
+            shutil.copy2(ovmf_vars_src, v_multi_s2)
+            p2_lba = prepare_multi_image_usb_disk(img, d_multi_s2)
+        if need_multi_s1:
+            shutil.copy2(ovmf_vars_src, v_multi_s1)
+            if d_multi_s2.is_file():
+                shutil.copy2(d_multi_s2, d_multi_s1)
+            else:
+                p2_lba = prepare_multi_image_usb_disk(img, d_multi_s1)
+
+        c_multi_s2 = base_cmd(v_multi_s2, None, 2, kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+            "-drive",
+            f"if=none,id=bootusb,format=raw,file={d_multi_s2}",
+            "-device",
+            "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+        ]
+        multi_required = [
+            "[KERNEL]",
+            f"[BOOTMOD] boot_part lba={p2_lba}",
+            "[FS] /boot/efi -> usb0p2",
+            "match=guid+lba",
+            "[FS] /mnt/data -> usb0p3",
+            *ring3_markers,
+        ]
+        multi_forbidden = [
+            "[PROC-ERR]",
+            "[SUPV-HALT]",
+            "[FS] /boot/efi -> usb0p1",
+        ]
+        multi_s2_cmds: list[tuple[str, list[str]]] = [
+            ("df", ["/boot/efi", "usb0p2", "fat32", "ro", "/mnt/data", "usb0p3", "exfat", "rw", "FERRUM-DATA"]),
+            ("ls /boot/efi/EFI/FERRUM", ["coreutils.elf", "fsutils.elf"]),
+            ("ps", ["[PS]"]),
+            ("mem", ["[RING3 mem]"]),
+            ("write /mnt/data/multi90.txt multi-persist-ok", ["[FS] wrote", "/mnt/data/multi90.txt"]),
+            ("cat /mnt/data/multi90.txt", ["multi-persist-ok"]),
+            ("drvkill storage", ["[SUPV-RESTART] storage-drv", "restarts=1"]),
+            ("df", ["/boot/efi", "usb0p2", "/mnt/data", "usb0p3"]),
+            ("ls /boot/efi/EFI/FERRUM", ["coreutils.elf"]),
+            ("cat /mnt/data/multi90.txt", ["multi-persist-ok"]),
+        ]
+        cases.append(
+            (
+                multi_s2_name,
+                c_multi_s2,
+                multi_required,
+                max(args.timeout, 25.0),
+                multi_forbidden,
+                multi_s2_cmds,
+            )
+        )
+
+        c_multi_s1 = base_cmd(v_multi_s1, None, 1, kvm_args) + [
+            "-smbios",
+            "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+            "-device",
+            "qemu-xhci,id=xhci",
+            "-device",
+            "usb-kbd,bus=xhci.0,port=1",
+            "-drive",
+            f"if=none,id=bootusb,format=raw,file={d_multi_s1}",
+            "-device",
+            "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+        ]
+        cases.append(
+            (
+                multi_s1_name,
+                c_multi_s1,
+                multi_required,
+                max(args.timeout, 25.0),
+                multi_forbidden,
+                [("df", ["/boot/efi", "usb0p2", "/mnt/data", "usb0p3"])],
+            )
+        )
+
         if args.filter is not None:
             flt = args.filter.lower()
             cases = [c for c in cases if flt in c[0].lower()]
@@ -1452,6 +1702,39 @@ def main() -> int:
                 host_ok, host_msg = verify_gpt_and_exfat_host(d_gpt)
                 ok = host_ok
                 msg = f"{msg} | {host_msg}"
+            elif ok and name == multi_s2_name:
+                host_ok, host_msg = verify_gpt_and_exfat_host(d_multi_s2)
+                if not host_ok:
+                    ok = False
+                    msg = f"{msg} | {host_msg}"
+                else:
+                    v_multi_rb = tmp / "vars-a1278-multi-rb.fd"
+                    shutil.copy2(ovmf_vars_src, v_multi_rb)
+                    c_multi_rb = base_cmd(v_multi_rb, None, 2, kvm_args) + [
+                        "-smbios",
+                        "type=1,manufacturer=Apple Inc.,product=MacBookPro9,,2",
+                        "-device",
+                        "qemu-xhci,id=xhci",
+                        "-device",
+                        "usb-kbd,bus=xhci.0,port=1",
+                        "-drive",
+                        f"if=none,id=bootusb,format=raw,file={d_multi_s2}",
+                        "-device",
+                        "usb-storage,bus=xhci.0,port=2,drive=bootusb,removable=on",
+                    ]
+                    rb_ok, rb_msg = run_case(
+                        f"{name} [Reboot-Persistenz]",
+                        c_multi_rb,
+                        multi_required,
+                        max(args.timeout, 25.0),
+                        multi_forbidden,
+                        [
+                            ("df", ["/boot/efi", "usb0p2", "/mnt/data", "usb0p3"]),
+                            ("cat /mnt/data/multi90.txt", ["multi-persist-ok"]),
+                        ],
+                    )
+                    ok = rb_ok
+                    msg = f"{msg} | {host_msg} | Reboot: {rb_msg}"
             elif ok and name == install_case_name:
                 # Schritt 2: Direkt von der neu installierten SSD OHNE USB-Stick booten!
                 v_ssd = tmp / "vars-a1278-ssd-boot.fd"

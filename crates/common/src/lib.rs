@@ -819,7 +819,7 @@ mod tests {
             "00000000-000000"
         );
 
-        assert_eq!(core::mem::size_of::<boot_mod::BootModuleTableHeader>(), 16);
+        assert_eq!(core::mem::size_of::<boot_mod::BootModuleTableHeader>(), 40);
         assert_eq!(core::mem::size_of::<boot_mod::BootModuleDesc>(), 40);
         assert_eq!(
             core::mem::offset_of!(boot_mod::BootModuleDesc, data_phys),
@@ -837,17 +837,19 @@ mod tests {
             40_960,
             boot_mod::BOOT_MOD_FLAG_DRIVER,
         );
-        assert_eq!(desc.name_str(), "usb-drv.elf");
-        assert_eq!(desc.data_phys, 0x0012_3000);
-        assert_eq!(desc.data_len, 40_960);
-        assert_eq!(desc.flags, boot_mod::BOOT_MOD_FLAG_DRIVER);
-
         let hdr = boot_mod::BootModuleTableHeader {
             magic: boot_mod::BOOT_MODULE_MAGIC,
             version: boot_mod::BOOT_MODULE_VERSION,
             count: 1,
             total_bytes: 4096 + 40_960,
+            boot_part_guid: [0x11; 16],
+            boot_part_start_lba: 2048,
         };
+        assert_eq!(desc.name_str(), "usb-drv.elf");
+        assert_eq!(desc.data_phys, 0x0012_3000);
+        assert_eq!(desc.data_len, 40_960);
+        assert_eq!(desc.flags, boot_mod::BOOT_MOD_FLAG_DRIVER);
         assert!(hdr.is_valid());
+        assert!(hdr.has_boot_part_guid());
     }
 }

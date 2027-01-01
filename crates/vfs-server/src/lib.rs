@@ -7,6 +7,8 @@
 
 extern crate alloc;
 
+use ferrum_common::drv_ipc::{StoragePartWire, VfsAutomountReq, PART_FLAG_REMOVABLE};
+
 pub mod mount;
 pub mod path;
 pub mod state;
@@ -35,6 +37,7 @@ pub enum EspMatchTier {
     NonRemovableFerrumOs = 1,
     RemovableGenericBoot = 2,
     RemovableFerrumOs = 3,
+    ExactBootGuid = 4,
 }
 
 /// Klassifiziert einen FAT32-ESP-Kandidaten für das automatische `/boot/efi`-Mounting.
@@ -54,6 +57,33 @@ pub fn classify_esp_candidate(
     } else {
         None
     }
+}
+
+/// Bewertet einen FAT32-ESP-Kandidaten inklusive optionaler Boot-Partition-GUID und Start-LBA.
+///
+/// Liefert `(EspMatchTier, lba_match)`:
+/// - Stimmt `part.unique_guid` mit einer nicht-leeren `req.boot_part_guid` überein, gewinnt stets
+///   [`EspMatchTier::ExactBootGuid`].
+/// - Andernfalls greift [`classify_esp_candidate`], wobei `lba_match` (`first_lba == boot_part_start_lba`)
+///   bei Gleichstand (z. B. Multi-Image-Stick ohne GUID oder geklonte GUIDs) eindeutig entscheidet.
+pub fn classify_esp_candidate_with_hint(
+    part: &StoragePartWire,
+    label: &str,
+    has_ferrum_txt: bool,
+    has_efi_boot_bin: bool,
+    req: &VfsAutomountReq,
+) -> Option<(EspMatchTier, bool)> {
+    let lba_match = req
+        .boot_part_start_lba
+        .is_some_and(|lba| lba != 0 && lba == part.first_lba);
+    if let Some(target_guid) = req.boot_part_guid {
+        if target_guid != [0u8; 16] && part.unique_guid == target_guid {
+            return Some((EspMatchTier::ExactBootGuid, lba_match));
+        }
+    }
+    let removable = (part.flags & PART_FLAG_REMOVABLE) != 0;
+    classify_esp_candidate(removable, label, has_ferrum_txt, has_efi_boot_bin)
+        .map(|tier| (tier, lba_match))
 }
 
 /// Zustand eines VFS-Mounts (`FAT32` RO `/boot/efi` oder `exFAT` RW `/mnt/data`).
@@ -180,6 +210,39 @@ mod tests {
         assert_eq!(nr_dualboot_efi, Some(EspMatchTier::NonRemovableFerrumOs));
         assert_eq!(nr_macos, None);
         assert!(r_ferrum > r_generic && r_generic > nr_ferrum);
+        assert!(EspMatchTier::ExactBootGuid > EspMatchTier::RemovableFerrumOs);
+    }
+
+    #[test]
+    fn esp_hint_ranking_prefers_exact_guid_and_lba_tiebreaker() {
+        let p1_guid = [0x11u8; 16];
+        let p2_guid = [0x22u8; 16];
+        let part2 = StoragePartWire {
+            first_lba: 129_024,
+            unique_guid: p2_guid,
+            flags: PART_FLAG_REMOVABLE,
+            ..StoragePartWire::default()
+        };
+        let req_guid = VfsAutomountReq {
+            clear_existing: true,
+            boot_part_guid: Some(p2_guid),
+            boot_part_start_lba: Some(129_024),
+        };
+        assert_eq!(
+            classify_esp_candidate_with_hint(&part2, "OTHER", false, false, &req_guid),
+            Some((EspMatchTier::ExactBootGuid, true))
+        );
+
+        let part1 = StoragePartWire {
+            first_lba: 2048,
+            unique_guid: p1_guid,
+            flags: PART_FLAG_REMOVABLE,
+            ..StoragePartWire::default()
+        };
+        assert_eq!(
+            classify_esp_candidate_with_hint(&part1, "FERRUMOS", true, true, &req_guid),
+            Some((EspMatchTier::RemovableFerrumOs, false))
+        );
     }
 
     #[test]

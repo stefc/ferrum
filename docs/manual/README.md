@@ -58,6 +58,6 @@ make test-qemu-smoke
 - **`A1502` (Broadwell Retina):** `PCIe-NVMe` (Bus `04`, `512 B`/`4Kn`) + `xHCI`, `VT-d` mit
   `INTR_REMAP`, `CS4208` Audio, adaptives NVMe-Micro-Polling (`[PERF-08]`).
 - **Automatische Boot-Logs:** Der Bootloader schreibt im regulären Boot ausschließlich
-  `<MODELL>-<TS>-boot.log` auf die ESP (sowie `<MODELL>-hardware.yaml` nur bei `Esc` oder `F2`); der Kernel
-  persistiert nach `UiSettled` automatisch `<MODELL>-<TS>-kernel.log` nach `/var/log/` (SSD) bzw.
-  `/mnt/data/` (USB-Datenpartition).
+  `<MODELL>-<TS>-boot.log` auf die eigene Boot-ESP (sowie `<MODELL>-hardware.yaml` nur bei `Esc` oder `F2`);
+  der Kernel persistiert nach `UiSettled` automatisch `<MODELL>-<TS>-kernel.log` nach `/var/log/` (SSD)
+  bzw. `/mnt/data/` (gemeinsame `exFAT`-Datenpartition `FERRUM-DATA` auf Single- und Multi-Image-USB-Sticks).
