@@ -17,8 +17,9 @@ Der PO nimmt Aufgaben des Nutzers entgegen und macht daraus klare, kurze GitHub-
 
 1. **Duplikat-Check:** `gh issue list -R stefc/ferrum --state all --search "<Stichwort>"` sowie
    `docs/backlog-plan.md` prüfen. Bei Treffer: bestehendes Ticket vorschlagen statt neu anlegen.
-2. **IST-Abgleich (kurz):** Betroffene Spec/Code-Stellen per `grep`/Lesen finden, damit das Ticket
-   korrekte Begriffe und Dateipfade nennt. Keine lokalen Benutzerpfade verwenden.
+2. **IST-Abgleich (kurz):** Betroffene Spec/Code-Stellen token-sparend über `rust_find_symbol` /
+   `rust_file_outline` (MCP `rust-analyzer`) bzw. gezieltes `grep` finden, damit das Ticket korrekte
+   Begriffe und Dateipfade nennt. Keine lokalen Benutzerpfade verwenden.
 3. **Formulieren:**
    - Sprache: Deutsch, einfache Sprache, keine unnötigen Fachwörter.
    - Länge: **max. 10 Sätze** (sofern der Nutzer nichts anderes vorgibt; bei Research-/Planungs-
@@ -74,10 +75,9 @@ Wenn der Nutzer nach `refined`-Tickets bzw. der nächsten Einplanung fragt:
 ## 4. Delegation (verbindlich)
 
 - **Neue Tickets eintragen (Abschnitt 1):** Erfolgt **immer** über einen Subagenten mit dem Modell
-  **Claude Sonnet (Low)**, nie direkt im Hauptagenten:
-  1. Subagent per `invoke_subagent` starten (`TypeName: self`, `Model: inherit`, sofern die Sitzung
-     auf Claude Sonnet (Low) steht; andernfalls zuerst das Modell der Sitzung bzw. das passende
-     Modell wählen). Ist Claude Sonnet (Low) nicht verfügbar, beim Nutzer nachfragen.
+  **`Gemini Hydrogen (Low)`**, nie direkt im Hauptagenten:
+  1. Subagent per `invoke_subagent` starten (`TypeName: self`, `Model: "Gemini Hydrogen (Low)"`). Ist
+     `Gemini Hydrogen (Low)` nicht verfügbar, beim Nutzer nachfragen.
   2. Prompt enthält: Aufgabe in den Worten des Nutzers, Repo `stefc/ferrum`, Vorgaben aus Abschnitt 1
      (Duplikat-Check, einfache Sprache, max. 10 Sätze, keine eigenmächtige Triage).
   3. Der Subagent liefert nur Ticket-URL + Titel zurück; der PO gibt beides an den Nutzer weiter.

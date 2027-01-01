@@ -39,16 +39,24 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
 ## 2. Cleanroom-Recherche & Planungsdokument (`docs/research/<slug>-plan.md`)
 
 1. **Code-IST- & Invarianten-Audit:**
+   - Nutze für Rust-Code-Recherchen (sowohl auf `<orig>`/`dev` als auch auf `<wt>` per
+     `workspace_root`-Parameter) primär den MCP-Server `rust-analyzer` (`rust_workspace_map`,
+     `rust_find_symbol`, `rust_file_outline`, `rust_find_usages`, `rust_read_symbol`, `rust_ferrum_audit`),
+     statt `.rs`-Dateien `> 200` LOC pauschal per `read_file` zu laden. Delegierst du Recherche an
+     Subagenten, definiere einen Read-Only-Subagenten mit `EnableMCPTools: true` (`EnableWriteTools: false`).
    - Prüfe den aktuellen Codebestand (auf `<orig>`/`dev` **und** `<wt>`), `AGENTS.md`, `docs/roadmap.md`
      sowie die höchste vergebene `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Nummer über **beide** Worktrees
-     hinweg (`rg -o "\[(TD|PERF|UX)-[0-9]+\]" <orig>/docs/backlog-plan.md <wt>/docs/backlog-plan.md | sort -u` →
+     hinweg (`rg -o "\[(TD|PERF|UX)-[0-9]+\]" <orig>/docs/backlog-plan.md <wt>/docs/backlog-plan.md | sort -u`
+     →
      `max(dev, research) + 1`), damit langlebige `research`-Commits beim späteren Merge niemals mit
      Milestone-Closeout-Tickets auf `dev` kollidieren.
    - Wahre das **Cleanroom-Prinzip** (`MIT OR Apache-2.0`: für öffentlich dokumentierte UNIX-/CLI-Optionen
      bei Bedarf nach öffentlichen Manpages / POSIX-Spezifikationen im Internet via `search_web` suchen —
      niemals lokale Host-Binaries per `--help`/`strings`/Disassembly oder GPL-Quellen inspizieren) sowie alle
-     FerrumOS-Invarianten (`#![no_std]`, `16-KiB`-Kernel-Stack mit `<= 2.048 B`/Fn, `alloc_zeroed`-Niche-Sicherheit,
-     Core-2-Duo-ISA-Reinheit auf `A1181`, ASCII `FerrumOS` auf `COM1`/`con_out` vs. `ϜerrumΩΣ` im GOP-Renderer).
+     FerrumOS-Invarianten (`#![no_std]`, `16-KiB`-Kernel-Stack mit `<= 2.048 B`/Fn,
+     `alloc_zeroed`-Niche-Sicherheit,
+     Core-2-Duo-ISA-Reinheit auf `A1181`, ASCII `FerrumOS` auf `COM1`/`con_out` vs. `ϜerrumΩΣ` im
+     GOP-Renderer).
 2. **Detailplan unter `<wt>/docs/research/<slug>-plan.md` ablegen:**
    - Sprache: **Deutsch**; **keine** lokalen Benutzerpfade (`file://` oder `/home/...`), sondern
      ausschließlich relative Repo-Links (`../../crates/...`, `../backlog-plan.md`).
@@ -88,7 +96,8 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
   `<wt>/docs/backlog-plan.md` gemäß `ferrum-tech-debt`:
   - Strikt **maximal 4 Sätze** (keine Unterlisten; alle Details stehen in `docs/research/<slug>-plan.md`).
   - Ehrlicher Code-IST-Abgleich + Querverweise auf verwandte Tickets (`vgl. [UX-01]` usw.).
-  - Relative Verlinkung auf `[`docs/research/<slug>-plan.md`](research/<slug>-plan.md)` (ggf. PNG unter `../assets/...`)
+  - Relative Verlinkung auf `[`docs/research/<slug>-plan.md`](research/<slug>-plan.md)` (ggf. PNG unter
+    `../assets/...`)
     sowie auf das GitHub-Ticket `[#<N>](https://github.com/stefc/ferrum/issues/<N>)`.
 
 ## 4. GitHub-Ticket anlegen & wechselseitig verlinken (`gh api graphql`)
@@ -101,7 +110,8 @@ Reihenfolge zur Vermeidung eines Henne-Ei-Problems zwischen Ticketnummer `#<N>` 
      sowie die gewünschten Labels (z. B. `enhancement`). Notiere die vergebene Nummer `#<N>` und Node-ID.
 2. **Markdown-Dateien finalisieren, prüfen, committen & pushen:**
    - Trage `#<N>` in `<wt>/docs/research/<slug>-plan.md` und `<wt>/docs/backlog-plan.md` ein.
-   - Prüfe auf verbotene lokale Pfade und sauberen Zeilenumbruch (`<= 110` Zeichen für Fließtext/Listen/Alerts):
+   - Prüfe auf verbotene lokale Pfade und sauberen Zeilenumbruch (`<= 110` Zeichen für
+     Fließtext/Listen/Alerts):
      ```bash
      python3 scripts/wrap-markdown.py -w 110 <wt>/docs/research/<slug>-plan.md <wt>/docs/backlog-plan.md
      python3 scripts/wrap-markdown.py -w 110 --check <wt>/docs/research/<slug>-plan.md <wt>/docs/backlog-plan.md
@@ -117,7 +127,8 @@ Reihenfolge zur Vermeidung eines Henne-Ei-Problems zwischen Ticketnummer `#<N>` 
      - Im aufgeklappt sichtbaren Ticket-Bereich steht **nur eine Zusammenfassung des
        Planungsdokuments in maximal 4 Sätzen** (kein Volltext im Hauptbereich!).
      - **Falls eine PNG-Skizze vorhanden ist**, steht sie direkt **neben der Zusammenfassung** in
-       einer zweispaltigen Tabelle (`<table><tr><td valign="top">\n\n<4-Sätze-Zusammenfassung>\n\n</td><td width="46%" valign="top"><a href="https://github.com/stefc/ferrum/blob/<sha>/assets/<slug>.png"><img src="https://raw.githubusercontent.com/stefc/ferrum/<sha>/assets/<slug>.png" alt="..." /></a></td></tr></table>`).
+       einer zweispaltigen Tabelle
+       (`<table><tr><td valign="top">\n\n<4-Sätze-Zusammenfassung>\n\n</td><td width="46%" valign="top"><a href="https://github.com/stefc/ferrum/blob/<sha>/assets/<slug>.png"><img src="https://raw.githubusercontent.com/stefc/ferrum/<sha>/assets/<slug>.png" alt="..." /></a></td></tr></table>`).
      - **Ohne PNG-Skizze** steht oben nur der 4-Sätze-Zusammenfassungsabsatz.
    - **Vollständiges Planungsdokument in Gänze angehängt (`<details>`):**
      - Direkt darunter wird der **komplette, ungekürzte Inhalt** von `docs/research/<slug>-plan.md` in einem

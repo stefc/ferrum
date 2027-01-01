@@ -30,7 +30,10 @@ Nutzer konkrete Beschleunigungs- sowie UX-Verbesserungsideen vorzuschlagen.
 
 ## 2. Evidenzbasiertes Tech-Debt-Audit (FerrumOS-Prüfraster)
 
-Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezifischen Dimensionen
+Nutze für die Bestandsaufnahme primär den MCP-Server `rust-analyzer` (`rust_ferrum_audit` für `> 800 LOC`,
+`#[repr(C)]`, `unsafe fn`, `global_asm!`, `alloc_zeroed`, `static mut`; `rust_file_outline` für
+`lib.rs`-vs.-`main.rs`-Abgleich; `rust_find_usages` für tote/redundante Pfade), um Volltext-Reads zu
+vermeiden. Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezifischen Dimensionen
 (immer mit konkreten Dateipfaden, Zeilen/LOC oder Messwerten belegen):
 
 1. **Architektur-, Modul- & Testbarkeits-Schulden:**
@@ -85,11 +88,13 @@ Untersuche den aktuellen Codebestand gezielt entlang dieser fünf FerrumOS-spezi
 
 ## 4. GitHub-Ticket-Format für Planungsdokumente (`<= 4` Sätze, PNG daneben & `<details>`-Vollanhang)
 
-Wenn zu einem Backlog-/Planungsthema (`docs/research/<slug>-plan.md` bzw. `docs/planning/...`) ein GitHub-Ticket
+Wenn zu einem Backlog-/Planungsthema (`docs/research/<slug>-plan.md` bzw. `docs/planning/...`) ein
+GitHub-Ticket
 angelegt oder aktualisiert wird (siehe auch Skill `research`), gilt verbindlich folgender Aufbau:
 
 1. **Einzeiliger Tracking-Kopf:**
-   - Verlinkt beidseitig auf `docs/backlog-plan.md` und die gepushte Planungsdatei `docs/research/<slug>-plan.md`
+   - Verlinkt beidseitig auf `docs/backlog-plan.md` und die gepushte Planungsdatei
+     `docs/research/<slug>-plan.md`
      (Permalinks auf den Commit-SHA bzw. Ziel-Branch + Raw-Datei-Link), während `docs/research/<slug>-plan.md`
      und `docs/backlog-plan.md` im Repo auf `[#<N>](https://github.com/stefc/ferrum/issues/<N>)` zeigen.
 2. **Sichtbarer Hauptbereich — strikt 4-Sätze-Regel (+ optionale PNG-Skizze daneben):**
@@ -120,7 +125,8 @@ angelegt oder aktualisiert wird (siehe auch Skill `research`), gilt verbindlich 
    - Enthält die Planung **keine** PNG-Skizze, steht oben schlicht der 4-Sätze-Absatz ohne Tabelle.
 3. **Planungsdokument in Gänze anhängen (`<details>`):**
    - Da die öffentliche GitHub-CLI/API keine binären `user-attachments`-Uploads an Issues erlaubt, wird
-     das komplette Planungsdokument `docs/research/<slug>-plan.md` direkt unter der Zusammenfassung **ungekürzt
+     das komplette Planungsdokument `docs/research/<slug>-plan.md` direkt unter der Zusammenfassung
+     **ungekürzt
      in Gänze** in einem eingeklappten `<details>`-Block angehängt (zwingend mit Leerzeile direkt nach
      `</summary>`, damit GitHub Überschriften, Tabellen, Codeblöcke und Mermaid-Diagramme rendert, und
      mit aufgelösten GitHub-`blob/`- bzw. `raw.githubusercontent.com`-URLs statt relativer `../`-Links):

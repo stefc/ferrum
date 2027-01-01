@@ -54,8 +54,15 @@ Tickets, die bereits `Refined` sind, nicht überschreiben sondern melden, und nu
 
 ## 3. Planung per Gemini-Helium-Subagent (Effort-Mapping)
 
-Für jedes vom Nutzer bestätigte Ticket wird ein Subagent über `invoke_subagent` gestartet (`TypeName:
-"research"`, damit strikt nur lesend auf die Codebase zugegriffen wird):
+Definiere einmalig pro `/refine`-Session über `define_subagent` einen dedizierten, strikt lesenden
+Analyse-Subagenten mit MCP-Zugriff:
+- `Name`: `"refine-rust-researcher"`
+- `EnableWriteTools`: `false` (garantiert **keinerlei** Datei-/Repo-Änderungen oder Shell-Schreibbefehle)
+- `EnableSubagentTools`: `false`
+- `EnableMCPTools`: `true` (schaltet den MCP-Server `rust-analyzer` für strukturelle Code-Analyse frei)
+
+Für jedes vom Nutzer bestätigte Ticket wird anschließend `invoke_subagent` mit
+`TypeName: "refine-rust-researcher"` gestartet:
 
 | Effort des Tickets | Modell (`Model`-Parameter) |
 | :--- | :--- |
@@ -64,6 +71,13 @@ Für jedes vom Nutzer bestätigte Ticket wird ein Subagent über `invoke_subagen
 | Alle anderen (`High`, `effort:high`, unbekannt) | `Gemini Helium (High)` |
 
 **Auftrag an den Subagenten:**
+- **Token-Budget-Disziplin (MCP-First / Skeleton-Before-Body):** Nutze für Rust-Code immer zuerst den
+  MCP-Server `rust-analyzer` (`rust_workspace_map`, `rust_find_symbol`, `rust_file_outline`,
+  `rust_find_usages`, `rust_ferrum_audit`). Lies `.rs`-Dateien `> 200` Zeilen niemals pauschal ab Zeile 1
+  über `read_file`: hole zuerst per `rust_file_outline` die Signaturen & Zeilenbereiche und lade danach
+  ausschließlich benötigte Items per `rust_read_symbol` (oder engem `StartLine`..`EndLine`-Fenster). Ist
+  `rust-analyzer` nicht initialisiert, melde dies kurz und falle auf gezielte Suchen + enge
+  `read_file`-Fenster zurück.
 - Lies die relevanten Stellen in der Codebase und Doku (`docs/`, `AGENTS.md`, betroffene Crates) rein lesend
   — **keine Datei-Änderungen**.
 - Erstelle einen konkreten, umsetzbaren Implementierungsplan auf Deutsch:

@@ -24,8 +24,10 @@ Der komplette Milestone-Closeout läuft **immer** in einem Subagenten mit dem Mo
 1. Subagent per `invoke_subagent` starten (`TypeName: "self"`, Modell **Claude Sonnet (Low)** bzw.
    `Model: "inherit"`, sofern die Sitzung bereits auf Claude Sonnet (Low) steht). Ist Claude Sonnet (Low)
    nicht verfügbar, kurz beim Nutzer nachfragen.
-2. Der Subagent führt alle Schritte (§1–§6) auf `dev` vollständig aus und meldet am Ende den
-   Abschlussbericht, Commit-Hash, CI-Status und GitHub-Milestone-Status per `send_message` zurück.
+2. Der Subagent führt alle Schritte (§1–§6) auf `dev` vollständig aus (nutzt für das Top-5-Tech-Debt-Audit
+   bevorzugt den MCP-Server `rust-analyzer`: `rust_ferrum_audit`, `rust_file_outline`, `rust_find_usages`)
+   und meldet am Ende den Abschlussbericht, Commit-Hash, CI-Status und GitHub-Milestone-Status per
+   `send_message` zurück.
 
 ## 1. Qualitäts-, Build- & Verifikations-Gates auf `dev`
 

@@ -71,7 +71,10 @@ Ticket fehlende Felder ergänzen (Basis: Titel, Body, ggf.
    `Urgent` (Blocker, Korruption, Daten-/Hardware-Risiko), `High` (Sicherheit, Hardware/Treiber, Performance),
    `Medium` (Komfort, UX, Diagnose), `Low` (optionale Doku/Lints).
 3. **Effort:** `Low` (S), `Medium` (M), `High` (L) nach betroffenen Crates/Schichten (`boot`, `kernel`, `hal`,
-   Ring-3, Hardware-Bring-up). Falls nur als Label vorhanden, über den MCP-Server `github` setzen.
+   Ring-3, Hardware-Bring-up). Für präzises Sizing ohne Datei-Reads kurz `rust_find_symbol` und
+   `rust_find_usages` über den MCP-Server `rust-analyzer` abfragen (1 Crate lokal = `Low`, mehrere
+   Crates/Targets/`#[repr(C)]` = `Medium`/`High`). Falls nur als Label vorhanden, über den MCP-Server
+   `github` setzen.
 4. **Label `ready`:** Sobald alle 3 Felder gesetzt sind → über das Issue-/Label-Tool des MCP-Servers `github`
    hinzufügen (Fallback: `gh issue edit <N> --repo stefc/ferrum --add-label ready`).
 

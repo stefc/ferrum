@@ -13,6 +13,9 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
   `rsvg-convert` im `#f7f7f5`-Punktraster rendern und per `read_file` prüfen.
 - **Ehrlichkeit:** Klar benennen, welche Tests/Prüfungen liefen und welche offen sind (z. B. echte
   MacBook-Hardware).
+- **MCP-Server-Hinweis:** MCP-Server lassen sich durch Agenten nicht selbst initialisieren. Ist ein
+  benötigter MCP-Server (z. B. `github`) beim Aufgabenstart nicht verfügbar/initialisiert, den Nutzer
+  sofort kurz darüber informieren, bevor auf CLI-Fallbacks (`gh` mit `BypassSandbox`) ausgewichen wird.
 
 ## Scope & Hardware-Sicherheit
 - Immer nur den explizit angefragten Milestone/Sprint implementieren (`docs/roadmap.md`), nicht eigenmächtig

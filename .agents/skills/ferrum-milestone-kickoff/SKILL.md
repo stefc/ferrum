@@ -21,7 +21,8 @@ Strukturierter Start-Workflow für den nächsten FerrumOS-Milestone auf `dev`. S
      neue Icon-Farbe in `assets/ferrum.png`, aktualisierte `BOOT_LABEL`-Strings).
 2. **Quellen für den Milestone-Umfang lesen:**
    - `docs/roadmap.md`: exakte Zielsetzung, Risiken und Checkliste für **Sprint `<N>` / Milestone `M<N>`**.
-   - `docs/report/milestone-<N-1>-abschlussbericht.md`: offene Follow-ups oder bekannte Einschränkungen aus dem
+   - `docs/report/milestone-<N-1>-abschlussbericht.md`: offene Follow-ups oder bekannte Einschränkungen aus
+     dem
      Vorgänger-Milestone prüfen.
    - `docs/backlog-plan.md`: prüfen, ob 1–3 kleine, architektonisch passende Backlog-Pakete sinnvoll
      mitgebündelt werden können (nur nach Rücksprache mit dem Nutzer; keinen Scope-Creep erzeugen).
@@ -32,7 +33,10 @@ Strukturierter Start-Workflow für den nächsten FerrumOS-Milestone auf `dev`. S
 ## 2. Hardware-, Sicherheits- & Architektur-Vorprüfung
 
 Vor dem Schreiben des Plans alle harten technischen Leitplanken prüfen (bei Treiber-/PCI-/DMA-Milestones
-ergänzend den Skill `ferrum-hardware-bringup` heranziehen):
+ergänzend den Skill `ferrum-hardware-bringup` heranziehen). Nutze zur token-sparenden Code-Erhebung
+(Crate-Schnittstellen, Trait-Signaturen, ABI-Typen, Dateischnitte für die Parallelisierungs-Matrix) zuerst
+den MCP-Server `rust-analyzer` (`rust_workspace_map`, `rust_file_outline`, `rust_find_symbol`,
+`rust_find_usages`, `rust_ferrum_audit`) statt großer Volltext-`read_file`-Aufrufe:
 
 1. **Echte Ziel-Hardware (`<MODELL>-hardware.txt`) auswerten:**
    - Register-, PCI-ID-, BAR-, `MSI-X`/`MSI`- und `DMAR`/`VT-d`-Werte für `A1181`, `A1278`, `A1425`,
@@ -106,5 +110,6 @@ Detaildatei `docs/planning/M<N>-phase-<P>-<slug>.md` an (Referenz: `docs/plannin
 
 1. Den fertigen Plan (`docs/planning/M<N>.md`) dem Nutzer kompakt vorstellen und offene Design- oder
    Scope-Entscheidungen (z. B. optionale Backlog-Pakete, Read-Only vs. Read-Write) explizit klären.
-2. Erst nach Freigabe des Plans `docs/planning/M<N>.md` samt aller `M<N>-phase-*.md` gezielt auf `dev` committen
+2. Erst nach Freigabe des Plans `docs/planning/M<N>.md` samt aller `M<N>-phase-*.md` gezielt auf `dev`
+   committen
    (`docs(m<N>): Implementierungsplan fuer Milestone <N>`) und mit **Phase 1** beginnen.

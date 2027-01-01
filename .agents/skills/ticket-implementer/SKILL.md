@@ -38,10 +38,16 @@ räumt auf (§6).
 
 ## 1. Worktree vorbereiten & Vorab-Checks
 
+*(Zur Orientierung in `.rs`-Dateien `> 200` LOC zuerst den MCP-Server `rust-analyzer` mit `workspace_root`
+auf den aktiven Worktree-Pfad nutzen: `rust_file_outline` / `rust_read_symbol` für gezieltes Editieren
+sowie `rust_find_usages` vor Signatur-, Trait- oder `#[repr(C)]`-ABI-Änderungen über alle 29 Crates und
+`#[cfg]`-Targets — inkl. Review-Fix-Runden in §5 und Hotfixes in Modus C.)*
+
 - **Modus A (Einzel-Ticket / Feature):**
   - Bei `#<N>` vorab kurz gegen `origin/dev` prüfen (`git log --grep="#<N>"` bzw. betroffene Datei), ob
     das Ticket bereits gemergt ist (z. B. nach Quota-Abbruch eines früheren Agenten); falls ja, keinen
-    leeren PR erstellen, sondern direkt zum Schließen melden.
+    leeren PR erstellen, sondern direkt zum Schließen (`done`, Kommentar mit Beleg, Label `planned`
+    entfernen) melden.
   - `git worktree add -b feature/<slug> <orig>/.worktrees/feature-<N> dev`
   - Plan aus Issue `#<N>` bzw. `.worktrees/research/docs/research/<slug>-plan.md` lesen (Plan + ggf.
     `assets/<slug>*.png` in den Worktree übernehmen, damit Backlog-Links auf `dev` gültig bleiben).
@@ -88,6 +94,9 @@ räumt auf (§6).
 
 ## 5. PR bis zum Merge autonom konfliktfrei, grün & auf Kommentare reaktiv halten (alle Modi)
 
+- **Sofort nach `gh pr create` (auch ohne Subagent):** Niemals passiv auf den Nutzer warten, sondern
+  umgehend `gh pr checks <PR> --repo stefc/ferrum --watch` als Hintergrund-Task (`WaitMsBeforeAsync: 500`,
+  `NotificationTimeoutSeconds: 600`, `BypassSandbox: true`) starten.
 - Nach der PR-Meldung **nicht beenden**, sondern den PR (auch in Modus B und Modus C!) überwachen, bis er
   `MERGED` oder `CLOSED` ist (Hintergrund-Task, `BypassSandbox: true`):
   `gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 15m`
@@ -110,8 +119,10 @@ räumt auf (§6).
 - Eigener Listener als Absicherung (Hintergrund-Task, `BypassSandbox: true`):
   `gh pr view <PR> --json state,mergedAt; gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 60m`
 - **Nach `MERGED`:**
-  - **Modus A:** `gh issue close <N> --comment "<Zusammenfassung in einfacher Sprache>"`, danach
-    `git worktree remove <orig>/.worktrees/feature-<N>` und `git branch -D feature/<slug>`.
+  - **Modus A:** `gh issue close <N> --comment "<Zusammenfassung in einfacher Sprache>"` und
+    `gh issue edit <N> --remove-label planned` (falls gesetzt — auch wenn das Ticket bereits auf
+    `origin/dev` fertig vorgefunden wurde), danach `git worktree remove <orig>/.worktrees/feature-<N>`
+    und `git branch -D feature/<slug>`.
   - **Modus B:** `git -C <orig> pull --ff-only origin dev`; auf Wunsch Übergabe an
     `ferrum-milestone-closeout`.
   - **Modus C (Hotfix):** Auf Wunsch Patch-Release-Tag `vX.Y.(Z+1)` auf `release/vX.Y` via
