@@ -11,13 +11,13 @@ description: >-
 # FerrumOS Milestone-Kickoff & Planung (`M<N>`)
 
 Strukturierter Start-Workflow für den nächsten FerrumOS-Milestone auf `dev`. Schließt nahtlos an
-`ferrum-release-workflow` an und bereitet die Implementierung (inkl. `ferrum-hardware-bringup`) vor.
+`devop` an und bereitet die Implementierung (inkl. `ferrum-hardware-bringup`) vor.
 
 ## 1. Ausgangsstand & Scope-Audit
 
 1. **Branch & Versionsstand prüfen:**
    - Sicherstellen, dass auf `dev` gearbeitet wird (`git status`, `git branch --show-current`) und der
-     Post-Release-Bump aus `ferrum-release-workflow` bereits erfolgt ist (`Cargo.toml` = `0.<N>.0`,
+     Post-Release-Bump aus `devop` bereits erfolgt ist (`Cargo.toml` = `0.<N>.0`,
      neue Icon-Farbe in `assets/ferrum.png`, aktualisierte `BOOT_LABEL`-Strings).
 2. **Quellen für den Milestone-Umfang lesen:**
    - `docs/roadmap.md`: exakte Zielsetzung, Risiken und Checkliste für **Sprint `<N>` / Milestone `M<N>`**.

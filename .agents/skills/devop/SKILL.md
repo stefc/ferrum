@@ -1,5 +1,5 @@
 ---
-name: ferrum-release-workflow
+name: devop
 description: >-
   Use this skill whenever preparing, merging, tagging, verifying, or publishing a FerrumOS GitHub
   release (`dev` -> `main` -> `release/vX.Y` with SemVer tag `vX.Y.Z`, hotfixes landing on the

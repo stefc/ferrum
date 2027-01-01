@@ -1,8 +1,8 @@
 ---
-name: ticket-implementer
+name: developer
 description: >-
   Use whenever the user asks to implement, fix, or work on GitHub issues or tickets
-  (e.g. "implementiere #<N>", "fix #<N>", "Ticket(s) umsetzen", "/ticket-implementer").
+  (e.g. "implementiere #<N>", "fix #<N>", "Ticket(s) umsetzen", "/developer", "/ticket-implementer").
   Unified implementation workflow for `stefc/ferrum` covering single GitHub issues/features
   (`#<N>` / `feature/<slug>`), planned milestones (`M<N>`, phased), and release hotfixes
   (`hotfix/<slug>`): all modes work via Pull Requests with autonomous merge-conflict, CI,
@@ -10,7 +10,7 @@ description: >-
   Hotfix branches from and PRs into `release/vX.Y` with cherry-pick backport to `dev`.
 ---
 
-# FerrumOS Einheitlicher Implementierungs-Workflow (`ticket-implementer`)
+# FerrumOS Einheitlicher Implementierungs-Workflow (`developer`)
 
 Konsolidiertes Runbook für **alle** Code-Umsetzungen in `stefc/ferrum`: Einzel-Tickets/Features (`#<N>`),
 Milestones (`M<N>`) und Release-Hotfixes (`hotfix/<slug>`). **Alle Modi arbeiten über Pull Requests** mit
@@ -39,9 +39,10 @@ räumt auf (§6).
 ## 1. Worktree vorbereiten & Vorab-Checks
 
 *(Zur Orientierung in `.rs`-Dateien `> 200` LOC zuerst den MCP-Server `rust-analyzer` mit `workspace_root`
-auf den aktiven Worktree-Pfad nutzen: `rust_file_outline` / `rust_read_symbol` für gezieltes Editieren
-sowie `rust_find_usages` vor Signatur-, Trait- oder `#[repr(C)]`-ABI-Änderungen über alle 29 Crates und
-`#[cfg]`-Targets — inkl. Review-Fix-Runden in §5 und Hotfixes in Modus C.)*
+auf den aktiven Worktree-Pfad nutzen: `rust_file_outline` → gezielt `rust_read_symbol` statt großer
+`read_file`-Blöcke für einzelne Funktionen/Structs, sowie `rust_find_usages` vor Signatur-, Trait- oder
+`#[repr(C)]`-ABI-Änderungen über alle 29 Crates und `#[cfg]`-Targets — inkl. Review-Fix-Runden in §5 und
+Hotfixes in Modus C.)*
 
 - **Modus A (Einzel-Ticket / Feature):**
   - Bei `#<N>` vorab kurz gegen `origin/dev` prüfen (`git log --grep="#<N>"` bzw. betroffene Datei), ob
@@ -132,7 +133,7 @@ nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback.
     und `git branch -D feature/<slug>`.
   - **Modus B:** `git -C <orig> pull --ff-only origin dev`; auf Wunsch Übergabe an
     `ferrum-milestone-closeout`.
-  - **Modus C (Hotfix):** Auf Wunsch Patch-Release-Tag `vX.Y.(Z+1)` auf `release/vX.Y` via
-    `ferrum-release-workflow` sowie **Pflicht-Backport** des reinen Fix-Commits nach `dev` per
+  - **Modus C (Hotfix):** Auf Wunsch Patch-Release-Tag `vX.Y.(Z+1)` auf `release/vX.Y` via `devop`
+    sowie **Pflicht-Backport** des reinen Fix-Commits nach `dev` per
     `git -C <orig> cherry-pick -x <fix_commit_sha>` (ohne Patch-Versions-Bump) + Gegenprüfung auf `dev`;
     Issue `#<N>` schließen und Worktree auf Wunsch entfernen.

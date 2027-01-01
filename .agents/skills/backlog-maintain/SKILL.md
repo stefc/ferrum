@@ -55,7 +55,8 @@ auf beiden Seiten erheben:
      (bzw. `git show origin/research:docs/backlog-plan.md`) aus.
    - **Wichtig:** Reine Konzept-/Planungstickets auf Branch `research` (z. B. archivierte `/research`-Pläne,
      die bewusst noch nicht nach `dev` gemergt sind) dürfen **nicht** fälschlich als „verwaiste Tickets“
-     gelöscht oder doppelt angelegt werden — vermerke sie transparent im Kopfhinweis von `docs/backlog-plan.md`.
+     gelöscht oder doppelt angelegt werden — vermerke sie transparent im Kopfhinweis von
+     `docs/backlog-plan.md`.
    - Neue IDs (`[TD-XX]`, `[PERF-XX]`, `[UX-XX]`) werden kollisionsfrei als
      **`max(dev, research, alle GitHub-Issue-Titel) + 1`** vergeben.
 3. **Vier-Wege-Delta-Matrix bilden:**
@@ -102,7 +103,8 @@ direkt die verifizierten Node-IDs von `stefc/ferrum` (`repositoryId`: `R_kgDOWZT
 | **`Medium`** (`YELLOW`) | `IFSSO_kgDOBTVVyg` | **`P2`** (`Priority: Medium`) | Mittlere Priorität: Laufzeit-/IPC-Ausbau, Host-Testbarkeit, Komfort-Features |
 | **`Low`** (`GREEN`) | `IFSSO_kgDOBTVVyw` | **`P3`** (`Priority: Low`) | Modularisierungs-/LOC-Kosmetik, visuelle Feinheiten, optionale Extras |
 
-*(Optionales Zusatzfeld `Effort`: `IFSS_kgDOAvmHJw` mit `High` = `IFSSO_kgDOBTVVzA`, `Medium` = `IFSSO_kgDOBTVVzQ`, `Low` = `IFSSO_kgDOBTVVzg`.)*
+*(Optionales Zusatzfeld `Effort`: `IFSS_kgDOAvmHJw` mit `High` = `IFSSO_kgDOBTVVzA`, `Medium` =
+`IFSSO_kgDOBTVVzQ`, `Low` = `IFSSO_kgDOBTVVzg`.)*
 
 ### C) Batch-Anlage & Priority-Nachpflege ohne Shell-Substitution
 
@@ -136,13 +138,15 @@ aus:
     }
   }
   ```
-  mit `variables.input = { "issueId": "<Issue.id>", "issueFields": [{ "fieldId": "IFSS_kgDOAvmHJA", "singleSelectOptionId": "<OptionId>" }] }`.
+  mit
+  `variables.input = { "issueId": "<Issue.id>", "issueFields": [{ "fieldId": "IFSS_kgDOAvmHJA", "singleSelectOptionId": "<OptionId>" }] }`.
 
 ## 3. Aufbau, Clustering & Kürze-Regeln für `docs/backlog-plan.md`
 
 1. **Nur offene Aufgaben (`- [ ]`):**
    - `docs/backlog-plan.md` führt ausschließlich **offene** Aufgaben. Im Kopfbereich stehen die
-     aktuelle Anzahl offener GitHub-Tickets sowie der Hinweis auf `docs/report/milestone-*-abschlussbericht.md`
+     aktuelle Anzahl offener GitHub-Tickets sowie der Hinweis auf
+     `docs/report/milestone-*-abschlussbericht.md`
      für abgeschlossene Punkte und auf eventuelle reine `research`-Branch-Tickets.
 2. **Sieben feste Bereichs-Cluster (in dieser Reihenfolge):**
    1. `## 1. [TD] Technische Schulden & Architektur-Hardening`
@@ -170,7 +174,8 @@ Passt ein offenes oder neu erfasstes Ticket fachlich in einen kommenden Mileston
 1. **In `docs/backlog-plan.md` & im GitHub-Issue-Kopf:** Verweis auf den Roadmap-Abschnitt
    (`-> [`M12`](roadmap.md#sprint-12--...)` bzw. GitHub-Blob-URL im Issue-Tracking-Header).
 2. **Direkt in `docs/roadmap.md`:** Am zugehörigen `- [ ]`-Punkt des zukünftigen Sprints den
-   kompakten Ticket-Verweis ergänzen (z. B. `(**`[TD-30]`** [#53](https://github.com/stefc/ferrum/issues/53))`),
+   kompakten Ticket-Verweis ergänzen (z. B. `(**`[TD-30]`** [#53](https://github.com/stefc/ferrum/issues/53))
+   ),
    ohne abgeschlossene Milestones (`M1`–`M11`) inhaltlich umzuschreiben.
 
 ## 5. Pflicht-Validierung nach jedem Pflege-Lauf
@@ -186,10 +191,12 @@ diese Prüfungen aus:
    ```
 2. **Vollständigkeits- & Link-Invariante:**
    - `0` erledigte `- [x]`-Zeilen in `docs/backlog-plan.md`,
-   - jede Top-Level-Aufgabe (`^- \[ \]`) besitzt mindestens einen `https://github.com/stefc/ferrum/issues/<N>`-Link,
+   - jede Top-Level-Aufgabe (`^- \[ \]`) besitzt mindestens einen
+     `https://github.com/stefc/ferrum/issues/<N>`-Link,
    - die Vereinigungsmenge aus verlinkten offenen Issues in `docs/backlog-plan.md` und den explizit
      dokumentierten `research`-Branch-Issues deckt `100 %` aller `OPEN`-Issues auf GitHub ab (`0` Lücken,
      `0` versehentlich noch als offen geführte `CLOSED`-Issues).
 3. **Git-Disziplin:**
-   - Änderungen erst nach expliziter Freigabe des Nutzers gezielt stagen (`git add docs/backlog-plan.md docs/roadmap.md`),
+   - Änderungen erst nach expliziter Freigabe des Nutzers gezielt stagen
+     (`git add docs/backlog-plan.md docs/roadmap.md`),
      committen und pushen.
