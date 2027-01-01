@@ -424,10 +424,12 @@ impl UsbServerState {
             keyboard_count: self.keyboards.len().min(255) as u8,
             bind_fail_count: self.bind_fail_count,
             last_bind_err_code: ferrum_usb_drv::usb_error_to_diag_code(self.last_bind_err),
+            _pad: 0,
             kbd_report_count: self.keyboards.iter().map(|k| k.report_count).sum(),
             ctrl_kinds: [0; 4],
             ctrl_devs: [0; 4],
             ctrl_ports: [0; 4],
+            _pad2: 0,
         };
         for (i, c) in self.controllers.iter().take(4).enumerate() {
             snap.ctrl_kinds[i] = match c.kind {

@@ -57,10 +57,12 @@ impl UsbSubsystem {
                 keyboard_count: 0,
                 bind_fail_count: 0,
                 last_bind_err_code: 0,
+                _pad: 0,
                 kbd_report_count: 0,
                 ctrl_kinds: [0; 4],
                 ctrl_devs: [0; 4],
                 ctrl_ports: [0; 4],
+                _pad2: 0,
             },
             boot_summary: String::new(),
             irq_vectors: Vec::new(),
@@ -138,6 +140,23 @@ fn send_init_controllers_rpc(specs: &[UsbCtrlSpecWire]) -> Option<(usize, usize,
         rep.words[1] as usize,
         rep.words[2] as usize,
     ))
+}
+
+/// Fragt den aktuellen USB-Diagnose-Snapshot per IPC bei `usb-drv.elf` ab.
+fn fetch_diag_snapshot_rpc() -> Option<UsbDiagSnapshot> {
+    let mut diag_buf = [0u8; UsbDiagSnapshot::SIZE];
+    let rep = call_service_rpc(
+        ServiceId::Usb,
+        OP_USB_DIAG_SNAPSHOT,
+        [0; 5],
+        &[],
+        Some(&mut diag_buf),
+    )
+    .ok()?;
+    if rep.status != 0 {
+        return None;
+    }
+    UsbDiagSnapshot::from_le_bytes(&diag_buf)
 }
 
 /// Re-initialisiert alle delegierten USB-Controller im frisch gestarteten `usb-drv.elf` (`drvkill usb`).
@@ -303,18 +322,8 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
             }
         }
     }
-    let mut diag_buf = [0u8; core::mem::size_of::<UsbDiagSnapshot>()];
-    if let Ok(rep) = call_service_rpc(
-        ServiceId::Usb,
-        OP_USB_DIAG_SNAPSHOT,
-        [0; 5],
-        &[],
-        Some(&mut diag_buf),
-    ) {
-        if rep.status == 0 {
-            sub.diag =
-                unsafe { core::ptr::read_unaligned(diag_buf.as_ptr() as *const UsbDiagSnapshot) };
-        }
+    if let Some(diag) = fetch_diag_snapshot_rpc() {
+        sub.diag = diag;
     }
     pump_audio();
     sub
@@ -383,18 +392,8 @@ pub fn rescan_ports(sub: &mut UsbSubsystem, _plat: &mut dyn HalPlatform) -> usiz
             sub.keyboard_count = rep.words[1] as usize;
         }
     }
-    let mut diag_buf = [0u8; core::mem::size_of::<UsbDiagSnapshot>()];
-    if let Ok(rep) = call_service_rpc(
-        ServiceId::Usb,
-        OP_USB_DIAG_SNAPSHOT,
-        [0; 5],
-        &[],
-        Some(&mut diag_buf),
-    ) {
-        if rep.status == 0 {
-            sub.diag =
-                unsafe { core::ptr::read_unaligned(diag_buf.as_ptr() as *const UsbDiagSnapshot) };
-        }
+    if let Some(diag) = fetch_diag_snapshot_rpc() {
+        sub.diag = diag;
     }
     sub.device_count
 }
@@ -465,5 +464,14 @@ mod tests {
         assert_eq!(sorted[1].prog_if, PROGIF_EHCI);
         assert_eq!(sorted[2].prog_if, PROGIF_OHCI);
         assert_eq!(sorted[3].prog_if, PROGIF_OHCI);
+    }
+
+    #[test]
+    fn diag_snapshot_empty_wire_roundtrip() {
+        let sub = UsbSubsystem::empty();
+        let snap = sub.diag_snapshot();
+        assert_eq!(UsbDiagSnapshot::SIZE, 32);
+        let bytes = snap.to_le_bytes();
+        assert_eq!(UsbDiagSnapshot::from_le_bytes(&bytes), Some(snap));
     }
 }
