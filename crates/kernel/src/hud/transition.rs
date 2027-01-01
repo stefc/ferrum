@@ -1,66 +1,159 @@
 //! 2D-Kompass-Slides (`MagneticSpringDamper`), Zero-Gap-Fullscreen-Crossfade sowie
-//! Freigabe/Wiederverwendung von `sprite_prev_buf` (`[TD-13]`).
+//! On-Demand-Allokation und Idle-Freigabe von `sprite_prev_buf` (`[TD-13]`).
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 use core::fmt::Write;
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 use ferrum_common::BootInfo;
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 use ferrum_hal::gpu::{exit_ramp_progress, NormalizedSlideSpring};
 
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 use crate::hud::{dispatch, geometry, glass};
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 use crate::platform::{serial_write_str, KernelHalPlatform};
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 use crate::runtime::{
     select_lighting_rig, CrossfadeMode, ExitAfter, KernelRuntimeState, SlidePhase, StackBuf,
 };
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 use crate::tty;
 
+/// Abstrakte Transitions-Phase für den Lebenszyklus von `sprite_prev_buf` (`[TD-13]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionPhaseKind {
+    Idle,
+    Exit,
+    Enter,
+    Switch,
+    Crossfade,
+    LockPulse,
+}
+
+/// Entscheidet, ob `sprite_prev_buf` im aktuellen Zustand freigegeben werden darf (`[TD-13]`).
+///
+/// Gibt `true` ausschließlich bei [`TransitionPhaseKind::Idle`] und belegter Pufferkapazität
+/// zurück — unabhängig von der Zahl offener Sessions und niemals während aktiver Transitionen
+/// (`Switch`, `Crossfade`, `Exit`, `Enter`, `LockPulse`).
+#[inline]
+pub const fn should_release_prev_sprite(
+    phase: TransitionPhaseKind,
+    prev_buf_capacity: usize,
+) -> bool {
+    matches!(phase, TransitionPhaseKind::Idle) && prev_buf_capacity > 0
+}
+
+/// Gibt `prev_buf` bei [`TransitionPhaseKind::Idle`] sofort an den Allocator zurück
+/// (`len == 0 && capacity == 0`); aktive Transitionen bleiben unberührt (`[TD-13]`).
+#[inline]
+pub fn release_prev_sprite_buf_if_idle(
+    phase: TransitionPhaseKind,
+    prev_buf: &mut alloc::vec::Vec<u32>,
+) -> bool {
+    if should_release_prev_sprite(phase, prev_buf.capacity()) {
+        drop(core::mem::take(prev_buf));
+        true
+    } else {
+        false
+    }
+}
+
+/// Stellt einen genullten `sprite_prev_buf` der Länge `need_len` Pixel über `try_reserve_exact`
+/// bereit, ohne bei Fragmentierung/OOM (z. B. `~15,6 MiB` Retina `2560×1600`) zu paniken (`[TD-13]`).
+#[inline(never)]
+pub fn ensure_prev_sprite_buf(buf: &mut alloc::vec::Vec<u32>, need_len: usize) -> bool {
+    if buf.len() == need_len {
+        return true;
+    }
+    if buf.capacity() > 0 {
+        drop(core::mem::take(buf));
+    }
+    if need_len == 0 {
+        return true;
+    }
+    let mut next = alloc::vec::Vec::new();
+    if next.try_reserve_exact(need_len).is_err() {
+        return false;
+    }
+    next.resize(need_len, 0);
+    *buf = next;
+    true
+}
+
 /// Parameter-Bündel für einen gekoppelten Slide- oder Crossfade-Wechsel.
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 pub(crate) struct SwitchSpec {
     pub now_tsc: u64,
@@ -70,11 +163,15 @@ pub(crate) struct SwitchSpec {
 }
 
 /// Berechnet die minimale Verschiebedistanz in X/Y, damit das Panel vollständig aus dem Viewport gleitet.
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 #[inline]
 pub(crate) fn slide_travel_px(
@@ -92,29 +189,57 @@ pub(crate) fn slide_travel_px(
     }
 }
 
-/// Gibt `sprite_prev_buf` im Leerlauf frei, sofern keine weiteren Sessions offen sind (`[TD-13]`).
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
-#[inline(never)]
-pub(crate) fn release_prev_sprite_if_idle(rt: &mut KernelRuntimeState) {
-    if matches!(rt.hud.slide_phase, SlidePhase::Idle)
-        && rt.sessions.open_count() == 0
-        && !rt.hud.sprite_prev_buf.is_empty()
-    {
-        rt.hud.sprite_prev_buf = alloc::vec::Vec::new();
+#[inline]
+const fn slide_phase_kind(phase: &SlidePhase) -> TransitionPhaseKind {
+    match phase {
+        SlidePhase::Idle => TransitionPhaseKind::Idle,
+        SlidePhase::Exit { .. } => TransitionPhaseKind::Exit,
+        SlidePhase::Enter { .. } => TransitionPhaseKind::Enter,
+        SlidePhase::Switch { .. } => TransitionPhaseKind::Switch,
+        SlidePhase::Crossfade { .. } => TransitionPhaseKind::Crossfade,
+        SlidePhase::LockPulse { .. } => TransitionPhaseKind::LockPulse,
     }
 }
 
+/// Gibt `sprite_prev_buf` im Leerlauf (`SlidePhase::Idle`) sofort frei (`[TD-13]`) —
+/// unabhängig von der Zahl offener Sessions und niemals während aktiver Transitionen
+/// (`Switch` / `Crossfade` / `Exit` / `Enter` / `LockPulse`).
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
+))]
+#[inline(never)]
+pub(crate) fn release_prev_sprite_if_idle(rt: &mut KernelRuntimeState) {
+    let phase = slide_phase_kind(&rt.hud.slide_phase);
+    let _ = release_prev_sprite_buf_if_idle(phase, &mut rt.hud.sprite_prev_buf);
+}
+
 /// Beendet eine ggf. noch laufende `CloseSession`-Aktion sofort, damit kein Heap-Slot leakt.
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 pub(crate) fn finalize_pending_close(rt: &mut KernelRuntimeState) {
     match rt.hud.slide_phase {
@@ -145,12 +270,17 @@ pub(crate) fn finalize_pending_close(rt: &mut KernelRuntimeState) {
 }
 
 /// Startet einen nahtlos gekoppelten magnetischen Slide-Wechsel (oder ein lückenloses
-/// Crossfade im Fullscreen-Modus).
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+/// Crossfade im Fullscreen-Modus). Bei fragmentiertem Heap ohne freien Sekundärpuffer
+/// (`~3,9 MiB` Non-Retina / `~15,6 MiB` Retina) greift automatisch ein Single-Buffer-Fallback.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 #[inline(never)]
 pub(crate) fn start_coupled_switch(
@@ -164,14 +294,7 @@ pub(crate) fn start_coupled_switch(
     let fb = &boot_info.framebuffer;
     let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
     let need_len = rt.hud.sprite_overlay_buf.len();
-    if rt.hud.sprite_prev_buf.len() != need_len {
-        rt.hud.sprite_prev_buf = alloc::vec![0u32; need_len];
-    }
-    if let Some(cur_dir) = rt.sessions.active_dir() {
-        let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
-        let atlas = dispatch::active_atlas(rt.sessions.is_fullscreen());
-        glass::stamp_footer_into_sprite(rt, cur_dir, atlas, &light, scale, audio_ctx.is_active());
-    }
+    let has_prev_buf = ensure_prev_sprite_buf(&mut rt.hud.sprite_prev_buf, need_len);
     let from_geom_base = (
         rt.hud.panel_x as i32,
         rt.hud.panel_y_target as i32,
@@ -180,7 +303,21 @@ pub(crate) fn start_coupled_switch(
         rt.hud.panel_stride_px,
     );
     let prev_from_rect = rt.hud.prev_panel_rect;
-    core::mem::swap(&mut rt.hud.sprite_overlay_buf, &mut rt.hud.sprite_prev_buf);
+    if has_prev_buf {
+        if let Some(cur_dir) = rt.sessions.active_dir() {
+            let light = select_lighting_rig(rt.rtc_now, rt.solar_state, rt.hud.light_override);
+            let atlas = dispatch::active_atlas(rt.sessions.is_fullscreen());
+            glass::stamp_footer_into_sprite(
+                rt,
+                cur_dir,
+                atlas,
+                &light,
+                scale,
+                audio_ctx.is_active(),
+            );
+        }
+        core::mem::swap(&mut rt.hud.sprite_overlay_buf, &mut rt.hud.sprite_prev_buf);
+    }
 
     let inherit = alloc::string::String::from(rt.sessions.active_cwd());
     let (sess, _created) = rt.sessions.ensure_session(spec.to, &inherit);
@@ -192,26 +329,47 @@ pub(crate) fn start_coupled_switch(
     rt.sessions.clear_vim_status();
     dispatch::render_panel_for_dir(boot_info, rt, spec.to, backbuffer, audio_ctx, plat);
 
-    if rt.sessions.is_fullscreen() {
-        rt.hud.slide_phase = SlidePhase::Crossfade {
-            target: spec.to,
-            elapsed_s: 0.0,
-            duration_s: 0.24,
-            mode: CrossfadeMode::Switch {
+    if has_prev_buf {
+        if rt.sessions.is_fullscreen() {
+            rt.hud.slide_phase = SlidePhase::Crossfade {
+                target: spec.to,
+                elapsed_s: 0.0,
+                duration_s: 0.24,
+                mode: CrossfadeMode::Switch {
+                    close_after: spec.close_after,
+                },
+            };
+        } else {
+            rt.hud.slide_phase = SlidePhase::Switch {
+                target: spec.to,
+                enter_dx: spec.enter_dir.0,
+                enter_dy: spec.enter_dir.1,
+                spring: NormalizedSlideSpring::new(scale),
+                from_geom_base,
+                prev_from_rect,
+                prev_to_rect: (0, 0, 0, 0),
                 close_after: spec.close_after,
-            },
-        };
+            };
+        }
     } else {
-        rt.hud.slide_phase = SlidePhase::Switch {
-            target: spec.to,
-            enter_dx: spec.enter_dir.0,
-            enter_dy: spec.enter_dir.1,
-            spring: NormalizedSlideSpring::new(scale),
-            from_geom_base,
-            prev_from_rect,
-            prev_to_rect: (0, 0, 0, 0),
-            close_after: spec.close_after,
-        };
+        if let Some(closed) = spec.close_after {
+            let _ = rt.sessions.close_session(closed);
+        }
+        if rt.sessions.is_fullscreen() {
+            rt.hud.slide_phase = SlidePhase::Crossfade {
+                target: spec.to,
+                elapsed_s: 0.0,
+                duration_s: 0.22,
+                mode: CrossfadeMode::FadeIn,
+            };
+        } else {
+            rt.hud.slide_phase = SlidePhase::Enter {
+                target: spec.to,
+                enter_dx: spec.enter_dir.0,
+                enter_dy: spec.enter_dir.1,
+                spring: NormalizedSlideSpring::new(scale),
+            };
+        }
     }
     rt.hud.panel_rendered_once = true;
     rt.hud.last_slide_tsc = spec.now_tsc;
@@ -219,11 +377,15 @@ pub(crate) fn start_coupled_switch(
 }
 
 /// Löst einen Richtungswechsel, Toggle-Hide oder Show per gekoppelter Magnet-Transition aus.
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 #[inline(never)]
 pub(crate) fn trigger_compass_dir(
@@ -350,11 +512,15 @@ pub(crate) fn trigger_compass_dir(
 }
 
 /// Blendet die aktive Session aus, ohne sie zu beenden (`:hide` / `:close`).
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 #[inline(never)]
 pub(crate) fn trigger_hide_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
@@ -391,11 +557,15 @@ pub(crate) fn trigger_hide_active(rt: &mut KernelRuntimeState, now_tsc: u64) {
 
 /// Schließt die aktive Session endgültig (bringt die vorherige offene Session nahtlos
 /// in den Vordergrund oder zeigt den leeren Desktop, falls keine Session übrig ist).
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 #[inline(never)]
 pub(crate) fn trigger_close_active(
@@ -407,6 +577,7 @@ pub(crate) fn trigger_close_active(
 ) {
     finalize_pending_close(rt);
     let Some(cur) = rt.sessions.active_dir() else {
+        release_prev_sprite_if_idle(rt);
         return;
     };
     let (dx, dy) = cur.vector();
@@ -475,11 +646,15 @@ pub(crate) fn trigger_close_active(
 }
 
 /// Schaltet Fullscreen (`Cmd+A` / `:fullscreen`) mit lazy `-2 pt`-Atlas um.
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 #[inline(never)]
 pub(crate) fn toggle_fullscreen_mode(
@@ -508,11 +683,15 @@ pub(crate) fn toggle_fullscreen_mode(
 }
 
 /// Führt einen Schritt der gekoppelten magnetischen 2D-Transition aus.
-#[cfg(any(
-    feature = "target-a1181",
-    feature = "target-a1278",
-    feature = "target-a1425",
-    feature = "target-a1502"
+#[cfg(all(
+    target_arch = "x86_64",
+    target_os = "none",
+    any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )
 ))]
 #[inline(never)]
 pub(crate) fn step_slide_transition(
@@ -540,13 +719,16 @@ pub(crate) fn step_slide_transition(
 
     let mut phase = rt.hud.slide_phase;
     match phase {
-        SlidePhase::Idle => {}
+        SlidePhase::Idle => {
+            release_prev_sprite_if_idle(rt);
+        }
         SlidePhase::LockPulse { ref mut spring } => {
             let _ = spring.step_dt(dt_s);
             let pulse = spring.lock_pulse();
             glass::render_lock_pulse_rim(boot_info, rt, row_scratch, pulse);
             if pulse <= 0.001 {
                 rt.hud.slide_phase = SlidePhase::Idle;
+                release_prev_sprite_if_idle(rt);
             } else {
                 rt.hud.slide_phase = phase;
             }
@@ -589,6 +771,7 @@ pub(crate) fn step_slide_transition(
                         rt.hud.soft_pipe.state.sprite.height = ph;
                         rt.hud.prev_panel_rect = (0, 0, pw as i32, ph as i32);
                         rt.hud.slide_phase = SlidePhase::Idle;
+                        release_prev_sprite_if_idle(rt);
                         rt.hud.last_breath_step = None;
                         rt.hud.last_footer_ms = 0;
                         let mut msg = StackBuf::<112>::new();
@@ -621,6 +804,7 @@ pub(crate) fn step_slide_transition(
                     if t >= 1.0 {
                         rt.hud.prev_panel_rect = (0, 0, pw as i32, ph as i32);
                         rt.hud.slide_phase = SlidePhase::Idle;
+                        release_prev_sprite_if_idle(rt);
                         rt.hud.last_breath_step = None;
                         rt.hud.last_footer_ms = 0;
                     } else {
@@ -891,5 +1075,95 @@ pub(crate) fn step_slide_transition(
                 rt.hud.slide_phase = phase;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_prev_sprite_frees_only_in_idle_regardless_of_session_count() {
+        // Simuliert aktiven Non-Retina-Wechselpuffer (~3,9 MiB -> hier kompakt geprüft).
+        let mut buf = alloc::vec![0x0012_3456u32; 4096];
+        let orig_cap = buf.capacity();
+        assert!(orig_cap >= 4096);
+
+        // Aktive Transitionen dürfen den Sekundärpuffer niemals freigeben.
+        for active_phase in [
+            TransitionPhaseKind::Switch,
+            TransitionPhaseKind::Crossfade,
+            TransitionPhaseKind::Exit,
+            TransitionPhaseKind::Enter,
+            TransitionPhaseKind::LockPulse,
+        ] {
+            assert!(!should_release_prev_sprite(active_phase, buf.capacity()));
+            assert!(!release_prev_sprite_buf_if_idle(active_phase, &mut buf));
+            assert_eq!(buf.len(), 4096);
+            assert_eq!(buf.capacity(), orig_cap);
+            assert_eq!(buf[0], 0x0012_3456);
+        }
+
+        // Im Leerlauf (`Idle`) sofortige Freigabe ohne Warten auf `open_count() == 0`.
+        assert!(should_release_prev_sprite(
+            TransitionPhaseKind::Idle,
+            buf.capacity()
+        ));
+        assert!(release_prev_sprite_buf_if_idle(
+            TransitionPhaseKind::Idle,
+            &mut buf
+        ));
+        assert!(buf.is_empty());
+        assert_eq!(buf.capacity(), 0);
+
+        // Idempotenz bei bereits leerem Puffer.
+        assert!(!should_release_prev_sprite(
+            TransitionPhaseKind::Idle,
+            buf.capacity()
+        ));
+        assert!(!release_prev_sprite_buf_if_idle(
+            TransitionPhaseKind::Idle,
+            &mut buf
+        ));
+    }
+
+    #[test]
+    fn ensure_prev_sprite_buf_handles_non_retina_retina_and_oom_cleanly() {
+        let mut buf = alloc::vec::Vec::new();
+
+        // 0-Pixel-Fall (z. B. Headless ohne Framebuffer) allokiert nichts.
+        assert!(ensure_prev_sprite_buf(&mut buf, 0));
+        assert_eq!(buf.capacity(), 0);
+
+        // Non-Retina 1280x800 (~3,91 MiB <= 16 MiB Buddy Max-Order).
+        let nr_pixels = 1280usize * 800usize;
+        assert!(nr_pixels * 4 <= (4096usize << 12));
+        assert!(ensure_prev_sprite_buf(&mut buf, nr_pixels));
+        assert_eq!(buf.len(), nr_pixels);
+        assert!(release_prev_sprite_buf_if_idle(
+            TransitionPhaseKind::Idle,
+            &mut buf
+        ));
+        assert_eq!(buf.capacity(), 0);
+
+        // Retina 2560x1600 (~15,625 MiB <= 16 MiB Buddy Max-Order).
+        let retina_pixels = 2560usize * 1600usize;
+        assert!(retina_pixels * 4 <= (4096usize << 12));
+        assert!(ensure_prev_sprite_buf(&mut buf, retina_pixels));
+        assert_eq!(buf.len(), retina_pixels);
+        assert!(!release_prev_sprite_buf_if_idle(
+            TransitionPhaseKind::Crossfade,
+            &mut buf
+        ));
+        assert_eq!(buf.len(), retina_pixels);
+        assert!(release_prev_sprite_buf_if_idle(
+            TransitionPhaseKind::Idle,
+            &mut buf
+        ));
+        assert_eq!(buf.capacity(), 0);
+
+        // Unmögliche Größe schlägt sturzsicher fehl (`false`, kein Panic).
+        assert!(!ensure_prev_sprite_buf(&mut buf, usize::MAX / 4));
+        assert_eq!(buf.capacity(), 0);
     }
 }

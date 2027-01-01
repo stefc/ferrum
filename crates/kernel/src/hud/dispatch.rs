@@ -904,55 +904,61 @@ pub(crate) fn render_panel_once(
         crate::platform::read_tsc(),
     );
 
-    let hud = &mut rt.hud;
-    if hud.refresh_in_place {
-        hud.refresh_in_place = false;
-        hud.slide_phase = SlidePhase::Idle;
-        hud.soft_pipe.state.sprite.enabled = true;
-        hud.soft_pipe.state.sprite.pos_x = hud.panel_x as i32;
-        hud.soft_pipe.state.sprite.pos_y = hud.panel_y_target as i32;
-        hud.soft_pipe.state.sprite.width = hud.panel_w;
-        hud.soft_pipe.state.sprite.height = hud.panel_h;
-        hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
-        let prev = hud.prev_panel_rect;
-        let fb_virt = mm::fb_info_virt(fb);
-        hud.prev_panel_rect = unsafe {
-            hud.soft_pipe.blit_sprite_rect_2d_ram(
-                &fb_virt,
-                backbuffer,
-                &hud.sprite_overlay_buf,
-                row_scratch,
-                prev,
-            )
-        };
-    } else {
-        let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
-        let (edx, edy) = dir.vector();
-        hud.slide_phase = SlidePhase::Enter {
-            target: dir,
-            enter_dx: edx,
-            enter_dy: edy,
-            spring: NormalizedSlideSpring::new(scale),
-        };
-        hud.last_slide_tsc = now_tsc;
-        hud.logged_slide_locked = false;
-        let _ = core::ptr::addr_of!(CURSOR_PLANE_BUF);
-        let light = select_lighting_rig(rt.rtc_now, rt.solar_state, hud.light_override);
-        let mut s_msg = StackBuf::<160>::new();
-        let _ = writeln!(
-            s_msg,
-            "[SLIDE] start dir={} panel={}x{} fs={} target=({},{}) | [LIGHT] {:02}:{:02} mode={}",
-            dir.label(),
-            hud.panel_w,
-            hud.panel_h,
-            rt.sessions.is_fullscreen(),
-            hud.panel_x,
-            hud.panel_y_target,
-            rt.rtc_now.hour,
-            rt.rtc_now.minute,
-            light.mode_label()
-        );
-        serial_write_str(s_msg.as_str());
+    let was_refresh_in_place = rt.hud.refresh_in_place;
+    {
+        let hud = &mut rt.hud;
+        if hud.refresh_in_place {
+            hud.refresh_in_place = false;
+            hud.slide_phase = SlidePhase::Idle;
+            hud.soft_pipe.state.sprite.enabled = true;
+            hud.soft_pipe.state.sprite.pos_x = hud.panel_x as i32;
+            hud.soft_pipe.state.sprite.pos_y = hud.panel_y_target as i32;
+            hud.soft_pipe.state.sprite.width = hud.panel_w;
+            hud.soft_pipe.state.sprite.height = hud.panel_h;
+            hud.soft_pipe.state.sprite.lin_offset_bytes = 0;
+            let prev = hud.prev_panel_rect;
+            let fb_virt = mm::fb_info_virt(fb);
+            hud.prev_panel_rect = unsafe {
+                hud.soft_pipe.blit_sprite_rect_2d_ram(
+                    &fb_virt,
+                    backbuffer,
+                    &hud.sprite_overlay_buf,
+                    row_scratch,
+                    prev,
+                )
+            };
+        } else {
+            let scale = if fb.height >= 1200 { 2.0f32 } else { 1.0f32 };
+            let (edx, edy) = dir.vector();
+            hud.slide_phase = SlidePhase::Enter {
+                target: dir,
+                enter_dx: edx,
+                enter_dy: edy,
+                spring: NormalizedSlideSpring::new(scale),
+            };
+            hud.last_slide_tsc = now_tsc;
+            hud.logged_slide_locked = false;
+            let _ = core::ptr::addr_of!(CURSOR_PLANE_BUF);
+            let light = select_lighting_rig(rt.rtc_now, rt.solar_state, hud.light_override);
+            let mut s_msg = StackBuf::<160>::new();
+            let _ = writeln!(
+                s_msg,
+                "[SLIDE] start dir={} panel={}x{} fs={} target=({},{}) | [LIGHT] {:02}:{:02} mode={}",
+                dir.label(),
+                hud.panel_w,
+                hud.panel_h,
+                rt.sessions.is_fullscreen(),
+                hud.panel_x,
+                hud.panel_y_target,
+                rt.rtc_now.hour,
+                rt.rtc_now.minute,
+                light.mode_label()
+            );
+            serial_write_str(s_msg.as_str());
+        }
+    }
+    if was_refresh_in_place {
+        crate::hud::transition::release_prev_sprite_if_idle(rt);
     }
 }
 

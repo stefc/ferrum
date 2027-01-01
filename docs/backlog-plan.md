@@ -119,14 +119,15 @@ Historie siehe `docs/report/milestone-*-abschlussbericht.md`, `docs/audio-benchm
   ein, `cat` kappt bei `16 KiB`/`256` Zeilen ohne Pager, und `OP_VFS_SRV_UNMOUNT_DISK_IDS` meldet beim
   Abziehen noch keinen Hinweis auf verworfene Cache-Blöcke. *Ziel:* Streaming-Pager für `cat`,
   Zweit-Stick-Auto-Mount und `Dirty`-Warnung bei Detach ergänzen.
-- [ ] **`[TD-13]` Permanenter Zweit-Sprite-Puffer `sprite_prev_buf` (`~3,9 MiB` / `~15,6 MiB` Retina) &
+- [x] **`[TD-13]` Permanenter Zweit-Sprite-Puffer `sprite_prev_buf` (`~3,9 MiB` / `~15,6 MiB` Retina) &
   Plan-Drift:** ([#40](https://github.com/stefc/ferrum/issues/40))
-  [`crates/kernel/src/runtime.rs`](../crates/kernel/src/runtime.rs) alloziert beim ersten Session-Wechsel
-  dauerhaft einen zweiten Vollbild-Sprite-Puffer (`~15,6 MiB` auf Retina), während
-  [`docs/research/tty-sessions-plan.md`](research/tty-sessions-plan.md) noch ein Ein-Puffer-Konzept
-  beschreibt. *Ziel:*
-  Retina-Messung auf `A1425`/`A1502`, optionale Freigabe/Band-Reduktion nach Animationsende sowie
-  Doku-Abgleich.
+  [`crates/kernel/src/hud/transition.rs`](../crates/kernel/src/hud/transition.rs) reserviert
+  `sprite_prev_buf` (`~3,9 MiB` Non-Retina / `~15,6 MiB` Retina, `<= 16 MiB` Buddy `MAX_ORDER`) erst
+  on-demand per `try_reserve_exact` in `start_coupled_switch` (mit Single-Buffer-Fallback) und gibt ihn über
+  `release_prev_sprite_if_idle` unmittelbar bei `SlidePhase::Idle` frei (nie während
+  `Switch`/`Crossfade`/`Exit`/`Enter`/`LockPulse` und ohne Warten auf `open_count() == 0`);
+  [`docs/research/tty-sessions-plan.md`](research/tty-sessions-plan.md) ist auf den realen Dual-Buffer-Stand
+  abgeglichen *(QEMU/Host-Tests grün; Messung auf echter `A1425`/`A1502`-Hardware offen)*.
 
 ### `P3` – Modularisierung, Stack-Headroom & Lint-Bereinigung
 - [ ] **`[TD-39]` Asynchrone Multi-Core-Treiber-RPC-Queues (`driver_rpc.rs`) & `ferrum-hal`-Feature-Cleanup
