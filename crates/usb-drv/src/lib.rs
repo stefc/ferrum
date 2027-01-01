@@ -118,5 +118,24 @@ mod tests {
         assert_eq!(usb_error_to_diag_code(Some(UsbError::Timeout)), 1);
         assert_eq!(usb_error_to_diag_code(Some(UsbError::Stall)), 2);
         assert_eq!(usb_error_to_diag_code(Some(UsbError::Unsupported)), 9);
+
+        let snap = ferrum_common::drv_ipc::UsbDiagSnapshot {
+            controller_count: 2,
+            device_count: 3,
+            keyboard_count: 1,
+            bind_fail_count: 1,
+            last_bind_err_code: usb_error_to_diag_code(Some(UsbError::Stall)),
+            _pad: 0,
+            kbd_report_count: 42,
+            ctrl_kinds: [1, 2, 0, 0],
+            ctrl_devs: [2, 1, 0, 0],
+            ctrl_ports: [6, 4, 0, 0],
+            _pad2: 0,
+        };
+        let wire = snap.to_le_bytes();
+        assert_eq!(
+            ferrum_common::drv_ipc::UsbDiagSnapshot::from_le_bytes(&wire),
+            Some(snap)
+        );
     }
 }

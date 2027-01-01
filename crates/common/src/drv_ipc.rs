@@ -205,7 +205,8 @@ impl UsbBotDevWire {
     }
 }
 
-/// Diagnostik-Snapshot für die Ring-0-HUD-Box (`graphics/diag.rs`, `0` HAL-Typen!).
+/// Diagnostik-Snapshot für die Ring-0-HUD-Box (`graphics/diag.rs`, `0` HAL-Typen!, `32 B`).
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UsbDiagSnapshot {
     pub controller_count: u16,
@@ -213,13 +214,58 @@ pub struct UsbDiagSnapshot {
     pub keyboard_count: u8,
     pub bind_fail_count: u8,
     pub last_bind_err_code: u8, // 0=none, 1=TMO, 2=STL, 3=BAB, 4=TXE, 5=DMA, 6=SLT, 7=PRO, 8=HLT, 9=UNS
+    pub _pad: u8,
     pub kbd_report_count: u64,
     pub ctrl_kinds: [u8; 4], // 0=none, 1=xHCI, 2=EHCI, 3=OHCI
     pub ctrl_devs: [u8; 4],
     pub ctrl_ports: [u8; 4],
+    pub _pad2: u32,
 }
 
 impl UsbDiagSnapshot {
+    pub const SIZE: usize = core::mem::size_of::<Self>();
+
+    pub fn to_le_bytes(&self) -> [u8; 32] {
+        let mut b = [0u8; 32];
+        b[0..2].copy_from_slice(&self.controller_count.to_le_bytes());
+        b[2..4].copy_from_slice(&self.device_count.to_le_bytes());
+        b[4] = self.keyboard_count;
+        b[5] = self.bind_fail_count;
+        b[6] = self.last_bind_err_code;
+        b[8..16].copy_from_slice(&self.kbd_report_count.to_le_bytes());
+        b[16..20].copy_from_slice(&self.ctrl_kinds);
+        b[20..24].copy_from_slice(&self.ctrl_devs);
+        b[24..28].copy_from_slice(&self.ctrl_ports);
+        b
+    }
+
+    pub fn from_le_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() < Self::SIZE {
+            return None;
+        }
+        let mut ctrl_kinds = [0u8; 4];
+        let mut ctrl_devs = [0u8; 4];
+        let mut ctrl_ports = [0u8; 4];
+        ctrl_kinds.copy_from_slice(&b[16..20]);
+        ctrl_devs.copy_from_slice(&b[20..24]);
+        ctrl_ports.copy_from_slice(&b[24..28]);
+        Some(Self {
+            controller_count: u16::from_le_bytes([b[0], b[1]]),
+            device_count: u16::from_le_bytes([b[2], b[3]]),
+            keyboard_count: b[4],
+            bind_fail_count: b[5],
+            last_bind_err_code: b[6],
+            _pad: 0,
+            kbd_report_count: u64::from_le_bytes([
+                b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
+            ]),
+            ctrl_kinds,
+            ctrl_devs,
+            ctrl_ports,
+            _pad2: 0,
+        })
+    }
+
     pub const fn err_tag(code: u8) -> &'static str {
         match code {
             1 => "TMO",
@@ -249,6 +295,20 @@ const _: () = {
     assert!(UsbCtrlSpecWire::SIZE == 32);
     assert!(core::mem::size_of::<UsbHidTransitionWire>() == 8);
     assert!(UsbBotDevWire::SIZE == 16);
+    assert!(UsbDiagSnapshot::SIZE == 32);
+    assert!(core::mem::size_of::<UsbDiagSnapshot>() == 32);
+    assert!(core::mem::align_of::<UsbDiagSnapshot>() == 8);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, controller_count) == 0);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, device_count) == 2);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, keyboard_count) == 4);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, bind_fail_count) == 5);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, last_bind_err_code) == 6);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, _pad) == 7);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, kbd_report_count) == 8);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, ctrl_kinds) == 16);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, ctrl_devs) == 20);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, ctrl_ports) == 24);
+    assert!(core::mem::offset_of!(UsbDiagSnapshot, _pad2) == 28);
 };
 
 // ---- Storage-Treiber (`storage-drv.elf`) ----
@@ -452,3 +512,74 @@ const _: () = {
     assert!(core::mem::size_of::<StorageCtrlSpecWire>() == StorageCtrlSpecWire::SIZE);
     assert!(core::mem::size_of::<StoragePartWire>() == StoragePartWire::SIZE);
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn usb_diag_snapshot_layout_and_wire_roundtrip() {
+        assert_eq!(UsbDiagSnapshot::SIZE, 32);
+        assert_eq!(size_of::<UsbDiagSnapshot>(), 32);
+        assert_eq!(align_of::<UsbDiagSnapshot>(), 8);
+        assert_eq!(offset_of!(UsbDiagSnapshot, controller_count), 0);
+        assert_eq!(offset_of!(UsbDiagSnapshot, device_count), 2);
+        assert_eq!(offset_of!(UsbDiagSnapshot, keyboard_count), 4);
+        assert_eq!(offset_of!(UsbDiagSnapshot, bind_fail_count), 5);
+        assert_eq!(offset_of!(UsbDiagSnapshot, last_bind_err_code), 6);
+        assert_eq!(offset_of!(UsbDiagSnapshot, _pad), 7);
+        assert_eq!(offset_of!(UsbDiagSnapshot, kbd_report_count), 8);
+        assert_eq!(offset_of!(UsbDiagSnapshot, ctrl_kinds), 16);
+        assert_eq!(offset_of!(UsbDiagSnapshot, ctrl_devs), 20);
+        assert_eq!(offset_of!(UsbDiagSnapshot, ctrl_ports), 24);
+        assert_eq!(offset_of!(UsbDiagSnapshot, _pad2), 28);
+
+        let snap = UsbDiagSnapshot {
+            controller_count: 0x1234,
+            device_count: 0xABCD,
+            keyboard_count: 3,
+            bind_fail_count: 2,
+            last_bind_err_code: 7,
+            _pad: 0xAA,
+            kbd_report_count: 0x0102_0304_0506_0708,
+            ctrl_kinds: [1, 2, 3, 0],
+            ctrl_devs: [4, 2, 1, 0],
+            ctrl_ports: [8, 6, 2, 0],
+            _pad2: 0xDEAD_BEEF,
+        };
+        let raw = snap.to_le_bytes();
+        assert_eq!(&raw[0..2], &[0x34, 0x12]);
+        assert_eq!(&raw[2..4], &[0xCD, 0xAB]);
+        assert_eq!(raw[4], 3);
+        assert_eq!(raw[5], 2);
+        assert_eq!(raw[6], 7);
+        assert_eq!(raw[7], 0);
+        assert_eq!(&raw[8..16], &0x0102_0304_0506_0708u64.to_le_bytes());
+        assert_eq!(&raw[16..20], &[1, 2, 3, 0]);
+        assert_eq!(&raw[20..24], &[4, 2, 1, 0]);
+        assert_eq!(&raw[24..28], &[8, 6, 2, 0]);
+        assert_eq!(&raw[28..32], &[0, 0, 0, 0]);
+
+        let decoded =
+            UsbDiagSnapshot::from_le_bytes(&raw).expect("32-Byte-Slice muss dekodierbar sein");
+        assert_eq!(decoded.controller_count, 0x1234);
+        assert_eq!(decoded.device_count, 0xABCD);
+        assert_eq!(decoded.keyboard_count, 3);
+        assert_eq!(decoded.bind_fail_count, 2);
+        assert_eq!(decoded.last_bind_err_code, 7);
+        assert_eq!(decoded._pad, 0);
+        assert_eq!(decoded.kbd_report_count, 0x0102_0304_0506_0708);
+        assert_eq!(decoded.ctrl_kinds, [1, 2, 3, 0]);
+        assert_eq!(decoded.ctrl_devs, [4, 2, 1, 0]);
+        assert_eq!(decoded.ctrl_ports, [8, 6, 2, 0]);
+        assert_eq!(decoded._pad2, 0);
+        assert_eq!(decoded.to_le_bytes(), raw);
+
+        // Zu kurze Slices müssen abgelehnt werden; längere Slices lesen die ersten 32 Bytes.
+        assert!(UsbDiagSnapshot::from_le_bytes(&raw[..31]).is_none());
+        let mut extended = [0xFFu8; 40];
+        extended[..32].copy_from_slice(&raw);
+        assert_eq!(UsbDiagSnapshot::from_le_bytes(&extended), Some(decoded));
+    }
+}

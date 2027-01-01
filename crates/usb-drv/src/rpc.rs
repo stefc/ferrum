@@ -217,8 +217,13 @@ pub extern "C" fn drv_main() -> ! {
             OP_USB_DIAG_SNAPSHOT => {
                 let snap = state.diag_snapshot();
                 if !xfer_ptr.is_null() {
+                    let raw = snap.to_le_bytes();
                     unsafe {
-                        core::ptr::write_unaligned(xfer_ptr as *mut UsbDiagSnapshot, snap);
+                        core::ptr::copy_nonoverlapping(
+                            raw.as_ptr(),
+                            xfer_ptr,
+                            UsbDiagSnapshot::SIZE,
+                        );
                     }
                 }
                 let _ = sys_reply(
