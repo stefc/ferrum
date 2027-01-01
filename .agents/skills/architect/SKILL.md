@@ -4,10 +4,9 @@ description: >-
   Use this skill when the user invokes `/architect` (or `/refine`), asks to refine/plan open
   GitHub issues labeled `ready` in `stefc/ferrum` (delegating to Gemini Helium scaled by
   Effort, writing a 4-sentence summary + full phased plan to the issue without modifying repo
-  files, removing `ready` and adding `refined`), OR asks to audit technical debt, update or
-  review backlog items (`[TD-XX]`, `[PERF-XX]`, `[UX-XX]` in `docs/backlog-plan.md`), format
-  linked planning GitHub issues, or propose OS boot/runtime performance and "Forge Glass" UX
-  improvements on MacBook hardware (`A1181`..`A1708`).
+  files, removing `ready` and adding `refined`), OR asks to audit technical debt (`[TD]`/`[PERF]`/`[UX]`)
+  against GitHub issues in `stefc/ferrum`, format linked planning GitHub issues, or propose OS
+  boot/runtime performance and "Forge Glass" UX improvements on MacBook hardware (`A1181`..`A1708`).
 ---
 
 # FerrumOS Architekt (`architect`)
@@ -15,10 +14,10 @@ description: >-
 Zentrales Runbook für die Architekten-Rolle in `stefc/ferrum`:
 - **Teil A (§1–§5): GitHub Issue Refiner (`/architect`, `/refine`)** — plant offene `ready`-Tickets strikt
   **ohne** Änderungen am Code oder an Repo-Dateien.
-- **Teil B (§6–§10): Tech-Debt-Audit, Backlog-Pflege, Planungs-Issue-Layout & OS-Ideen** (ehem.
-  `ferrum-tech-debt`) — spürt technische Schulden evidenzbasiert auf, pflegt `docs/backlog-plan.md` (nur
-  nach Nutzerfreigabe), definiert das GitHub-Layout für Planungsdokumente und schlägt Performance-/UX-Ideen
-  vor.
+- **Teil B (§6–§10): Tech-Debt-Audit, GitHub-Backlog-Abgleich, Planungs-Issue-Layout & OS-Ideen** (ehem.
+  `ferrum-tech-debt`) — spürt technische Schulden evidenzbasiert auf, gleicht gegen GitHub-Issues ab (die
+  Wahrheit liegt immer auf GitHub; Übergabe neuer Tickets an `product-owner`), definiert das GitHub-Layout
+  für Planungsdokumente und schlägt Performance-/UX-Ideen vor.
 
 ## Tool-Priorität (MCP-Server `github` zuerst)
 
@@ -88,8 +87,10 @@ Für jedes vom Nutzer bestätigte Ticket wird anschließend `invoke_subagent` mi
   Lies `.rs`-Dateien `> 200` Zeilen **niemals** pauschal ab Zeile 1 über `read_file`: hole zuerst per
   `rust_file_outline` die Signaturen & Zeilenbereiche und lade einzelne Funktionen/Structs anschließend
   gezielt per `rust_read_symbol` statt `read_file` (`read_file` nur noch für `docs/`, `scripts/` oder
-  einzelne Zeilenbereiche, die kein einzelnes Item sind). Ist `rust-analyzer` nicht initialisiert, melde
-  dies kurz und falle auf gezielte Suchen + enge `read_file`-Fenster zurück.
+  einzelne Zeilenbereiche, die kein einzelnes Item sind). Ist `rust-analyzer` nicht initialisiert oder
+  läuft ein MCP-Call im Subagenten in ein Permission-Timeout (`60 s`), dort keine weiteren MCP-Calls mehr
+  probieren, sondern dies kurz melden und sofort auf `rg -n` + enge `read_file`-Fenster
+  (`StartLine`/`EndLine`) zurückfallen.
 - Lies die relevanten Stellen in der Codebase und Doku (`docs/`, `AGENTS.md`, betroffene Crates) rein lesend
   — **keine Datei-Änderungen**.
 - Erstelle einen konkreten, umsetzbaren Implementierungsplan auf Deutsch:
@@ -148,13 +149,14 @@ Subagenten mit dem Modell **`Gemini Neon (Low)`**, um das Hauptagenten-Kontextfe
    - Per `invoke_subagent` (`TypeName: "architect-rust-researcher"`, `Model: "Gemini Neon (Low)"`) mit
      den Prüfkriterien aus §6, §7 und §10 beauftragen; der Subagent liefert die Top 3–5 belegten
      `[TD-XX]`-Vorschläge plus jeweils 2–4 OS-Beschleunigungs- und UX-Ideen per `send_message` zurück.
-   - Der Hauptagent präsentiert den Befund und übernimmt **erst nach expliziter Zustimmung des Nutzers**
-     Backlog-Edits in `docs/backlog-plan.md` (§8) oder verlinkte GitHub-Tickets (§9).
-2. **Bestehenden Backlog lesen (`docs/backlog-plan.md`):**
-   - Prüfe alle offenen Punkte und die höchsten vorhandenen Ticket-Nummern (`[TD-XX]`, `[PERF-XX]`,
-     `[UX-XX]`), damit keine bereits erfassten Tickets oder Ideen doppelt vorgeschlagen werden.
-   - Prüfe, ob ältere Tickets inzwischen im Code gelöst wurden (falls ja: mit `- [x]` samt
-     Version/Commit markieren statt still zu löschen).
+   - Der Hauptagent präsentiert den Befund und übergibt freigegebene Findings an `product-owner` (§8)
+     oder aktualisiert verlinkte Planungs-Tickets auf GitHub (§9).
+2. **Bestehende GitHub-Issues prüfen (`stefc/ferrum`):**
+   - Prüfe alle offenen und relevanten geschlossenen Issues auf GitHub (MCP-Server `github` oder
+     Fallback `gh issue list -R stefc/ferrum --state all --limit 200`), damit keine bereits auf GitHub
+     erfassten Tickets oder Ideen doppelt vorgeschlagen werden.
+   - Prüfe bei älteren offenen Tickets ggf. kurz gegen den Code, ob sie inzwischen gelöst sind (falls ja:
+     dem Nutzer zum Schließen melden, niemals ungefragt schließen).
 3. **Aktuelle Mess- & Planungsbasis sichten:**
    - `docs/roadmap.md` (aktueller Milestone-Scope – niemals eigenmächtig künftige Milestones coden!),
    - `docs/audio-benchmarks.md` und jüngster `docs/report/milestone-<N>-abschlussbericht.md` für reale
@@ -192,46 +194,35 @@ Dimensionen (immer mit konkreten Dateipfaden, Zeilen/LOC oder Messwerten belegen
    - Abweichungen zwischen Implementierung und `README.md`, `docs/arch/architecture.md`,
      `docs/spec/NVRAM_SPEC.md`, `docs/roadmap.md` oder `.github/workflows/*.yml`.
 
-## 8. Backlog-Punkte & `[TD-XX]`-Tickets in `docs/backlog-plan.md` pflegen
+## 8. Befund-Format, Kürze-Regel & Ticket-Übergabe (GitHub zuerst)
 
+- **Alleinige Wahrheit ist GitHub:** Neue Findings werden **nicht** in lokale Backlog-Dateien geschrieben,
+  sondern nach Nutzerfreigabe über den Skill `product-owner` (Subagent `Gemini Hydrogen (Low)`) direkt als
+  Issues in `stefc/ferrum` angelegt.
 - Priorisiere nach **Risiko × Hebel**:
   1. Hardware-/Daten-/Speicher-Sicherheit (`WPROT`, `VT-d`, `RW1C`, DMA-Leaks, Stack-Overflow),
   2. Laufzeit-Stabilität & echte Hardware-Kompatibilität (`A1181`..`A1502`),
   3. Host-Testbarkeit, Modularisierung & Build-/CI-Gates,
   4. Doku- & Aufräumarbeiten.
-- Fokussiere auf die **Top 3–5 wirkungsvollsten neuen Tickets** im etablierten Projektformat (keine lokalen
-  Benutzerpfade!):
-  ```markdown
-  - [ ] **`[TD-XX]` Kurzer, präziser Titel (betroffenes Subsystem):**
-    Konkreter Befund mit relativen Links (`[`crates/...`](../crates/...)`), Ursache und realem
-    Risiko/Overhead. *Ziel:* Klar abnehmbarer Zielzustand inkl. Test-/Verifikationskriterium.
-  ```
-- **Kürze-Invariante & Code-IST-Abgleich bei Backlog-Einträgen:**
-  - Formuliere jeden neuen Punkt in `docs/backlog-plan.md` (insbesondere vom Nutzer diktierte UX-, Shell-,
-    Hardware- oder Performance-Punkte) prägnant in **maximal 4 Sätzen** — keine ausufernden
-    Mini-Spezifikationen oder tief verschachtelten Unterlisten (Detailpläne gehören in
+- Fokussiere auf die **Top 3–5 wirkungsvollsten neuen Befunde** pro Subsystem (ohne lokale Benutzerpfade!)
+  mit Problem/Befund, konkreter Datei-/Zeilen-/Mess-Evidenz, Ziel und Abnahmekriterium.
+- **Kürze-Invariante & Code-IST-Abgleich:**
+  - Formuliere Befundzusammenfassungen prägnant (Detailpläne gehören in `<details>` bzw.
     `docs/planning/M<N>.md`).
-  - Prüfe vor dem Eintragen kurz den realen Code-IST-Stand (`git grep` / relevante Module) sowie bestehende
-    `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Tickets: benenne bereits vorhandene Teil-Implementierungen ehrlich
-    (z. B. offene Hardware-Verifikation) und setze Querverweise (`vgl. [UX-02]`, `ergänzt [PERF-03]`)
-    statt Duplikate anzulegen.
-- Trage neue Tickets erst in `docs/backlog-plan.md` ein, wenn der Nutzer das Festhalten angefragt oder der
-  Auswahl zugestimmt hat.
-- Formatiere geänderte Markdown-Dateien anschließend mit
-  `python3 scripts/wrap-markdown.py -w 110 docs/backlog-plan.md` und prüfe per `--check`, damit keine
-  überlangen Zeilen entstehen.
+  - Prüfe vor der Übergabe an `product-owner` den realen Code-IST-Stand (`rust-analyzer` / `rg`) sowie
+    offene GitHub-Issues in `stefc/ferrum`: benenne bereits vorhandene Teil-Implementierungen ehrlich und
+    setze Querverweise (`ergänzt #<N>`), statt Duplikate vorzuschlagen.
 
 ## 9. GitHub-Ticket-Format für Planungsdokumente (`<= 4` Sätze, PNG daneben & `<details>`-Vollanhang)
 
-Wenn zu einem Backlog-/Planungsthema (`docs/research/<slug>-plan.md` bzw. `docs/planning/...`) ein
+Wenn zu einem Planungs- oder Architekturthema (`docs/research/<slug>-plan.md` bzw. `docs/planning/...`) ein
 GitHub-Ticket angelegt oder aktualisiert wird (siehe auch Skill `research`), gilt verbindlich folgender
 Aufbau:
 
 1. **Einzeiliger Tracking-Kopf:**
-   - Verlinkt beidseitig auf `docs/backlog-plan.md` und die gepushte Planungsdatei
-     `docs/research/<slug>-plan.md` (Permalinks auf den Commit-SHA bzw. Ziel-Branch + Raw-Datei-Link),
-     während `docs/research/<slug>-plan.md` und `docs/backlog-plan.md` im Repo auf
-     `[#<N>](https://github.com/stefc/ferrum/issues/<N>)` zeigen.
+   - Verlinkt die gepushte Planungsdatei `docs/research/<slug>-plan.md` (Permalink auf den Commit-SHA bzw.
+     Ziel-Branch + Raw-Datei-Link), während `docs/research/<slug>-plan.md` im Repo auf
+     `[#<N>](https://github.com/stefc/ferrum/issues/<N>)` zeigt.
 2. **Sichtbarer Hauptbereich — strikt 4-Sätze-Regel (+ optionale PNG-Skizze daneben):**
    - Im direkt sichtbaren Teil des GitHub-Tickets steht **nur eine Zusammenfassung des Planungsdokuments nach
      der 4-Sätze-Regel** (**maximal 4 Sätze**, mit Code-IST-Abgleich und Ticket-Querverweisen — niemals der
@@ -277,7 +268,7 @@ Aufbau:
 
 Präsentiere dem Nutzer zusätzlich zum Tech-Debt-Befund jeweils **2–4 konkrete, maßgeschneiderte Ideen**
 (mit geschätztem Effekt, Komplexität `S`/`M`/`L` und passendem Milestone-Kontext), die **noch nicht** eins
-zu eins in `docs/backlog-plan.md` stehen:
+zu eins als GitHub-Issue in `stefc/ferrum` stehen:
 
 ### A) Suchraster für OS-Beschleunigung (Bootzeit, FPS & Latenz)
 - **Pre-`ExitBootServices`-Pfad (`crates/boot`):**

@@ -45,8 +45,8 @@ Legende der Spalte **GitHub / Git**:
 | Skill | Trigger | Rolle | GitHub / Git | Modell / Delegation | Worktree / Branch | Hauptartefakte |
 | --- | --- | --- | --- | --- | --- | --- |
 | [`product-owner`](../../.agents/skills/product-owner/SKILL.md) | `/product-owner` | PO & Triage | **`GH`** | `Gemini Hydrogen (Low)` (Anlage, Score & 30-min-Watcher) | *(kein Repo-Edit)* | Neue Issues (`<= 10` S.), `Type`/`Priority`/`Effort`, Label `ready`/`planned` |
-| [`backlog-maintain`](../../.agents/skills/backlog-maintain/SKILL.md) | `/backlog-maintain` | PO / Kurator | **`GH + GIT`** | Direkt | `dev` + Abgleich `.worktrees/research` | Konsolidierte `docs/backlog-plan.md` & `docs/roadmap.md` |
-| [`architect`](../../.agents/skills/architect/SKILL.md) | `/architect` / Audit | Architekt (Nebenrolle QA) | **`GH`** | `architect-rust-researcher`: `Gemini Helium (Low\|Medium\|High)` (Teil A) · `Gemini Neon (Low)` (Teil B Audit) | *(Refinement & Audit read-only; Backlog-Edit nach Freigabe)* | 4-S.-Summary + `<details>`-Plan, `[TD-XX]`/PERF-/UX-Befund |
+| [`backlog-maintain`](../../.agents/skills/backlog-maintain/SKILL.md) | `/backlog-maintain` | PO / Kurator | **`GH + GIT`** | Direkt | `dev` + `.worktrees/research` (Abgleich) | Bereinigte GitHub-Issues (`stefc/ferrum`) & `docs/roadmap.md` |
+| [`architect`](../../.agents/skills/architect/SKILL.md) | `/architect` / Audit | Architekt (Nebenrolle QA) | **`GH`** | `architect-rust-researcher`: `Gemini Helium (Low\|Medium\|High)` (Teil A) · `Gemini Neon (Low)` (Teil B Audit) | *(Refinement & Audit read-only; Übergabe an PO nach Freigabe)* | 4-S.-Summary + `<details>`-Plan, Tech-Debt-/PERF-/UX-Befund |
 | [`research`](../../.agents/skills/research/SKILL.md) | `/research` (bzw. `/plan`) | Architekt | **`GH + GIT`** | Direkt | `.worktrees/research` (`research`) | `docs/research/<slug>-plan.md`, opt. PNG, Backlog & Issue |
 | [`ferrum-milestone-kickoff`](../../.agents/skills/ferrum-milestone-kickoff/SKILL.md) | Kickoff `M<N>` | Architekt | **`GIT`** | Direkt | `dev` | `docs/planning/M<N>.md`, Phasenpläne, Blueprint-PNG |
 | [`ferrum-hardware-bringup`](../../.agents/skills/ferrum-hardware-bringup/SKILL.md) | Treiber / HW-Debug | Hardware-Engineer | `—` | Querschnitts-Runbook | *(kein eigener Branch)* | HW-Audit, `RW1C`/DMA-Checkliste, USB-Deploy-Regeln |
@@ -140,34 +140,36 @@ flowchart TD
     `refined` direkt entfernt wird).
 
 - **`backlog-maintain`** ([`SKILL.md`](../../.agents/skills/backlog-maintain/SKILL.md))
-  - **Zweck:** Führt den bidirektionalen **4-Wege-Delta-Abgleich** zwischen `docs/backlog-plan.md` auf
-    `dev` **und** `.worktrees/research`, allen GitHub-Issues (`issueType` + `Priority`) sowie zukünftigen
-    Milestones in `docs/roadmap.md` durch. Ordnet Aufgaben in 7 feste Cluster (`[TD]`..`[AUDIO]/[CLOCK]`),
-    sortiert `P1 → P2 → P3` und wahrt die `<= 4`-Sätze-Regel.
+  - **Zweck:** Führt den **4-Wege-Hygiene-Abgleich** des GitHub-Backlogs (`stefc/ferrum` — alleinige
+    Wahrheit) gegen den Codebestand auf `dev`, `.worktrees/research/docs/research/*.md` und zukünftige
+    Milestones in `docs/roadmap.md` durch (Triage-Lücken, Duplikate, bereits gelöste offene Issues,
+    Milestone-Verlinkung).
   - **Abhängigkeiten:** Konsumiert Ergebnisse aus `research`, `product-owner`, `architect` (Tech-Debt) und
-    `ferrum-milestone-closeout`; liefert eine bereinigte Planungsbasis für `ferrum-milestone-kickoff`.
+    `ferrum-milestone-closeout`; liefert eine bereinigte GitHub-Planungsbasis für
+    `ferrum-milestone-kickoff`.
   - **HITL:** Code-seitig gelöste, auf GitHub aber noch offene Tickets werden **niemals** ungefragt
-    geschlossen, sondern dem Nutzer gemeldet. `git add`/`commit`/`push` erst nach expliziter Freigabe.
+    geschlossen, sondern dem Nutzer gemeldet. `git add`/`commit`/`push` für `docs/roadmap.md` erst nach
+    expliziter Freigabe.
 
 ### 4.2 Architekt & Planung
 
 - **`architect`** ([`SKILL.md`](../../.agents/skills/architect/SKILL.md))
   - **Zweck:** Vereint zwei Architekt-Aufgaben: **(A) Ticket-Refinement (`/architect`)** auf offenen
     `ready`-Issues strikt ohne Repo-Dateiänderungen (4-Sätze-Zusammenfassung + `<details>`-Plan im
-    GitHub-Issue, `ready` → `refined`); **(B) Tech-Debt-Audit, Backlog-Pflege & Ideen (ehem.
+    GitHub-Issue, `ready` → `refined`); **(B) Tech-Debt-Audit, GitHub-Backlog-Abgleich & Ideen (ehem.
     `ferrum-tech-debt`)** entlang von Architektur/Testbarkeit, Stack/`.bss`/Speicher, Hardware/DMA/IRQ/ISA
-    und Doku-/Release-Drift inkl. `<= 4`-Sätze-`[TD-XX]`-Format, GitHub-Layout für Planungsdokumente
-    und OS-/„Forge Glass“-UX-Ideen.
+    und Doku-/Release-Drift inkl. `<= 4`-Sätze-Regel, GitHub-Layout für Planungsdokumente und OS-/„Forge
+    Glass“-UX-Ideen.
   - **Delegation (`architect-rust-researcher`, read-only + MCP):** Teil A skaliert nach Effort (`Low` →
     `Gemini Helium (Low)`, `Medium` → `Gemini Helium (Medium)`, `High`/unbekannt → `Gemini Helium (High)`);
-    Teil B (Tech-Debt-Audit, Stack/ELF & OS-/UX-Ideen) läuft verbindlich in **`Gemini Neon (Low)`** (nur
-    freigegebene `docs/backlog-plan.md`-Edits erfolgen anschließend durch den Aufrufer).
+    Teil B (Tech-Debt-Audit, Stack/ELF & OS-/UX-Ideen) läuft verbindlich in **`Gemini Neon (Low)`** (die
+    Übergabe neuer Tickets an `product-owner` bzw. Planungs-Issues erfolgen durch den Aufrufer).
   - **Abhängigkeiten:** Baut für Refinement auf `product-owner` (§3 `ready`) auf, übergibt `refined`-Tickets
     an `product-owner` (§2), liefert Ticket-Layout/Kürze-Regeln für `research` und `backlog-maintain` sowie
     das Audit-Raster für `ferrum-milestone-closeout`.
   - **HITL:** Der Nutzer wählt vorab explizit per `ask_question` (oder Klartext bei Einzelticket), welche
-    `ready`-Tickets geplant werden dürfen; neue Tickets werden erst nach Zustimmung in `docs/backlog-plan.md`
-    eingetragen.
+    `ready`-Tickets geplant werden dürfen; neue Tickets werden erst nach Zustimmung über `product-owner`
+    auf GitHub angelegt.
 
 - **`research`** ([`SKILL.md`](../../.agents/skills/research/SKILL.md))
   - **Zweck:** Cleanroom-Recherche (`MIT OR Apache-2.0`, nur öffentliche Specs/Manpages via `search_web`),
@@ -239,10 +241,10 @@ flowchart TD
 - **`ferrum-milestone-closeout`** ([`SKILL.md`](../../.agents/skills/ferrum-milestone-closeout/SKILL.md))
   - **Zweck:** Schließt einen Milestone auf `dev` sauber ab: Qualitäts-/Stack-/ISA-/Isolations-/QEMU-Gates,
     ehrlicher Hardware-Status (inkl. read-only Auslesen beider Partitionen des `FERRUMOS`-Sticks samt
-    `unmount`), **Top-5-Tech-Debt-Audit** (direkt als GitHub-Issues `Technical Debt`, erledigte Einträge
-    ersatzlos aus `docs/backlog-plan.md` streichen), `docs/report/milestone-<N>-abschlussbericht.md`,
-    `docs/topics/vX.Y.Z.md`, `docs/roadmap.md`-Update, GitHub-Milestone `closed` + `due_on = heute`,
-    Commit/Push auf `dev` und **Pflicht-Gate: grüner CI-Lauf auf `dev`**.
+    `unmount`), **Top-5-Tech-Debt-Audit** (direkt als GitHub-Issues `Technical Debt`, Abgleich abgeschlossener
+    Milestone-Issues auf GitHub), `docs/report/milestone-<N>-abschlussbericht.md`, `docs/topics/vX.Y.Z.md`,
+    `docs/roadmap.md`-Update, GitHub-Milestone `closed` + `due_on = heute`, Commit/Push auf `dev` und
+    **Pflicht-Gate: grüner CI-Lauf auf `dev`**.
   - **Delegation:** Verbindlich Subagent **`Claude Sonnet (Low)`**.
   - **Abhängigkeiten:** Folgt auf `developer` (Modus B), nutzt `qa` und übergibt an
     `devop`.

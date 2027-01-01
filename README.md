@@ -151,7 +151,6 @@ ferrum/
 │           └── tty/                 # Line-Discipline, Virtuelles Terminal (VT) & Serial-Client
 ├── docs/
 │   ├── roadmap.md                   # Vollständiger Sprint- und Risikoplan (M1–M14)
-│   ├── backlog-plan.md              # Priorisierter Backlog nach Bereich ([TD]/[PERF]/[UX])
 │   ├── audio-benchmarks.md          # Reale Hardware-Messwerte & Bootcharts (A1181–A1502)
 │   ├── arch/                        # Architektur, Zielgeräte-Matrix & Memory-KPIs (inkl. PDF)
 │   ├── spec/                        # Spezifikationen (NVRAM, PROCESS_IPC, FGF, FeTerm, NETWORK)
@@ -449,9 +448,9 @@ nächsten Milestone auf `dev`.
 
 | Skill | Pfad | Zweck |
 |---|---|---|
-| **`ferrum-milestone-kickoff`** | [`.agents/skills/ferrum-milestone-kickoff/SKILL.md`](.agents/skills/ferrum-milestone-kickoff/SKILL.md) | Prüft `dev`-Stand, `docs/roadmap.md`, `docs/backlog-plan.md` und `<MODELL>-hardware.yaml`, erstellt den Phasenplan `docs/planning/M<N>.md` inkl. QEMU-Topologie und holt vor dem ersten Code die Freigabe ein. |
+| **`ferrum-milestone-kickoff`** | [`.agents/skills/ferrum-milestone-kickoff/SKILL.md`](.agents/skills/ferrum-milestone-kickoff/SKILL.md) | Prüft `dev`-Stand, `docs/roadmap.md`, offene GitHub-Issues (`stefc/ferrum`) und `<MODELL>-hardware.yaml`, erstellt den Phasenplan `docs/planning/M<N>.md` inkl. QEMU-Topologie und holt vor dem ersten Code die Freigabe ein. |
 | **`ferrum-hardware-bringup`** | [`.agents/skills/ferrum-hardware-bringup/SKILL.md`](.agents/skills/ferrum-hardware-bringup/SKILL.md) | 1-Loop-Methodik für PCI/MMIO/DMA-Treiber: `AC64`/Cacheline- & `RW1C`-Checkliste, aktive QEMU-Geräte an jedem Controller, On-Screen-Flight-Recorder (First-Error-Freeze + 120-Zeichen-Zeile) und verifizierter `FERRUMOS`-USB-Deploy. |
-| **`ferrum-milestone-closeout`** | [`.agents/skills/ferrum-milestone-closeout/SKILL.md`](.agents/skills/ferrum-milestone-closeout/SKILL.md) | Führt alle Qualitäts-, Stack-, ISA- und QEMU-Gates aus, erstellt `docs/report/milestone-<N>-abschlussbericht.md`, trägt die **Top 5 Tech Debts** in `docs/backlog-plan.md` ein, aktualisiert `docs/roadmap.md` und committet sauber auf `dev`. |
+| **`ferrum-milestone-closeout`** | [`.agents/skills/ferrum-milestone-closeout/SKILL.md`](.agents/skills/ferrum-milestone-closeout/SKILL.md) | Führt alle Qualitäts-, Stack-, ISA- und QEMU-Gates aus, erstellt `docs/report/milestone-<N>-abschlussbericht.md`, legt die **Top 5 Tech Debts** direkt als GitHub-Issues (`Technical Debt`) an, aktualisiert `docs/roadmap.md` und committet sauber auf `dev`. |
 | **`devop`** | [`.agents/skills/devop/SKILL.md`](.agents/skills/devop/SKILL.md) | Erstellt und mergt den PR `dev` → `main`, triggert `release/vX.Y.Z`, verifiziert signierte `FRLZ4K v2`-Assets, pflegt Release-Notes + QEMU-Screenshot, synct den `FERRUMOS`-Stick und erhöht Version sowie Icon-Farbe auf `dev`. |
 
 ### MCP-Server für `git` & `gh` (optional)

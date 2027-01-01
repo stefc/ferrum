@@ -26,8 +26,8 @@ Umsetzung. Er implementiert nichts und ändert keine Docs/Code, außer der Nutze
 
 ## 1. Neues Ticket eintragen
 
-1. **Duplikat-Check:** `gh issue list -R stefc/ferrum --state all --search "<Stichwort>"` sowie
-   `docs/backlog-plan.md` prüfen. Bei Treffer: bestehendes Ticket vorschlagen statt neu anlegen.
+1. **Duplikat-Check:** `gh issue list -R stefc/ferrum --state all --search "<Stichwort>"` prüfen (GitHub ist
+   die einzige Backlog-Wahrheit). Bei Treffer: bestehendes Ticket vorschlagen statt neu anlegen.
 2. **IST-Abgleich (kurz):** Betroffene Spec/Code-Stellen token-sparend über `rust_find_symbol` /
    `rust_file_outline` (MCP `rust-analyzer`) bzw. gezieltes `grep` finden, damit das Ticket korrekte
    Begriffe und Dateipfade nennt. Keine lokalen Benutzerpfade verwenden.
@@ -121,8 +121,8 @@ ohne Repo-Dateien zu ändern):
 ### 3.2 Triage-Durchlauf
 
 Filter: offene Issues **ohne** `ready`, **ohne** `refined` und **ohne** `planned` (`refined` und `planned`
-gelten als bereits triagiert). Pro Ticket fehlende Felder ergänzen (Basis: Titel, Body, ggf.
-[`docs/backlog-plan.md`](../../../docs/backlog-plan.md)):
+gelten als bereits triagiert). Pro Ticket fehlende Felder ergänzen (Basis: Titel, Body, betroffene
+Crates/Specs):
 
 1. **Issue Type** (MCP-Tool `update_issue` falls unterstützt, sonst GraphQL `updateIssue` → `issueTypeId`):
    `Bug` (Fehler/Regression), `Feature` (`[PERF-XX]`, `[UX-XX]`, neue Features), `Technical Debt` (`[TD-XX]`,
@@ -151,8 +151,8 @@ gelten als bereits triagiert). Pro Ticket fehlende Felder ergänzen (Basis: Tite
 ## 4. Weitere PO-Aufgaben
 
 - Tickets schärfen (Sätze kürzen, Abnahmekriterien ergänzen) per `gh issue edit`.
-- Backlog abgleichen: Skill `backlog-maintain`; Triage/Watcher: Abschnitt 3 dieses Skills;
-  Refinement/Planung/Tech-Debt: `architect`; Planungsdokumente mit Skizze: `research`.
+- GitHub-Backlog & Roadmap abgleichen: Skill `backlog-maintain`; Triage/Watcher: Abschnitt 3 dieses
+  Skills; Refinement/Planung/Tech-Debt: `architect`; Planungsdokumente mit Skizze: `research`.
 - Scope wahren: Nicht eigenmächtig Milestones vorziehen (`docs/roadmap.md`).
 
 ## 5. Delegation (verbindlich)

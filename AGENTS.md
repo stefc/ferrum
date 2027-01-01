@@ -17,7 +17,10 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
   benötigter MCP-Server (z. B. `github`) beim Aufgabenstart nicht verfügbar/initialisiert, den Nutzer
   sofort kurz darüber informieren, bevor auf CLI-Fallbacks (`gh` mit `BypassSandbox`) ausgewichen wird.
   Read-Only-Subagenten, die MCP-Tools nutzen sollen, per `define_subagent` (`EnableWriteTools: false`,
-  `EnableMCPTools: true`) statt dem MCP-losen Built-in-`research`-Typ starten.
+  `EnableMCPTools: true`) statt dem MCP-losen Built-in-`research`-Typ starten. Bricht ein MCP-Aufruf in
+  einem Hintergrund-Subagenten einmal mit einem Permission-Timeout (`60 s`) ab, dort keine weiteren
+  MCP-Calls mehr versuchen, sondern sofort auf `rg -n` + enge `read_file`-Fenster (`StartLine`/`EndLine`),
+  `cargo`/`make`/`scripts/check-*.py` bzw. `gh` (`BypassSandbox: true`) ausweichen.
 
 ## Scope & Hardware-Sicherheit
 - Immer nur den explizit angefragten Milestone/Sprint implementieren (`docs/roadmap.md`), nicht eigenmächtig
@@ -47,6 +50,12 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 - **Git-Worktrees (`.worktrees/<name>`):** Worktrees immer unter `.worktrees/<name>` anlegen (`implement`,
   `research`, `feature/<slug>`). Nach Wechsel auf `.worktrees/<name>` alle Reads/Edits/Befehle strikt auf
   diesen Pfad beschränken, ohne Haupt-Checkout oder parallele Worktrees anzutasten.
+- **Worktree-Basis & `BypassSandbox`-Disziplin:** Neue Ticket-/Implementierungs-Worktrees nach
+  `git fetch origin dev` immer von `origin/dev` abzweigen (nie von lokalem `dev`, falls dort unpushte
+  Commits/Stashes liegen). Schreibende `git`-Befehle und `gh`-Aufrufe (`BypassSandbox: true`) niemals per
+  `&&`/`;` verketten und in doppelten Anführungszeichen keine Backticks oder `$(...)` nutzen (`--body-file`
+  bzw. reinen ASCII-Text verwenden, damit Prefix-Auto-Approval greift und Subagenten nicht in
+  `60-s`-Permission-Timeouts laufen).
 - **Dual-EFI & ISA-Grenzen:** `ferrum-boot` baut parallel `target/ferrumOs.efi64` (`BOOTX64.EFI`) und
   `target/ferrumOs.efi32` (`BOOTIA32.EFI`, `trampoline32.rs`). **Kein AVX2/FMA3 und kein `LZCNT`/`TZCNT`
   (BMI1)** auf Core 2 Duo (`A1181`) oder Ivy Bridge (`A1278`, `A1425` — `F3 0F BD` wird dort still als

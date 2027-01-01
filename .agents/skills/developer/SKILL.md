@@ -26,13 +26,15 @@ räumt auf (§6).
 
 | Modus | Auslöser | Basis & PR-Ziel | Worktree & Branch | Besonderheit |
 | :--- | :--- | :--- | :--- | :--- |
-| **A: Ticket / Feature** | `#<N>` (v. a. bei freier Kapazität im Milestone) oder `feature/<slug>` | `dev` | `.worktrees/feature-<N>` (bzw. `<slug>`) → `feature/<slug>` | PR gegen `dev` (`Refs #<N>`), §5 + §6 |
-| **B: Milestone** | `M<N>` / `docs/planning/M<N>.md` (Phasen `1..n`) | `dev` | `.worktrees/implement` → `implement` (oder `feature/m<N>`) | 1 Commit + Meldung pro Phase, danach PR gegen `dev` (§5 + §6) |
+| **A: Ticket / Feature** | `#<N>` (v. a. bei freier Kapazität im Milestone) oder `feature/<slug>` | `origin/dev` → `dev` | `.worktrees/feature-<N>` (bzw. `<slug>`) → `feature/<slug>` | PR gegen `dev` (`Refs #<N>`), §5 + §6 |
+| **B: Milestone** | `M<N>` / `docs/planning/M<N>.md` (Phasen `1..n`) | `origin/dev` → `dev` | `.worktrees/implement` → `implement` (oder `feature/m<N>`) | 1 Commit + Meldung pro Phase, danach PR gegen `dev` (§5 + §6) |
 | **C: Hotfix** | Bug/Regression in bestehendem Release | `origin/release/vX.Y` (alt: `vX.Y.Z`) | `.worktrees/hotfix` → `hotfix/<slug>` | Minimaler Fix + PR gegen `release/vX.Y` (§5 + §6) + Cherry-Pick nach `dev` |
 
 - **Ref-Schutz:** Niemals einen Branch literal `feature` oder `hotfix` anlegen (Kollision mit `feature/*`
   bzw. `hotfix/*`).
-- **Sandbox & Nightly-`PATH`:** Nur schreibende `git`-Befehle und `gh` mit `BypassSandbox: true`; alle
+- **Sandbox, Auto-Approval & Nightly-`PATH`:** Nur schreibende `git`-Befehle und `gh` mit
+  `BypassSandbox: true` — strikt als **getrennte Einzelbefehle** (keine `&&`/`;`-Kette, keine Backticks oder
+  `$(...)` in doppelten Anführungszeichen), damit Prefix-Auto-Approval im Subagenten greift. Alle
   Reads/Edits/Builds/Tests strikt im jeweiligen Worktree mit
   `export PATH="${HOME}/.rustup/toolchains/nightly-x86_64-unknown-linux-gnu/bin:${PATH}"`.
 
@@ -42,20 +44,26 @@ räumt auf (§6).
 auf den aktiven Worktree-Pfad nutzen: `rust_file_outline` → gezielt `rust_read_symbol` statt großer
 `read_file`-Blöcke für einzelne Funktionen/Structs, sowie `rust_find_usages` vor Signatur-, Trait- oder
 `#[repr(C)]`-ABI-Änderungen über alle 29 Crates und `#[cfg]`-Targets — inkl. Review-Fix-Runden in §5 und
-Hotfixes in Modus C.)*
+Hotfixes in Modus C. Bricht im Subagenten ein MCP-Call einmal mit Permission-Timeout (`60 s`) ab, sofort
+auf `rg -n` + enge `read_file`-Fenster wechseln.)*
 
 - **Modus A (Einzel-Ticket / Feature):**
   - Bei `#<N>` vorab kurz gegen `origin/dev` prüfen (`git log --grep="#<N>"` bzw. betroffene Datei), ob
     das Ticket bereits gemergt ist (z. B. nach Quota-Abbruch eines früheren Agenten); falls ja, keinen
     leeren PR erstellen, sondern direkt zum Schließen (`done`, Kommentar mit Beleg, Label `planned`
     entfernen) melden.
-  - `git worktree add -b feature/<slug> <orig>/.worktrees/feature-<N> dev`
+  - **Parallele Wellen:** Vor dem parallelen Start mehrerer Tickets betroffene Dateien/Crates abgleichen;
+    überlappende Tickets in getrennte Wellen aufteilen. Jedes Ticket ändert strikt nur eigene Ziel-Crates
+    ohne Übergangslösungen in Vorgänger-Dateien und integriert nach deren Merge sofort `origin/dev`.
+  - Erst `git fetch origin dev`, dann
+    `git worktree add -b feature/<slug> <orig>/.worktrees/feature-<N> origin/dev` (getrennte Aufrufe!).
   - Plan aus Issue `#<N>` bzw. `.worktrees/research/docs/research/<slug>-plan.md` lesen (Plan + ggf.
-    `assets/<slug>*.png` in den Worktree übernehmen, damit Backlog-Links auf `dev` gültig bleiben).
+    `assets/<slug>*.png` in den Worktree übernehmen, damit Plan- und Asset-Links auf `dev` gültig bleiben).
 - **Modus B (Milestone `M<N>`):**
   - Prüfen, ob `docs/planning/M<N>.md` (und ggf. numerisch sortierte `M<N>-phase-*.md`) klare Phasen `1..n`
     enthält; sonst stoppen und auf `ferrum-milestone-kickoff` verweisen.
-  - `.worktrees/implement` auf frischem `dev` anlegen/zurücksetzen; strikt **Phase `1..n` nacheinander**
+  - `.worktrees/implement` nach `git fetch origin dev` auf frischem `origin/dev` anlegen/zurücksetzen;
+    strikt **Phase `1..n` nacheinander**
     umsetzen, pro Phase 1 Commit (`feat(m<N>): Phase <k> – <Kurztitel>`) + `send_message` an den Aufrufer.
 - **Modus C (Hotfix `hotfix/<slug>`):**
   - `git fetch origin release/vX.Y` (kein `git fetch --tags origin`!); Worktree `.worktrees/hotfix` ab
@@ -68,7 +76,8 @@ Hotfixes in Modus C.)*
 
 *(Sofern der MCP-Server `ferrum-build-elf` verbunden ist, bevorzugt `cargo_gate` (`workspace_root` auf den
 Worktree), `elf_stack_audit` und `elf_isa_and_irq_audit` für token-effiziente Prüfläufe nutzen; die
-nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback.)*
+nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback — auch sofort bei einem
+60-s-Permission-Timeout des MCP-Servers im Subagenten.)*
 
 1. `cargo fmt --all -- --check`
 2. `make test`
@@ -83,20 +92,20 @@ nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback.
 
 ## 3. Mit Ziel-Branch synchron bleiben
 
-- Direkt vor dem Push: `git fetch origin <base> && git merge origin/<base>` (`<base>` = `dev` in Modus A/B,
-  `release/vX.Y` in Modus C); bei Konflikten die **neue Struktur von `<base>`** übernehmen und eigene
-  Änderungen dort einpflegen; danach §2 komplett wiederholen.
+- Direkt vor dem Push nacheinander `git fetch origin <base>` und `git merge origin/<base>` ausführen
+  (`<base>` = `dev` in Modus A/B, `release/vX.Y` in Modus C); bei Konflikten die **neue Struktur von
+  `<base>`** übernehmen und eigene Änderungen dort einpflegen; danach §2 komplett wiederholen.
 
-## 4. Backlog, PR & Meldung (alle Modi)
+## 4. Doku, PR & Meldung (alle Modi)
 
-- Falls ein Backlog-Eintrag in `docs/backlog-plan.md` existiert (Modus A/B), auf `- [x]` setzen.
 - **Dokumentation mitziehen:** Betroffene Benutzer- und Projekt-Doku (z. B. `docs/manual/*`,
   `README.md`, `docs/spec/*`) immer prüfen und bei neuen/geänderten Befehlen, Shortcuts oder
   Verhalten direkt im selben PR aktualisieren (`wrap-markdown.py -w 110 --check`).
-- Branch pushen (`git push -u origin <branch>`) und Pull Request gegen `<base>` (`dev` in Modus A/B,
-  `release/vX.Y` in Modus C) öffnen:
-  `gh pr create --base <base> ... --body-file <tmp-Datei>` (Body mit `Refs #<N>` immer per Datei oder ohne
-  Backticks gegen Shell-Quoting-/Permission-Timeouts; **nicht** `Closes`, Issue schließt der Aufrufer).
+- Branch pushen (`git -C <wt> push -u origin <branch>`) und Pull Request gegen `<base>` (`dev` in Modus
+  A/B, `release/vX.Y` in Modus C) als **zwei getrennte `run_command`-Aufrufe** (ohne `&&`!) öffnen:
+  `gh pr create --repo stefc/ferrum --base <base> ... --body-file <tmp-Datei>` (Body mit `Refs #<N>`
+  immer per Datei und ohne `&&`-Kette, damit Subagenten kein 60-s-Permission-Timeout erleiden; **nicht**
+  `Closes`, Issue schließt der Aufrufer).
 - `gh pr checks <PR> --watch` abwarten; erst bei grüner CI an den Aufrufer melden: PR-URL, Commits,
   gelaufene Gates (ehrlich, inkl. offener Hardware-Tests) und 3–4 Stichpunkte in einfacher Sprache.
 
@@ -125,12 +134,14 @@ nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback.
 ## 6. Aufrufer: Merge abwarten, abschließen, aufräumen
 
 - Eigener Listener als Absicherung (Hintergrund-Task, `BypassSandbox: true`):
-  `gh pr view <PR> --json state,mergedAt; gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 60m`
+  Vorab `gh pr view <PR> --repo stefc/ferrum --json state,mergedAt` prüfen und getrennt (ohne `;`/`&&`)
+  `gh event listen --resource https://github.com/stefc/ferrum/pull/<PR> --event com.github.pull_request.state.changed.v1 --timeout 60m`
+  starten.
 - **Nach `MERGED`:**
-  - **Modus A:** `gh issue close <N> --comment "<Zusammenfassung in einfacher Sprache>"` und
+  - **Modus A:** `gh issue close <N> --comment "<Zusammenfassung in reinem Text ohne Backticks/$()>"` und
     `gh issue edit <N> --remove-label planned` (falls gesetzt — auch wenn das Ticket bereits auf
-    `origin/dev` fertig vorgefunden wurde), danach `git worktree remove <orig>/.worktrees/feature-<N>`
-    und `git branch -D feature/<slug>`.
+    `origin/dev` fertig vorgefunden wurde); danach **sequenziell** (nicht parallel!) zuerst
+    `git worktree remove <orig>/.worktrees/feature-<N>` und anschließend `git branch -D feature/<slug>`.
   - **Modus B:** `git -C <orig> pull --ff-only origin dev`; auf Wunsch Übergabe an
     `ferrum-milestone-closeout`.
   - **Modus C (Hotfix):** Auf Wunsch Patch-Release-Tag `vX.Y.(Z+1)` auf `release/vX.Y` via `devop`

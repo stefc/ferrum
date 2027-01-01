@@ -3,10 +3,9 @@ name: research
 description: >-
   Use this skill when the user invokes `/research` or asks to research, design, sketch, and
   archive a FerrumOS feature, security concept, architecture plan, or backlog item inside the
-  dedicated `.worktrees/research` git worktree (`docs/research/<slug>-plan.md` + `<= 4`-sentence entry
-  in `docs/backlog-plan.md` + mutually linked GitHub issue with a `<= 4`-sentence summary,
-  optional side-by-side PNG sketch, and the full planning document attached in a `<details>`
-  block).
+  dedicated `.worktrees/research` git worktree (`docs/research/<slug>-plan.md` + linked GitHub
+  issue with a `<= 4`-sentence summary, optional side-by-side PNG sketch, and the full planning
+  document attached in a `<details>` block).
 ---
 
 # FerrumOS Research-, Planungs- & GitHub-Ticket-Workflow (`research`)
@@ -30,7 +29,7 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
      daher **niemals** ungefragt per `git reset --hard dev` und stage **niemals** fremde, bereits
      uncommittet geänderte Dateien im Worktree (`git -C <wt> status --short` vorab prüfen!).
 2. **Session- & Sandbox-Disziplin:**
-   - Binde alle Planungs-/Backlog-/Asset-Schreibzugriffe und Git-Befehle (`git -C <wt> ...`)
+   - Binde alle Planungs-/Asset-Schreibzugriffe und Git-Befehle (`git -C <wt> ...`)
      strikt an `<wt>`, ohne den Haupt-Checkout (`dev`) oder `.worktrees/implement` anzutasten.
    - Nur schreibende Git-Befehle (`git add`, `git commit`, `git push`) und `gh`-Netzwerkaufrufe
      laufen bei Bedarf mit `BypassSandbox: true`; alle Code-Recherchen, Datei-Edits und
@@ -44,12 +43,10 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
      `rust_find_symbol`, `rust_file_outline`, `rust_find_usages`, `rust_read_symbol`, `rust_ferrum_audit`),
      statt `.rs`-Dateien `> 200` LOC pauschal per `read_file` zu laden. Delegierst du Recherche an
      Subagenten, definiere einen Read-Only-Subagenten mit `EnableMCPTools: true` (`EnableWriteTools: false`).
-   - Prüfe den aktuellen Codebestand (auf `<orig>`/`dev` **und** `<wt>`), `AGENTS.md`, `docs/roadmap.md`
-     sowie die höchste vergebene `[TD-XX]`-/`[PERF-XX]`-/`[UX-XX]`-Nummer über **beide** Worktrees
-     hinweg (`rg -o "\[(TD|PERF|UX)-[0-9]+\]" <orig>/docs/backlog-plan.md <wt>/docs/backlog-plan.md | sort -u`
-     →
-     `max(dev, research) + 1`), damit langlebige `research`-Commits beim späteren Merge niemals mit
-     Milestone-Closeout-Tickets auf `dev` kollidieren.
+   - Prüfe den aktuellen Codebestand (auf `<orig>`/`dev` **und** `<wt>`), `AGENTS.md`, `docs/roadmap.md`,
+     alle bestehenden Pläne unter `<orig>/docs/research/` / `<wt>/docs/research/` sowie offene und
+     geschlossene Issues auf GitHub (`gh issue list -R stefc/ferrum --state all --search "<Stichwort>"`),
+     um Duplikate sicher auszuschließen (GitHub ist die einzige Backlog-Wahrheit).
    - Wahre das **Cleanroom-Prinzip** (`MIT OR Apache-2.0`: für öffentlich dokumentierte UNIX-/CLI-Optionen
      bei Bedarf nach öffentlichen Manpages / POSIX-Spezifikationen im Internet via `search_web` suchen —
      niemals lokale Host-Binaries per `--help`/`strings`/Disassembly oder GPL-Quellen inspizieren) sowie alle
@@ -59,10 +56,10 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
      GOP-Renderer).
 2. **Detailplan unter `<wt>/docs/research/<slug>-plan.md` ablegen:**
    - Sprache: **Deutsch**; **keine** lokalen Benutzerpfade (`file://` oder `/home/...`), sondern
-     ausschließlich relative Repo-Links (`../../crates/...`, `../backlog-plan.md`).
+     ausschließlich relative Repo-Links (`../../crates/...`, `../roadmap.md`).
    - Direkt unter dem `# Plan: ...`-Titel steht die wechselseitige Tracking-Zeile:
      ```markdown
-     **Tracking:** Backlog-Ticket `[<ID>]` ([`docs/backlog-plan.md`](../backlog-plan.md)) · GitHub-Issue [#<N>](https://github.com/stefc/ferrum/issues/<N>)
+     **Tracking:** GitHub-Issue [#<N>](https://github.com/stefc/ferrum/issues/<N>) · Branch `research`
      ```
    - **Optionale Skizze (`assets/<slug>.png` — nicht immer notwendig!):**
      - Eine PNG-Skizze ist **keine Pflicht** und wird nur dann erstellt, wenn das Ticket tatsächlich
@@ -90,17 +87,11 @@ sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
        - Prüfe das fertig gerenderte PNG vor `git add` **immer** visuell per `read_file` auf
          Randabstände, Kasten-Überläufe und korrekte Sonderzeichen.
 
-## 3. Backlog-Eintrag in `docs/backlog-plan.md` (`<= 4` Sätze)
+## 3. GitHub-Ticket anlegen & verlinken (`gh api graphql`)
 
-- Ergänze das neue Ticket (`[TD-XX]`, `[PERF-XX]` oder `[UX-XX]`) im passenden Abschnitt von
-  `<wt>/docs/backlog-plan.md` gemäß `architect` (Abschnitt 8):
-  - Strikt **maximal 4 Sätze** (keine Unterlisten; alle Details stehen in `docs/research/<slug>-plan.md`).
-  - Ehrlicher Code-IST-Abgleich + Querverweise auf verwandte Tickets (`vgl. [UX-01]` usw.).
-  - Relative Verlinkung auf `[`docs/research/<slug>-plan.md`](research/<slug>-plan.md)` (ggf. PNG unter
-    `../assets/...`)
-    sowie auf das GitHub-Ticket `[#<N>](https://github.com/stefc/ferrum/issues/<N>)`.
-
-## 4. GitHub-Ticket anlegen & wechselseitig verlinken (`gh api graphql`)
+Alle Tickets werden ausschließlich auf GitHub (`stefc/ferrum`) geführt — es gibt keine lokale
+Backlog-Datei. Für die Ticket-Kopfbeschreibung gilt gemäß `architect` (Abschnitt 8–9) strikt die
+`<= 4`-Sätze-Regel mit ehrlichem Code-IST-Abgleich und Querverweisen (`vgl. #<M>`).
 
 Reihenfolge zur Vermeidung eines Henne-Ei-Problems zwischen Ticketnummer `#<N>` und Commit-SHA:
 
@@ -108,21 +99,21 @@ Reihenfolge zur Vermeidung eines Henne-Ei-Problems zwischen Ticketnummer `#<N>` 
    - Setze `issueTypeId` passend zum Vorhaben (z. B. `Feature` = `IT_kwDOAAcXOM4CPF7s`,
      `Technical Debt` = `IT_kwDOAAcXOM44BiIM`, `Bug` = `IT_kwDOAAcXOM4CPF7r`, `Task` = `IT_kwDOAAcXOM4CPF7q`)
      sowie die gewünschten Labels (z. B. `enhancement`). Notiere die vergebene Nummer `#<N>` und Node-ID.
-2. **Markdown-Dateien finalisieren, prüfen, committen & pushen:**
-   - Trage `#<N>` in `<wt>/docs/research/<slug>-plan.md` und `<wt>/docs/backlog-plan.md` ein.
+2. **Markdown-Datei finalisieren, prüfen, committen & pushen:**
+   - Trage `#<N>` in `<wt>/docs/research/<slug>-plan.md` ein.
    - Prüfe auf verbotene lokale Pfade und sauberen Zeilenumbruch (`<= 110` Zeichen für
      Fließtext/Listen/Alerts):
      ```bash
-     python3 scripts/wrap-markdown.py -w 110 <wt>/docs/research/<slug>-plan.md <wt>/docs/backlog-plan.md
-     python3 scripts/wrap-markdown.py -w 110 --check <wt>/docs/research/<slug>-plan.md <wt>/docs/backlog-plan.md
-     ! rg -n "file://|/home/" <wt>/docs/research/<slug>-plan.md <wt>/docs/backlog-plan.md
+     python3 scripts/wrap-markdown.py -w 110 <wt>/docs/research/<slug>-plan.md
+     python3 scripts/wrap-markdown.py -w 110 --check <wt>/docs/research/<slug>-plan.md
+     ! rg -n "file://|/home/" <wt>/docs/research/<slug>-plan.md
      ```
-   - Stage **ausschließlich** die zu diesem Thema gehörenden Dateien (`docs/research/<slug>-plan.md`,
-     `docs/backlog-plan.md` und ggf. `assets/<slug>.png`), committe auf `research` und pushe (sofern
+   - Stage **ausschließlich** die zu diesem Thema gehörenden Dateien (`docs/research/<slug>-plan.md`
+     und ggf. `assets/<slug>.png`), committe auf `research` und pushe (sofern
      vom Nutzer gewünscht) nach `origin/research`. Notiere den vollen `<commit_sha>`.
 3. **GitHub-Ticket auf das verbindliche Layout aktualisieren (`updateIssue`):**
-   - **Tracking-Kopfzeile** mit Permalinks auf `<commit_sha>` (`docs/backlog-plan.md`,
-     `docs/research/<slug>-plan.md` und Raw-Download).
+   - **Tracking-Kopfzeile** mit Permalinks auf `<commit_sha>` (`docs/research/<slug>-plan.md` und
+     Raw-Download).
    - **Sichtbarer Hauptteil — strikt 4-Sätze-Regel (+ optionale PNG-Skizze daneben):**
      - Im aufgeklappt sichtbaren Ticket-Bereich steht **nur eine Zusammenfassung des
        Planungsdokuments in maximal 4 Sätzen** (kein Volltext im Hauptbereich!).

@@ -4,11 +4,10 @@ description: >-
   Use this skill when finishing and closing out a FerrumOS milestone (M8+) via a dedicated
   `Claude Sonnet (Low)` subagent: running all quality, stack-size, ISA, and QEMU verification
   gates, running a Top-5 tech debt audit and filing them directly as GitHub issues with Issue Type
-  `Technical Debt` while removing all completed items from `docs/backlog-plan.md` without
-  replacement, writing `docs/report/milestone-<N>-abschlussbericht.md`, documenting the sprint's
-  updating `docs/roadmap.md` and project docs, setting today's end date (`due_on`) on the
-  GitHub milestone, recording honest hardware test status, committing cleanly on `dev`,
-  verifying a green CI run on `dev`, and handing off to `devop`.
+  `Technical Debt`, syncing open/completed milestone issues on GitHub, writing
+  `docs/report/milestone-<N>-abschlussbericht.md`, updating `docs/roadmap.md` and project docs, setting
+  today's end date (`due_on`) on the GitHub milestone, recording honest hardware test status, committing
+  cleanly on `dev`, verifying a green CI run on `dev`, and handing off to `devop`.
 ---
 
 # FerrumOS Milestone-Abschluss (Closeout-Workflow)
@@ -91,7 +90,7 @@ Erstelle `docs/report/milestone-<N>-abschlussbericht.md` auf Deutsch im etablier
 - **§4 Offene Punkte, Top-5-Tech-Debts & Ausblick:** Ehrliche Follow-ups/Risiken, Verweis auf die neu
   angelegten Top-5-Tech-Debt-Issues auf GitHub und kurzer Ausblick auf Milestone `M<N+1>`.
 
-## 3. Top-5-Tech-Debt-Audit (GitHub-Issues) & Backlog-Bereinigung (`docs/backlog-plan.md`)
+## 3. Top-5-Tech-Debt-Audit & GitHub-Issue-Hygiene
 
 Nach Abschluss der Implementierung gezielt den Codebestand des Milestones (`git diff` seit dem letzten
 Release, neu entstandene Workarounds, `TODO`/`FIXME`, Stack-Spitzenwerte, Code-Duplikate, fehlende
@@ -101,14 +100,14 @@ Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulde
    - Genau die **5 wirkungsvollsten / riskantesten** offenen Tech Debts auswählen (mit kurzer
      Begründung, betroffenen Dateien/Crates und grobem Nutzen/Risiko).
 2. **Direkt auf GitHub als Issue (`Technical Debt`) anlegen:**
-   - Vorab Duplikat-Check gegen offene GitHub-Issues in `stefc/ferrum` durchführen.
-   - Die neu identifizierten **Top 5 Tech Debts** **nicht** in `docs/backlog-plan.md` eintragen, sondern
-     direkt als GitHub-Issues in `stefc/ferrum` anlegen (`gh issue create -R stefc/ferrum ...`,
-     `BypassSandbox: true`) und per GraphQL `updateIssue` direkt den **Issue Type `Technical Debt`**
-     (`IT_kwDOAAcXOM44BiIM`) setzen.
-3. **`docs/backlog-plan.md` bereinigen:**
-   - **Alle erledigten Einträge (`- [x]` sowie sämtliche abgeschlossenen Pakete des aktuellen Milestones)
-     ersatzlos aus `docs/backlog-plan.md` streichen** (keine erledigten Einträge im Backlog behalten).
+   - Vorab Duplikat-Check gegen alle GitHub-Issues in `stefc/ferrum` durchführen (GitHub ist die einzige
+     Wahrheit — keine lokalen Backlog-Dateien pflegen).
+   - Die neu identifizierten **Top 5 Tech Debts** direkt als GitHub-Issues in `stefc/ferrum` anlegen
+     (`gh issue create -R stefc/ferrum ...`, `BypassSandbox: true`) und per GraphQL `updateIssue` direkt
+     den **Issue Type `Technical Debt`** (`IT_kwDOAAcXOM44BiIM`) setzen.
+3. **Milestone-Issues auf GitHub abgleichen:**
+   - Prüfen, ob alle im Milestone umgesetzten Issues sauber abgeschlossen bzw. restliche offene
+     Folgepunkte transparent auf GitHub vermerkt sind (niemals Hardware-Tests ungeprüft abhaken).
 
 ## 4. Projekt-Dokumentation, GitHub-Milestone & Wissen abgleichen
 
@@ -152,8 +151,7 @@ Schwerpunkte** des Sprints an:
    - Keine lokalen Benutzerpfade (`/home/...`) in Repo-Dateien.
    - Keine vergessenen Debug-Logs oder temporären Test-Änderungen.
    - Alle neu geschriebenen bzw. bearbeiteten Markdown-Dokumente
-     (`docs/report/milestone-<N>-abschlussbericht.md`,
-     `docs/topics/vX.Y.Z.md`, `docs/backlog-plan.md`, `docs/roadmap.md`) per
+     (`docs/report/milestone-<N>-abschlussbericht.md`, `docs/topics/vX.Y.Z.md`, `docs/roadmap.md`) per
      `python3 scripts/wrap-markdown.py -w 110 <pfade>` sauber umbrechen und mit `--check` prüfen.
 2. Gezielt stagen (`git add <pfade>`, kein blindes `git add -A`), mit klarer deutscher/englischer
    Commit-Nachricht auf `dev` committen (z. B.

@@ -2,8 +2,8 @@
 name: ferrum-milestone-kickoff
 description: >-
   Use this skill when preparing and planning the next FerrumOS milestone (M8+): auditing
-  `dev` readiness, reviewing `docs/roadmap.md`, `docs/backlog-plan.md`, and the previous
-  closeout report, running the hardware/datasheet pre-audit (`<MODELL>-hardware.yaml`),
+  `dev` readiness, reviewing `docs/roadmap.md`, open GitHub issues (`stefc/ferrum`), and the
+  previous closeout report, running the hardware/datasheet pre-audit (`<MODELL>-hardware.yaml`),
   drafting `docs/planning/M<N>.md` with phased tasks, QEMU topologies, and acceptance gates,
   and getting user sign-off before writing implementation code.
 ---
@@ -24,8 +24,9 @@ Strukturierter Start-Workflow für den nächsten FerrumOS-Milestone auf `dev`. S
    - `docs/report/milestone-<N-1>-abschlussbericht.md`: offene Follow-ups oder bekannte Einschränkungen aus
      dem
      Vorgänger-Milestone prüfen.
-   - `docs/backlog-plan.md`: prüfen, ob 1–3 kleine, architektonisch passende Backlog-Pakete sinnvoll
-     mitgebündelt werden können (nur nach Rücksprache mit dem Nutzer; keinen Scope-Creep erzeugen).
+   - Offene GitHub-Issues in `stefc/ferrum` (Labels `planned`/`refined`/`ready`, GitHub ist die einzige
+     Backlog-Wahrheit): prüfen, ob 1–3 kleine, architektonisch passende Tickets sinnvoll mitgebündelt werden
+     können (nur nach Rücksprache mit dem Nutzer; keinen Scope-Creep erzeugen).
 3. **Scope strikt abgrenzen:**
    - Immer nur den explizit angefragten Milestone `M<N>` planen – niemals eigenmächtig Arbeit aus
      `M<N+1>` vorziehen.
