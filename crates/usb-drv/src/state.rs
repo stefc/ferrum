@@ -15,12 +15,12 @@ use ferrum_user_rt::hal_plat::UserHalPlatform;
 use ferrum_user_rt::irq_wait::IrqPulseHandle;
 use ferrum_user_rt::pci_proxy::UserPciBus;
 
+use crate::bot::{apply_bot_bind_result, try_bind_bot_device, BoundBotDevice};
 use crate::hc::{
     alloc_inventory_boxed, ensure_pci_d0_user, format_route_path, init_xhci_boxed, ActiveHc,
     HcEntry, PROGIF_EHCI, PROGIF_OHCI, PROGIF_XHCI,
 };
-use ferrum_usb_drv::bot::{apply_bot_bind_result, try_bind_bot_device, BoundBotDevice};
-use ferrum_usb_drv::hid::{try_bind_keyboard, BoundKeyboard};
+use crate::hid::{try_bind_keyboard, BoundKeyboard};
 
 pub struct UsbServerState {
     pub controllers: Vec<HcEntry>,
@@ -31,6 +31,12 @@ pub struct UsbServerState {
     pub last_bind_err: Option<UsbError>,
     pub irq_events: u64,
     pub rescan_count: u64,
+}
+
+impl Default for UsbServerState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl UsbServerState {
@@ -69,6 +75,13 @@ impl UsbServerState {
             }
             plat.free_dma_region(old.bounce_alloc);
             plat.free_dma_region(old.cmd_alloc);
+        }
+    }
+
+    fn teardown_pipes_and_slots(&mut self, plat: &mut UserHalPlatform) {
+        self.teardown_pipes(plat);
+        for entry in &mut self.controllers {
+            entry.hc.as_ctrl_mut().teardown_all_slots(plat);
         }
     }
 
@@ -112,18 +125,101 @@ impl UsbServerState {
     }
 
     pub fn init_controllers(&mut self, specs: &[UsbCtrlSpecWire], plat: &mut UserHalPlatform) {
-        self.teardown_pipes(plat);
+        self.init_controllers_with(
+            specs,
+            plat,
+            |p, mmio_slot, bar_phys, bar_len| {
+                p.map_and_register_mmio_bar(mmio_slot, bar_phys, bar_len)
+            },
+            |p, bar_phys| p.unmap_mmio_bar(bar_phys),
+            |p| p.free_all_owned_dma(),
+            |pci_slot, bdf, set_bits, clr_bits| {
+                let mut pci = UserPciBus::new(pci_slot, bdf);
+                let _ = pci.write_command_safe(set_bits, clr_bits);
+            },
+            |spec, bar_va, p| {
+                let mut pci = UserPciBus::new(spec.pci_cap_slot as u32, spec.bdf);
+                let bus = (spec.bdf >> 8) as u8;
+                let dev = ((spec.bdf >> 3) & 0x1F) as u8;
+                let func = (spec.bdf & 0x7) as u8;
+
+                // Power D0 + MSE | BME über BDF-isolierte `PciDevice`-Capability!
+                ensure_pci_d0_user(&mut pci, p, bus, dev, func);
+                let _ = pci.write_command_safe(0x0006, 0);
+
+                match spec.prog_if {
+                    PROGIF_XHCI => {
+                        // Intel Panther Point (8086:1E31): USB3/USB2-Port-Routing freischalten.
+                        if spec.vendor_id == 0x8086 && spec.device_id == 0x1E31 {
+                            let mask3 = pci.read_u32(bus, dev, func, 0xD4);
+                            let cur3 = pci.read_u32(bus, dev, func, 0xD0);
+                            if mask3 != 0 && (cur3 & mask3) != mask3 {
+                                pci.write_u32(bus, dev, func, 0xD0, cur3 | mask3);
+                            }
+                            let mask2 = pci.read_u32(bus, dev, func, 0xDC);
+                            let cur2 = pci.read_u32(bus, dev, func, 0xD8);
+                            if mask2 != 0 && (cur2 & mask2) != mask2 {
+                                pci.write_u32(bus, dev, func, 0xD8, cur2 | mask2);
+                            }
+                        }
+                        init_xhci_boxed(bar_va, spec.bar0_len, p)
+                    }
+                    PROGIF_EHCI => {
+                        let hccparams =
+                            unsafe { core::ptr::read_volatile((bar_va + 0x08) as *const u32) };
+                        let eecp = ((hccparams >> 8) & 0xFF) as u8;
+                        let legsup = handoff_bios_legacy(&mut pci, bus, dev, func, eecp, p);
+                        let cmd_after = (pci.read_u32(bus, dev, func, 0x04) & 0xFFFF) as u16;
+                        unsafe { EhciController::init(bar_va, p) }
+                            .ok()
+                            .map(|mut c| {
+                                c.set_boot_diag(legsup, cmd_after);
+                                ActiveHc::Ehci(Box::new(c))
+                            })
+                    }
+                    PROGIF_OHCI => unsafe { OhciController::init(bar_va, p) }
+                        .ok()
+                        .map(|c| ActiveHc::Ohci(Box::new(c))),
+                    _ => None,
+                }
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn init_controllers_with<FMap, FUnmap, FFreeDma, FPciCmd, FProbe>(
+        &mut self,
+        specs: &[UsbCtrlSpecWire],
+        plat: &mut UserHalPlatform,
+        mut map_bar: FMap,
+        mut unmap_bar: FUnmap,
+        mut free_all_dma: FFreeDma,
+        mut pci_cmd: FPciCmd,
+        mut probe_hc: FProbe,
+    ) where
+        FMap: FnMut(&mut UserHalPlatform, u32, u64, u64) -> Option<usize>,
+        FUnmap: FnMut(&mut UserHalPlatform, u64) -> bool,
+        FFreeDma: FnMut(&mut UserHalPlatform) -> usize,
+        FPciCmd: FnMut(u32, u16, u16, u16),
+        FProbe: FnMut(&UsbCtrlSpecWire, u64, &mut UserHalPlatform) -> Option<ActiveHc>,
+    {
+        self.teardown_pipes_and_slots(plat);
+        for entry in &self.controllers {
+            pci_cmd(entry.spec.pci_cap_slot as u32, entry.spec.bdf, 0, 0x0004);
+        }
         self.controllers.clear();
+        let _ = free_all_dma(plat);
         self.next_usb_addr = 1;
 
         // Strikte Reihenfolge erzwingen: xHCI -> EHCI -> OHCI!
         let mut sorted: Vec<UsbCtrlSpecWire> = specs.to_vec();
-        sorted.sort_unstable_by_key(|s| ferrum_usb_drv::controller_init_order_key(s.prog_if));
+        sorted.sort_unstable_by_key(|s| crate::controller_init_order_key(s.prog_if));
 
         for spec in sorted {
             let bar_page_phys = spec.bar0_phys & !0xFFF;
             let bar_page_off = spec.bar0_phys & 0xFFF;
-            let Some(bar_va_base) = plat.map_and_register_mmio_bar(
+            let Some(bar_va_base) = map_bar(
+                plat,
                 spec.mmio_cap_slot as u32,
                 bar_page_phys,
                 spec.bar0_len.saturating_add(bar_page_off),
@@ -131,52 +227,10 @@ impl UsbServerState {
                 continue;
             };
             let bar_va = (bar_va_base as u64).wrapping_add(bar_page_off);
-            let mut pci = UserPciBus::new(spec.pci_cap_slot as u32, spec.bdf);
-            let bus = (spec.bdf >> 8) as u8;
-            let dev = ((spec.bdf >> 3) & 0x1F) as u8;
-            let func = (spec.bdf & 0x7) as u8;
 
-            // Power D0 + MSE | BME über BDF-isolierte `PciDevice`-Capability!
-            ensure_pci_d0_user(&mut pci, plat, bus, dev, func);
-            let _ = pci.write_command_safe(0x0006, 0);
-
-            let active = match spec.prog_if {
-                PROGIF_XHCI => {
-                    // Intel Panther Point (8086:1E31): USB3/USB2-Port-Routing freischalten.
-                    if spec.vendor_id == 0x8086 && spec.device_id == 0x1E31 {
-                        let mask3 = pci.read_u32(bus, dev, func, 0xD4);
-                        let cur3 = pci.read_u32(bus, dev, func, 0xD0);
-                        if mask3 != 0 && (cur3 & mask3) != mask3 {
-                            pci.write_u32(bus, dev, func, 0xD0, cur3 | mask3);
-                        }
-                        let mask2 = pci.read_u32(bus, dev, func, 0xDC);
-                        let cur2 = pci.read_u32(bus, dev, func, 0xD8);
-                        if mask2 != 0 && (cur2 & mask2) != mask2 {
-                            pci.write_u32(bus, dev, func, 0xD8, cur2 | mask2);
-                        }
-                    }
-                    init_xhci_boxed(bar_va, spec.bar0_len, plat)
-                }
-                PROGIF_EHCI => {
-                    let hccparams =
-                        unsafe { core::ptr::read_volatile((bar_va + 0x08) as *const u32) };
-                    let eecp = ((hccparams >> 8) & 0xFF) as u8;
-                    let legsup = handoff_bios_legacy(&mut pci, bus, dev, func, eecp, plat);
-                    let cmd_after = (pci.read_u32(bus, dev, func, 0x04) & 0xFFFF) as u16;
-                    unsafe { EhciController::init(bar_va, plat) }
-                        .ok()
-                        .map(|mut c| {
-                            c.set_boot_diag(legsup, cmd_after);
-                            ActiveHc::Ehci(Box::new(c))
-                        })
-                }
-                PROGIF_OHCI => unsafe { OhciController::init(bar_va, plat) }
-                    .ok()
-                    .map(|c| ActiveHc::Ohci(Box::new(c))),
-                _ => None,
-            };
-
-            let Some(mut hc) = active else {
+            let Some(mut hc) = probe_hc(&spec, bar_va, plat) else {
+                pci_cmd(spec.pci_cap_slot as u32, spec.bdf, 0, 0x0004);
+                let _ = unmap_bar(plat, bar_page_phys);
                 continue;
             };
             // Root-Port-Verbindungsmaske VOR der Enumeration festhalten, damit spät
@@ -203,8 +257,7 @@ impl UsbServerState {
                     companion_mask_after |= 1u32 << (p - 1);
                 }
             }
-            let mask =
-                ferrum_usb_drv::compute_initial_root_conn_mask(mask_before, companion_mask_after);
+            let mask = crate::compute_initial_root_conn_mask(mask_before, companion_mask_after);
 
             let _ = hc.as_ctrl_mut().ack_interrupts();
             if spec.irq_cap_slot != 0 && spec.irq_cap_slot != u8::MAX {
@@ -224,7 +277,7 @@ impl UsbServerState {
     }
 
     pub fn rescan_all(&mut self, plat: &mut UserHalPlatform) {
-        self.teardown_pipes(plat);
+        self.teardown_pipes_and_slots(plat);
         let mut next_addr = 1u8;
         for entry in &mut self.controllers {
             enumerate_root_ports_into(
@@ -424,7 +477,7 @@ impl UsbServerState {
             device_count: self.total_devices() as u16,
             keyboard_count: self.keyboards.len().min(255) as u8,
             bind_fail_count: self.bind_fail_count,
-            last_bind_err_code: ferrum_usb_drv::usb_error_to_diag_code(self.last_bind_err),
+            last_bind_err_code: crate::usb_error_to_diag_code(self.last_bind_err),
             _pad: 0,
             kbd_report_count: self.keyboards.iter().map(|k| k.report_count).sum(),
             ctrl_kinds: [0; 4],
@@ -442,5 +495,212 @@ impl UsbServerState {
             snap.ctrl_ports[i] = c.hc.as_ctrl().port_count();
         }
         snap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use ferrum_hal_usb::ch9::SetupPacket;
+    use ferrum_hal_usb::{UsbHostController, UsbPortStatus, UsbSpeed};
+    use std::sync::Arc;
+
+    struct MockStateHc {
+        teardown_calls: Arc<AtomicUsize>,
+    }
+
+    impl UsbHostController for MockStateHc {
+        fn kind(&self) -> UsbControllerKind {
+            UsbControllerKind::Xhci
+        }
+
+        fn port_count(&self) -> u8 {
+            1
+        }
+
+        fn port_status(&self, _port: u8) -> UsbPortStatus {
+            UsbPortStatus::default()
+        }
+
+        fn reset_and_enable_port(
+            &mut self,
+            _port: u8,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<UsbSpeed, UsbError> {
+            Err(UsbError::Timeout)
+        }
+
+        fn control_transfer(
+            &mut self,
+            _port: u8,
+            _dev_addr: u8,
+            _speed: UsbSpeed,
+            _max_packet0: u16,
+            _setup: SetupPacket,
+            _data: &mut [u8],
+            _direction_in: bool,
+            _plat: &mut dyn HalPlatform,
+        ) -> Result<usize, UsbError> {
+            Err(UsbError::Unsupported)
+        }
+
+        fn teardown_all_slots(&mut self, _plat: &mut dyn HalPlatform) -> usize {
+            self.teardown_calls.fetch_add(1, Ordering::Relaxed);
+            1
+        }
+
+        fn ack_interrupts(&mut self) -> u32 {
+            0
+        }
+    }
+
+    fn make_spec(bdf: u16, bar0_phys: u64, mmio_slot: u8, pci_slot: u8) -> UsbCtrlSpecWire {
+        UsbCtrlSpecWire {
+            bdf,
+            vendor_id: 0x8086,
+            device_id: 0x1E31,
+            prog_if: PROGIF_XHCI,
+            irq_mode_tag: 2,
+            irq_vector: 0x40,
+            irq_gsi: 0,
+            pci_cap_slot: pci_slot,
+            mmio_cap_slot: mmio_slot,
+            irq_cap_slot: u8::MAX,
+            _pad: [0; 3],
+            bar0_phys,
+            bar0_len: 0x1_0000,
+        }
+    }
+
+    #[test]
+    fn repeated_init_controllers_clears_bme_tears_down_slots_and_never_leaks_bars_or_dma() {
+        let mut state = UsbServerState::new();
+        let mut plat = UserHalPlatform::new(9, 2_000_000_000);
+        let specs = [make_spec(0x00A0, 0xFEA0_0000, 10, 11)];
+
+        let teardown_calls = Arc::new(AtomicUsize::new(0));
+        let map_calls = Cell::new(0usize);
+        let unmap_calls = Cell::new(0usize);
+        let mut bme_clear_calls = 0usize;
+        let mut next_dma_id = 1u32;
+        let mut total_freed_dma = 0usize;
+
+        for cycle in 0..20 {
+            state.next_usb_addr = 42;
+            state.init_controllers_with(
+                &specs,
+                &mut plat,
+                |p, h, phys, len| {
+                    p.map_and_register_mmio_bar_with(
+                        h,
+                        phys,
+                        len,
+                        |_| {
+                            map_calls.set(map_calls.get() + 1);
+                            0x0000_4000_0000_0000
+                        },
+                        |_, _| {
+                            unmap_calls.set(unmap_calls.get() + 1);
+                        },
+                    )
+                },
+                |p, phys| {
+                    p.unmap_mmio_bar_with(phys, |_, _| {
+                        unmap_calls.set(unmap_calls.get() + 1);
+                    })
+                },
+                |p| {
+                    let n = p.free_all_owned_dma_with(|_, _| {});
+                    total_freed_dma += n;
+                    n
+                },
+                |_pci_slot, bdf, set_bits, clr_bits| {
+                    assert_eq!(bdf, 0x00A0);
+                    if set_bits == 0 && clr_bits == 0x0004 {
+                        bme_clear_calls += 1;
+                    }
+                },
+                |_spec, _bar_va, p| {
+                    // Simuliert 12 allozierte DMA-Seiten pro Controller-Init (20 * 12 = 240 > 192!).
+                    for i in 0..12u64 {
+                        let id = next_dma_id;
+                        next_dma_id += 1;
+                        let phys = 0x2000_0000 + i * 0x1000;
+                        let virt = 0x0000_5000_0000_0000 + i * 0x1000;
+                        assert!(p
+                            .alloc_dma_buffer_with(1, |_, _| (0, id, phys, virt))
+                            .is_some());
+                    }
+                    Some(ActiveHc::Mock(Box::new(MockStateHc {
+                        teardown_calls: Arc::clone(&teardown_calls),
+                    })))
+                },
+            );
+
+            assert_eq!(state.controllers.len(), 1);
+            assert_eq!(state.next_usb_addr, 1);
+            assert_eq!(plat.active_mmio_bar_count(), 1);
+            assert_eq!(plat.active_owned_dma_count(), 12);
+            assert_eq!(teardown_calls.load(Ordering::Relaxed), cycle);
+            assert_eq!(bme_clear_calls, cycle);
+        }
+
+        assert_eq!(map_calls.get(), 1);
+        assert_eq!(unmap_calls.get(), 0);
+        assert_eq!(total_freed_dma, 19 * 12);
+    }
+
+    #[test]
+    fn failed_controller_init_immediately_unmaps_mmio_bar_and_clears_bme() {
+        let mut state = UsbServerState::new();
+        let mut plat = UserHalPlatform::new(9, 2_000_000_000);
+        let specs = [make_spec(0x00B0, 0xFEB0_0000, 12, 13)];
+
+        let map_calls = Cell::new(0usize);
+        let unmap_calls = Cell::new(0usize);
+        let mut bme_clear_calls = 0usize;
+
+        for _ in 0..20 {
+            state.init_controllers_with(
+                &specs,
+                &mut plat,
+                |p, h, phys, len| {
+                    p.map_and_register_mmio_bar_with(
+                        h,
+                        phys,
+                        len,
+                        |_| {
+                            map_calls.set(map_calls.get() + 1);
+                            0x0000_4100_0000_0000
+                        },
+                        |_, _| {
+                            unmap_calls.set(unmap_calls.get() + 1);
+                        },
+                    )
+                },
+                |p, phys| {
+                    p.unmap_mmio_bar_with(phys, |_, _| {
+                        unmap_calls.set(unmap_calls.get() + 1);
+                    })
+                },
+                |p| p.free_all_owned_dma_with(|_, _| {}),
+                |_pci_slot, bdf, set_bits, clr_bits| {
+                    assert_eq!(bdf, 0x00B0);
+                    if set_bits == 0 && clr_bits == 0x0004 {
+                        bme_clear_calls += 1;
+                    }
+                },
+                |_spec, _bar_va, _p| None,
+            );
+
+            assert!(state.controllers.is_empty());
+            assert_eq!(plat.active_mmio_bar_count(), 0);
+        }
+
+        assert_eq!(map_calls.get(), 20);
+        assert_eq!(unmap_calls.get(), 20);
+        assert_eq!(bme_clear_calls, 20);
     }
 }

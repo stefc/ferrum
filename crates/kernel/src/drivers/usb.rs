@@ -6,6 +6,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use ferrum_common::drv_ipc::{
     UsbCtrlSpecWire, UsbDiagSnapshot, UsbHidTransitionWire, MAX_USB_DRV_CONTROLLERS,
@@ -34,6 +35,49 @@ const PROGIF_XHCI: u8 = 0x30;
 /// Gespeicherte USB-Controller-Spezifikationen für automatisches Re-Init nach `drvkill usb`!
 static SAVED_USB_SPECS: IrqSpinLock<Vec<UsbCtrlSpecWire>> = IrqSpinLock::new(Vec::new());
 
+const fn empty_diag_snapshot() -> UsbDiagSnapshot {
+    UsbDiagSnapshot {
+        controller_count: 0,
+        device_count: 0,
+        keyboard_count: 0,
+        bind_fail_count: 0,
+        last_bind_err_code: 0,
+        _pad: 0,
+        kbd_report_count: 0,
+        ctrl_kinds: [0; 4],
+        ctrl_devs: [0; 4],
+        ctrl_ports: [0; 4],
+        _pad2: 0,
+    }
+}
+
+/// Zwischengespeicherter Treiberzustand nach einem `drvkill usb`-Respawn für die asynchrone
+/// Übernahme in [`UsbSubsystem`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingUsbRespawnCache {
+    controller_count: usize,
+    device_count: usize,
+    keyboard_count: usize,
+    diag: UsbDiagSnapshot,
+    boot_summary: String,
+}
+
+impl PendingUsbRespawnCache {
+    const fn zeroed() -> Self {
+        Self {
+            controller_count: 0,
+            device_count: 0,
+            keyboard_count: 0,
+            diag: empty_diag_snapshot(),
+            boot_summary: String::new(),
+        }
+    }
+}
+
+/// Lock-freier Fastpath für Tick- und IRQ-Polling (`true` nur direkt nach `drvkill usb`-Respawn).
+static RESPAWN_CACHE_PENDING: AtomicBool = AtomicBool::new(false);
+static PENDING_RESPAWN_CACHE: IrqSpinLock<Option<PendingUsbRespawnCache>> = IrqSpinLock::new(None);
+
 /// Schlanker Ring-0-Proxy-Zustand des USB-Subsystems (`0` HAL-Typen!).
 pub struct UsbSubsystem {
     pub controller_count: usize,
@@ -51,19 +95,7 @@ impl UsbSubsystem {
             controller_count: 0,
             device_count: 0,
             keyboard_count: 0,
-            diag: UsbDiagSnapshot {
-                controller_count: 0,
-                device_count: 0,
-                keyboard_count: 0,
-                bind_fail_count: 0,
-                last_bind_err_code: 0,
-                _pad: 0,
-                kbd_report_count: 0,
-                ctrl_kinds: [0; 4],
-                ctrl_devs: [0; 4],
-                ctrl_ports: [0; 4],
-                _pad2: 0,
-            },
+            diag: empty_diag_snapshot(),
             boot_summary: String::new(),
             irq_vectors: Vec::new(),
             empty_level_irq_streak: [0; 16],
@@ -159,12 +191,106 @@ fn fetch_diag_snapshot_rpc() -> Option<UsbDiagSnapshot> {
     UsbDiagSnapshot::from_le_bytes(&diag_buf)
 }
 
-/// Re-initialisiert alle delegierten USB-Controller im frisch gestarteten `usb-drv.elf` (`drvkill usb`).
+/// Fragt Boot-Summary und Diagnose-Snapshot einmalig vom aktiven `usb-drv.elf` ab.
+#[inline(never)]
+fn fetch_boot_summary_and_diag() -> (String, UsbDiagSnapshot) {
+    let mut boot_summary = String::new();
+    let mut sum_buf = alloc::vec![0u8; 4096];
+    if let Ok(rep) = call_service_rpc(
+        ServiceId::Usb,
+        OP_USB_BOOT_SUMMARY,
+        [0; 5],
+        &[],
+        Some(&mut sum_buf),
+    ) {
+        if rep.status == 0 {
+            let n = (rep.words[0] as usize).min(sum_buf.len());
+            if let Ok(s) = core::str::from_utf8(&sum_buf[..n]) {
+                boot_summary = String::from(s);
+            }
+        }
+    }
+    let diag = fetch_diag_snapshot_rpc().unwrap_or_else(empty_diag_snapshot);
+    (boot_summary, diag)
+}
+
+fn build_respawn_cache_with<FInit, FFetch>(
+    specs: &[UsbCtrlSpecWire],
+    init_fn: FInit,
+    fetch_fn: FFetch,
+) -> PendingUsbRespawnCache
+where
+    FInit: FnOnce(&[UsbCtrlSpecWire]) -> Option<(usize, usize, usize)>,
+    FFetch: FnOnce() -> (String, UsbDiagSnapshot),
+{
+    if specs.is_empty() {
+        return PendingUsbRespawnCache::zeroed();
+    }
+    match init_fn(specs) {
+        Some((hc_cnt, dev_cnt, kbd_cnt)) => {
+            let (boot_summary, diag) = fetch_fn();
+            PendingUsbRespawnCache {
+                controller_count: hc_cnt,
+                device_count: dev_cnt,
+                keyboard_count: kbd_cnt,
+                diag,
+                boot_summary,
+            }
+        }
+        None => PendingUsbRespawnCache::zeroed(),
+    }
+}
+
+fn store_pending_respawn_cache(cache: PendingUsbRespawnCache) {
+    let mut guard = PENDING_RESPAWN_CACHE.lock();
+    *guard = Some(cache);
+    RESPAWN_CACHE_PENDING.store(true, Ordering::Release);
+}
+
+fn clear_pending_respawn_cache() {
+    let mut guard = PENDING_RESPAWN_CACHE.lock();
+    RESPAWN_CACHE_PENDING.store(false, Ordering::Release);
+    *guard = None;
+}
+
+/// Übernimmt einen ausstehenden Respawn-Cache lock-frei geprüft in [`UsbSubsystem`] und setzt
+/// `empty_level_irq_streak` sowie veraltete Fehlerzustände zurück.
+#[inline]
+pub fn apply_pending_respawn_cache(sub: &mut UsbSubsystem) {
+    if !RESPAWN_CACHE_PENDING.load(Ordering::Acquire) {
+        return;
+    }
+    apply_pending_respawn_cache_slow(sub);
+}
+
+#[cold]
+#[inline(never)]
+fn apply_pending_respawn_cache_slow(sub: &mut UsbSubsystem) {
+    let pending = {
+        let mut guard = PENDING_RESPAWN_CACHE.lock();
+        RESPAWN_CACHE_PENDING.store(false, Ordering::Release);
+        guard.take()
+    };
+    if let Some(cache) = pending {
+        sub.controller_count = cache.controller_count;
+        sub.device_count = cache.device_count;
+        sub.keyboard_count = cache.keyboard_count;
+        sub.diag = cache.diag;
+        sub.boot_summary = cache.boot_summary;
+        sub.empty_level_irq_streak = [0; 16];
+    }
+}
+
+/// Re-initialisiert alle delegierten USB-Controller im frisch gestarteten `usb-drv.elf` (`drvkill usb`)
+/// und puffert den aktualisierten Zustand für die sichere Übernahme in [`UsbSubsystem`].
 pub fn reinit_after_respawn() {
     let specs = SAVED_USB_SPECS.lock().clone();
-    if !specs.is_empty() {
-        let _ = send_init_controllers_rpc(&specs);
-    }
+    let cache = build_respawn_cache_with(
+        &specs,
+        send_init_controllers_rpc,
+        fetch_boot_summary_and_diag,
+    );
+    store_pending_respawn_cache(cache);
 }
 
 /// Delegiert alle unterstützten PCI-USB-Controller (`xHCI -> EHCI -> OHCI`) an `usb-drv.elf`,
@@ -178,6 +304,7 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
     mut pump_audio: F,
 ) -> UsbSubsystem {
     crate::drivers::register_driver_respawn_hooks();
+    clear_pending_respawn_cache();
 
     let mut sub = UsbSubsystem::empty();
     let usb_devs = sort_usb_controllers(devices);
@@ -307,24 +434,9 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
     pump_audio();
 
     // Boot-Summary und Diagnostik-Snapshot einmalig vom Ring-3-Treiber abholen.
-    let mut sum_buf = alloc::vec![0u8; 4096];
-    if let Ok(rep) = call_service_rpc(
-        ServiceId::Usb,
-        OP_USB_BOOT_SUMMARY,
-        [0; 5],
-        &[],
-        Some(&mut sum_buf),
-    ) {
-        if rep.status == 0 {
-            let n = (rep.words[0] as usize).min(sum_buf.len());
-            if let Ok(s) = core::str::from_utf8(&sum_buf[..n]) {
-                sub.boot_summary = String::from(s);
-            }
-        }
-    }
-    if let Some(diag) = fetch_diag_snapshot_rpc() {
-        sub.diag = diag;
-    }
+    let (boot_summary, diag) = fetch_boot_summary_and_diag();
+    sub.boot_summary = boot_summary;
+    sub.diag = diag;
     pump_audio();
     sub
 }
@@ -338,6 +450,7 @@ pub fn poll_hid_keyboards(
     now_ms: u64,
     _plat: &mut dyn HalPlatform,
 ) -> usize {
+    apply_pending_respawn_cache(sub);
     if sub.keyboard_count == 0 {
         return 0;
     }
@@ -350,7 +463,10 @@ pub fn poll_hid_keyboards(
         Some(&mut buf),
     ) {
         Ok(r) if r.status == 0 => r,
-        _ => return 0,
+        _ => {
+            apply_pending_respawn_cache(sub);
+            return 0;
+        }
     };
     let count = (rep.words[0] as usize).min(MAX_USB_HID_BATCH);
     sub.diag.kbd_report_count = rep.words[1];
@@ -374,23 +490,30 @@ pub fn poll_hid_keyboards(
 
 /// Prüft alle Root-Ports nicht-blockierend über `usb-drv.elf` auf Hotplug-Änderungen.
 pub fn check_root_hotplug_nonblocking(sub: &mut UsbSubsystem) -> bool {
+    apply_pending_respawn_cache(sub);
     if sub.controller_count == 0 {
         return false;
     }
     match call_service_words(ServiceId::Usb, OP_USB_CHECK_HOTPLUG, [0; 5]) {
         Ok(rep) if rep.status == 0 => rep.words[0] != 0,
-        _ => false,
+        _ => {
+            apply_pending_respawn_cache(sub);
+            false
+        }
     }
 }
 
 /// Führt einen Live-Rescan aller Root-Ports im Ring-3-`usb-drv.elf` aus (`usb --rescan`).
 #[inline(never)]
 pub fn rescan_ports(sub: &mut UsbSubsystem, _plat: &mut dyn HalPlatform) -> usize {
+    apply_pending_respawn_cache(sub);
     if let Ok(rep) = call_service_words(ServiceId::Usb, OP_USB_RESCAN, [0; 5]) {
         if rep.status == 0 {
             sub.device_count = rep.words[0] as usize;
             sub.keyboard_count = rep.words[1] as usize;
         }
+    } else {
+        apply_pending_respawn_cache(sub);
     }
     if let Some(diag) = fetch_diag_snapshot_rpc() {
         sub.diag = diag;
@@ -401,6 +524,7 @@ pub fn rescan_ports(sub: &mut UsbSubsystem, _plat: &mut dyn HalPlatform) -> usiz
 /// Quittiert ausstehende PCI-USB-IRQs (`0x40..=0x4F`) über `usb-drv.elf` und demaskiert
 /// Level-getriggerte I/O-APIC-GSIs anschließend sauber.
 pub fn poll_pending_irqs(sub: &mut UsbSubsystem) -> u32 {
+    apply_pending_respawn_cache(sub);
     let mut pending = crate::arch::irq::take_pci_irq_pending();
     if pending == 0 {
         return 0;
@@ -473,5 +597,136 @@ mod tests {
         assert_eq!(UsbDiagSnapshot::SIZE, 32);
         let bytes = snap.to_le_bytes();
         assert_eq!(UsbDiagSnapshot::from_le_bytes(&bytes), Some(snap));
+    }
+
+    static RESPAWN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn dummy_spec() -> UsbCtrlSpecWire {
+        UsbCtrlSpecWire {
+            bdf: 0x00A0,
+            vendor_id: 0x8086,
+            device_id: 0x1E31,
+            prog_if: PROGIF_XHCI,
+            irq_mode_tag: 2,
+            irq_vector: 0x40,
+            irq_gsi: 0,
+            pci_cap_slot: 10,
+            mmio_cap_slot: 11,
+            irq_cap_slot: 12,
+            _pad: [0; 3],
+            bar0_phys: 0xFEA0_0000,
+            bar0_len: 0x1_0000,
+        }
+    }
+
+    fn make_stale_subsystem() -> UsbSubsystem {
+        let mut sub = UsbSubsystem::empty();
+        sub.controller_count = 3;
+        sub.device_count = 7;
+        sub.keyboard_count = 2;
+        sub.boot_summary = String::from("stale-boot-summary");
+        sub.empty_level_irq_streak = [4; 16];
+        sub.diag = UsbDiagSnapshot {
+            controller_count: 3,
+            device_count: 7,
+            keyboard_count: 2,
+            bind_fail_count: 5,
+            last_bind_err_code: 2,
+            _pad: 0,
+            kbd_report_count: 999,
+            ctrl_kinds: [1, 2, 3, 0],
+            ctrl_devs: [4, 2, 1, 0],
+            ctrl_ports: [8, 4, 2, 0],
+            _pad2: 0,
+        };
+        sub
+    }
+
+    #[test]
+    fn respawn_cache_updates_counts_summary_diag_and_resets_irq_streak() {
+        let _guard = RESPAWN_TEST_LOCK.lock().unwrap();
+        clear_pending_respawn_cache();
+
+        let specs = [dummy_spec()];
+        let fresh_diag = UsbDiagSnapshot {
+            controller_count: 1,
+            device_count: 2,
+            keyboard_count: 1,
+            bind_fail_count: 0,
+            last_bind_err_code: 0,
+            _pad: 0,
+            kbd_report_count: 0,
+            ctrl_kinds: [1, 0, 0, 0],
+            ctrl_devs: [2, 0, 0, 0],
+            ctrl_ports: [4, 0, 0, 0],
+            _pad2: 0,
+        };
+
+        let cache = build_respawn_cache_with(
+            &specs,
+            |_| Some((1, 2, 1)),
+            || {
+                (
+                    String::from("[USB] 1 controller(s) active (Ring 3)\n"),
+                    fresh_diag,
+                )
+            },
+        );
+        store_pending_respawn_cache(cache);
+        assert!(RESPAWN_CACHE_PENDING.load(Ordering::Acquire));
+
+        let mut sub = make_stale_subsystem();
+        apply_pending_respawn_cache(&mut sub);
+
+        assert!(!RESPAWN_CACHE_PENDING.load(Ordering::Acquire));
+        assert_eq!(sub.controller_count, 1);
+        assert_eq!(sub.device_count, 2);
+        assert_eq!(sub.keyboard_count, 1);
+        assert_eq!(sub.boot_summary, "[USB] 1 controller(s) active (Ring 3)\n");
+        assert_eq!(sub.diag, fresh_diag);
+        assert_eq!(sub.empty_level_irq_streak, [0; 16]);
+
+        // Zweiter Aufruf läuft ohne PENDING als No-Op und überschreibt keine späteren Felder.
+        sub.empty_level_irq_streak[0] = 2;
+        apply_pending_respawn_cache(&mut sub);
+        assert_eq!(sub.empty_level_irq_streak[0], 2);
+    }
+
+    #[test]
+    fn reinit_after_respawn_zeroes_stale_cache_on_none_and_syncs_via_poll_entry_points() {
+        let _guard = RESPAWN_TEST_LOCK.lock().unwrap();
+        clear_pending_respawn_cache();
+
+        // Realer `reinit_after_respawn()`-Aufruf ohne laufenden Ring-3-Server (`None`-Fall)
+        // muss einen genullten Cache hinterlegen und Altlasten komplett zurücksetzen.
+        *SAVED_USB_SPECS.lock() = alloc::vec![dummy_spec()];
+        reinit_after_respawn();
+        assert!(RESPAWN_CACHE_PENDING.load(Ordering::Acquire));
+
+        let mut sub = make_stale_subsystem();
+        // `check_root_hotplug_nonblocking` wendet den Cache sofort vor dem Early-Return an.
+        assert!(!check_root_hotplug_nonblocking(&mut sub));
+        assert!(!RESPAWN_CACHE_PENDING.load(Ordering::Acquire));
+        assert_eq!(sub.controller_count, 0);
+        assert_eq!(sub.device_count, 0);
+        assert_eq!(sub.keyboard_count, 0);
+        assert_eq!(sub.boot_summary, "");
+        assert_eq!(sub.diag, empty_diag_snapshot());
+        assert_eq!(sub.empty_level_irq_streak, [0; 16]);
+
+        // Auch `poll_pending_irqs` synchronisiert einen ausstehenden Cache vor `pending == 0`.
+        let cache = build_respawn_cache_with(
+            &[dummy_spec()],
+            |_| None,
+            || (String::from("unused"), empty_diag_snapshot()),
+        );
+        store_pending_respawn_cache(cache);
+        let mut sub2 = make_stale_subsystem();
+        assert_eq!(poll_pending_irqs(&mut sub2), 0);
+        assert!(!RESPAWN_CACHE_PENDING.load(Ordering::Acquire));
+        assert_eq!(sub2.controller_count, 0);
+        assert_eq!(sub2.empty_level_irq_streak, [0; 16]);
+
+        *SAVED_USB_SPECS.lock() = Vec::new();
     }
 }
