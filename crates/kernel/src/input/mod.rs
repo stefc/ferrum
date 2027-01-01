@@ -24,6 +24,9 @@ pub use repeat::{
 /// USB-HID-LED-Bit für `CapsLock` (gemäß HID-Usage-Table Page `0x08`).
 pub const HID_LED_CAPS_LOCK: u8 = 1 << 1;
 
+/// Zeitfenster in Millisekunden für `Fast-ss` (`s` + `s` -> `ß`) auf US-Tastaturen.
+pub const FAST_SS_WINDOW_MS: u64 = 180;
+
 /// Zentrales Eingabe-Subsystem (rein sicheres Rust, heap-frei).
 #[derive(Clone, Debug)]
 pub struct InputSubsystem {
@@ -35,6 +38,7 @@ pub struct InputSubsystem {
     pub modifiers: Modifiers,
     pub apple_fn: bool,
     pub led_mask: u8,
+    last_us_s_ms: Option<u64>,
 }
 
 impl InputSubsystem {
@@ -54,6 +58,7 @@ impl InputSubsystem {
             modifiers: Modifiers::new(0, false),
             apple_fn: false,
             led_mask: 0,
+            last_us_s_ms: None,
         }
     }
 
@@ -124,9 +129,46 @@ impl InputSubsystem {
         let layout = self.layout_policy.resolve(is_apple);
 
         if pressed {
+            let is_us_layout = matches!(
+                layout,
+                KeyboardLayoutKind::UsAnsi | KeyboardLayoutKind::MacUsAnsi
+            );
             let result = self
                 .keymap
                 .process_usage_with_fn(usage, new_mods, layout, apple_fn);
+            if result.count == 1
+                && result.keys[0] == DecodedKey::Unicode('s')
+                && is_us_layout
+                && !new_mods.ctrl()
+                && !new_mods.alt()
+                && !new_mods.gui()
+            {
+                if let Some(prev_ms) = self.last_us_s_ms {
+                    if now_ms.saturating_sub(prev_ms) <= FAST_SS_WINDOW_MS {
+                        self.last_us_s_ms = None;
+                        for decoded in [DecodedKey::Backspace, DecodedKey::Unicode('ß')] {
+                            self.queue.push(InputEvent {
+                                usage,
+                                action: KeyAction::Press,
+                                modifiers: new_mods,
+                                decoded,
+                                timestamp_ms: now_ms,
+                            });
+                        }
+                        self.repeat.on_key_transition(
+                            usage,
+                            KeyAction::Press,
+                            DecodedKey::Unicode('ß'),
+                            new_mods,
+                            now_ms,
+                        );
+                        return self.led_mask != old_led_mask;
+                    }
+                }
+                self.last_us_s_ms = Some(now_ms);
+            } else if usage < 0xE0 && usage != 0x39 {
+                self.last_us_s_ms = None;
+            }
             if result.count == 0 {
                 self.repeat.on_key_transition(
                     usage,
@@ -209,5 +251,31 @@ impl InputSubsystem {
 impl Default for InputSubsystem {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn us_fast_ss_produces_eszett_within_window() {
+        let mut sys = InputSubsystem::new();
+        sys.layout_policy = LayoutPolicy::AutoUs;
+
+        // Erstes 's' bei t=100ms -> 's'
+        sys.handle_transition(0x16, true, 0, false, 100);
+        sys.handle_transition(0x16, false, 0, false, 120);
+        assert_eq!(sys.pop_event().unwrap().decoded, DecodedKey::Unicode('s'));
+        assert_eq!(sys.pop_event().unwrap().decoded, DecodedKey::None);
+
+        // Zweites 's' bei t=200ms (100ms Abstand <= FAST_SS_WINDOW_MS) -> Backspace + 'ß'
+        sys.handle_transition(0x16, true, 0, false, 200);
+        assert_eq!(sys.pop_event().unwrap().decoded, DecodedKey::Backspace);
+        assert_eq!(sys.pop_event().unwrap().decoded, DecodedKey::Unicode('ß'));
+
+        // Drittes 's' bei t=250ms -> normales 's' (kein ßß)
+        sys.handle_transition(0x16, true, 0, false, 250);
+        assert_eq!(sys.pop_event().unwrap().decoded, DecodedKey::Unicode('s'));
     }
 }
