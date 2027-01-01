@@ -166,6 +166,7 @@ pub fn transliterate_com1_ascii<F: FnMut(u8)>(text: &str, mut emit_byte: F) {
             'Ϝ' => emit_byte(b'F'),
             'Ω' => emit_byte(b'O'),
             'Σ' => emit_byte(b'S'),
+            'µ' => emit_byte(b'u'),
             c if c.is_ascii() => emit_byte(c as u8),
             _ => emit_byte(b'?'),
         }
@@ -221,5 +222,8 @@ mod tests {
             core::str::from_utf8(&com1).unwrap(),
             "FerrumOS 0.13.0+abc1234 kernel.a1278 x86_64 x86_64 MacBookPro9,2 FerrumOS\n"
         );
+        let mut micro = Vec::new();
+        transliterate_com1_ascii("42 µs", |b| micro.push(b));
+        assert_eq!(core::str::from_utf8(&micro).unwrap(), "42 us");
     }
 }

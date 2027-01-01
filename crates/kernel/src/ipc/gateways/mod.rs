@@ -84,7 +84,16 @@ pub(crate) fn write_text_chunk_to_lease(
     if byte_offset >= total {
         return Ok([0, total as u64, 0, 0, 0]);
     }
-    let slice = &bytes[byte_offset..];
+    let mut end = total.min(byte_offset.saturating_add(lease.len as usize));
+    if (lease.len as usize) >= 4 && end < total {
+        while end > byte_offset && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == byte_offset {
+            end = total.min(byte_offset.saturating_add(lease.len as usize));
+        }
+    }
+    let slice = &bytes[byte_offset..end];
     let max_pa = crate::mm::paging::detect_max_phys_bits();
     let backend = KernelFrameBackend;
     let written = write_lease_from_kernel_buf(client_pml4, lease, 0, slice, max_pa, &backend)?;

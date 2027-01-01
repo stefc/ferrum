@@ -1205,15 +1205,391 @@ fn ticks_to_ns(ticks: u64, tsc_hz: u64) -> u64 {
     }
 }
 
-/// Führt die M11-`RDTSC`-Mikrobenchmark-Suite aus (`ClockPage`, `Parked`-Warm-Rebirth, Kalt-Spawn).
-#[inline(never)]
-pub(crate) fn run_ipcbench(tsc_hz: u64, out: &mut String) {
-    let _ = writeln!(
-        out,
-        "[IPCBENCH] FerrumOS M11 RDTSC Microbenchmarks (tsc_hz={})",
-        tsc_hz
-    );
+/// Ausgabeformat für `ipcbench` (`OP_PROC_IPCBENCH`, `words[1]`).
+#[repr(u64)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpcBenchFormat {
+    Boxed = 0,
+    Json = 1,
+    Yaml = 2,
+}
 
+impl IpcBenchFormat {
+    /// Dekodiert den `words[1]`-Modus-Parameter aus `OP_PROC_IPCBENCH`.
+    #[inline]
+    pub const fn from_u64(raw: u64) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Boxed),
+            1 => Some(Self::Json),
+            2 => Some(Self::Yaml),
+            _ => None,
+        }
+    }
+}
+
+/// Einzel-Messpunkt (`µs` + `RDTSC`-Zyklen) für `ipcbench`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpcBenchSample {
+    pub us: u64,
+    pub cyc: u64,
+}
+
+/// Gemittelter Messpunkt (`µs` + `RDTSC`-Zyklen + Stichprobenanzahl) für `ipcbench`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpcBenchWarmSample {
+    pub us: u64,
+    pub cyc: u64,
+    pub avg_over: u64,
+}
+
+/// Strukturierte Rohmetriken der `ipcbench`-Suite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpcBenchMetrics {
+    pub tsc_hz: u64,
+    pub clock_page_ns: u64,
+    pub clock_page_cyc: u64,
+    pub clock_page_sink: u64,
+    pub ring3_available: bool,
+    pub cold_spawn: Option<IpcBenchSample>,
+    pub warm_rebirth: Option<IpcBenchWarmSample>,
+    pub mem_rpc: Option<IpcBenchSample>,
+}
+
+/// Formatiert eine `u64`-Zahl heapfrei mit Tausendertrennzeichen `sep` (z. B. `2.400.000.000`).
+pub(crate) fn fmt_grouped_u64(mut val: u64, sep: char, buf: &mut [u8; 32]) -> &str {
+    if val == 0 {
+        buf[31] = b'0';
+        return core::str::from_utf8(&buf[31..]).unwrap_or("0");
+    }
+    let mut sep_buf = [0u8; 4];
+    let sep_bytes = sep.encode_utf8(&mut sep_buf).as_bytes();
+    let mut idx = 32usize;
+    let mut digits = 0usize;
+    while val > 0 && idx > 0 {
+        if digits > 0 && digits.is_multiple_of(3) {
+            if idx < sep_bytes.len() {
+                break;
+            }
+            idx -= sep_bytes.len();
+            buf[idx..idx + sep_bytes.len()].copy_from_slice(sep_bytes);
+        }
+        idx -= 1;
+        buf[idx] = b'0' + (val % 10) as u8;
+        val /= 10;
+        digits += 1;
+    }
+    core::str::from_utf8(&buf[idx..]).unwrap_or("")
+}
+
+struct StackFmt<'a, const N: usize> {
+    buf: &'a mut [u8; N],
+    len: usize,
+}
+
+impl<'a, const N: usize> Write for StackFmt<'a, N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        if self.len + s.len() <= N {
+            self.buf[self.len..self.len + s.len()].copy_from_slice(s.as_bytes());
+            self.len += s.len();
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+const fn ipc_lerp_ch(a: u8, b: u8, num: usize, den: usize) -> u8 {
+    let ai = a as i32;
+    let bi = b as i32;
+    let v = ai + ((bi - ai) * num as i32) / den as i32;
+    if v < 0 {
+        0
+    } else if v > 255 {
+        255
+    } else {
+        v as u8
+    }
+}
+
+#[inline]
+const fn ipc_lerp_rgb(c0: (u8, u8, u8), c1: (u8, u8, u8), num: usize, den: usize) -> (u8, u8, u8) {
+    (
+        ipc_lerp_ch(c0.0, c1.0, num, den),
+        ipc_lerp_ch(c0.1, c1.1, num, den),
+        ipc_lerp_ch(c0.2, c1.2, num, den),
+    )
+}
+
+fn write_ipc_boxed_row(
+    out: &mut String,
+    label: &str,
+    primary: &str,
+    secondary: &str,
+    warn_primary: bool,
+) {
+    const INNER_W: usize = 88;
+    const LABEL_COL_W: usize = 26;
+    const PRIM_COL_W: usize = 18;
+
+    let label_vis = label.chars().count();
+    let prim_vis = primary.chars().count();
+    let _ = write!(
+        out,
+        "\x1b[38;5;173m│\x1b[0m \x1b[38;2;200;210;226m{}",
+        label
+    );
+    for _ in 0..LABEL_COL_W.saturating_sub(label_vis) {
+        out.push(' ');
+    }
+    if warn_primary {
+        let _ = write!(out, "\x1b[38;5;221m{}\x1b[0m", primary);
+    } else {
+        let _ = write!(out, "\x1b[1;38;2;110;198;242m{}\x1b[0m", primary);
+    }
+
+    let mut used_vis = LABEL_COL_W + prim_vis;
+    if !secondary.is_empty() {
+        let gap = PRIM_COL_W.saturating_sub(prim_vis).max(2);
+        for _ in 0..gap {
+            out.push(' ');
+        }
+        let _ = write!(out, "\x1b[38;2;150;162;182m{}\x1b[0m", secondary);
+        used_vis += gap + secondary.chars().count();
+    }
+    for _ in 0..INNER_W.saturating_sub(used_vis) {
+        out.push(' ');
+    }
+    let _ = writeln!(out, " \x1b[38;5;173m│\x1b[0m");
+}
+
+/// Formatiert `IpcBenchMetrics` im „Forge Glass“-Rahmen (`[IPC]`-Gradient-Badge, `µs`, gruppierte Zyklen/Hz).
+#[inline(never)]
+pub(crate) fn format_ipcbench_boxed(m: &IpcBenchMetrics, out: &mut String) {
+    const BOX_W: usize = 92;
+    const BADGE_C0: (u8, u8, u8) = (0x08, 0x36, 0x6E);
+    const BADGE_C1: (u8, u8, u8) = (0x16, 0x7C, 0xC4);
+    const BADGE_FG: (u8, u8, u8) = (0xFF, 0xFF, 0xFF);
+    const TITLE: &str = "RDTSC Microbenchmarks";
+
+    // Oberkante (`╭─ [IPC] RDTSC Microbenchmarks ─...─╮` -> exakt `BOX_W` Spalten)
+    let _ = write!(
+        out,
+        "\x1b[38;5;173m╭─ \x1b[1;38;2;{};{};{}m",
+        BADGE_FG.0, BADGE_FG.1, BADGE_FG.2
+    );
+    for (k, &ch_b) in b"[IPC]".iter().enumerate() {
+        let s0 = ipc_lerp_rgb(BADGE_C0, BADGE_C1, k, 5);
+        let s1 = ipc_lerp_rgb(BADGE_C0, BADGE_C1, k + 1, 5);
+        let sm = ipc_lerp_rgb(BADGE_C0, BADGE_C1, k * 2 + 1, 10);
+        let _ = write!(
+            out,
+            "\x1b[48;2;{};{};{}m\x1b[48:8:1:{}:{}:{}:{}:{}:{}m{}",
+            sm.0, sm.1, sm.2, s0.0, s0.1, s0.2, s1.0, s1.1, s1.2, ch_b as char
+        );
+    }
+    let title_plain_len = 3 + 5 + 1 + TITLE.len() + 1;
+    let dash_fill = BOX_W.saturating_sub(title_plain_len + 1);
+    let _ = write!(out, "\x1b[0m \x1b[1;38;5;222m{} \x1b[0;38;5;173m", TITLE);
+    for _ in 0..dash_fill {
+        out.push('─');
+    }
+    let _ = writeln!(out, "╮\x1b[0m");
+
+    let mut num_buf = [0u8; 32];
+    let mut prim_buf = [0u8; 48];
+    let mut sec_buf = [0u8; 64];
+
+    // 1. TSC-Frequenz als normale Zeile innerhalb des Rahmens
+    {
+        let hz_s = fmt_grouped_u64(m.tsc_hz, '.', &mut num_buf);
+        let mut pf = StackFmt::<48> {
+            buf: &mut prim_buf,
+            len: 0,
+        };
+        let _ = write!(pf, "{} Hz", hz_s);
+        let plen = pf.len;
+        let prim = core::str::from_utf8(&prim_buf[..plen]).unwrap_or("0 Hz");
+        write_ipc_boxed_row(out, "tsc hz", prim, "", false);
+    }
+
+    // 2. ClockPage Seqlock read
+    {
+        let cyc_s = fmt_grouped_u64(m.clock_page_cyc, '.', &mut num_buf);
+        let mut pf = StackFmt::<48> {
+            buf: &mut prim_buf,
+            len: 0,
+        };
+        let _ = write!(pf, "{} ns/op", m.clock_page_ns);
+        let plen = pf.len;
+        let mut sf = StackFmt::<64> {
+            buf: &mut sec_buf,
+            len: 0,
+        };
+        let _ = write!(sf, "({} cyc, sink=0x{:X})", cyc_s, m.clock_page_sink);
+        let slen = sf.len;
+        let prim = core::str::from_utf8(&prim_buf[..plen]).unwrap_or("0 ns/op");
+        let sec = core::str::from_utf8(&sec_buf[..slen]).unwrap_or("");
+        write_ipc_boxed_row(out, "ClockPage Seqlock read", prim, sec, false);
+    }
+
+    if !m.ring3_available {
+        write_ipc_boxed_row(
+            out,
+            "Ring-3 Benchmarks",
+            "uebersprungen (coreutils.elf nicht geladen)",
+            "",
+            true,
+        );
+    } else {
+        if let Some(cold) = m.cold_spawn {
+            let cyc_s = fmt_grouped_u64(cold.cyc, '.', &mut num_buf);
+            let mut pf = StackFmt::<48> {
+                buf: &mut prim_buf,
+                len: 0,
+            };
+            let _ = write!(pf, "{} µs", cold.us);
+            let plen = pf.len;
+            let mut sf = StackFmt::<64> {
+                buf: &mut sec_buf,
+                len: 0,
+            };
+            let _ = write!(sf, "({} cyc)", cyc_s);
+            let slen = sf.len;
+            let prim = core::str::from_utf8(&prim_buf[..plen]).unwrap_or("0 µs");
+            let sec = core::str::from_utf8(&sec_buf[..slen]).unwrap_or("");
+            write_ipc_boxed_row(out, "Cold spawn->date->park", prim, sec, false);
+        }
+        if let Some(warm) = m.warm_rebirth {
+            let cyc_s = fmt_grouped_u64(warm.cyc, '.', &mut num_buf);
+            let mut pf = StackFmt::<48> {
+                buf: &mut prim_buf,
+                len: 0,
+            };
+            let _ = write!(pf, "{} µs", warm.us);
+            let plen = pf.len;
+            let mut sf = StackFmt::<64> {
+                buf: &mut sec_buf,
+                len: 0,
+            };
+            let _ = write!(sf, "({} cyc, avg over {})", cyc_s, warm.avg_over);
+            let slen = sf.len;
+            let prim = core::str::from_utf8(&prim_buf[..plen]).unwrap_or("0 µs");
+            let sec = core::str::from_utf8(&sec_buf[..slen]).unwrap_or("");
+            write_ipc_boxed_row(out, "Warm rebirth->date->park", prim, sec, false);
+        }
+        if let Some(mem) = m.mem_rpc {
+            let cyc_s = fmt_grouped_u64(mem.cyc, '.', &mut num_buf);
+            let mut pf = StackFmt::<48> {
+                buf: &mut prim_buf,
+                len: 0,
+            };
+            let _ = write!(pf, "{} µs", mem.us);
+            let plen = pf.len;
+            let mut sf = StackFmt::<64> {
+                buf: &mut sec_buf,
+                len: 0,
+            };
+            let _ = write!(sf, "({} cyc)", cyc_s);
+            let slen = sf.len;
+            let prim = core::str::from_utf8(&prim_buf[..plen]).unwrap_or("0 µs");
+            let sec = core::str::from_utf8(&sec_buf[..slen]).unwrap_or("");
+            write_ipc_boxed_row(out, "Ring-3 mem (RPC+Lease)", prim, sec, false);
+        }
+    }
+
+    // Unterkante (`╰─...─╯` -> exakt `BOX_W` Spalten)
+    let _ = write!(out, "\x1b[38;5;173m╰");
+    for _ in 0..(BOX_W - 2) {
+        out.push('─');
+    }
+    let _ = writeln!(out, "╯\x1b[0m");
+}
+
+fn write_json_opt_sample(out: &mut String, key: &str, sample: Option<IpcBenchSample>, comma: bool) {
+    let tail = if comma { "," } else { "" };
+    match sample {
+        Some(s) => {
+            let _ = writeln!(out, "  \"{}\": {{", key);
+            let _ = writeln!(out, "    \"us\": {},", s.us);
+            let _ = writeln!(out, "    \"cycles\": {}", s.cyc);
+            let _ = writeln!(out, "  }}{}", tail);
+        }
+        None => {
+            let _ = writeln!(out, "  \"{}\": null{}", key, tail);
+        }
+    }
+}
+
+/// Formatiert `IpcBenchMetrics` als reines UTF-8-JSON (`schema_version: 1`, unformatierte Zahlen).
+#[inline(never)]
+pub(crate) fn format_ipcbench_json(m: &IpcBenchMetrics, out: &mut String) {
+    let _ = writeln!(out, "{{");
+    let _ = writeln!(out, "  \"schema_version\": 1,");
+    let _ = writeln!(out, "  \"tsc_hz\": {},", m.tsc_hz);
+    let _ = writeln!(out, "  \"clock_page\": {{");
+    let _ = writeln!(out, "    \"ns_per_op\": {},", m.clock_page_ns);
+    let _ = writeln!(out, "    \"cycles\": {},", m.clock_page_cyc);
+    let _ = writeln!(out, "    \"sink\": {}", m.clock_page_sink);
+    let _ = writeln!(out, "  }},");
+    let _ = writeln!(out, "  \"ring3_available\": {},", m.ring3_available);
+    write_json_opt_sample(out, "cold_spawn", m.cold_spawn, true);
+    match m.warm_rebirth {
+        Some(w) => {
+            let _ = writeln!(out, "  \"warm_rebirth\": {{");
+            let _ = writeln!(out, "    \"us\": {},", w.us);
+            let _ = writeln!(out, "    \"cycles\": {},", w.cyc);
+            let _ = writeln!(out, "    \"avg_over\": {}", w.avg_over);
+            let _ = writeln!(out, "  }},");
+        }
+        None => {
+            let _ = writeln!(out, "  \"warm_rebirth\": null,");
+        }
+    }
+    write_json_opt_sample(out, "mem_rpc", m.mem_rpc, false);
+    let _ = writeln!(out, "}}");
+}
+
+fn write_yaml_opt_sample(out: &mut String, key: &str, sample: Option<IpcBenchSample>) {
+    match sample {
+        Some(s) => {
+            let _ = writeln!(out, "{}:", key);
+            let _ = writeln!(out, "  us: {}", s.us);
+            let _ = writeln!(out, "  cycles: {}", s.cyc);
+        }
+        None => {
+            let _ = writeln!(out, "{}: null", key);
+        }
+    }
+}
+
+/// Formatiert `IpcBenchMetrics` als reines YAML (`schema_version: 1`, unformatierte Zahlen).
+#[inline(never)]
+pub(crate) fn format_ipcbench_yaml(m: &IpcBenchMetrics, out: &mut String) {
+    let _ = writeln!(out, "schema_version: 1");
+    let _ = writeln!(out, "tsc_hz: {}", m.tsc_hz);
+    let _ = writeln!(out, "clock_page:");
+    let _ = writeln!(out, "  ns_per_op: {}", m.clock_page_ns);
+    let _ = writeln!(out, "  cycles: {}", m.clock_page_cyc);
+    let _ = writeln!(out, "  sink: {}", m.clock_page_sink);
+    let _ = writeln!(out, "ring3_available: {}", m.ring3_available);
+    write_yaml_opt_sample(out, "cold_spawn", m.cold_spawn);
+    match m.warm_rebirth {
+        Some(w) => {
+            let _ = writeln!(out, "warm_rebirth:");
+            let _ = writeln!(out, "  us: {}", w.us);
+            let _ = writeln!(out, "  cycles: {}", w.cyc);
+            let _ = writeln!(out, "  avg_over: {}", w.avg_over);
+        }
+        None => {
+            let _ = writeln!(out, "warm_rebirth: null");
+        }
+    }
+    write_yaml_opt_sample(out, "mem_rpc", m.mem_rpc);
+}
+
+/// Führt die `RDTSC`-Mikrobenchmark-Suite aus (`ClockPage`, `Parked`-Warm-Rebirth, Kalt-Spawn)
+/// und liefert die gemessenen Rohwerte.
+#[inline(never)]
+fn collect_ipcbench_metrics(tsc_hz: u64) -> IpcBenchMetrics {
     // 1. Zero-Syscall ClockPage Read (1000 Iterationen)
     let iters = 1000u64;
     let t0 = crate::platform::read_tsc();
@@ -1228,20 +1604,18 @@ pub(crate) fn run_ipcbench(tsc_hz: u64, out: &mut String) {
     let dt_clk = crate::platform::read_tsc().wrapping_sub(t0);
     let clk_cyc = dt_clk / iters;
     let clk_ns = ticks_to_ns(clk_cyc, tsc_hz);
-    let _ = writeln!(
-        out,
-        "  ClockPage Seqlock read  : {} ns/op ({} cyc, sink=0x{:X})",
-        clk_ns,
-        clk_cyc,
-        acc & 0xFFFF
-    );
 
     if coreutils_elf_id().is_none() {
-        let _ = writeln!(
-            out,
-            "  Ring-3 Benchmarks       : uebersprungen (coreutils.elf nicht geladen)"
-        );
-        return;
+        return IpcBenchMetrics {
+            tsc_hz,
+            clock_page_ns: clk_ns,
+            clock_page_cyc: clk_cyc,
+            clock_page_sink: acc & 0xFFFF,
+            ring3_available: false,
+            cold_spawn: None,
+            warm_rebirth: None,
+            mem_rpc: None,
+        };
     }
 
     // 2. Kalt-Spawn (`Parked`-Pool vorher leeren, dann `date` kalt ausführen)
@@ -1250,14 +1624,12 @@ pub(crate) fn run_ipcbench(tsc_hz: u64, out: &mut String) {
         let mut backend = KernelFrameBackend;
         while tbl.shrink_parked_oom(&mut backend) {}
     }
-    if let Ok((_, _, cold_ticks)) = run_coreutils_applet("date", false) {
-        let _ = writeln!(
-            out,
-            "  Cold spawn->date->park  : {} us ({} cyc)",
-            ticks_to_us(cold_ticks, tsc_hz),
-            cold_ticks
-        );
-    }
+    let cold_spawn = run_coreutils_applet("date", false)
+        .ok()
+        .map(|(_, _, cold_ticks)| IpcBenchSample {
+            us: ticks_to_us(cold_ticks, tsc_hz),
+            cyc: cold_ticks,
+        });
 
     // 3. Warm-Rebirth aus `Parked`-Pool (5 Durchläufe `date`)
     let mut warm_total = 0u64;
@@ -1268,24 +1640,42 @@ pub(crate) fn run_ipcbench(tsc_hz: u64, out: &mut String) {
             warm_ok += 1;
         }
     }
-    if let Some(avg) = warm_total.checked_div(warm_ok) {
-        let _ = writeln!(
-            out,
-            "  Warm rebirth->date->park: {} us ({} cyc, avg over {})",
-            ticks_to_us(avg, tsc_hz),
-            avg,
-            warm_ok
-        );
-    }
+    let warm_rebirth = warm_total
+        .checked_div(warm_ok)
+        .map(|avg| IpcBenchWarmSample {
+            us: ticks_to_us(avg, tsc_hz),
+            cyc: avg,
+            avg_over: warm_ok,
+        });
 
     // 4. Register-RPC (`mem` ruft `HeapStatsReadOnly` + `TtyWriteOnly` Lease auf)
-    if let Ok((_, _, mem_ticks)) = run_coreutils_applet("mem", false) {
-        let _ = writeln!(
-            out,
-            "  Ring-3 mem (RPC+Lease)  : {} us ({} cyc)",
-            ticks_to_us(mem_ticks, tsc_hz),
-            mem_ticks
-        );
+    let mem_rpc = run_coreutils_applet("mem", false)
+        .ok()
+        .map(|(_, _, mem_ticks)| IpcBenchSample {
+            us: ticks_to_us(mem_ticks, tsc_hz),
+            cyc: mem_ticks,
+        });
+
+    IpcBenchMetrics {
+        tsc_hz,
+        clock_page_ns: clk_ns,
+        clock_page_cyc: clk_cyc,
+        clock_page_sink: acc & 0xFFFF,
+        ring3_available: true,
+        cold_spawn,
+        warm_rebirth,
+        mem_rpc,
+    }
+}
+
+/// Führt die `RDTSC`-Mikrobenchmark-Suite aus und formatiert sie als Forge-Glass-Box, JSON oder YAML.
+#[inline(never)]
+pub(crate) fn run_ipcbench(tsc_hz: u64, format: IpcBenchFormat, out: &mut String) {
+    let metrics = collect_ipcbench_metrics(tsc_hz);
+    match format {
+        IpcBenchFormat::Boxed => format_ipcbench_boxed(&metrics, out),
+        IpcBenchFormat::Json => format_ipcbench_json(&metrics, out),
+        IpcBenchFormat::Yaml => format_ipcbench_yaml(&metrics, out),
     }
 }
 
@@ -1399,5 +1789,188 @@ mod tests {
         assert!(tr_out.contains("[IPCTRACE] state=on shown=1/32 total=1"));
         assert!(tr_out.contains("CALL"));
         assert!(tr_out.contains("500ns"));
+    }
+
+    fn strip_ansi_sgr(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let mut in_esc = false;
+        for ch in s.chars() {
+            if in_esc {
+                if ch != '[' && ('@'..='~').contains(&ch) {
+                    in_esc = false;
+                }
+                continue;
+            }
+            if ch == '\x1b' {
+                in_esc = true;
+                continue;
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    #[test]
+    fn fmt_grouped_u64_formats_values_and_separators() {
+        let mut buf = [0u8; 32];
+        assert_eq!(fmt_grouped_u64(0, '.', &mut buf), "0");
+        assert_eq!(fmt_grouped_u64(9, '.', &mut buf), "9");
+        assert_eq!(fmt_grouped_u64(999, '.', &mut buf), "999");
+        assert_eq!(fmt_grouped_u64(1_000, '.', &mut buf), "1.000");
+        assert_eq!(fmt_grouped_u64(12_345, ',', &mut buf), "12,345");
+        assert_eq!(
+            fmt_grouped_u64(2_400_000_000, '.', &mut buf),
+            "2.400.000.000"
+        );
+        assert_eq!(
+            fmt_grouped_u64(u64::MAX, '.', &mut buf),
+            "18.446.744.073.709.551.615"
+        );
+    }
+
+    #[test]
+    fn formats_ipcbench_boxed_forge_glass_and_alignment() {
+        assert_eq!(IpcBenchFormat::from_u64(0), Some(IpcBenchFormat::Boxed));
+        assert_eq!(IpcBenchFormat::from_u64(1), Some(IpcBenchFormat::Json));
+        assert_eq!(IpcBenchFormat::from_u64(2), Some(IpcBenchFormat::Yaml));
+        assert_eq!(IpcBenchFormat::from_u64(3), None);
+
+        let full = IpcBenchMetrics {
+            tsc_hz: 2_400_000_000,
+            clock_page_ns: 9,
+            clock_page_cyc: 29,
+            clock_page_sink: 0x1A2B,
+            ring3_available: true,
+            cold_spawn: Some(IpcBenchSample {
+                us: 26,
+                cyc: 78_000,
+            }),
+            warm_rebirth: Some(IpcBenchWarmSample {
+                us: 8,
+                cyc: 24_000,
+                avg_over: 5,
+            }),
+            mem_rpc: Some(IpcBenchSample {
+                us: 29,
+                cyc: 87_000,
+            }),
+        };
+
+        let mut boxed = String::new();
+        format_ipcbench_boxed(&full, &mut boxed);
+        assert!(!boxed.contains("FerrumOS"));
+        assert!(!boxed.contains("M11"));
+        assert!(boxed.contains("\x1b[48;2;"));
+        assert!(boxed.contains("\x1b[48:8:1:"));
+
+        let plain = strip_ansi_sgr(&boxed);
+        assert!(plain.contains("╭─ [IPC] RDTSC Microbenchmarks"));
+        assert!(plain.contains("tsc hz"));
+        assert!(plain.contains("2.400.000.000 Hz"));
+        assert!(plain.contains("9 ns/op"));
+        assert!(plain.contains("(29 cyc, sink=0x1A2B)"));
+        assert!(plain.contains("26 µs"));
+        assert!(plain.contains("(78.000 cyc)"));
+        assert!(plain.contains("8 µs"));
+        assert!(plain.contains("(24.000 cyc, avg over 5)"));
+        assert!(plain.contains("29 µs"));
+        assert!(plain.contains("(87.000 cyc)"));
+        for line in plain.lines() {
+            assert_eq!(
+                line.chars().count(),
+                92,
+                "Unerwartete Rahmenbreite in Zeile: {}",
+                line
+            );
+        }
+
+        let no_ring3 = IpcBenchMetrics {
+            tsc_hz: 3_000_000_000,
+            clock_page_ns: 10,
+            clock_page_cyc: 30,
+            clock_page_sink: 0x0042,
+            ring3_available: false,
+            cold_spawn: None,
+            warm_rebirth: None,
+            mem_rpc: None,
+        };
+        let mut skipped = String::new();
+        format_ipcbench_boxed(&no_ring3, &mut skipped);
+        let skipped_plain = strip_ansi_sgr(&skipped);
+        assert!(skipped_plain.contains("uebersprungen (coreutils.elf nicht geladen)"));
+        for line in skipped_plain.lines() {
+            assert_eq!(line.chars().count(), 92);
+        }
+    }
+
+    #[test]
+    fn formats_ipcbench_json_and_yaml_valid_with_and_without_ring3() {
+        let full = IpcBenchMetrics {
+            tsc_hz: 2_400_000_000,
+            clock_page_ns: 9,
+            clock_page_cyc: 29,
+            clock_page_sink: 0x1A2B,
+            ring3_available: true,
+            cold_spawn: Some(IpcBenchSample {
+                us: 26,
+                cyc: 78_000,
+            }),
+            warm_rebirth: Some(IpcBenchWarmSample {
+                us: 8,
+                cyc: 24_000,
+                avg_over: 5,
+            }),
+            mem_rpc: Some(IpcBenchSample {
+                us: 29,
+                cyc: 87_000,
+            }),
+        };
+
+        let mut json = String::new();
+        format_ipcbench_json(&full, &mut json);
+        assert!(!json.contains('\x1b'));
+        assert!(json.contains("\"schema_version\": 1,"));
+        assert!(json.contains("\"tsc_hz\": 2400000000,"));
+        assert!(json.contains("\"ns_per_op\": 9,"));
+        assert!(json.contains("\"ring3_available\": true,"));
+        assert!(json.contains("\"cycles\": 78000"));
+        assert!(json.contains("\"avg_over\": 5"));
+        assert!(json.contains("\"cycles\": 87000"));
+
+        let mut yaml = String::new();
+        format_ipcbench_yaml(&full, &mut yaml);
+        assert!(!yaml.contains('\x1b'));
+        assert!(yaml.contains("schema_version: 1\n"));
+        assert!(yaml.contains("tsc_hz: 2400000000\n"));
+        assert!(yaml.contains("  ns_per_op: 9\n"));
+        assert!(yaml.contains("ring3_available: true\n"));
+        assert!(yaml.contains("  cycles: 78000\n"));
+        assert!(yaml.contains("  avg_over: 5\n"));
+        assert!(yaml.contains("  cycles: 87000\n"));
+
+        let skipped = IpcBenchMetrics {
+            tsc_hz: 1_800_000_000,
+            clock_page_ns: 20,
+            clock_page_cyc: 36,
+            clock_page_sink: 7,
+            ring3_available: false,
+            cold_spawn: None,
+            warm_rebirth: None,
+            mem_rpc: None,
+        };
+
+        let mut json_skip = String::new();
+        format_ipcbench_json(&skipped, &mut json_skip);
+        assert!(json_skip.contains("\"ring3_available\": false,"));
+        assert!(json_skip.contains("\"cold_spawn\": null,"));
+        assert!(json_skip.contains("\"warm_rebirth\": null,"));
+        assert!(json_skip.contains("\"mem_rpc\": null\n"));
+
+        let mut yaml_skip = String::new();
+        format_ipcbench_yaml(&skipped, &mut yaml_skip);
+        assert!(yaml_skip.contains("ring3_available: false\n"));
+        assert!(yaml_skip.contains("cold_spawn: null\n"));
+        assert!(yaml_skip.contains("warm_rebirth: null\n"));
+        assert!(yaml_skip.contains("mem_rpc: null\n"));
     }
 }

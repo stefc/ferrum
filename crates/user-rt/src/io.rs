@@ -84,7 +84,16 @@ impl<const N: usize> BufWriter<N> {
                 }
                 continue;
             }
-            let take = bytes.len().min(space);
+            let mut take = bytes.len().min(space);
+            if self.auto_flush && N >= 4 && take < bytes.len() && (bytes[take] & 0xC0) == 0x80 {
+                let mut adj = take;
+                while adj > 0 && (bytes[adj] & 0xC0) == 0x80 {
+                    adj -= 1;
+                }
+                if adj > 0 {
+                    take = adj;
+                }
+            }
             self.buf[self.len..self.len + take].copy_from_slice(&bytes[..take]);
             self.len += take;
             bytes = &bytes[take..];
