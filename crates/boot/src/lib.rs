@@ -5,3 +5,4 @@
 pub mod elf64;
 #[cfg(not(target_os = "uefi"))]
 pub mod hw_dump;
+pub mod uefi;

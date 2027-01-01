@@ -13,9 +13,9 @@ use ferrum_common::boot_mod::{
 };
 
 use crate::uefi::{
-    allocate_pages_below_4g, free_pages_any, BootServices, FileInfoHeader, FileProtocol, Handle,
-    LoadedImageProtocol, SimpleFileSystemProtocol, EFI_FILE_MODE_READ, EFI_SUCCESS,
-    LOADED_IMAGE_PROTOCOL_GUID, SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
+    allocate_pages_below_4g, free_pages_any, query_boot_partition_hint, BootServices,
+    FileInfoHeader, FileProtocol, Handle, LoadedImageProtocol, SimpleFileSystemProtocol,
+    EFI_FILE_MODE_READ, EFI_SUCCESS, LOADED_IMAGE_PROTOCOL_GUID, SIMPLE_FILE_SYSTEM_PROTOCOL_GUID,
 };
 
 /// UTF-16LE-Pfad `\EFI\FerrumOS\DRV\0` (primärer SSD-Installationspfad, `[UX-14]`).
@@ -115,12 +115,56 @@ const MAX_SINGLE_DRV_ELF_BYTES: usize = 4 * 1024 * 1024;
 /// Ergebnis von [`preload_driver_modules`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PreloadedBootModules {
-    /// Physische Basisadresse der zusammenhängenden Region (`0` = keine Treiber-ELFs vorhanden).
+    /// Physische Basisadresse der zusammenhängenden Region (`0` = weder Module noch Boot-Hint vorhanden).
     pub addr: u64,
-    /// Gesamtgröße der zusammenhängenden Region in Bytes (`0` = keine Treiber-ELFs vorhanden).
+    /// Gesamtgröße der zusammenhängenden Region in Bytes (`0` = keine).
     pub total_bytes: u64,
-    /// Anzahl geladener Treiber-Module.
+    /// Anzahl geladener Treiber- und Font-Module.
     pub count: usize,
+    /// Ermittelte GPT-`UniquePartitionGUID` der gebooteten ESP (`[0; 16]` = unbekannt).
+    pub boot_part_guid: [u8; 16],
+    /// Ermittelte GPT-Start-LBA der gebooteten ESP (`0` = unbekannt).
+    pub boot_part_start_lba: u64,
+}
+
+/// Legt bei leerer Modul-Liste dennoch eine 1-Seiten-[`BootModuleTableHeader`]-Struktur an,
+/// sofern `boot_part_guid` oder `boot_part_start_lba` über UEFI ermittelt werden konnten.
+unsafe fn write_header_only_boot_table(
+    boot_services: *mut BootServices,
+    boot_part_guid: [u8; 16],
+    boot_part_start_lba: u64,
+) -> PreloadedBootModules {
+    if boot_part_guid == [0u8; 16] && boot_part_start_lba == 0 {
+        return PreloadedBootModules::default();
+    }
+    let Some(base_phys) = (unsafe { allocate_pages_below_4g(boot_services, 1) }) else {
+        return PreloadedBootModules {
+            addr: 0,
+            total_bytes: 0,
+            count: 0,
+            boot_part_guid,
+            boot_part_start_lba,
+        };
+    };
+    unsafe {
+        core::ptr::write_bytes(base_phys as usize as *mut u8, 0, 4096);
+        let hdr_ptr = base_phys as usize as *mut BootModuleTableHeader;
+        hdr_ptr.write(BootModuleTableHeader {
+            magic: BOOT_MODULE_MAGIC,
+            version: BOOT_MODULE_VERSION,
+            count: 0,
+            total_bytes: 4096,
+            boot_part_guid,
+            boot_part_start_lba,
+        });
+    }
+    PreloadedBootModules {
+        addr: base_phys,
+        total_bytes: 4096,
+        count: 0,
+        boot_part_guid,
+        boot_part_start_lba,
+    }
 }
 
 /// Prüft, ob ein UTF-16LE-Dateiname (nullterminiert) ASCII-kompatibel ist und auf die
@@ -249,16 +293,23 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
     let Some(bs) = (unsafe { boot_services.as_ref() }) else {
         return PreloadedBootModules::default();
     };
+    let (boot_part_guid, boot_part_start_lba) =
+        unsafe { query_boot_partition_hint(image_handle, boot_services) };
+    let has_boot_hint = boot_part_guid != [0u8; 16] || boot_part_start_lba != 0;
 
     let mut li_ptr: *mut c_void = core::ptr::null_mut();
     if (bs.handle_protocol)(image_handle, &LOADED_IMAGE_PROTOCOL_GUID, &mut li_ptr) != EFI_SUCCESS
         || li_ptr.is_null()
     {
-        return PreloadedBootModules::default();
+        return unsafe {
+            write_header_only_boot_table(boot_services, boot_part_guid, boot_part_start_lba)
+        };
     }
     let li = unsafe { &*(li_ptr as *const LoadedImageProtocol) };
     if li.device_handle.is_null() {
-        return PreloadedBootModules::default();
+        return unsafe {
+            write_header_only_boot_table(boot_services, boot_part_guid, boot_part_start_lba)
+        };
     }
 
     let mut fs_ptr: *mut c_void = core::ptr::null_mut();
@@ -269,13 +320,17 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
     ) != EFI_SUCCESS
         || fs_ptr.is_null()
     {
-        return PreloadedBootModules::default();
+        return unsafe {
+            write_header_only_boot_table(boot_services, boot_part_guid, boot_part_start_lba)
+        };
     }
     let fs = unsafe { &mut *(fs_ptr as *mut SimpleFileSystemProtocol) };
 
     let mut root: *mut FileProtocol = core::ptr::null_mut();
     if (fs.open_volume)(fs, &mut root) != EFI_SUCCESS || root.is_null() {
-        return PreloadedBootModules::default();
+        return unsafe {
+            write_header_only_boot_table(boot_services, boot_part_guid, boot_part_start_lba)
+        };
     }
     let root_ref = unsafe { &mut *root };
 
@@ -366,7 +421,9 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
 
     if count == 0 {
         close_dirs(drv_dir, fonts_dir, root_ref);
-        return PreloadedBootModules::default();
+        return unsafe {
+            write_header_only_boot_table(boot_services, boot_part_guid, boot_part_start_lba)
+        };
     }
 
     // Stabil sortieren nach (flags, ASCII-Name).
@@ -390,7 +447,9 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
         let aligned = (e.size as usize).next_multiple_of(4096);
         let Some(next) = total_bytes.checked_add(aligned) else {
             close_dirs(drv_dir, fonts_dir, root_ref);
-            return PreloadedBootModules::default();
+            return unsafe {
+                write_header_only_boot_table(boot_services, boot_part_guid, boot_part_start_lba)
+            };
         };
         total_bytes = next;
     }
@@ -398,7 +457,9 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
     let total_pages = total_bytes.div_ceil(4096);
     let Some(base_phys) = (unsafe { allocate_pages_below_4g(boot_services, total_pages) }) else {
         close_dirs(drv_dir, fonts_dir, root_ref);
-        return PreloadedBootModules::default();
+        return unsafe {
+            write_header_only_boot_table(boot_services, boot_part_guid, boot_part_start_lba)
+        };
     };
     unsafe {
         core::ptr::write_bytes(base_phys as usize as *mut u8, 0, total_pages * 4096);
@@ -468,7 +529,7 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
 
     close_dirs(drv_dir, fonts_dir, root_ref);
 
-    if loaded_count == 0 {
+    if loaded_count == 0 && !has_boot_hint {
         unsafe { free_pages_any(boot_services, base_phys, total_pages) };
         return PreloadedBootModules::default();
     }
@@ -480,6 +541,8 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
             version: BOOT_MODULE_VERSION,
             count: loaded_count as u16,
             total_bytes: final_bytes,
+            boot_part_guid,
+            boot_part_start_lba,
         });
     }
 
@@ -487,6 +550,8 @@ pub unsafe fn preload_driver_modules<F: FnMut()>(
         addr: base_phys,
         total_bytes: final_bytes,
         count: loaded_count,
+        boot_part_guid,
+        boot_part_start_lba,
     }
 }
 

@@ -7,6 +7,47 @@
 
 pub mod path;
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
+static BOOT_PART_GUID_LO: AtomicU64 = AtomicU64::new(0);
+static BOOT_PART_GUID_HI: AtomicU64 = AtomicU64::new(0);
+static BOOT_PART_START_LBA: AtomicU64 = AtomicU64::new(0);
+
+/// Hinterlegt die vom Bootloader über `BootModuleTableHeader` gelieferte GPT-`UniquePartitionGUID`
+/// und Start-LBA der Boot-ESP als opake Bytes/Integers im Ring-0-Kernel (`0` HAL-Symbole!).
+pub fn record_boot_esp_hint(guid: [u8; 16], start_lba: u64) {
+    let lo = u64::from_le_bytes([
+        guid[0], guid[1], guid[2], guid[3], guid[4], guid[5], guid[6], guid[7],
+    ]);
+    let hi = u64::from_le_bytes([
+        guid[8], guid[9], guid[10], guid[11], guid[12], guid[13], guid[14], guid[15],
+    ]);
+    BOOT_PART_GUID_LO.store(lo, Ordering::Release);
+    BOOT_PART_GUID_HI.store(hi, Ordering::Release);
+    BOOT_PART_START_LBA.store(start_lba, Ordering::Release);
+}
+
+/// Liefert die zuletzt über [`record_boot_esp_hint`] hinterlegte `(guid, start_lba)`.
+#[cfg_attr(
+    not(any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )),
+    allow(dead_code)
+)]
+pub fn current_boot_esp_hint() -> ([u8; 16], u64) {
+    let lo = BOOT_PART_GUID_LO.load(Ordering::Acquire).to_le_bytes();
+    let hi = BOOT_PART_GUID_HI.load(Ordering::Acquire).to_le_bytes();
+    let lba = BOOT_PART_START_LBA.load(Ordering::Acquire);
+    let guid = [
+        lo[0], lo[1], lo[2], lo[3], lo[4], lo[5], lo[6], lo[7], hi[0], hi[1], hi[2], hi[3], hi[4],
+        hi[5], hi[6], hi[7],
+    ];
+    (guid, lba)
+}
+
 #[cfg(any(
     feature = "target-a1181",
     feature = "target-a1278",
@@ -26,7 +67,7 @@ mod active {
     use alloc::vec::Vec;
 
     use ferrum_common::drv_ipc::{
-        OP_VFS_SRV_AUTOMOUNT, OP_VFS_SRV_CHECK_VALID_PATH, OP_VFS_SRV_COPY_MOVE,
+        VfsAutomountReq, OP_VFS_SRV_AUTOMOUNT, OP_VFS_SRV_CHECK_VALID_PATH, OP_VFS_SRV_COPY_MOVE,
         OP_VFS_SRV_LIST_MOUNTS, OP_VFS_SRV_MKDIR, OP_VFS_SRV_MKFS_EXFAT, OP_VFS_SRV_MOUNT,
         OP_VFS_SRV_READDIR, OP_VFS_SRV_READ_RANGE, OP_VFS_SRV_RM, OP_VFS_SRV_RMDIR,
         OP_VFS_SRV_STAT, OP_VFS_SRV_SYNC_ALL, OP_VFS_SRV_UMOUNT, OP_VFS_SRV_UNMOUNT_DISK_IDS,
@@ -120,13 +161,28 @@ mod active {
         }
     }
 
+    fn automount_words_for_hint(clear_existing: bool, guid: [u8; 16], start_lba: u64) -> [u64; 5] {
+        VfsAutomountReq {
+            clear_existing,
+            boot_part_guid: if guid != [0u8; 16] { Some(guid) } else { None },
+            boot_part_start_lba: if start_lba != 0 {
+                Some(start_lba)
+            } else {
+                None
+            },
+        }
+        .to_words()
+    }
+
     /// Re-initialisiert die Auto-Mounts nach einem Live-Respawn von `vfs-server`/`storage-drv`/`usb-drv`.
     pub fn reinit_after_respawn() {
         let mut dummy = alloc::vec![0u8; 512];
+        let (guid, start_lba) = super::current_boot_esp_hint();
+        let words = automount_words_for_hint(true, guid, start_lba);
         let _ = call_service_rpc(
             ServiceId::Vfs,
             OP_VFS_SRV_AUTOMOUNT,
-            [0; 5],
+            words,
             &[],
             Some(&mut dummy),
         );
@@ -137,15 +193,36 @@ mod active {
         cwd: String,
         prev_cwd: String,
         server_ready: bool,
+        boot_part_guid: [u8; 16],
+        boot_part_start_lba: u64,
     }
 
     impl VfsState {
         pub fn new() -> Self {
+            let (boot_part_guid, boot_part_start_lba) = super::current_boot_esp_hint();
             Self {
                 cwd: String::from("/"),
                 prev_cwd: String::from("/"),
                 server_ready: false,
+                boot_part_guid,
+                boot_part_start_lba,
             }
+        }
+
+        #[cfg_attr(not(test), allow(dead_code))]
+        pub fn set_boot_part_hint(&mut self, guid: [u8; 16], start_lba: u64) {
+            self.boot_part_guid = guid;
+            self.boot_part_start_lba = start_lba;
+        }
+
+        fn build_automount_words(&self, clear_existing: bool) -> [u64; 5] {
+            let (guid, start_lba) =
+                if self.boot_part_guid != [0u8; 16] || self.boot_part_start_lba != 0 {
+                    (self.boot_part_guid, self.boot_part_start_lba)
+                } else {
+                    super::current_boot_esp_hint()
+                };
+            automount_words_for_hint(clear_existing, guid, start_lba)
         }
 
         pub fn cwd(&self) -> &str {
@@ -183,11 +260,11 @@ mod active {
         #[inline(never)]
         fn call_automount_rpc(&mut self, clear_existing: bool) -> Option<String> {
             let mut log_buf = alloc::vec![0u8; 2048];
-            let mode_word = u64::from(!clear_existing);
+            let words = self.build_automount_words(clear_existing);
             match call_service_rpc(
                 ServiceId::Vfs,
                 OP_VFS_SRV_AUTOMOUNT,
-                [mode_word, 0, 0, 0, 0],
+                words,
                 &[],
                 Some(&mut log_buf),
             ) {
@@ -728,6 +805,26 @@ mod active {
                 VfsState::parse_automount_log(-2, 0, buf),
                 Some(String::from("[FS-ERR] automount IPC fehlgeschlagen\n"))
             );
+        }
+
+        #[test]
+        fn build_automount_words_packs_boot_guid_and_lba_for_boot_and_ensure() {
+            let guid = [
+                0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
+                0xFF, 0x01,
+            ];
+            let mut vfs = VfsState::new();
+            vfs.set_boot_part_hint(guid, 129_024);
+
+            let boot_req = VfsAutomountReq::from_words(vfs.build_automount_words(true));
+            assert!(boot_req.clear_existing);
+            assert_eq!(boot_req.boot_part_guid, Some(guid));
+            assert_eq!(boot_req.boot_part_start_lba, Some(129_024));
+
+            let ensure_req = VfsAutomountReq::from_words(vfs.build_automount_words(false));
+            assert!(!ensure_req.clear_existing);
+            assert_eq!(ensure_req.boot_part_guid, Some(guid));
+            assert_eq!(ensure_req.boot_part_start_lba, Some(129_024));
         }
     }
 }

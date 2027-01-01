@@ -160,6 +160,7 @@ ferrum/
 │   └── topics/                      # Release- und Themennotizen (v0.2.0 – v0.12.0)
 ├── scripts/
 │   ├── make-usb-img.sh              # Erstellt bootfähige GPT/FAT32-USB-Images (auch Multi-Target)
+│   ├── make-multi-usb-img.sh        # Multi-Image-USB-Stick mit parallelen Release-ESPs & exFAT-Datenpartition
 │   ├── update-usb-efi.sh            # Aktualisiert EFI-Binaries, Kernel & Labels auf vorhandenem USB-Stick
 │   ├── make-volume-icon.sh          # Apple-EFI-.VolumeIcon.icns-Pipeline (inkl. make-disk-label.sh)
 │   ├── pack-kernel.py               # LZ4-Kernel-Packer, Ed25519-Signierung & Verifikation (FRLZ4K v1/v2)

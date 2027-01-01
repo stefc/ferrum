@@ -19,10 +19,16 @@ set -euo pipefail
 #   --no-prerelease          Prereleases (z. B. v0.1.0-dev.1-*) überspringen
 #   --all                    Alle Releases einschließen (Standard: nur ungerade
 #                            Minor-Versionen + neueste Version, jeweils höchster Patch)
+#   --exfat-size <MiB>       Größe der gemeinsamen exFAT-Datenpartition in MiB
+#                            (Standard: 512; 0 = nur ESP-Partitionen ohne exFAT)
+#   --exfat-label <NAME>     Volume-Label der exFAT-Partition (Standard: FERRUM-DATA, max. 11 Zeichen)
 #   --write <geraet>         Fertiges Image sicher auf einen USB-Stick schreiben
 #                            (z. B. /dev/sda; prüft TRAN=usb und nicht gemountet)
 #   --yes                    Bestätigungsabfrage bei --write überspringen
 #   -h, --help               Diese Hilfe anzeigen
+#
+# Umgebungsvariablen:
+#   EXFAT_PARTLABEL          GPT-Partitionsname der exFAT-Partition (Standard: FERRUM-TEST)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -36,11 +42,14 @@ CACHE_DIR="${REPO_ROOT}/target/release-cache"
 FROM_DIR=""
 INCLUDE_PRERELEASE=1
 ODD_PLUS_LATEST=1
+EXFAT_SIZE_MIB="${EXFAT_SIZE_MIB:-512}"
+EXFAT_LABEL="${EXFAT_LABEL:-FERRUM-DATA}"
+EXFAT_PARTLABEL="${EXFAT_PARTLABEL:-FERRUM-TEST}"
 WRITE_DEV=""
 ASSUME_YES=0
 
 usage() {
-  sed -n '3,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '3,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -70,6 +79,14 @@ while [[ $# -gt 0 ]]; do
       ODD_PLUS_LATEST=0
       shift
       ;;
+    --exfat-size)
+      EXFAT_SIZE_MIB="${2:-}"
+      shift 2
+      ;;
+    --exfat-label)
+      EXFAT_LABEL="${2:-}"
+      shift 2
+      ;;
     --write)
       WRITE_DEV="${2:-}"
       shift 2
@@ -90,12 +107,28 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if ! [[ "${EXFAT_SIZE_MIB}" =~ ^[0-9]+$ ]]; then
+  echo "Fehler: --exfat-size '${EXFAT_SIZE_MIB}' muss eine nicht-negative Ganzzahl sein." >&2
+  exit 1
+fi
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]]; then
+  if [[ -z "${EXFAT_LABEL}" || "${#EXFAT_LABEL}" -gt 11 ]]; then
+    echo "Fehler: --exfat-label '${EXFAT_LABEL}' muss 1..11 Zeichen lang sein." >&2
+    exit 1
+  fi
+fi
+
 for cmd in parted dd truncate mdir mcopy mlabel fsck.fat python3; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "Fehler: Benötigtes Werkzeug '${cmd}' nicht gefunden (parted, dosfstools, mtools, python3)." >&2
     exit 1
   fi
 done
+
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]] && ! command -v mkfs.exfat >/dev/null 2>&1; then
+  echo "Fehler: 'mkfs.exfat' (exfatprogs) wird für --exfat-size ${EXFAT_SIZE_MIB} benötigt." >&2
+  exit 1
+fi
 
 if [[ -z "${FROM_DIR}" ]]; then
   for cmd in gh jq; do
@@ -343,10 +376,11 @@ done
 # 3. Multi-Partition-GPT-Image zusammensetzen
 # ---------------------------------------------------------------------------
 # Layout:
-#   0..1 MiB:          Protective MBR + primärer GPT-Header
-#   1 MiB..N MiB:      Eine FAT32-ESP-Partition je Release (1-MiB-aligned)
-#   letztes 1 MiB:     Backup-GPT-Header
-DISK_SIZE_MIB=$((1 + TOTAL_PART_MIB + 1))
+#   0..1 MiB:              Protective MBR + primärer GPT-Header
+#   1 MiB..N MiB:          Eine FAT32-ESP-Partition je Release (1-MiB-aligned)
+#   N MiB..(N+EXFAT) MiB:  Optionale gemeinsame exFAT-Datenpartition (FERRUM-DATA)
+#   letztes 1 MiB:         Backup-GPT-Header
+DISK_SIZE_MIB=$((1 + TOTAL_PART_MIB + EXFAT_SIZE_MIB + 1))
 
 mkdir -p "$(dirname "${OUT_IMG}")"
 rm -f "${OUT_IMG}"
@@ -372,16 +406,101 @@ for idx in "${!RELEASE_TAGS[@]}"; do
   CUR_MIB="${end_mib}"
 done
 
+EXFAT_START_MIB=0
+EXFAT_END_MIB=0
+EXFAT_START_SECTOR=0
+EXFAT_PART_NUM=0
+EXFAT_PART_NAME=""
+EXFAT_FSCK_STATUS="nein"
+
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]]; then
+  EXFAT_START_MIB="${CUR_MIB}"
+  EXFAT_END_MIB=$((CUR_MIB + EXFAT_SIZE_MIB))
+  EXFAT_START_SECTOR=$((EXFAT_START_MIB * 2048))
+  EXFAT_PART_NUM=$((COUNT + 1))
+  EXFAT_PART_NAME="$(printf '%s' "${EXFAT_PARTLABEL}" | cut -c1-36)"
+  PARTED_ARGS+=(mkpart "${EXFAT_PART_NAME}" ntfs "${EXFAT_START_MIB}MiB" "${EXFAT_END_MIB}MiB")
+
+  EXFAT_IMG="${TMP_DIR}/exfat-data.img"
+  truncate -s "${EXFAT_SIZE_MIB}M" "${EXFAT_IMG}"
+  mkfs.exfat -L "${EXFAT_LABEL}" "${EXFAT_IMG}" >/dev/null
+  if command -v fsck.exfat >/dev/null 2>&1; then
+    fsck.exfat -n "${EXFAT_IMG}" >/dev/null
+    EXFAT_FSCK_STATUS="ok"
+  fi
+fi
+
 parted -s "${OUT_IMG}" "${PARTED_ARGS[@]}"
 
 for idx in "${!RELEASE_TAGS[@]}"; do
   dd if="${PART_FILES[$idx]}" of="${OUT_IMG}" bs=512 seek="${PART_START_SECTORS[$idx]}" conv=notrunc status=none
 done
 
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]]; then
+  dd if="${EXFAT_IMG}" of="${OUT_IMG}" bs=512 seek="${EXFAT_START_SECTOR}" conv=notrunc status=none
+  # Setzt GUID_FERRUM_TEST (A4197816-64AD-4D16-B3AA-F80000000001) und aktualisiert
+  # Entries- & Header-CRC32 in Primary- sowie Backup-GPT.
+  python3 - "${OUT_IMG}" "${COUNT}" <<'PY'
+import struct
+import sys
+import zlib
+
+img_path = sys.argv[1]
+part_idx = int(sys.argv[2])
+guid_ferrum_test = bytes.fromhex("167819a4ad64164db3aaf80000000001")
+
+with open(img_path, "r+b") as f:
+    f.seek(512)
+    pri_hdr = bytearray(f.read(512))
+    if pri_hdr[:8] != b"EFI PART":
+        raise RuntimeError("Ungültiger Primary GPT Header")
+    pri_hdr_sz = struct.unpack_from("<I", pri_hdr, 12)[0]
+    alt_lba = struct.unpack_from("<Q", pri_hdr, 32)[0]
+    pri_ent_lba, num_entries, entry_size = struct.unpack_from("<QII", pri_hdr, 72)
+    if part_idx >= num_entries or entry_size < 128 or pri_hdr_sz < 92:
+        raise RuntimeError("Ungültiges GPT-Tabellen-Layout")
+
+    f.seek(alt_lba * 512)
+    bak_hdr = bytearray(f.read(512))
+    if bak_hdr[:8] != b"EFI PART":
+        raise RuntimeError("Ungültiger Backup GPT Header")
+    bak_hdr_sz = struct.unpack_from("<I", bak_hdr, 12)[0]
+    bak_ent_lba = struct.unpack_from("<Q", bak_hdr, 72)[0]
+
+    ent_bytes_len = num_entries * entry_size
+    f.seek(pri_ent_lba * 512)
+    entries = bytearray(f.read(ent_bytes_len))
+    off = part_idx * entry_size
+    first_lba, last_lba = struct.unpack_from("<QQ", entries, off + 32)
+    if first_lba == 0 or last_lba < first_lba:
+        raise RuntimeError(f"exFAT-Partitionseintrag #{part_idx + 1} leer")
+    entries[off : off + 16] = guid_ferrum_test
+    entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
+
+    f.seek(pri_ent_lba * 512)
+    f.write(entries)
+    f.seek(bak_ent_lba * 512)
+    f.write(entries)
+
+    for lba, hdr, hsz in ((1, pri_hdr, pri_hdr_sz), (alt_lba, bak_hdr, bak_hdr_sz)):
+        struct.pack_into("<I", hdr, 88, entries_crc)
+        struct.pack_into("<I", hdr, 16, 0)
+        hcrc = zlib.crc32(hdr[:hsz]) & 0xFFFFFFFF
+        struct.pack_into("<I", hdr, 16, hcrc)
+        f.seek(lba * 512)
+        f.write(hdr)
+PY
+fi
+
+TOTAL_PART_COUNT="${COUNT}"
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]]; then
+  TOTAL_PART_COUNT=$((COUNT + 1))
+fi
+
 echo ""
-echo "Multi-Release-Image erstellt: ${OUT_IMG} (${DISK_SIZE_MIB} MiB, ${COUNT} Partitionen)"
+echo "Multi-Release-Image erstellt: ${OUT_IMG} (${DISK_SIZE_MIB} MiB, ${TOTAL_PART_COUNT} Partitionen)"
 echo ""
-printf "  %-3s  %-22s  %-13s  %-11s  %-6s  %-10s\n" "#" "Release" "Bereich" "FAT-Label" "Icon" "Boot-Label"
+printf "  %-3s  %-22s  %-13s  %-11s  %-6s  %-10s\n" "#" "Release" "Bereich" "FS-Label" "Icon" "Boot-Label"
 printf "  %-3s  %-22s  %-13s  %-11s  %-6s  %-10s\n" "---" "----------------------" "-------------" "-----------" "------" "----------"
 for idx in "${!RELEASE_TAGS[@]}"; do
   printf "  %-3d  %-22s  %4d-%-4d MiB  %-11s  %-6s  %-10s\n" \
@@ -393,6 +512,16 @@ for idx in "${!RELEASE_TAGS[@]}"; do
     "${PART_HAS_ICON[$idx]}" \
     "${PART_HAS_LABEL[$idx]}"
 done
+if [[ "${EXFAT_SIZE_MIB}" -gt 0 ]]; then
+  printf "  %-3d  %-22s  %4d-%-4d MiB  %-11s  %-6s  %-10s\n" \
+    "${EXFAT_PART_NUM}" \
+    "${EXFAT_PART_NAME} (exFAT)" \
+    "${EXFAT_START_MIB}" \
+    "${EXFAT_END_MIB}" \
+    "${EXFAT_LABEL}" \
+    "-" \
+    "fsck:${EXFAT_FSCK_STATUS}"
+fi
 
 # ---------------------------------------------------------------------------
 # 4. Optional direkt & sicher auf USB-Stick schreiben

@@ -1068,11 +1068,16 @@ unsafe fn try_load_and_jump_kernel(
             }
         })
     };
-    if preloaded_mods.count > 0 {
+    if preloaded_mods.count > 0 || preloaded_mods.addr != 0 {
+        let g = preloaded_mods.boot_part_guid;
         let _ = writeln!(
             boot_log,
-            "boot_modules: count={} addr=0x{:X} bytes={}",
-            preloaded_mods.count, preloaded_mods.addr, preloaded_mods.total_bytes
+            "boot_modules: count={} addr=0x{:X} bytes={} boot_lba={} boot_guid={:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            preloaded_mods.count,
+            preloaded_mods.addr,
+            preloaded_mods.total_bytes,
+            preloaded_mods.boot_part_start_lba,
+            g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
         );
     }
 

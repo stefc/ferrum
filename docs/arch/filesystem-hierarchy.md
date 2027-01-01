@@ -35,10 +35,15 @@ als leere Ordner auf der `exFAT`-Partition anzulegen:
 
 ## 3. USB-Live-Boot vs. SSD-Installation
 
-- **USB-Live-Boot (`FERRUMOS`-Stick):**
-  - `/boot/efi` bindet die `FAT32`-ESP des USB-Sticks Read-Only ein.
-  - Eine optionale zweite `exFAT`-Partition (`FERRUM-DATA`) wird automatisch unter `/mnt/data` Read/Write
-    eingehängt.
+- **USB-Live-Boot (`FERRUMOS`-Stick & Multi-Image-Stick):**
+  - `/boot/efi` bindet die tatsächlich gebootete `FAT32`-ESP des USB-Sticks Read-Only ein. Auf
+    Multi-Image-Sticks (`scripts/make-multi-usb-img.sh`) ermittelt `ferrum-boot` dazu vor
+    `ExitBootServices()` die GPT-`UniquePartitionGUID` und Start-LBA aus dem UEFI-DevicePath
+    (`BootModuleTableHeader` v2), sodass statt der ersten Partition gezielt das gestartete Release als
+    `/boot/efi` gemountet wird.
+  - Eine zweite `exFAT`-Partition (`FERRUM-DATA`, GPT-Name `FERRUM-TEST`, `GUID_FERRUM_TEST`) wird
+    automatisch unter `/mnt/data` Read/Write eingehängt und steht auf Multi-Image-Sticks allen
+    `exFAT`-fähigen FerrumOS-Versionen gemeinsam zur Verfügung.
   - Der USB-exklusive Installer `/boot/efi/EFI/FERRUM/install.elf` steht nur im USB-Live-Betrieb bereit.
 - **Installierte Ziel-SSD (`FerrumOS`):**
   - `vfs-server.elf` erkennt die `exFAT`-Partition mit dem Volume-Label **`FerrumOS`** automatisch als
