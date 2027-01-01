@@ -72,6 +72,13 @@ impl UsbServerState {
         }
     }
 
+    fn teardown_pipes_and_slots(&mut self, plat: &mut UserHalPlatform) {
+        self.teardown_pipes(plat);
+        for entry in &mut self.controllers {
+            entry.hc.as_ctrl_mut().teardown_all_slots(plat);
+        }
+    }
+
     pub fn bind_hid_and_bot(&mut self, plat: &mut UserHalPlatform) {
         self.teardown_pipes(plat);
         self.bind_fail_count = 0;
@@ -112,7 +119,7 @@ impl UsbServerState {
     }
 
     pub fn init_controllers(&mut self, specs: &[UsbCtrlSpecWire], plat: &mut UserHalPlatform) {
-        self.teardown_pipes(plat);
+        self.teardown_pipes_and_slots(plat);
         self.controllers.clear();
         self.next_usb_addr = 1;
 
@@ -224,7 +231,7 @@ impl UsbServerState {
     }
 
     pub fn rescan_all(&mut self, plat: &mut UserHalPlatform) {
-        self.teardown_pipes(plat);
+        self.teardown_pipes_and_slots(plat);
         let mut next_addr = 1u8;
         for entry in &mut self.controllers {
             enumerate_root_ports_into(

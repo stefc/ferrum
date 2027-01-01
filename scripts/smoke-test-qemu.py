@@ -850,6 +850,12 @@ def main() -> int:
                 ],
             ),
             ("version", ["FerrumOS v0.14.", "kernel.a1278"]),
+            *[
+                ("usb --rescan", ["[USB] rescan: 3 dev(s), 1 kbd(s)"])
+                for _ in range(18)
+            ],
+            ("usb", ["[USB]", "xHCI", "[KBD]"]),
+            ("lsblk", ["USB-BOT"]),
         ]
 
         cases: list[
