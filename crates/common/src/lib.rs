@@ -273,8 +273,12 @@ pub struct NvramBootHandoff {
     pub _pad: u8,
     /// Rohe 3 Bytes von `GeoPosition` (ohne H3-Dekodierung im Bootloader).
     pub geo_raw: [u8; 3],
+    /// Persistierte Keyboard-Layout-ID (`0x00` = `AutoDe`, vgl. `NVRAM_SPEC.md` v1.2).
+    pub keyboard_layout: u8,
+    /// Status von `KeyboardLayout`.
+    pub keyboard_layout_status: NvramVarStatus,
     /// Explizites End-Padding auf 16 Bytes.
-    pub _pad2: [u8; 5],
+    pub _pad2: [u8; 3],
 }
 
 impl NvramBootHandoff {
@@ -290,7 +294,9 @@ impl NvramBootHandoff {
             geo_preloaded: 0,
             _pad: 0,
             geo_raw: [0xFF, 0xFF, 0xFF],
-            _pad2: [0; 5],
+            keyboard_layout: 0x00,
+            keyboard_layout_status: NvramVarStatus::MissingDefault,
+            _pad2: [0; 3],
         }
     }
 }
