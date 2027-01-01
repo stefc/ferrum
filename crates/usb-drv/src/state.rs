@@ -5,7 +5,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use ferrum_common::drv_ipc::{UsbCtrlSpecWire, UsbDiagSnapshot, MAX_USB_BOT_DEVICES};
+use ferrum_common::drv_ipc::{
+    UsbCtrlSpecWire, UsbDiagSnapshot, MAX_USB_BOT_DEVICES, MAX_USB_DRV_CONTROLLERS,
+};
+use ferrum_common::uabi::CAP_DRV_SELF_EP;
 use ferrum_common::{HalPlatform, PciConfigBus};
 use ferrum_hal_usb::ehci::{handoff_bios_legacy, EhciController};
 use ferrum_hal_usb::enum_core::enumerate_root_ports_into;
@@ -28,6 +31,7 @@ pub struct UsbServerState {
     pub bot_devs: Vec<BoundBotDevice>,
     pub next_usb_addr: u8,
     pub bind_fail_count: u8,
+    pub irq_bind_fail_count: u8,
     pub last_bind_err: Option<UsbError>,
     pub irq_events: u64,
     pub rescan_count: u64,
@@ -47,6 +51,7 @@ impl UsbServerState {
             bot_devs: Vec::new(),
             next_usb_addr: 1,
             bind_fail_count: 0,
+            irq_bind_fail_count: 0,
             last_bind_err: None,
             irq_events: 0,
             rescan_count: 0,
@@ -183,11 +188,13 @@ impl UsbServerState {
                     _ => None,
                 }
             },
+            |slot, ep, pulse_bit| IrqPulseHandle::new(slot).bind_pulse(ep, pulse_bit),
+            |slot| IrqPulseHandle::new(slot).ack(),
         );
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn init_controllers_with<FMap, FUnmap, FFreeDma, FPciCmd, FProbe>(
+    fn init_controllers_with<FMap, FUnmap, FFreeDma, FPciCmd, FProbe, FBindIrq, FAckIrq>(
         &mut self,
         specs: &[UsbCtrlSpecWire],
         plat: &mut UserHalPlatform,
@@ -196,12 +203,16 @@ impl UsbServerState {
         mut free_all_dma: FFreeDma,
         mut pci_cmd: FPciCmd,
         mut probe_hc: FProbe,
+        bind_irq: FBindIrq,
+        ack_irq: FAckIrq,
     ) where
         FMap: FnMut(&mut UserHalPlatform, u32, u64, u64) -> Option<usize>,
         FUnmap: FnMut(&mut UserHalPlatform, u64) -> bool,
         FFreeDma: FnMut(&mut UserHalPlatform) -> usize,
         FPciCmd: FnMut(u32, u16, u16, u16),
         FProbe: FnMut(&UsbCtrlSpecWire, u64, &mut UserHalPlatform) -> Option<ActiveHc>,
+        FBindIrq: FnMut(u32, u32, u64) -> bool,
+        FAckIrq: FnMut(u32) -> bool,
     {
         self.teardown_pipes_and_slots(plat);
         for entry in &self.controllers {
@@ -210,6 +221,7 @@ impl UsbServerState {
         self.controllers.clear();
         let _ = free_all_dma(plat);
         self.next_usb_addr = 1;
+        self.irq_bind_fail_count = 0;
 
         // Strikte Reihenfolge erzwingen: xHCI -> EHCI -> OHCI!
         let mut sorted: Vec<UsbCtrlSpecWire> = specs.to_vec();
@@ -260,9 +272,6 @@ impl UsbServerState {
             let mask = crate::compute_initial_root_conn_mask(mask_before, companion_mask_after);
 
             let _ = hc.as_ctrl_mut().ack_interrupts();
-            if spec.irq_cap_slot != 0 && spec.irq_cap_slot != u8::MAX {
-                let _ = IrqPulseHandle::new(spec.irq_cap_slot as u32).ack();
-            }
 
             self.controllers.push(HcEntry {
                 spec,
@@ -270,13 +279,38 @@ impl UsbServerState {
                 hc,
                 inventory,
                 last_root_conn_mask: mask,
+                empty_level_irq_streak: 0,
+                irq_bound: false,
+                irq_scream_masked: false,
             });
         }
 
         self.bind_hid_and_bot(plat);
+        bind_and_ack_controller_irqs(
+            &mut self.controllers,
+            &mut self.irq_bind_fail_count,
+            bind_irq,
+            ack_irq,
+        );
     }
 
     pub fn rescan_all(&mut self, plat: &mut UserHalPlatform) {
+        self.rescan_all_with(
+            plat,
+            |slot, ep, pulse_bit| IrqPulseHandle::new(slot).bind_pulse(ep, pulse_bit),
+            |slot| IrqPulseHandle::new(slot).ack(),
+        );
+    }
+
+    fn rescan_all_with<FBindIrq, FAckIrq>(
+        &mut self,
+        plat: &mut UserHalPlatform,
+        bind_irq: FBindIrq,
+        ack_irq: FAckIrq,
+    ) where
+        FBindIrq: FnMut(u32, u32, u64) -> bool,
+        FAckIrq: FnMut(u32) -> bool,
+    {
         self.teardown_pipes_and_slots(plat);
         let mut next_addr = 1u8;
         for entry in &mut self.controllers {
@@ -295,13 +329,118 @@ impl UsbServerState {
             }
             entry.last_root_conn_mask = mask;
             let _ = entry.hc.as_ctrl_mut().ack_interrupts();
-            if entry.spec.irq_cap_slot != 0 && entry.spec.irq_cap_slot != u8::MAX {
-                let _ = IrqPulseHandle::new(entry.spec.irq_cap_slot as u32).ack();
-            }
         }
         self.next_usb_addr = next_addr;
         self.rescan_count = self.rescan_count.saturating_add(1);
         self.bind_hid_and_bot(plat);
+        bind_and_ack_controller_irqs(
+            &mut self.controllers,
+            &mut self.irq_bind_fail_count,
+            bind_irq,
+            ack_irq,
+        );
+    }
+
+    /// Quittiert Hardware-IRQs aller aktiven Controller über `IrqControl` und schützt
+    /// Shared-Level-GSIs (z. B. A1278 EHCI GSI 16/23) durch einen `Scream-Guard`.
+    pub fn ack_controller_irq(&mut self) {
+        self.ack_controller_irqs_with(
+            |slot| IrqPulseHandle::new(slot).ack(),
+            |slot| IrqPulseHandle::new(slot).mask(),
+        );
+    }
+
+    fn ack_controller_irqs_with<FAck, FMask>(&mut self, mut ack_irq: FAck, mut mask_irq: FMask)
+    where
+        FAck: FnMut(u32) -> bool,
+        FMask: FnMut(u32) -> bool,
+    {
+        let n = self.controllers.len();
+        if n == 0 {
+            return;
+        }
+        let mut sts_stack = [0u32; MAX_USB_DRV_CONTROLLERS];
+        let mut sts_heap: Vec<u32> = Vec::new();
+        let sts_slice: &mut [u32] = if n <= sts_stack.len() {
+            &mut sts_stack[..n]
+        } else {
+            sts_heap.resize(n, 0);
+            &mut sts_heap[..n]
+        };
+        for (idx, entry) in self.controllers.iter_mut().enumerate() {
+            sts_slice[idx] = entry.hc.as_ctrl_mut().ack_interrupts();
+        }
+
+        let mut handled_vectors = [0u8; 16];
+        let mut handled_len = 0usize;
+
+        for idx in 0..n {
+            let spec = self.controllers[idx].spec;
+            let vec_sts = if spec.irq_vector != 0 {
+                let mut combined = 0u32;
+                for (j, other) in self.controllers.iter().enumerate() {
+                    if other.spec.irq_vector == spec.irq_vector {
+                        combined |= sts_slice[j];
+                    }
+                }
+                combined
+            } else {
+                sts_slice[idx]
+            };
+
+            let is_level = spec.irq_mode_tag == crate::IRQ_MODE_IOAPIC_GSI;
+            let entry = &mut self.controllers[idx];
+            let has_irq_cap =
+                spec.irq_cap_slot != 0 && spec.irq_cap_slot != u8::MAX && entry.irq_bound;
+            if !has_irq_cap {
+                if is_level && vec_sts == 0 {
+                    entry.empty_level_irq_streak = entry.empty_level_irq_streak.saturating_add(1);
+                } else {
+                    entry.empty_level_irq_streak = 0;
+                }
+                continue;
+            }
+
+            let already_handled =
+                spec.irq_vector != 0 && handled_vectors[..handled_len].contains(&spec.irq_vector);
+
+            if !is_level {
+                entry.empty_level_irq_streak = 0;
+                if !already_handled {
+                    let _ = ack_irq(spec.irq_cap_slot as u32);
+                    record_handled_vector(&mut handled_vectors, &mut handled_len, spec.irq_vector);
+                }
+                continue;
+            }
+
+            if vec_sts != 0 {
+                entry.empty_level_irq_streak = 0;
+                entry.irq_scream_masked = false;
+                if !already_handled {
+                    let _ = ack_irq(spec.irq_cap_slot as u32);
+                    record_handled_vector(&mut handled_vectors, &mut handled_len, spec.irq_vector);
+                }
+                continue;
+            }
+
+            entry.empty_level_irq_streak = entry.empty_level_irq_streak.saturating_add(1);
+            if entry.empty_level_irq_streak >= crate::LEVEL_IRQ_SCREAM_LIMIT {
+                if !entry.irq_scream_masked {
+                    entry.irq_scream_masked = true;
+                    if !already_handled {
+                        let _ = mask_irq(spec.irq_cap_slot as u32);
+                        record_handled_vector(
+                            &mut handled_vectors,
+                            &mut handled_len,
+                            spec.irq_vector,
+                        );
+                    }
+                }
+            } else if !already_handled {
+                let _ = ack_irq(spec.irq_cap_slot as u32);
+                record_handled_vector(&mut handled_vectors, &mut handled_len, spec.irq_vector);
+            }
+        }
     }
 
     pub fn format_boot_summary(&self) -> String {
@@ -409,9 +548,17 @@ impl UsbServerState {
                 1 => String::from("polled"),
                 _ => String::from("none"),
             };
+            let irq_state = if hc.irq_scream_masked {
+                " [masked]"
+            } else if hc.spec.irq_cap_slot != 0 && hc.spec.irq_cap_slot != u8::MAX && !hc.irq_bound
+            {
+                " [unbound]"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "  HC{} {} [{:02X}:{:02X}.{}] {:04X}:{:04X} BAR0=0x{:X} ports={} irq={} (handoffs={} fail={})",
+                "  HC{} {} [{:02X}:{:02X}.{}] {:04X}:{:04X} BAR0=0x{:X} ports={} irq={}{} (handoffs={} fail={})",
                 ci,
                 hc.kind.as_str(),
                 bus,
@@ -422,6 +569,7 @@ impl UsbServerState {
                 hc.spec.bar0_phys,
                 hc.hc.as_ctrl().port_count(),
                 irq_str,
+                irq_state,
                 hc.inventory.companion_handoffs,
                 hc.inventory.failed_ports,
             );
@@ -498,17 +646,54 @@ impl UsbServerState {
     }
 }
 
+fn record_handled_vector(buf: &mut [u8; 16], len: &mut usize, vector: u8) {
+    if vector != 0 && *len < buf.len() {
+        buf[*len] = vector;
+        *len += 1;
+    }
+}
+
+fn bind_and_ack_controller_irqs<FBind, FAck>(
+    controllers: &mut [HcEntry],
+    irq_bind_fail_count: &mut u8,
+    mut bind_irq: FBind,
+    mut ack_irq: FAck,
+) where
+    FBind: FnMut(u32, u32, u64) -> bool,
+    FAck: FnMut(u32) -> bool,
+{
+    *irq_bind_fail_count = 0;
+    for entry in controllers {
+        let _ = entry.hc.as_ctrl_mut().ack_interrupts();
+        entry.empty_level_irq_streak = 0;
+        entry.irq_scream_masked = false;
+        let slot = entry.spec.irq_cap_slot;
+        if slot == 0 || slot == u8::MAX {
+            entry.irq_bound = false;
+            continue;
+        }
+        let bound = bind_irq(slot as u32, CAP_DRV_SELF_EP, crate::PULSE_USB_IRQ);
+        entry.irq_bound = bound;
+        if bound {
+            let _ = ack_irq(slot as u32);
+        } else {
+            *irq_bind_fail_count = irq_bind_fail_count.saturating_add(1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::cell::Cell;
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use ferrum_hal_usb::ch9::SetupPacket;
     use ferrum_hal_usb::{UsbHostController, UsbPortStatus, UsbSpeed};
     use std::sync::Arc;
 
     struct MockStateHc {
         teardown_calls: Arc<AtomicUsize>,
+        ack_sts: Arc<AtomicU32>,
     }
 
     impl UsbHostController for MockStateHc {
@@ -552,7 +737,7 @@ mod tests {
         }
 
         fn ack_interrupts(&mut self) -> u32 {
-            0
+            self.ack_sts.load(Ordering::Relaxed)
         }
     }
 
@@ -635,8 +820,11 @@ mod tests {
                     }
                     Some(ActiveHc::Mock(Box::new(MockStateHc {
                         teardown_calls: Arc::clone(&teardown_calls),
+                        ack_sts: Arc::new(AtomicU32::new(0)),
                     })))
                 },
+                |_, _, _| false,
+                |_| false,
             );
 
             assert_eq!(state.controllers.len(), 1);
@@ -693,6 +881,8 @@ mod tests {
                     }
                 },
                 |_spec, _bar_va, _p| None,
+                |_, _, _| false,
+                |_| false,
             );
 
             assert!(state.controllers.is_empty());
@@ -702,5 +892,293 @@ mod tests {
         assert_eq!(map_calls.get(), 20);
         assert_eq!(unmap_calls.get(), 20);
         assert_eq!(bme_clear_calls, 20);
+    }
+
+    #[test]
+    fn init_and_rescan_bind_pulse_check_return_value_and_ack() {
+        let mut state = UsbServerState::new();
+        let mut plat = UserHalPlatform::new(9, 2_000_000_000);
+        let mut spec_ok = make_spec(0x00D0, 0xFED0_0000, 10, 11);
+        spec_ok.irq_cap_slot = 22;
+        spec_ok.irq_mode_tag = crate::IRQ_MODE_IOAPIC_GSI;
+        spec_ok.irq_vector = 0x41;
+        spec_ok.irq_gsi = 23;
+        let specs = [spec_ok];
+
+        let mut bind_calls = Vec::new();
+        let mut ack_calls = Vec::new();
+
+        // 1. Fehlgeschlagener `bind_pulse` -> `irq_bound=false`, `irq_bind_fail_count=1`, kein `ack()`.
+        state.init_controllers_with(
+            &specs,
+            &mut plat,
+            |p, h, phys, len| {
+                p.map_and_register_mmio_bar_with(h, phys, len, |_| 0x0000_4200_0000_0000, |_, _| {})
+            },
+            |p, phys| p.unmap_mmio_bar_with(phys, |_, _| {}),
+            |p| p.free_all_owned_dma_with(|_, _| {}),
+            |_, _, _, _| {},
+            |_, _, _| {
+                Some(ActiveHc::Mock(Box::new(MockStateHc {
+                    teardown_calls: Arc::new(AtomicUsize::new(0)),
+                    ack_sts: Arc::new(AtomicU32::new(0)),
+                })))
+            },
+            |slot, ep, bit| {
+                bind_calls.push((slot, ep, bit));
+                false
+            },
+            |slot| {
+                ack_calls.push(slot);
+                true
+            },
+        );
+        assert_eq!(
+            bind_calls,
+            alloc::vec![(22, CAP_DRV_SELF_EP, crate::PULSE_USB_IRQ)]
+        );
+        assert!(ack_calls.is_empty());
+        assert_eq!(state.irq_bind_fail_count, 1);
+        assert!(!state.controllers[0].irq_bound);
+
+        // 2. Erfolgreicher `rescan_all` -> bindet & quittiert sauber, Fehlerzähler auf 0.
+        bind_calls.clear();
+        state.controllers[0].empty_level_irq_streak = 4;
+        state.controllers[0].irq_scream_masked = true;
+        state.rescan_all_with(
+            &mut plat,
+            |slot, ep, bit| {
+                bind_calls.push((slot, ep, bit));
+                true
+            },
+            |slot| {
+                ack_calls.push(slot);
+                true
+            },
+        );
+        assert_eq!(
+            bind_calls,
+            alloc::vec![(22, CAP_DRV_SELF_EP, crate::PULSE_USB_IRQ)]
+        );
+        assert_eq!(ack_calls, alloc::vec![22]);
+        assert_eq!(state.irq_bind_fail_count, 0);
+        assert!(state.controllers[0].irq_bound);
+        assert_eq!(state.controllers[0].empty_level_irq_streak, 0);
+        assert!(!state.controllers[0].irq_scream_masked);
+    }
+
+    #[test]
+    fn level_irq_scream_guard_masks_after_four_empty_irqs_and_resets_on_activity() {
+        let mut state = UsbServerState::new();
+        let mut plat = UserHalPlatform::new(9, 2_000_000_000);
+        let mut ehci_lvl = make_spec(0x00D0, 0xFED0_0000, 10, 11);
+        ehci_lvl.prog_if = PROGIF_EHCI;
+        ehci_lvl.irq_mode_tag = crate::IRQ_MODE_IOAPIC_GSI;
+        ehci_lvl.irq_vector = 0x41;
+        ehci_lvl.irq_gsi = 23;
+        ehci_lvl.irq_cap_slot = 22;
+
+        let mut xhci_msi = make_spec(0x00A0, 0xFEA0_0000, 12, 13);
+        xhci_msi.prog_if = PROGIF_XHCI;
+        xhci_msi.irq_mode_tag = 2; // MSI (edge)
+        xhci_msi.irq_vector = 0x40;
+        xhci_msi.irq_cap_slot = 25;
+
+        let ehci_sts = Arc::new(AtomicU32::new(0));
+        let xhci_sts = Arc::new(AtomicU32::new(0));
+        let ehci_sts_c = Arc::clone(&ehci_sts);
+        let xhci_sts_c = Arc::clone(&xhci_sts);
+
+        state.init_controllers_with(
+            &[ehci_lvl, xhci_msi],
+            &mut plat,
+            |p, h, phys, len| {
+                p.map_and_register_mmio_bar_with(
+                    h,
+                    phys,
+                    len,
+                    |_| (0x0000_4300_0000_0000u64 + phys) as i64,
+                    |_, _| {},
+                )
+            },
+            |p, phys| p.unmap_mmio_bar_with(phys, |_, _| {}),
+            |p| p.free_all_owned_dma_with(|_, _| {}),
+            |_, _, _, _| {},
+            move |spec, _, _| {
+                let sts = if spec.bdf == 0x00D0 {
+                    Arc::clone(&ehci_sts_c)
+                } else {
+                    Arc::clone(&xhci_sts_c)
+                };
+                Some(ActiveHc::Mock(Box::new(MockStateHc {
+                    teardown_calls: Arc::new(AtomicUsize::new(0)),
+                    ack_sts: sts,
+                })))
+            },
+            |_, _, _| true,
+            |_| true,
+        );
+
+        let ehci_idx = state
+            .controllers
+            .iter()
+            .position(|c| c.spec.bdf == 0x00D0)
+            .unwrap();
+        let xhci_idx = state
+            .controllers
+            .iter()
+            .position(|c| c.spec.bdf == 0x00A0)
+            .unwrap();
+
+        // 3 leere Level-IRQs: streak 1..3 -> jeweils `ack`, noch kein `mask`.
+        for expected_streak in 1..=3u8 {
+            let mut acks = Vec::new();
+            let mut masks = Vec::new();
+            state.ack_controller_irqs_with(
+                |slot| {
+                    acks.push(slot);
+                    true
+                },
+                |slot| {
+                    masks.push(slot);
+                    true
+                },
+            );
+            assert_eq!(
+                state.controllers[ehci_idx].empty_level_irq_streak,
+                expected_streak
+            );
+            assert!(!state.controllers[ehci_idx].irq_scream_masked);
+            assert_eq!(state.controllers[xhci_idx].empty_level_irq_streak, 0);
+            assert!(acks.contains(&22));
+            assert!(acks.contains(&25));
+            assert!(masks.is_empty());
+        }
+
+        // Echter EHCI-Interrupt zwischendurch setzt den Streak zurück auf 0!
+        ehci_sts.store(0x01, Ordering::Relaxed);
+        {
+            let mut masks = Vec::new();
+            state.ack_controller_irqs_with(
+                |_| true,
+                |slot| {
+                    masks.push(slot);
+                    true
+                },
+            );
+            assert_eq!(state.controllers[ehci_idx].empty_level_irq_streak, 0);
+            assert!(masks.is_empty());
+        }
+
+        // 4 leere Level-IRQs in Folge -> Scream-Guard maskiert Slot 22 explizit!
+        ehci_sts.store(0, Ordering::Relaxed);
+        for _ in 0..3 {
+            state.ack_controller_irqs_with(
+                |_| true,
+                |_| panic!("darf vor streak 4 nicht maskieren"),
+            );
+        }
+        let mut acks4 = Vec::new();
+        let mut masks4 = Vec::new();
+        state.ack_controller_irqs_with(
+            |slot| {
+                acks4.push(slot);
+                true
+            },
+            |slot| {
+                masks4.push(slot);
+                true
+            },
+        );
+        assert_eq!(state.controllers[ehci_idx].empty_level_irq_streak, 4);
+        assert!(state.controllers[ehci_idx].irq_scream_masked);
+        assert_eq!(masks4, alloc::vec![22]);
+        assert!(!acks4.contains(&22));
+        assert!(acks4.contains(&25));
+
+        // Weitere Pulse dürfen Slot 22 weder erneut maskieren noch demaskieren; MSI bleibt aktiv.
+        let mut acks5 = Vec::new();
+        let mut masks5 = Vec::new();
+        state.ack_controller_irqs_with(
+            |slot| {
+                acks5.push(slot);
+                true
+            },
+            |slot| {
+                masks5.push(slot);
+                true
+            },
+        );
+        assert_eq!(acks5, alloc::vec![25]);
+        assert!(masks5.is_empty());
+    }
+
+    #[test]
+    fn shared_level_gsi_does_not_mask_when_peer_controller_on_same_vector_has_activity() {
+        let mut state = UsbServerState::new();
+        let mut plat = UserHalPlatform::new(9, 2_000_000_000);
+
+        let mut ehci0 = make_spec(0x00D0, 0xFED0_0000, 10, 11);
+        ehci0.prog_if = PROGIF_EHCI;
+        ehci0.irq_mode_tag = crate::IRQ_MODE_IOAPIC_GSI;
+        ehci0.irq_vector = 0x41;
+        ehci0.irq_gsi = 23;
+        ehci0.irq_cap_slot = 22;
+
+        let mut ehci1 = make_spec(0x00E0, 0xFEE0_0000, 12, 13);
+        ehci1.prog_if = PROGIF_EHCI;
+        ehci1.irq_mode_tag = crate::IRQ_MODE_IOAPIC_GSI;
+        ehci1.irq_vector = 0x41;
+        ehci1.irq_gsi = 23;
+        ehci1.irq_cap_slot = 25;
+
+        let sts0 = Arc::new(AtomicU32::new(0));
+        let sts1 = Arc::new(AtomicU32::new(0x01)); // Peer aktiv auf selbem Shared-GSI!
+        let sts0_c = Arc::clone(&sts0);
+        let sts1_c = Arc::clone(&sts1);
+
+        state.init_controllers_with(
+            &[ehci0, ehci1],
+            &mut plat,
+            |p, h, phys, len| {
+                p.map_and_register_mmio_bar_with(
+                    h,
+                    phys,
+                    len,
+                    |_| (0x0000_4400_0000_0000u64 + phys) as i64,
+                    |_, _| {},
+                )
+            },
+            |p, phys| p.unmap_mmio_bar_with(phys, |_, _| {}),
+            |p| p.free_all_owned_dma_with(|_, _| {}),
+            |_, _, _, _| {},
+            move |spec, _, _| {
+                let sts = if spec.bdf == 0x00D0 {
+                    Arc::clone(&sts0_c)
+                } else {
+                    Arc::clone(&sts1_c)
+                };
+                Some(ActiveHc::Mock(Box::new(MockStateHc {
+                    teardown_calls: Arc::new(AtomicUsize::new(0)),
+                    ack_sts: sts,
+                })))
+            },
+            |_, _, _| true,
+            |_| true,
+        );
+
+        for _ in 0..8 {
+            let mut acks = Vec::new();
+            state.ack_controller_irqs_with(
+                |slot| {
+                    acks.push(slot);
+                    true
+                },
+                |_| panic!("aktives Shared-GSI darf nicht maskiert werden"),
+            );
+            assert_eq!(acks.len(), 1);
+            assert_eq!(state.controllers[0].empty_level_irq_streak, 0);
+            assert_eq!(state.controllers[1].empty_level_irq_streak, 0);
+        }
     }
 }

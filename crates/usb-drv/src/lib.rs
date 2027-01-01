@@ -18,6 +18,13 @@ pub const PROGIF_OHCI: u8 = 0x10;
 pub const PROGIF_EHCI: u8 = 0x20;
 pub const PROGIF_XHCI: u8 = 0x30;
 
+/// Pulse-Bit für Hardware-PCI-USB-Interrupts (`OP_IRQ_BIND_PULSE` auf `CAP_DRV_SELF_EP`).
+pub const PULSE_USB_IRQ: u64 = 1 << 0;
+/// `UsbCtrlSpecWire::irq_mode_tag`-Wert für Level-getriggerte I/O-APIC-GSIs.
+pub const IRQ_MODE_IOAPIC_GSI: u8 = 4;
+/// Maximale Serie leerer Level-Interrupts, bevor Scream-Guard die Leitung maskiert.
+pub const LEVEL_IRQ_SCREAM_LIMIT: u8 = 4;
+
 /// Erzwingt die Hardware-Invariante `xHCI -> EHCI -> OHCI` beim Controller-Init.
 pub const fn controller_init_order_key(prog_if: u8) -> u8 {
     match prog_if {

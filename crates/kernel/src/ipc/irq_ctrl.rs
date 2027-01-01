@@ -69,6 +69,10 @@ impl IrqPulseRouter {
     }
 
     /// Bindet `vector` (`0x40..=0x4F`) an `(target_pid, pulse_bit)`.
+    ///
+    /// Überschreibt vorhandene Alt-Bindungen (z. B. nach `drvkill usb`) sauber und hält
+    /// `level_triggered`-Vektoren bis zum anschließenden `OP_IRQ_ACK` nach Controller-Init
+    /// logisch maskiert.
     pub fn bind(
         &mut self,
         vector: u8,
@@ -85,7 +89,7 @@ impl IrqPulseRouter {
             target_pid,
             pulse_bit,
             level_triggered,
-            masked: false,
+            masked: level_triggered,
             delivered_count: 0,
         };
         Ok(())
@@ -198,30 +202,15 @@ impl IrqPulseRouter {
 pub static IRQ_PULSE_ROUTER: IrqSpinLock<IrqPulseRouter> = IrqSpinLock::new(IrqPulseRouter::new());
 
 /// Maskiert oder demaskiert einen Level-Triggered-PCI-Vektor im I/O-APIC unter `IOAPIC_LOCK`.
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
 fn set_hw_ioapic_mask(vector: u8, masked: bool) {
     let (ioapic_base, redtbl_lo_reg) = crate::arch::irq::get_pci_vec_ioapic(vector);
     if ioapic_base == 0 || redtbl_lo_reg < 0x10 {
         return;
     }
-    let _guard = crate::arch::apic::IOAPIC_LOCK.lock();
     unsafe {
-        let ioregsel = ioapic_base as *mut u32;
-        let iowin = (ioapic_base + 0x10) as *mut u32;
-        core::ptr::write_volatile(ioregsel, redtbl_lo_reg);
-        let mut val = core::ptr::read_volatile(iowin);
-        if masked {
-            val |= 1 << 16;
-        } else {
-            val &= !(1 << 16);
-        }
-        core::ptr::write_volatile(ioregsel, redtbl_lo_reg);
-        core::ptr::write_volatile(iowin, val);
+        crate::arch::apic::set_ioapic_entry_masked(ioapic_base, redtbl_lo_reg, masked);
     }
 }
-
-#[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
-fn set_hw_ioapic_mask(_vector: u8, _masked: bool) {}
 
 /// Behandelt `sys_call` auf ein `HandleEntry::IrqControl`-Handle (`OP_IRQ_BIND_PULSE`/`OP_IRQ_ACK`/`OP_IRQ_MASK`).
 pub fn dispatch_irq_control(
@@ -258,7 +247,8 @@ pub fn dispatch_irq_control(
                 .lock()
                 .bind(vector, target_pid, pulse_bit, level_triggered)?;
             if level_triggered {
-                set_hw_ioapic_mask(vector, false);
+                // Level-INTx bleibt bis `OP_IRQ_ACK` nach Controller-Init/`ack_interrupts()` maskiert.
+                set_hw_ioapic_mask(vector, true);
             }
             Ok([vector as u64, pulse_bit, 0, 0, 0])
         }
@@ -287,8 +277,17 @@ pub fn dispatch_irq_control(
 }
 
 /// Überträgt alle seit dem letzten Aufruf ausgelösten PCI-IRQs (`PCI_IRQ_PENDING`) in
-/// koaleszierte `O(1)`-Pulses für gebundene Ring-3-Treiber inkl. `PerCpuRunQueue`-Wakeup.
-#[allow(dead_code)]
+/// koaleszierte `O(1)`-Pulses für gebundene Ring-3-Treiber und arbeitet aufgeweckte Treiber
+/// sofort synchron via `run_process_sync` bis `RecvBlocked` ab (verhindert `WouldDeadlock`).
+#[cfg_attr(
+    not(any(
+        feature = "target-a1181",
+        feature = "target-a1278",
+        feature = "target-a1425",
+        feature = "target-a1502"
+    )),
+    allow(dead_code)
+)]
 pub fn drain_pending_pci_irqs_to_pulses() -> usize {
     let pending = crate::arch::irq::take_pci_irq_pending();
     if pending == 0 {
@@ -300,9 +299,17 @@ pub fn drain_pending_pci_irqs_to_pulses() -> usize {
         router.deliver_pending_mask(pending, &mut tbl)
     };
     for item in woken[..count].iter().flatten() {
-        let (pid, prio, last_cpu) = *item;
-        let _ =
-            crate::proc::sched::context::enqueue_ready_process(pid, prio, Some(last_cpu as usize));
+        let (pid, _prio, _last_cpu) = *item;
+        if let crate::proc::sched_proc::Ring3RunOutcome::Faulted(fi) =
+            crate::proc::sched_proc::run_process_sync(pid)
+        {
+            if let Some(svc) = crate::proc::supervisor::SUPERVISOR.lock().find_by_pid(pid) {
+                let now_ms = crate::arch::irq::timer_ticks_ms().max(1);
+                let _ = crate::proc::supervisor::recover_faulted_service(
+                    svc, pid, fi.vector, fi.cr2, now_ms,
+                );
+            }
+        }
     }
     count
 }
@@ -541,5 +548,137 @@ mod tests {
         let b = router.get(vec).unwrap();
         assert!(!b.active);
         assert!(b.masked);
+    }
+
+    #[test]
+    fn rebind_after_unbind_overwrites_slot_keeps_level_masked_until_ack_and_avoids_would_deadlock()
+    {
+        let mut backend = MockB::new(96);
+        let mut cache = VerifiedElfCache::new();
+        let (pubk, elf) = tiny_elf();
+        let elf_id = cache
+            .verify_and_insert(&elf, &pubk, 1, &mut backend)
+            .unwrap();
+        let mut pt = ProcessTable::new();
+        let old_drv = pt
+            .spawn(
+                SpawnRequest {
+                    elf: cache.get(elf_id).unwrap(),
+                    applet_idx: 0,
+                    base_priority: 24,
+                    stack_pages_override: Some(1),
+                    supervisor: None,
+                    has_supervisor_ctrl: true,
+                },
+                &mut backend,
+            )
+            .unwrap();
+        let new_drv = pt
+            .spawn(
+                SpawnRequest {
+                    elf: cache.get(elf_id).unwrap(),
+                    applet_idx: 0,
+                    base_priority: 24,
+                    stack_pages_override: Some(1),
+                    supervisor: None,
+                    has_supervisor_ctrl: true,
+                },
+                &mut backend,
+            )
+            .unwrap();
+        let client = pt
+            .spawn(
+                SpawnRequest {
+                    elf: cache.get(elf_id).unwrap(),
+                    applet_idx: 0,
+                    base_priority: 20,
+                    stack_pages_override: Some(1),
+                    supervisor: None,
+                    has_supervisor_ctrl: true,
+                },
+                &mut backend,
+            )
+            .unwrap();
+
+        let ep_handle = pt
+            .get_mut(client)
+            .unwrap()
+            .handles
+            .insert(HandleEntry::Endpoint {
+                target: new_drv,
+                rights: crate::proc::handle::RIGHT_CALL,
+            })
+            .unwrap();
+
+        let mut router = IrqPulseRouter::new();
+        let vec = VEC_PCI_BASE + 5; // 0x45
+        let pulse_bit = 1u64 << 0;
+
+        // 1. Alter Treiber bindet und empfängt einen IRQ-Pulse (`delivered_count == 1`).
+        router.bind(vec, old_drv, pulse_bit, true).unwrap();
+        assert!(router.get(vec).unwrap().masked);
+        assert_eq!(router.ack(vec, old_drv), Ok(true));
+        assert!(!router.get(vec).unwrap().masked);
+        assert_eq!(
+            recv_message(&mut pt, old_drv, pulse_bit, 0),
+            Ok(RecvOutcome::Blocked)
+        );
+        let (_, n0) = router.deliver_pending_mask(1u32 << 5, &mut pt);
+        assert_eq!(n0, 1);
+        assert_eq!(router.get(vec).unwrap().delivered_count, 1);
+
+        // 2. Simulierter `drvkill usb`: Unbind maskiert Slot dauerhaft; Rebind mit `new_drv`
+        //    überschreibt PID + Zähler sauber und hält `level_triggered` bis `OP_IRQ_ACK` maskiert.
+        assert_eq!(router.unbind_all_for_pid(old_drv), 1u32 << 5);
+        router.bind(vec, new_drv, pulse_bit, true).unwrap();
+        let bound = router.get(vec).unwrap();
+        assert!(bound.active);
+        assert_eq!(bound.target_pid, new_drv);
+        assert_eq!(bound.delivered_count, 0);
+        assert!(bound.masked);
+        assert_eq!(router.ack(vec, old_drv), Err(Errno::InvalidHandle));
+        assert_eq!(router.ack(vec, new_drv), Ok(true));
+        assert!(!router.get(vec).unwrap().masked);
+
+        // Edge-getriggerter Vektor (MSI/MSI-X) startet direkt demaskiert.
+        let msi_vec = VEC_PCI_BASE + 6;
+        router.bind(msi_vec, new_drv, pulse_bit, false).unwrap();
+        assert!(!router.get(msi_vec).unwrap().masked);
+
+        // 3. Pulse-Wakeup vs. `OP_USB_POLL_HID` (`WouldDeadlock`-Verhinderung):
+        //    Nach Pulse-Zustellung steht `new_drv` in `Ready` -> ein direkter RPC ohne
+        //    synchrones Abarbeiten würde in `driver_rpc` `WouldDeadlock` / `BlockedSend` treffen.
+        assert_eq!(
+            recv_message(&mut pt, new_drv, pulse_bit, 0),
+            Ok(RecvOutcome::Blocked)
+        );
+        let (woken, wn) = router.deliver_pending_mask(1u32 << 5, &mut pt);
+        assert_eq!(wn, 1);
+        assert_eq!(woken[0].unwrap().0, new_drv);
+        assert_eq!(pt.get(new_drv).unwrap().state, ProcessState::Ready);
+
+        // Sobald `new_drv` synchron seinen Pulse verarbeitet hat und wieder in `sys_recv`
+        // (`RecvBlocked`) parkt, gelingt der nachfolgende RPC per `DirectHandoff` (0 Deadlock!).
+        assert_eq!(
+            recv_message(&mut pt, new_drv, pulse_bit, 0),
+            Ok(RecvOutcome::Blocked)
+        );
+        assert_eq!(pt.get(new_drv).unwrap().state, ProcessState::RecvBlocked);
+        let outcome = crate::ipc::sync_rpc::call_endpoint(
+            &mut pt,
+            client,
+            ep_handle,
+            0x0011,
+            0,
+            0,
+            [0; 5],
+            Default::default(),
+            1,
+            0,
+        );
+        assert!(matches!(
+            outcome,
+            Ok(crate::ipc::sync_rpc::CallOutcome::DirectHandoff { server, .. }) if server == new_drv
+        ));
     }
 }

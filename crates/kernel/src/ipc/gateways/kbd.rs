@@ -53,6 +53,13 @@ fn dispatch_kbd_ro(
     match op_code {
         OP_KBD_STATUS => {
             let payload: Vec<u8> = with_active_shell_ctx(|ctx| {
+                #[cfg(any(
+                    feature = "target-a1181",
+                    feature = "target-a1278",
+                    feature = "target-a1425",
+                    feature = "target-a1502"
+                ))]
+                crate::drivers::usb::apply_pending_respawn_cache(ctx.usb_sub);
                 let pol_code = match ctx.input_sys.layout_policy {
                     crate::input::LayoutPolicy::AutoDe => 0u8,
                     crate::input::LayoutPolicy::AutoUs => 4u8,

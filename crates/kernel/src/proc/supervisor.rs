@@ -13,15 +13,16 @@
 
 use ferrum_common::uabi::{
     CAP_CLOCK_PAGE, CAP_DRV_DMA_POOL, CAP_DRV_HEAP_POOL, CAP_DRV_HW_BASE, CAP_DRV_PEER_EP,
-    CAP_DRV_PEER_SHMEM, CAP_DRV_XFER_SHMEM, DRV_XFER_SHMEM_PAGES, OP_DRV_INJECT_FAULT_COMMON,
+    CAP_DRV_PEER_SHMEM, CAP_DRV_SELF_EP, CAP_DRV_XFER_SHMEM, DRV_XFER_SHMEM_PAGES,
+    OP_DRV_INJECT_FAULT_COMMON,
 };
 
 use crate::ipc::shmem::SHMEM_TABLE;
 use crate::mm::sync::IrqSpinLock;
 use crate::proc::elf_cache::{ElfObjectId, KernelFrameBackend};
 use crate::proc::handle::{
-    HandleEntry, KernelPageKind, MemObjectId, ProcessId, RIGHT_CALL, RIGHT_PULSE, RIGHT_READ,
-    RIGHT_WRITE,
+    HandleEntry, HandleTable, KernelPageKind, MemObjectId, ProcessId, RIGHT_CALL, RIGHT_PULSE,
+    RIGHT_READ, RIGHT_WRITE,
 };
 use crate::proc::table::{ProcessState, SpawnRequest, PROCESS_FLAG_DAEMON};
 
@@ -470,6 +471,102 @@ pub fn ensure_service_shmems() {
     supv.slots[ServiceId::Audio.index()].peer_service = None;
 }
 
+/// Installiert alle Standard- und Hardware-Capabilities eines gespawnten Treiber-Daemons.
+fn install_service_handles(
+    handles: &mut HandleTable,
+    svc: ServiceId,
+    self_pid: ProcessId,
+    slot: &SupervisedServiceSlot,
+    peer_pid: Option<ProcessId>,
+    usb_storage_shmem: MemObjectId,
+) {
+    // 1. Zero-Syscall-ClockPage (Read-Only)
+    let _ = handles.insert_at(
+        CAP_CLOCK_PAGE,
+        HandleEntry::ReadOnlyKernelPage {
+            kind: KernelPageKind::ClockPage,
+            rights: RIGHT_READ,
+        },
+    );
+    // 1b. Self-Endpoint (`RIGHT_PULSE`) für `O(1)`-IRQ-Pulse-Binding (`OP_IRQ_BIND_PULSE`)
+    if svc == ServiceId::Usb {
+        let _ = handles.insert_at(
+            CAP_DRV_SELF_EP,
+            HandleEntry::Endpoint {
+                target: self_pid,
+                rights: RIGHT_PULSE,
+            },
+        );
+    }
+    // 2. Kontingentierter Ring-3-Heap (`HeapPool`)
+    let _ = handles.insert_at(
+        CAP_DRV_HEAP_POOL,
+        HandleEntry::HeapPool {
+            max_pages: default_heap_pages_for(svc),
+            rights: RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
+        },
+    );
+    // 3. `DmaPool` in eigener `VT-d`-Domäne (`vfs-server` erhält STRIKT KEIN `DmaPool`!)
+    let dma_pages = default_dma_pages_for(svc);
+    if dma_pages > 0 && slot.vtd_domain != 0 {
+        let _ = handles.insert_at(
+            CAP_DRV_DMA_POOL,
+            HandleEntry::DmaPool {
+                domain_id: slot.vtd_domain,
+                bdf: slot.primary_bdf,
+                max_pages: dma_pages,
+                rights: RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
+            },
+        );
+    }
+    // 4. Kernel↔Treiber-Transferfenster (`64 KiB` `SharedMem`)
+    if slot.xfer_shmem.0 != 0 {
+        let _ = handles.insert_at(
+            CAP_DRV_XFER_SHMEM,
+            HandleEntry::SharedMem {
+                mem_id: slot.xfer_shmem,
+                rights: RIGHT_READ | RIGHT_WRITE,
+            },
+        );
+    }
+    // 5. Peer-`SharedMem` (`vfs <-> storage` bzw. `usb <-> storage`)
+    if slot.peer_shmem.0 != 0 {
+        let _ = handles.insert_at(
+            CAP_DRV_PEER_SHMEM,
+            HandleEntry::SharedMem {
+                mem_id: slot.peer_shmem,
+                rights: RIGHT_READ | RIGHT_WRITE,
+            },
+        );
+    }
+    // 6. Peer-`Endpoint` (`storage -> usb` oder `vfs -> storage`)
+    if let Some(ppid) = peer_pid {
+        let _ = handles.insert_at(
+            CAP_DRV_PEER_EP,
+            HandleEntry::Endpoint {
+                target: ppid,
+                rights: RIGHT_CALL | RIGHT_PULSE,
+            },
+        );
+    }
+    // Zusatz-Slot `14` für `storage-drv`: zweites Peer-SharedMem zu `usb-drv`!
+    if svc == ServiceId::Storage && usb_storage_shmem.0 != 0 {
+        let _ = handles.insert_at(
+            14,
+            HandleEntry::SharedMem {
+                mem_id: usb_storage_shmem,
+                rights: RIGHT_READ | RIGHT_WRITE,
+            },
+        );
+    }
+    // 7. Hardware-Capabilities (`PciDevice`, `DeviceMmio`, `IrqControl`) — bei `vfs` immer 0!
+    if svc != ServiceId::Vfs {
+        for (i, &cap) in slot.hw_caps.iter().enumerate().take(slot.hw_cap_count) {
+            let _ = handles.insert_at(CAP_DRV_HW_BASE + i as u32, cap);
+        }
+    }
+}
+
 /// Spawnt einen echten Ring-3-Treiber-Daemon (`PROCESS_FLAG_DAEMON`) aus `VerifiedElfCache`,
 /// delegiert alle konfigurierten Capabilities (`ClockPage`, `HeapPool`, `DmaPool`, `SharedMem`,
 /// Peer-`Endpoint` und `hw_caps`) und startet ihn bis zum ersten `RecvBlocked`.
@@ -509,81 +606,7 @@ pub fn spawn_and_start_service(svc: ServiceId) -> Option<ProcessId> {
 
         if let Some(p) = tbl.get_mut(pid) {
             p.flags |= PROCESS_FLAG_DAEMON;
-            // 1. Zero-Syscall-ClockPage (Read-Only)
-            let _ = p.handles.insert_at(
-                CAP_CLOCK_PAGE,
-                HandleEntry::ReadOnlyKernelPage {
-                    kind: KernelPageKind::ClockPage,
-                    rights: RIGHT_READ,
-                },
-            );
-            // 2. Kontingentierter Ring-3-Heap (`HeapPool`)
-            let _ = p.handles.insert_at(
-                CAP_DRV_HEAP_POOL,
-                HandleEntry::HeapPool {
-                    max_pages: default_heap_pages_for(svc),
-                    rights: RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
-                },
-            );
-            // 3. `DmaPool` in eigener `VT-d`-Domäne (`vfs-server` erhält STRIKT KEIN `DmaPool`!)
-            let dma_pages = default_dma_pages_for(svc);
-            if dma_pages > 0 && slot.vtd_domain != 0 {
-                let _ = p.handles.insert_at(
-                    CAP_DRV_DMA_POOL,
-                    HandleEntry::DmaPool {
-                        domain_id: slot.vtd_domain,
-                        bdf: slot.primary_bdf,
-                        max_pages: dma_pages,
-                        rights: RIGHT_CALL | RIGHT_READ | RIGHT_WRITE,
-                    },
-                );
-            }
-            // 4. Kernel↔Treiber-Transferfenster (`64 KiB` `SharedMem`)
-            if slot.xfer_shmem.0 != 0 {
-                let _ = p.handles.insert_at(
-                    CAP_DRV_XFER_SHMEM,
-                    HandleEntry::SharedMem {
-                        mem_id: slot.xfer_shmem,
-                        rights: RIGHT_READ | RIGHT_WRITE,
-                    },
-                );
-            }
-            // 5. Peer-`SharedMem` (`vfs <-> storage` bzw. `usb <-> storage`)
-            if slot.peer_shmem.0 != 0 {
-                let _ = p.handles.insert_at(
-                    CAP_DRV_PEER_SHMEM,
-                    HandleEntry::SharedMem {
-                        mem_id: slot.peer_shmem,
-                        rights: RIGHT_READ | RIGHT_WRITE,
-                    },
-                );
-            }
-            // 6. Peer-`Endpoint` (`storage -> usb` oder `vfs -> storage`)
-            if let Some(ppid) = peer_pid {
-                let _ = p.handles.insert_at(
-                    CAP_DRV_PEER_EP,
-                    HandleEntry::Endpoint {
-                        target: ppid,
-                        rights: RIGHT_CALL | RIGHT_PULSE,
-                    },
-                );
-            }
-            // Zusatz-Slot `14` für `storage-drv`: zweites Peer-SharedMem zu `usb-drv`!
-            if svc == ServiceId::Storage && usb_storage_shmem.0 != 0 {
-                let _ = p.handles.insert_at(
-                    14,
-                    HandleEntry::SharedMem {
-                        mem_id: usb_storage_shmem,
-                        rights: RIGHT_READ | RIGHT_WRITE,
-                    },
-                );
-            }
-            // 7. Hardware-Capabilities (`PciDevice`, `DeviceMmio`, `IrqControl`) — bei `vfs` immer 0!
-            if svc != ServiceId::Vfs {
-                for (i, &cap) in slot.hw_caps.iter().enumerate().take(slot.hw_cap_count) {
-                    let _ = p.handles.insert_at(CAP_DRV_HW_BASE + i as u32, cap);
-                }
-            }
+            install_service_handles(&mut p.handles, svc, pid, &slot, peer_pid, usb_storage_shmem);
         }
         pid
     };
@@ -864,5 +887,75 @@ mod tests {
         }
         assert!(halted, "Crash-Loop-Bremse muss bei >= 5 Crashes/5s greifen");
         assert!(sup.slot(ServiceId::Usb).crash_loop_tripped);
+    }
+
+    #[test]
+    fn usb_driver_receives_self_endpoint_with_right_pulse_only() {
+        let mut sup = SupervisorTable::new();
+        sup.configure_shmem(ServiceId::Usb, MemObjectId(1), MemObjectId(2), None);
+        sup.configure_shmem(
+            ServiceId::Storage,
+            MemObjectId(3),
+            MemObjectId(4),
+            Some(ServiceId::Usb),
+        );
+        sup.configure_shmem(
+            ServiceId::Vfs,
+            MemObjectId(5),
+            MemObjectId(4),
+            Some(ServiceId::Storage),
+        );
+
+        let usb_pid = ProcessId::new(10, 2);
+        let mut usb_handles = HandleTable::new();
+        install_service_handles(
+            &mut usb_handles,
+            ServiceId::Usb,
+            usb_pid,
+            &sup.slot(ServiceId::Usb),
+            None,
+            MemObjectId(0),
+        );
+        assert_eq!(
+            usb_handles.get(CAP_DRV_SELF_EP),
+            Some(&HandleEntry::Endpoint {
+                target: usb_pid,
+                rights: RIGHT_PULSE,
+            })
+        );
+
+        // `storage-drv` belegt Slot 14 mit `usb_storage_shmem`, erhält aber kein `CAP_DRV_SELF_EP`.
+        let stg_pid = ProcessId::new(11, 1);
+        let mut stg_handles = HandleTable::new();
+        install_service_handles(
+            &mut stg_handles,
+            ServiceId::Storage,
+            stg_pid,
+            &sup.slot(ServiceId::Storage),
+            Some(usb_pid),
+            MemObjectId(2),
+        );
+        assert!(stg_handles.get(CAP_DRV_SELF_EP).is_none());
+        assert_eq!(
+            stg_handles.get(14),
+            Some(&HandleEntry::SharedMem {
+                mem_id: MemObjectId(2),
+                rights: RIGHT_READ | RIGHT_WRITE,
+            })
+        );
+
+        // `vfs-server` erhält weder `CAP_DRV_SELF_EP` noch HW-/DMA-Capabilities.
+        let vfs_pid = ProcessId::new(12, 1);
+        let mut vfs_handles = HandleTable::new();
+        install_service_handles(
+            &mut vfs_handles,
+            ServiceId::Vfs,
+            vfs_pid,
+            &sup.slot(ServiceId::Vfs),
+            Some(stg_pid),
+            MemObjectId(0),
+        );
+        assert!(vfs_handles.get(CAP_DRV_SELF_EP).is_none());
+        assert!(vfs_handles.get(CAP_DRV_DMA_POOL).is_none());
     }
 }
