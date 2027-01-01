@@ -26,7 +26,8 @@ FORBIDDEN_CRATES = (
 
 DEFAULT_KERNELS = [
     ("a1181", "target/x86_64-unknown-none-core2/release/ferrum-kernel"),
-    ("a1278/a1425", "target/x86_64-unknown-none-ivy/release/ferrum-kernel"),
+    ("a1278", "target/x86_64-unknown-none-ivy/release/ferrum-kernel"),
+    ("a1425", "target/kernel-a1425/x86_64-unknown-none-ivy/release/ferrum-kernel"),
     ("a1502", "target/x86_64-unknown-none-broadwell/release/ferrum-kernel"),
 ]
 
@@ -45,15 +46,25 @@ def main() -> int:
         action="store_true",
         help="Exit-Code 1, sobald irgendein verbotenes Treiber-HAL-Symbol gefunden wird",
     )
+    parser.add_argument(
+        "--require-all",
+        action="store_true",
+        help="Exit-Code 1, falls eines der 4 erwarteten Kernel-ELFs fehlt",
+    )
     args = parser.parse_args()
 
     nm = find_nm()
     pat = re.compile("|".join(FORBIDDEN_CRATES))
     total_hits = 0
+    missing: list[str] = []
 
     for label, path in DEFAULT_KERNELS:
         if not os.path.isfile(path):
-            print(f"[SKIP] {label}: {path} nicht vorhanden")
+            if args.require_all:
+                print(f"[FEHLER] {label}: {path} nicht vorhanden", file=sys.stderr)
+                missing.append(f"{label} ({path})")
+            else:
+                print(f"[SKIP] {label}: {path} nicht vorhanden")
             continue
         out = subprocess.check_output([nm, "--defined-only", path], text=True, errors="replace")
         counts = {c: 0 for c in FORBIDDEN_CRATES}
@@ -66,6 +77,12 @@ def main() -> int:
         detail = ", ".join(f"{k}={v}" for k, v in counts.items())
         print(f"[NM] {label} ({path}): total={subtotal} ({detail})")
 
+    if missing:
+        print(
+            f"DRIVER-ISOLATION GATE FAILED: fehlende Kernel-ELFs: {', '.join(missing)}.",
+            file=sys.stderr,
+        )
+        return 1
     if args.strict and total_hits > 0:
         print(f"STRICT DRIVER-ISOLATION GATE FAILED: {total_hits} Ring-0-HAL-Symbole verblieben.", file=sys.stderr)
         return 1

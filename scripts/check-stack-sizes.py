@@ -188,6 +188,9 @@ def discover_kernels(args: list[str]) -> list[str]:
     if args:
         return args
     found = sorted(glob.glob("target/x86_64-unknown-none-*/release/ferrum-kernel"))
+    a1425_sep = "target/kernel-a1425/x86_64-unknown-none-ivy/release/ferrum-kernel"
+    if a1425_sep not in found:
+        found.append(a1425_sep)
     return [p for p in found if os.path.isfile(p)]
 
 
@@ -299,7 +302,8 @@ def main() -> int:
     if not kernels:
         print(
             "[FEHLER] Keine Release-Kernel gefunden "
-            "(erwartet: target/x86_64-unknown-none-*/release/ferrum-kernel).",
+            "(erwartet: target/x86_64-unknown-none-*/release/ferrum-kernel "
+            "oder target/kernel-a1425/x86_64-unknown-none-ivy/release/ferrum-kernel).",
             file=sys.stderr,
         )
         return 1
