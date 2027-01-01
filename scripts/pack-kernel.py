@@ -379,13 +379,19 @@ def pack_kernel(
     os.replace(tmp_path, out_path)
 
     ratio = 100.0 * len(container) / len(raw)
+    if QUIET:
+        return
     print(
         f"{os.path.basename(out_path)}: {len(raw)} -> {len(container)} B "
         f"({ratio:.1f}%, crc32=0x{crc:08X}, {mode_desc})"
     )
 
 
+QUIET = False
+
+
 def main() -> int:
+    global QUIET
     parser = argparse.ArgumentParser(
         description="Packt oder verifiziert einen FerrumOS-ELF64-Kernel (FRLZ4K v1 Dev/CI oder v2 Ed25519-signiert)."
     )
@@ -409,9 +415,11 @@ def main() -> int:
         action="store_true",
         help="Erlaubt beim --verify auch unsignierte FRLZ4K-v1-Container aus Dev/CI-Builds",
     )
+    parser.add_argument("-q", "--quiet", action="store_true", help="Keine Erfolgsausgabe (Fehler bleiben sichtbar)")
     parser.add_argument("input_elf", nargs="?", help="Pfad zum unkomprimierten ELF64-Kernel")
     parser.add_argument("output_img", nargs="?", help="Zielpfad (z. B. kernel.a1278)")
     args = parser.parse_args()
+    QUIET = args.quiet
 
     if args.verify:
         info = verify_packed_kernel(
@@ -424,12 +432,13 @@ def main() -> int:
             if info["signed"]
             else "UNSIGNED (FRLZ4K v1 dev/ci)"
         )
-        print(
-            f"VERIFY OK: {args.verify} (FRLZ4K v{info['version']}, target={info['target_name']}, "
-            f"{info['compressed_bytes']} -> {info['uncompressed_bytes']} B, "
-            f"crc32=0x{info['crc32']:08X}, entry=0x{info['entry']:X}, "
-            f"loads={info['loads']}, W^X=OK, {sig_state})"
-        )
+        if not QUIET:
+            print(
+                f"VERIFY OK: {args.verify} (FRLZ4K v{info['version']}, target={info['target_name']}, "
+                f"{info['compressed_bytes']} -> {info['uncompressed_bytes']} B, "
+                f"crc32=0x{info['crc32']:08X}, entry=0x{info['entry']:X}, "
+                f"loads={info['loads']}, W^X=OK, {sig_state})"
+            )
         return 0
 
     if not args.input_elf or not args.output_img:

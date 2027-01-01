@@ -173,16 +173,24 @@ impl UserHalPlatform {
             if !bar.active {
                 continue;
             }
-            if bar.phys_base == phys_base && bar.byte_len == byte_len {
+            // Mehrere Geräte können sich eine physische 4-KiB-Seite teilen (A1278: EHCI `00:1A.0`
+            // @ `0xA0816C00` und `00:1D.0` @ `0xA0816800`). Ein fremdes Handle auf derselben Seite
+            // darf daher niemals entmappt werden, sonst greift der erste Controller ins Leere (#PF).
+            let same_device = mmio_handle == u32::MAX
+                || bar.mmio_handle == u32::MAX
+                || bar.mmio_handle == mmio_handle;
+            if same_device && bar.phys_base == phys_base && bar.byte_len == byte_len {
                 if bar.mmio_handle == u32::MAX && mmio_handle != u32::MAX {
                     bar.mmio_handle = mmio_handle;
                 }
                 exact_va = Some(bar.user_virt);
                 break;
             }
-            if bar.phys_base == phys_base
-                || (mmio_handle != u32::MAX && bar.mmio_handle == mmio_handle)
-            {
+            let stale_same_handle = mmio_handle != u32::MAX && bar.mmio_handle == mmio_handle;
+            let stale_untracked = mmio_handle == u32::MAX
+                && bar.mmio_handle == u32::MAX
+                && bar.phys_base == phys_base;
+            if stale_same_handle || stale_untracked {
                 if bar.mmio_handle != u32::MAX {
                     unmap_fn(bar.mmio_handle, bar.user_virt as u64);
                 }
@@ -205,15 +213,21 @@ impl UserHalPlatform {
         Some(va)
     }
 
-    /// Entmappt das für `phys_base` registrierte MMIO-BAR-Fenster und gibt den Slot frei.
-    pub fn unmap_mmio_bar(&mut self, phys_base: u64) -> bool {
-        self.unmap_mmio_bar_with(phys_base, |h, va| {
+    /// Entmappt das für `phys_base` (und optional `mmio_handle`, `u32::MAX` = beliebig) registrierte
+    /// MMIO-BAR-Fenster und gibt den Slot frei.
+    pub fn unmap_mmio_bar(&mut self, phys_base: u64, mmio_handle: u32) -> bool {
+        self.unmap_mmio_bar_with(phys_base, mmio_handle, |h, va| {
             let _ = sys_mem_map(h, va, MEM_MAP_FLAG_UNMAP);
         })
     }
 
     /// Testbare Kernlogik für [`Self::unmap_mmio_bar`].
-    pub fn unmap_mmio_bar_with<FUnmap>(&mut self, phys_base: u64, mut unmap_fn: FUnmap) -> bool
+    pub fn unmap_mmio_bar_with<FUnmap>(
+        &mut self,
+        phys_base: u64,
+        mmio_handle: u32,
+        mut unmap_fn: FUnmap,
+    ) -> bool
     where
         FUnmap: FnMut(u32, u64),
     {
@@ -222,7 +236,10 @@ impl UserHalPlatform {
         }
         let mut removed = false;
         for bar in &mut self.bars {
-            if bar.active && bar.phys_base == phys_base {
+            if bar.active
+                && bar.phys_base == phys_base
+                && (mmio_handle == u32::MAX || bar.mmio_handle == mmio_handle)
+            {
                 if bar.mmio_handle != u32::MAX {
                     unmap_fn(bar.mmio_handle, bar.user_virt as u64);
                 }
@@ -510,11 +527,11 @@ mod tests {
         assert_eq!(unmap_calls, 0);
         assert_eq!(plat.active_mmio_bar_count(), 1);
 
-        // 2. Abweichende `byte_len` bei gleicher `phys_base` muss das alte Handle entmappen
-        //    und den Slot sauber mit dem neuen Mapping ersetzen.
+        // 2. Abweichende `byte_len` bei gleicher `phys_base` und GLEICHEM Handle muss das alte
+        //    Mapping entmappen und den Slot sauber mit dem neuen Mapping ersetzen.
         let va2 = plat
             .map_and_register_mmio_bar_with(
-                11,
+                10,
                 0xFEA0_0000,
                 0x2_0000,
                 |_| {
@@ -539,15 +556,64 @@ mod tests {
             Some(va2 + 0x1_FFFC)
         );
 
-        // 3. Explizites `unmap_mmio_bar_with` gibt Slot und Mapping mit gespeichertem Handle `11` frei.
-        assert!(plat.unmap_mmio_bar_with(0xFEA0_0000, |h, va| {
+        // 3. Explizites `unmap_mmio_bar_with` gibt Slot und Mapping mit gespeichertem Handle `10` frei.
+        assert!(plat.unmap_mmio_bar_with(0xFEA0_0000, u32::MAX, |h, va| {
             unmapped[unmap_calls] = (h, va);
             unmap_calls += 1;
         }));
         assert_eq!(unmap_calls, 2);
-        assert_eq!(unmapped[1], (11, va2 as u64));
+        assert_eq!(unmapped[1], (10, va2 as u64));
         assert_eq!(plat.active_mmio_bar_count(), 0);
         assert_eq!(plat.translate_mmio_checked(0xFEA0_0000), None);
+    }
+
+    #[test]
+    fn shared_bar_page_of_two_devices_keeps_both_mappings() {
+        // A1278: EHCI `00:1A.0` (`0xA0816C00`) und `00:1D.0` (`0xA0816800`) liegen auf derselben
+        // 4-KiB-Seite `0xA0816000`, aber mit unterschiedlichen Handles und Längen.
+        let mut plat = UserHalPlatform::new(u32::MAX, 2_000_000_000);
+        let mut unmaps = 0usize;
+        let mut next_va = 0x0000_4000_0005_D000i64;
+        let va1 = plat
+            .map_and_register_mmio_bar_with(
+                20,
+                0xA081_6000,
+                0x4C00,
+                |_| {
+                    let cur = next_va;
+                    next_va += 0x10_0000;
+                    cur
+                },
+                |_, _| unmaps += 1,
+            )
+            .expect("EHCI #1");
+        let va2 = plat
+            .map_and_register_mmio_bar_with(
+                21,
+                0xA081_6000,
+                0x4800,
+                |_| {
+                    let cur = next_va;
+                    next_va += 0x10_0000;
+                    cur
+                },
+                |_, _| unmaps += 1,
+            )
+            .expect("EHCI #2");
+        assert_ne!(va1, va2);
+        assert_eq!(
+            unmaps, 0,
+            "fremdes Handle auf geteilter Seite darf nicht entmappt werden"
+        );
+        assert_eq!(plat.active_mmio_bar_count(), 2);
+
+        // Entmappen von EHCI #2 (Handle 21) lässt EHCI #1 (Handle 20) unangetastet.
+        assert!(plat.unmap_mmio_bar_with(0xA081_6000, 21, |h, _| {
+            assert_eq!(h, 21);
+            unmaps += 1;
+        }));
+        assert_eq!(unmaps, 1);
+        assert_eq!(plat.active_mmio_bar_count(), 1);
     }
 
     #[test]
