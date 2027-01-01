@@ -13,10 +13,7 @@
 
 extern crate alloc;
 
-mod mount;
 mod rpc;
-mod state;
-mod storage_io;
 
 use core::panic::PanicInfo;
 

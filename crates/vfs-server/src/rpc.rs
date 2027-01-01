@@ -17,9 +17,9 @@ use ferrum_common::uabi::{
 use ferrum_common::uabi_wire::{VfsEntryWire, VfsMountWire};
 use ferrum_user_rt::syscall::{sys_mem_map, sys_recv, sys_reply, MEM_MAP_FLAG_WRITE};
 
-use crate::mount::{MountMode, MAX_MOUNTS};
-use crate::state::VfsServerState;
+use ferrum_vfs_server::mount::{MountMode, MAX_MOUNTS};
 use ferrum_vfs_server::path::{dir_entry_to_wire, map_fs_error, resolve_canonical_path};
+use ferrum_vfs_server::state::VfsServerState;
 
 /// Legacy-Ping-Opcodes.
 const OP_VFS_PING: u16 = 0x0001;
@@ -68,7 +68,8 @@ pub extern "C" fn drv_main() -> ! {
                 let _ = sys_reply(msg.reply_cap, 0, [state.mounts.len() as u64, 0, 0, 0, 0]);
             }
             OP_VFS_SRV_AUTOMOUNT => {
-                let (log, cnt) = state.auto_mount_boot_esp(peer_shm_ptr);
+                let clear_existing = msg.words[0] != 1;
+                let (log, cnt) = state.mount_boot_esp_internal(clear_existing, peer_shm_ptr);
                 let n = if !xfer_ptr.is_null() {
                     let b = log.as_bytes();
                     let k = b.len().min(DRV_XFER_SHMEM_BYTES);
@@ -332,11 +333,7 @@ pub extern "C" fn drv_main() -> ! {
                         detached.push(u32::from_le_bytes(b));
                     }
                 }
-                let before = state.mounts.len();
-                state
-                    .mounts
-                    .retain(|m| !detached.contains(&m.part.pack_disk_id()));
-                let removed = before - state.mounts.len();
+                let removed = state.unmount_disk_ids(&detached, peer_shm_ptr);
                 let _ = sys_reply(msg.reply_cap, 0, [VFS_ERR_OK, removed as u64, 0, 0, 0]);
             }
             OP_VFS_SRV_CHECK_VALID_PATH => {

@@ -166,6 +166,36 @@ mod active {
             resolve_canonical_path(&self.cwd, input)
         }
 
+        fn parse_automount_log(status: i64, raw_len: u64, log_buf: &[u8]) -> Option<String> {
+            if status != 0 {
+                return Some(String::from("[FS-ERR] automount IPC fehlgeschlagen\n"));
+            }
+            let len = (raw_len as usize).min(log_buf.len());
+            if len == 0 {
+                return None;
+            }
+            core::str::from_utf8(&log_buf[..len])
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        }
+
+        #[inline(never)]
+        fn call_automount_rpc(&mut self, clear_existing: bool) -> Option<String> {
+            let mut log_buf = alloc::vec![0u8; 2048];
+            let mode_word = u64::from(!clear_existing);
+            match call_service_rpc(
+                ServiceId::Vfs,
+                OP_VFS_SRV_AUTOMOUNT,
+                [mode_word, 0, 0, 0, 0],
+                &[],
+                Some(&mut log_buf),
+            ) {
+                Ok(rep) => Self::parse_automount_log(rep.status, rep.words[1], &log_buf),
+                Err(_) => Some(String::from("[FS-ERR] automount IPC fehlgeschlagen\n")),
+            }
+        }
+
         /// Startet `vfs-server.elf` (`0` Hardware-Capabilities!) und führt Auto-Mount aus.
         #[inline(never)]
         pub fn auto_mount_boot_esp<F: FnMut(&str)>(&mut self, mut emit: F) {
@@ -178,24 +208,19 @@ mod active {
                     return;
                 }
             }
-            let mut log_buf = alloc::vec![0u8; 2048];
-            match call_service_rpc(
-                ServiceId::Vfs,
-                OP_VFS_SRV_AUTOMOUNT,
-                [0; 5],
-                &[],
-                Some(&mut log_buf),
-            ) {
-                Ok(rep) if rep.status == 0 => {
-                    let len = (rep.words[1] as usize).min(log_buf.len());
-                    if let Ok(s) = core::str::from_utf8(&log_buf[..len]) {
-                        emit(s);
-                    }
-                }
-                _ => {
-                    emit("[FS-ERR] automount IPC fehlgeschlagen\n");
-                }
+            if let Some(msg) = self.call_automount_rpc(true) {
+                emit(&msg);
             }
+        }
+
+        /// Zieht fehlende Boot-Mounts (`/boot/efi` & Datenpartition) nicht-destruktiv nach
+        /// (`words[0] = 1`), ohne bestehende manuelle Mounts zu verwerfen.
+        #[inline(never)]
+        pub fn ensure_boot_mounts(&mut self) -> Option<String> {
+            if !self.server_ready {
+                return None;
+            }
+            self.call_automount_rpc(false)
         }
 
         /// Prüft, ob `candidate` über `vfs-server.elf` (virtuelles Dir oder Mount) gültig ist.
@@ -677,6 +702,32 @@ mod active {
     impl Default for VfsState {
         fn default() -> Self {
             Self::new()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn ensure_boot_mounts_returns_none_when_server_not_ready() {
+            let mut vfs = VfsState::new();
+            assert_eq!(vfs.ensure_boot_mounts(), None);
+            assert_eq!(vfs.unmount_disk_ids(&[1]), 0);
+        }
+
+        #[test]
+        fn parse_automount_log_handles_ok_empty_and_error() {
+            let buf = b"[FS] /boot/efi -> usb0p1\n";
+            assert_eq!(
+                VfsState::parse_automount_log(0, buf.len() as u64, buf),
+                Some(String::from("[FS] /boot/efi -> usb0p1\n"))
+            );
+            assert_eq!(VfsState::parse_automount_log(0, 0, buf), None);
+            assert_eq!(
+                VfsState::parse_automount_log(-2, 0, buf),
+                Some(String::from("[FS-ERR] automount IPC fehlgeschlagen\n"))
+            );
         }
     }
 }

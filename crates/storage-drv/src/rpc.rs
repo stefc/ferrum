@@ -136,15 +136,16 @@ pub extern "C" fn drv_main() -> ! {
                 state.disks = kept;
                 let mut scratch = vec![0u8; 4096];
                 let bound = state.init_usb_bot_disks(usb_shm_ptr, &mut plat, &mut scratch);
-                let det_cnt = detached.len().min(32);
-                if !xfer_ptr.is_null() {
-                    for (i, &id_u32) in detached.iter().take(det_cnt).enumerate() {
-                        let b = id_u32.to_le_bytes();
-                        unsafe {
-                            core::ptr::copy_nonoverlapping(b.as_ptr(), xfer_ptr.add(i * 4), 4);
-                        }
-                    }
-                }
+                let det_cnt = if xfer_ptr.is_null() {
+                    0
+                } else {
+                    let cap = detached
+                        .len()
+                        .min(ferrum_storage_drv::MAX_REBIND_DETACHED_IDS)
+                        .min(DRV_XFER_SHMEM_BYTES / 4);
+                    let dst = unsafe { core::slice::from_raw_parts_mut(xfer_ptr, cap * 4) };
+                    ferrum_storage_drv::encode_detached_disk_ids(&detached, dst)
+                };
                 let _ = sys_reply(
                     msg.reply_cap,
                     0,
