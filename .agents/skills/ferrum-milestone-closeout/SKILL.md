@@ -32,7 +32,9 @@ Der komplette Milestone-Closeout läuft **immer** in einem Subagenten mit dem Mo
 ## 1. Qualitäts-, Build- & Verifikations-Gates auf `dev`
 
 Alle Gates müssen vor dem Abschlussbericht **grün** sein (in Sandbox mit direktem Rust-Nightly-`PATH`,
-vgl. Skills `ferrum-qemu-testing` & `rust-uefi-qemu-testing`):
+vgl. Skills `ferrum-qemu-testing` & `rust-uefi-qemu-testing`; bei verbundenem MCP-Server `ferrum-build-elf`
+bevorzugt `cargo_gate`, `elf_stack_audit` und `elf_isa_and_irq_audit` nutzen, sonst direkt über die
+nachfolgenden `make`- und `scripts/check-*.py`-Befehle):
 
 1. **Formatierung, Host-Tests & Clippy-Matrix:**
    - `make check`
