@@ -282,7 +282,7 @@ fn step_settled_hud_and_shell(
                     let total = drivers::usb::rescan_ports(&mut rt.usb, plat);
                     let detached =
                         drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
-                    let _ = rt.vfs.unmount_disk_ids(&detached);
+                    let (_um, remount_log) = dispatch::finish_usb_rescan_mounts(rt, &detached);
                     let mut hmsg = StackBuf::<96>::new();
                     let _ = writeln!(
                         hmsg,
@@ -290,9 +290,9 @@ fn step_settled_hud_and_shell(
                         total,
                         rt.usb.keyboard_count()
                     );
-                    serial_write_str(hmsg.as_str());
-                    if let Some(north) = rt.sessions.get_mut(tty::CompassDir::North) {
-                        north.server.push_log_str(hmsg.as_str());
+                    dispatch::log_to_serial_and_session(rt, tty::CompassDir::North, hmsg.as_str());
+                    if let Some(ref rmsg) = remount_log {
+                        dispatch::log_to_serial_and_session(rt, tty::CompassDir::North, rmsg);
                     }
                     if rt.sessions.active_dir().is_some()
                         && matches!(rt.hud.slide_phase, SlidePhase::Idle)

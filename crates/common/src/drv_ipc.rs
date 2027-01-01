@@ -476,6 +476,7 @@ impl StoragePartWire {
 
 // ---- VFS-Server (`vfs-server.elf`, 0 Hardware-Capabilities!) ----
 
+/// `words[0] == 0`: Mounts zurücksetzen; `words[0] == 1`: bestehende Mounts bewahren und fehlende Boot-Mounts nachziehen.
 pub const OP_VFS_SRV_AUTOMOUNT: u16 = 0x0030;
 pub const OP_VFS_SRV_STAT: u16 = 0x0031;
 pub const OP_VFS_SRV_READDIR: u16 = 0x0032;

@@ -1152,6 +1152,7 @@ def main() -> int:
             "/boot/efi",
             *ring3_markers,
         ]
+        has_mkfs_exfat = bool(shutil.which("mkfs.exfat"))
         drvkill_cmds: list[tuple[str, list[str]]] = [
             ("drvkill usb", ["[SUPV-RESTART] usb-drv", "restarts=1"]),
             ("drvkill storage", ["[SUPV-RESTART] storage-drv", "restarts=1"]),
@@ -1161,6 +1162,27 @@ def main() -> int:
             ("lsblk", ["SATA-AHCI", "USB-BOT", "EFI-SYS"]),
             ("usb", ["xHCI"]),
             ("ps", ["[PS]"]),
+            *(
+                [("mount sata0p3 /mnt/sata", ["[FS] mounted sata0p3 on /mnt/sata"])]
+                if has_mkfs_exfat
+                else []
+            ),
+            ("cd /boot/efi/EFI/FERRUM", []),
+            ("pwd", ["/boot/efi/EFI/FERRUM"]),
+            (
+                "usb --rescan",
+                [
+                    "[USB] Triggering live root-port rescan...",
+                    "[USB] rescan:",
+                    "detached_msc=1",
+                    "umount=1",
+                    "[FS] /boot/efi -> usb0p1",
+                ],
+            ),
+            ("pwd", ["/"]),
+            ("df", ["/boot/efi", "/mnt/sata"] if has_mkfs_exfat else ["/boot/efi"]),
+            ("ls /boot/efi/EFI/FERRUM", ["coreutils.elf", "hwutils.elf"]),
+            ("cat /boot/efi/FERRUM.TXT | head 2", ["FerrumOS"]),
         ]
         cases.append(
             (
