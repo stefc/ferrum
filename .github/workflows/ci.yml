@@ -6,12 +6,65 @@ on:
   pull_request:
     branches: [main, dev]
 
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: Format, Host Tests & UEFI Build
+  changes:
+    name: Detect Changed Paths
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ (steps.filter.outputs.non_doc == 'true' || steps.filter.outputs.font_assets == 'true') && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          predicate-quantifier: 'every'
+          filters: |
+            non_doc:
+              - '**'
+              - '!docs/**'
+              - '!.agents/**'
+              - '!README.md'
+              - '!assets/**'
+            font_assets:
+              - 'assets/fonts/**'
+
+  dev-keys:
+    name: Generate Dev Signing Keys
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate ephemeral Ed25519 dev keys
+        run: make user-signing-key
+
+      - name: Upload dev-keys artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-keys
+          path: target/dev-keys/user-signing.*
+          retention-days: 1
+          if-no-files-found: error
+
+  fmt-and-tests:
+    name: Format & Host Tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,20 +77,393 @@ jobs:
           components: rust-src, rustfmt, clippy
           targets: x86_64-unknown-uefi
 
+      - name: Cache Rust dependencies & artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-host-test
+          key: ${{ hashFiles('rust-toolchain.toml', 'targets/*.json', 'crates/kernel/kernel.ld', 'targets/user-elf.ld') }}
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run host tests
         run: make test
 
-      - name: Clippy (host, kernel & UEFI targets)
-        run: make clippy
+  clippy-host:
+    name: Clippy (Host)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Build UEFI bootloader, kernels, Ring-3 binaries and FGF fonts (release, stack-check + 0-symbol-gate)
-        run: make esp-release
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, rustfmt, clippy
+          targets: x86_64-unknown-uefi
 
-      - name: Verify Core-2-Duo & Ivy-Bridge ISA gates and FGF font determinism
+      - name: Cache Rust dependencies & artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-clippy-host
+          key: ${{ hashFiles('rust-toolchain.toml', 'targets/*.json', 'crates/kernel/kernel.ld', 'targets/user-elf.ld') }}
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
+      - name: Run host clippy
+        run: make clippy-host
+
+  clippy-targets:
+    name: Clippy (Targets)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, rustfmt, clippy
+          targets: x86_64-unknown-uefi
+
+      - name: Cache Rust dependencies & artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-clippy-targets
+          key: ${{ hashFiles('rust-toolchain.toml', 'targets/*.json', 'crates/kernel/kernel.ld', 'targets/user-elf.ld') }}
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
+      - name: Run target clippy
+        run: make clippy-targets
+
+  build-boot:
+    name: Build Bootloader (Release)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, rustfmt, clippy
+          targets: x86_64-unknown-uefi
+
+      - name: Cache Rust dependencies & artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-boot
+          key: ${{ hashFiles('rust-toolchain.toml', 'targets/*.json', 'crates/kernel/kernel.ld', 'targets/user-elf.ld') }}
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
+      - name: Build UEFI bootloaders (64-bit & 32-bit)
+        run: make release
+
+      - name: Upload bootloader artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-efi
+          path: |
+            target/ferrumOs.efi64
+            target/ferrumOs.efi32
+          retention-days: 1
+          if-no-files-found: error
+
+  build-kernels:
+    name: Build Kernel (${{ matrix.model }})
+    needs: [changes, dev-keys]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: a1181
+            raw_elf: target/x86_64-unknown-none-core2/release/ferrum-kernel
+            cache_workspaces: ". -> target"
+          - model: a1278
+            raw_elf: target/x86_64-unknown-none-ivy/release/ferrum-kernel
+            cache_workspaces: ". -> target"
+          - model: a1425
+            raw_elf: target/kernel-a1425/x86_64-unknown-none-ivy/release/ferrum-kernel
+            cache_workspaces: ". -> target/kernel-a1425"
+          - model: a1502
+            raw_elf: target/x86_64-unknown-none-broadwell/release/ferrum-kernel
+            cache_workspaces: ". -> target"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, rustfmt, clippy
+          targets: x86_64-unknown-uefi
+
+      - name: Cache Rust dependencies & artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.cache_workspaces }}
+          shared-key: ci-kernel-${{ matrix.model }}
+          key: ${{ hashFiles('rust-toolchain.toml', 'targets/*.json', 'crates/kernel/kernel.ld', 'targets/user-elf.ld') }}
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
+      - name: Download dev signing keys
+        uses: actions/download-artifact@v4
+        with:
+          name: dev-keys
+          path: target/dev-keys
+
+      - name: Verify dev signing keys present
+        run: test -s target/dev-keys/user-signing.key && test -s target/dev-keys/user-signing.pub
+
+      - name: Build & pack kernel-${{ matrix.model }} (release)
+        run: make PROFILE=release kernel-${{ matrix.model }}
+
+      - name: Upload kernel-${{ matrix.model }} artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.model }}
+          path: |
+            ${{ matrix.raw_elf }}
+            target/kernels/kernel.${{ matrix.model }}
+          retention-days: 1
+          if-no-files-found: error
+
+  build-ring3:
+    name: Build Ring-3 Utilities & Drivers (Release)
+    needs: [changes, dev-keys]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, rustfmt, clippy
+          targets: x86_64-unknown-uefi
+
+      - name: Cache Rust dependencies & artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-ring3
+          key: ${{ hashFiles('rust-toolchain.toml', 'targets/*.json', 'crates/kernel/kernel.ld', 'targets/user-elf.ld') }}
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
+      - name: Download dev signing keys
+        uses: actions/download-artifact@v4
+        with:
+          name: dev-keys
+          path: target/dev-keys
+
+      - name: Verify dev signing keys present
+        run: test -s target/dev-keys/user-signing.key && test -s target/dev-keys/user-signing.pub
+
+      - name: Build & sign Ring-3 utilities and drivers (release)
         run: |
-          python3 scripts/build-fgf-fonts.py --check
+          make userutils-release
+          make drivers-release
+
+      - name: Upload Ring-3 ELF artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ring3-binaries
+          path: |
+            target/userutils/*.elf
+            target/drivers/*.elf
+          retention-days: 1
+          if-no-files-found: error
+
+  binary-gates:
+    name: Binary Stack, Isolation, ISA & Font Gates
+    needs: [changes, build-boot, build-kernels, build-ring3]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download dev-keys
+        uses: actions/download-artifact@v4
+        with:
+          name: dev-keys
+          path: target/dev-keys
+
+      - name: Download boot-efi
+        uses: actions/download-artifact@v4
+        with:
+          name: boot-efi
+          path: target
+
+      - name: Download kernel-a1181
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-a1181
+          path: target
+
+      - name: Download kernel-a1278
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-a1278
+          path: target
+
+      - name: Download kernel-a1425
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-a1425
+          path: target
+
+      - name: Download kernel-a1502
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel-a1502
+          path: target
+
+      - name: Download ring3-binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: ring3-binaries
+          path: target
+
+      - name: Verify expected artifact counts & paths
+        run: |
+          test -s target/ferrumOs.efi64
+          test -s target/ferrumOs.efi32
+          for p in \
+            target/x86_64-unknown-none-core2/release/ferrum-kernel \
+            target/x86_64-unknown-none-ivy/release/ferrum-kernel \
+            target/kernel-a1425/x86_64-unknown-none-ivy/release/ferrum-kernel \
+            target/x86_64-unknown-none-broadwell/release/ferrum-kernel \
+            target/kernels/kernel.a1181 \
+            target/kernels/kernel.a1278 \
+            target/kernels/kernel.a1425 \
+            target/kernels/kernel.a1502; do
+            test -s "$p" || { echo "Fehlendes Kernel-Artifact: $p" >&2; exit 1; }
+          done
+          USERUTILS_COUNT=$(find target/userutils -maxdepth 1 -name '*.elf' | wc -l)
+          DRIVERS_COUNT=$(find target/drivers -maxdepth 1 -name '*.elf' | wc -l)
+          echo "Userutils ELFs: $USERUTILS_COUNT, Driver ELFs: $DRIVERS_COUNT"
+          test "$USERUTILS_COUNT" -eq 9
+          test "$DRIVERS_COUNT" -eq 4
+
+      - name: Verify Ed25519 key consistency & packed FRLZ4K containers
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          pub_hex = open("target/dev-keys/user-signing.pub", "r", encoding="ascii").read().strip()
+          pub_bytes = bytes.fromhex(pub_hex)
+          assert len(pub_bytes) == 32
+          for k_elf in (
+              "target/x86_64-unknown-none-core2/release/ferrum-kernel",
+              "target/x86_64-unknown-none-ivy/release/ferrum-kernel",
+              "target/kernel-a1425/x86_64-unknown-none-ivy/release/ferrum-kernel",
+              "target/x86_64-unknown-none-broadwell/release/ferrum-kernel",
+          ):
+              data = open(k_elf, "rb").read()
+              assert pub_bytes in data, f"{k_elf}: EMBEDDED_USER_ELF_SIGNING_PUBKEY stimmt nicht mit dev-keys ueberein!"
+          for m in ("a1181", "a1278", "a1425", "a1502"):
+              subprocess.run(
+                  [sys.executable, "scripts/pack-kernel.py", "--allow-unsigned-dev", "--verify", f"target/kernels/kernel.{m}"],
+                  check=True,
+              )
+          for folder in ("target/userutils", "target/drivers"):
+              for fn in sorted(os.listdir(folder)):
+                  if fn.endswith(".elf"):
+                      subprocess.run(
+                          [
+                              sys.executable,
+                              "scripts/sign-user-elf.py",
+                              "--verify",
+                              os.path.join(folder, fn),
+                              "--pubkey",
+                              "target/dev-keys/user-signing.pub",
+                              "--key-id",
+                              "1",
+                          ],
+                          check=True,
+                      )
+          print("Ed25519-Key-Konsistenz & FRLZ4K-/ELF64-Verifikation OK.")
+          PY
+
+      - name: Verify FGF font determinism
+        run: python3 scripts/build-fgf-fonts.py --check
+
+      - name: Check kernel stack sizes (16 KiB budget)
+        run: python3 scripts/check-stack-sizes.py
+
+      - name: Check Ring-0 driver isolation (0 HAL symbols)
+        run: python3 scripts/check-driver-isolation.py --strict --require-all
+
+      - name: Verify Core-2-Duo & Ivy-Bridge ISA gates
+        run: |
           python3 scripts/check-isa-gates.py --self-test
-          python3 scripts/check-isa-gates.py
+          python3 scripts/check-isa-gates.py --require-all
+
+  ci-status:
+    name: ci-status
+    if: always()
+    needs:
+      - changes
+      - dev-keys
+      - fmt-and-tests
+      - clippy-host
+      - clippy-targets
+      - build-boot
+      - build-kernels
+      - build-ring3
+      - binary-gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate CI gate results
+        env:
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          R_CHANGES: ${{ needs.changes.result }}
+          R_KEYS: ${{ needs.dev-keys.result }}
+          R_FMT_TEST: ${{ needs.fmt-and-tests.result }}
+          R_CLIPPY_HOST: ${{ needs.clippy-host.result }}
+          R_CLIPPY_TARGETS: ${{ needs.clippy-targets.result }}
+          R_BOOT: ${{ needs.build-boot.result }}
+          R_KERNELS: ${{ needs.build-kernels.result }}
+          R_RING3: ${{ needs.build-ring3.result }}
+          R_GATES: ${{ needs.binary-gates.result }}
+        run: |
+          echo "changes=$R_CHANGES (code=$CODE_CHANGED)"
+          echo "dev-keys=$R_KEYS fmt-and-tests=$R_FMT_TEST clippy-host=$R_CLIPPY_HOST clippy-targets=$R_CLIPPY_TARGETS"
+          echo "build-boot=$R_BOOT build-kernels=$R_KERNELS build-ring3=$R_RING3 binary-gates=$R_GATES"
+          if [[ "$R_CHANGES" != "success" ]]; then
+            echo "::error::Job 'changes' fehlgeschlagen ($R_CHANGES)."
+            exit 1
+          fi
+          if [[ "$CODE_CHANGED" != "true" ]]; then
+            echo "Reine Doku-/Skill-/Asset-Aenderung – Code-Jobs uebersprungen, CI gruen."
+            exit 0
+          fi
+          for pair in \
+            "dev-keys:$R_KEYS" \
+            "fmt-and-tests:$R_FMT_TEST" \
+            "clippy-host:$R_CLIPPY_HOST" \
+            "clippy-targets:$R_CLIPPY_TARGETS" \
+            "build-boot:$R_BOOT" \
+            "build-kernels:$R_KERNELS" \
+            "build-ring3:$R_RING3" \
+            "binary-gates:$R_GATES"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [[ "$res" != "success" ]]; then
+              echo "::error::Pflicht-Job '$name' ist nicht gruen (result=$res)."
+              exit 1
+            fi
+          done
+          echo "Alle CI-Jobs erfolgreich."
