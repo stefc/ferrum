@@ -445,7 +445,6 @@ struct SlotState {
 }
 
 impl SlotState {
-    #[allow(dead_code)]
     const fn empty() -> Self {
         Self {
             active: false,
@@ -482,8 +481,6 @@ impl SlotState {
 struct XhciBulkEpRing {
     ep_num: u8,
     dci: u8,
-    #[allow(dead_code)]
-    max_packet: u16,
     ring_cpu: u64,
     ring_dma: u64,
     enqueue: usize,
@@ -518,7 +515,6 @@ impl XhciBulkPairState {
             ep_out: XhciBulkEpRing {
                 ep_num: 0,
                 dci: 0,
-                max_packet: 0,
                 ring_cpu: 0,
                 ring_dma: 0,
                 enqueue: 0,
@@ -527,7 +523,6 @@ impl XhciBulkPairState {
             ep_in: XhciBulkEpRing {
                 ep_num: 0,
                 dci: 0,
-                max_packet: 0,
                 ring_cpu: 0,
                 ring_dma: 0,
                 enqueue: 0,
@@ -1245,6 +1240,83 @@ impl XhciController {
         }
         torn_down
     }
+
+    fn port_reset_bit(&self, port: u8) -> u32 {
+        if self.is_usb3_port(port) {
+            PORTSC_WPR
+        } else {
+            PORTSC_PR
+        }
+    }
+
+    fn is_usb3_port_already_u0(&self, port: u8, ps: u32) -> bool {
+        self.is_usb3_port(port) && (ps & PORTSC_PED) != 0 && ((ps & PORTSC_PLS_MASK) >> 5) == 0
+    }
+
+    fn write_port_reset_start(&self, addr: u64, port: u8, ps: u32) {
+        // Alte Change-Bits (insb. CSC nach HCRST/PP=1!) vor dem Reset löschen,
+        // dabei PED (RW1CS) zwingend auf 0 lassen, damit der Port nicht abgeschaltet wird.
+        unsafe {
+            mmio_write32(
+                addr,
+                build_portsc_write_base(ps) | PORTSC_CSC | PORTSC_PEC | PORTSC_WRC | PORTSC_PRC,
+            );
+        }
+
+        let reset_bit = self.port_reset_bit(port);
+        let ps_clean = unsafe { mmio_read32(addr) };
+        let val = build_portsc_write_base(ps_clean) | reset_bit;
+        unsafe { mmio_write32(addr, val) };
+    }
+
+    fn finish_port_reset(
+        &self,
+        addr: u64,
+        port: u8,
+        check_immediately: bool,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<UsbSpeed, UsbError> {
+        let reset_bit = self.port_reset_bit(port);
+        let is_reset_done = |cur: u32| -> bool {
+            (cur & reset_bit) == 0
+                && ((cur & (PORTSC_PRC | PORTSC_WRC)) != 0 || (cur & PORTSC_PED) != 0)
+        };
+
+        let mut done = check_immediately && is_reset_done(unsafe { mmio_read32(addr) });
+        if !done {
+            for _ in 0..250 {
+                plat.stall_us(1_000);
+                let cur = unsafe { mmio_read32(addr) };
+                if is_reset_done(cur) {
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if !done {
+            return Err(UsbError::Timeout);
+        }
+        let cur = unsafe { mmio_read32(addr) };
+        // PRC/WRC/PEC quittieren — PED (Bit 1, RW1CS!) MUSS dabei 0 bleiben!
+        unsafe {
+            mmio_write32(
+                addr,
+                build_portsc_write_base(cur) | PORTSC_PRC | PORTSC_WRC | PORTSC_PEC,
+            );
+        }
+        plat.stall_us(10_000);
+
+        Self::read_enabled_port_speed(addr)
+    }
+
+    fn read_enabled_port_speed(addr: u64) -> Result<UsbSpeed, UsbError> {
+        let after = unsafe { mmio_read32(addr) };
+        if (after & PORTSC_PED) == 0 {
+            return Err(UsbError::TransactionError);
+        }
+        let speed_id = (after & PORTSC_SPEED_MASK) >> 10;
+        Ok(port_speed_to_usb(speed_id))
+    }
 }
 
 impl UsbHostController for XhciController {
@@ -1278,6 +1350,42 @@ impl UsbHostController for XhciController {
         }
     }
 
+    fn supports_parallel_port_reset(&self) -> bool {
+        true
+    }
+
+    fn begin_port_reset(
+        &mut self,
+        port: u8,
+        _plat: &mut dyn HalPlatform,
+    ) -> Result<bool, UsbError> {
+        let addr = self.portsc_addr(port)?;
+        let ps = unsafe { mmio_read32(addr) };
+        if (ps & PORTSC_CCS) == 0 {
+            return Err(UsbError::Timeout);
+        }
+        if self.is_usb3_port_already_u0(port, ps) {
+            return Ok(false);
+        }
+        self.write_port_reset_start(addr, port, ps);
+        Ok(true)
+    }
+
+    fn complete_port_reset(
+        &mut self,
+        port: u8,
+        plat: &mut dyn HalPlatform,
+    ) -> Result<UsbSpeed, UsbError> {
+        let addr = self.portsc_addr(port)?;
+        let ps = unsafe { mmio_read32(addr) };
+        if self.is_usb3_port_already_u0(port, ps)
+            && (ps & (PORTSC_PRC | PORTSC_WRC | PORTSC_PEC)) == 0
+        {
+            return Self::read_enabled_port_speed(addr);
+        }
+        self.finish_port_reset(addr, port, true, plat)
+    }
+
     fn reset_and_enable_port(
         &mut self,
         port: u8,
@@ -1290,58 +1398,12 @@ impl UsbHostController for XhciController {
         }
 
         // USB-3.0-Ports trainieren häufig automatisch in U0; nur bei Bedarf Warm-Reset.
-        let already_u0 =
-            self.is_usb3_port(port) && (ps & PORTSC_PED) != 0 && ((ps & PORTSC_PLS_MASK) >> 5) == 0;
-        if !already_u0 {
-            // Alte Change-Bits (insb. CSC nach HCRST/PP=1!) vor dem Reset löschen,
-            // dabei PED (RW1CS) zwingend auf 0 lassen, damit der Port nicht abgeschaltet wird.
-            unsafe {
-                mmio_write32(
-                    addr,
-                    build_portsc_write_base(ps) | PORTSC_CSC | PORTSC_PEC | PORTSC_WRC | PORTSC_PRC,
-                );
-            }
-
-            let reset_bit = if self.is_usb3_port(port) {
-                PORTSC_WPR
-            } else {
-                PORTSC_PR
-            };
-            let ps_clean = unsafe { mmio_read32(addr) };
-            let val = build_portsc_write_base(ps_clean) | reset_bit;
-            unsafe { mmio_write32(addr, val) };
-
-            let mut done = false;
-            for _ in 0..250 {
-                plat.stall_us(1_000);
-                let cur = unsafe { mmio_read32(addr) };
-                if (cur & reset_bit) == 0
-                    && ((cur & (PORTSC_PRC | PORTSC_WRC)) != 0 || (cur & PORTSC_PED) != 0)
-                {
-                    done = true;
-                    break;
-                }
-            }
-            if !done {
-                return Err(UsbError::Timeout);
-            }
-            let cur = unsafe { mmio_read32(addr) };
-            // PRC/WRC/PEC quittieren — PED (Bit 1, RW1CS!) MUSS dabei 0 bleiben!
-            unsafe {
-                mmio_write32(
-                    addr,
-                    build_portsc_write_base(cur) | PORTSC_PRC | PORTSC_WRC | PORTSC_PEC,
-                );
-            }
-            plat.stall_us(10_000);
+        if !self.is_usb3_port_already_u0(port, ps) {
+            self.write_port_reset_start(addr, port, ps);
+            return self.finish_port_reset(addr, port, false, plat);
         }
 
-        let after = unsafe { mmio_read32(addr) };
-        if (after & PORTSC_PED) == 0 {
-            return Err(UsbError::TransactionError);
-        }
-        let speed_id = (after & PORTSC_SPEED_MASK) >> 10;
-        Ok(port_speed_to_usb(speed_id))
+        Self::read_enabled_port_speed(addr)
     }
 
     fn assign_hardware_address(
@@ -1975,7 +2037,6 @@ impl UsbHostController for XhciController {
             ep_out: XhciBulkEpRing {
                 ep_num: cfg.out_ep_num,
                 dci: out_dci,
-                max_packet: cfg.out_max_packet,
                 ring_cpu: out_ring_cpu,
                 ring_dma: out_ring_dma,
                 enqueue: 0,
@@ -1984,7 +2045,6 @@ impl UsbHostController for XhciController {
             ep_in: XhciBulkEpRing {
                 ep_num: cfg.in_ep_num,
                 dci: in_dci,
-                max_packet: cfg.in_max_packet,
                 ring_cpu: in_ring_cpu,
                 ring_dma: in_ring_dma,
                 enqueue: 0,
@@ -3203,7 +3263,6 @@ mod tests {
             ep_out: XhciBulkEpRing {
                 ep_num: 1,
                 dci: out_dci,
-                max_packet: 512,
                 ring_cpu: bulk_cpu,
                 ring_dma: bulk_dma,
                 enqueue: 0,
@@ -3212,7 +3271,6 @@ mod tests {
             ep_in: XhciBulkEpRing {
                 ep_num: 1,
                 dci: in_dci,
-                max_packet: 512,
                 ring_cpu: bulk_cpu + 0x400,
                 ring_dma: bulk_dma + 0x400,
                 enqueue: 0,
@@ -3581,7 +3639,6 @@ mod tests {
                 ep_out: XhciBulkEpRing {
                     ep_num: 1,
                     dci: 2,
-                    max_packet: 512,
                     ring_cpu: b1.cpu_virt as u64,
                     ring_dma: b1.dma_phys,
                     enqueue: 0,
@@ -3590,7 +3647,6 @@ mod tests {
                 ep_in: XhciBulkEpRing {
                     ep_num: 1,
                     dci: 3,
-                    max_packet: 512,
                     ring_cpu: b1.cpu_virt as u64 + 0x400,
                     ring_dma: b1.dma_phys + 0x400,
                     enqueue: 0,
@@ -3607,7 +3663,6 @@ mod tests {
                 ep_out: XhciBulkEpRing {
                     ep_num: 2,
                     dci: 4,
-                    max_packet: 512,
                     ring_cpu: b2.cpu_virt as u64,
                     ring_dma: b2.dma_phys,
                     enqueue: 0,
@@ -3616,7 +3671,6 @@ mod tests {
                 ep_in: XhciBulkEpRing {
                     ep_num: 2,
                     dci: 5,
-                    max_packet: 512,
                     ring_cpu: b2.cpu_virt as u64 + 0x400,
                     ring_dma: b2.dma_phys + 0x400,
                     enqueue: 0,
@@ -3882,5 +3936,242 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn parallel_port_reset_preserves_ped_zero_and_completes_usb2_and_usb3() {
+        struct OpMemGuard(*mut [u32; 0x140]);
+        impl Drop for OpMemGuard {
+            fn drop(&mut self) {
+                unsafe { drop(std::boxed::Box::from_raw(self.0)) };
+            }
+        }
+
+        // Simuliert echte xHCI-PORTSC-RW1C/RW1CS-Hardware-Semantik beim Warten:
+        // - `stall_us(50_000)` schließt laufende PR/WPR-Resets ab und setzt PED=1 + PRC/WRC=1.
+        // - `stall_us(10_000)` prüft, dass `complete_port_reset` PED (RW1CS) strikt als `0`
+        //   geschrieben hat (sonst würde der Port deaktiviert!) und löscht quittierte RWC-Bits.
+        struct Rw1csPortPlat {
+            op_ptr: *mut u32,
+            port_count: u8,
+            stall_log: std::vec::Vec<u64>,
+            acked_mask: u8,
+            poll_ticks: u8,
+        }
+
+        impl Rw1csPortPlat {
+            unsafe fn portsc(&self, port: u8) -> u32 {
+                let idx = (OP_PORTSC_BASE as usize / 4) + ((port - 1) as usize) * 4;
+                unsafe { core::ptr::read_volatile(self.op_ptr.add(idx)) }
+            }
+
+            unsafe fn set_portsc(&self, port: u8, val: u32) {
+                let idx = (OP_PORTSC_BASE as usize / 4) + ((port - 1) as usize) * 4;
+                unsafe { core::ptr::write_volatile(self.op_ptr.add(idx), val) };
+            }
+
+            fn complete_active_resets(&mut self) {
+                for p in 1..=self.port_count {
+                    let ps = unsafe { self.portsc(p) };
+                    if (ps & PORTSC_PR) != 0 {
+                        let next = (ps & !PORTSC_PR & !(0xF << 10))
+                            | PORTSC_PED
+                            | PORTSC_PRC
+                            | (3u32 << 10); // HS
+                        unsafe { self.set_portsc(p, next) };
+                    } else if (ps & PORTSC_WPR) != 0 {
+                        let next = (ps & !PORTSC_WPR & !PORTSC_PLS_MASK & !(0xF << 10))
+                            | PORTSC_PED
+                            | PORTSC_WRC
+                            | (4u32 << 10); // SS, PLS=0 (U0)
+                        unsafe { self.set_portsc(p, next) };
+                    }
+                }
+            }
+        }
+
+        impl HalPlatform for Rw1csPortPlat {
+            fn stall_us(&mut self, us: u64) {
+                self.stall_log.push(us);
+                if us == 50_000 {
+                    self.complete_active_resets();
+                } else if us == 1_000 {
+                    self.poll_ticks = self.poll_ticks.saturating_add(1);
+                    if self.poll_ticks >= 2 {
+                        self.complete_active_resets();
+                    }
+                } else if us == 10_000 {
+                    for p in 1..=self.port_count {
+                        let written = unsafe { self.portsc(p) };
+                        // `finish_port_reset` schreibt `PRC | WRC | PEC` gemeinsam zum Quittieren.
+                        if (written & PORTSC_PEC) == 0 {
+                            continue;
+                        }
+                        assert_eq!(
+                            written & PORTSC_PED,
+                            0,
+                            "Port {p}: finish_port_reset schrieb PED=1 (RW1CS-Verletzung!)"
+                        );
+                        // RW1C-Clear für geschriebene Change-Bits, PED bleibt aktiv (da 0 geschrieben!).
+                        let restored = (written & !PORTSC_RWC_MASK) | PORTSC_PED;
+                        unsafe { self.set_portsc(p, restored) };
+                        self.acked_mask |= 1 << (p - 1);
+                    }
+                }
+            }
+            fn alloc_dma_pages(&mut self, _pages: usize) -> Option<u64> {
+                None
+            }
+            fn alloc_pages(&mut self, _pages: usize) -> Option<u64> {
+                None
+            }
+            fn free_pages(&mut self, _phys: u64, _pages: usize) {}
+            fn read_tsc(&self) -> u64 {
+                0
+            }
+        }
+
+        let mut h = TestXhciHarness::new();
+        let op_guard = OpMemGuard(std::boxed::Box::into_raw(std::boxed::Box::new(
+            [0u32; 0x140],
+        )));
+        let op_ptr = op_guard.0 as *mut u32;
+        h.ctrl.op_base = op_ptr as usize as u64;
+        h.ctrl.port_count = 4;
+        h.ctrl.protocol_ranges[0] = PortProtocolRange {
+            first_port: 1,
+            port_count: 1,
+            major_rev: 2,
+        };
+        h.ctrl.protocol_ranges[1] = PortProtocolRange {
+            first_port: 2,
+            port_count: 2,
+            major_rev: 3,
+        };
+        h.ctrl.protocol_range_count = 2;
+
+        let mut plat = Rw1csPortPlat {
+            op_ptr,
+            port_count: 4,
+            stall_log: std::vec::Vec::new(),
+            acked_mask: 0,
+            poll_ticks: 0,
+        };
+
+        // P1: USB2 bereits mit PED=1 + CSC=1 (stresst PED=0-Invariant beim Reset-Start)
+        // P2: USB3 noch im Polling (PLS=7, PED=0) -> Warm Reset (WPR)
+        // P3: USB3 bereits in U0 (PLS=0, PED=1) -> begin_port_reset liefert Ok(false)
+        // P4: nicht verbunden (CCS=0) -> begin_port_reset liefert Err(Timeout)
+        unsafe {
+            plat.set_portsc(
+                1,
+                PORTSC_CCS | PORTSC_PED | PORTSC_PP | PORTSC_CSC | (3u32 << 10),
+            );
+            plat.set_portsc(2, PORTSC_CCS | PORTSC_PP | (7u32 << 5) | PORTSC_CSC);
+            plat.set_portsc(3, PORTSC_CCS | PORTSC_PED | PORTSC_PP | (4u32 << 10));
+            plat.set_portsc(4, PORTSC_PP);
+        }
+
+        assert!(h.ctrl.supports_parallel_port_reset());
+        assert_eq!(
+            h.ctrl.begin_port_reset(0, &mut plat),
+            Err(UsbError::InvalidPort)
+        );
+        assert_eq!(
+            h.ctrl.begin_port_reset(5, &mut plat),
+            Err(UsbError::InvalidPort)
+        );
+        assert_eq!(
+            h.ctrl.begin_port_reset(4, &mut plat),
+            Err(UsbError::Timeout)
+        );
+        assert_eq!(h.ctrl.begin_port_reset(1, &mut plat), Ok(true));
+        assert_eq!(h.ctrl.begin_port_reset(2, &mut plat), Ok(true));
+        assert_eq!(h.ctrl.begin_port_reset(3, &mut plat), Ok(false));
+
+        // Direkt nach begin_port_reset (vor jedem stall_us): rohen MMIO-Write prüfen!
+        let raw_p1 = unsafe { plat.portsc(1) };
+        assert_ne!(raw_p1 & PORTSC_PR, 0, "USB2-Port muss PR=1 setzen");
+        assert_eq!(raw_p1 & PORTSC_WPR, 0);
+        assert_eq!(
+            raw_p1 & PORTSC_PED,
+            0,
+            "begin_port_reset darf PED (RW1CS) niemals als 1 schreiben"
+        );
+        assert_eq!(raw_p1 & PORTSC_RWC_MASK, 0, "Change-Bits müssen 0 bleiben");
+        assert_ne!(raw_p1 & PORTSC_PP, 0, "PP muss erhalten bleiben");
+
+        let raw_p2 = unsafe { plat.portsc(2) };
+        assert_ne!(raw_p2 & PORTSC_WPR, 0, "USB3-Port muss WPR=1 setzen");
+        assert_eq!(raw_p2 & PORTSC_PR, 0);
+        assert_eq!(raw_p2 & PORTSC_PED, 0);
+        assert_eq!(raw_p2 & PORTSC_RWC_MASK, 0);
+        assert_ne!(raw_p2 & PORTSC_PP, 0);
+
+        // Gemeinsame 50-ms-Wartephase simuliert parallelen Reset-Abschluss.
+        plat.stall_us(50_000);
+
+        assert_eq!(h.ctrl.complete_port_reset(1, &mut plat), Ok(UsbSpeed::High));
+        assert_eq!(
+            h.ctrl.complete_port_reset(2, &mut plat),
+            Ok(UsbSpeed::Super)
+        );
+        assert_eq!(
+            h.ctrl.complete_port_reset(3, &mut plat),
+            Ok(UsbSpeed::Super)
+        );
+        assert_eq!(plat.acked_mask, 0b11);
+
+        // Change-Bits nach complete_port_reset gelöscht, PED bleibt aktiv.
+        let after_p1 = unsafe { plat.portsc(1) };
+        assert_eq!(after_p1 & (PORTSC_PRC | PORTSC_WRC | PORTSC_PEC), 0);
+        assert_ne!(after_p1 & PORTSC_PED, 0);
+
+        let after_p2 = unsafe { plat.portsc(2) };
+        assert_eq!(after_p2 & (PORTSC_PRC | PORTSC_WRC | PORTSC_PEC), 0);
+        assert_ne!(after_p2 & PORTSC_PED, 0);
+
+        // Bei sofort abgeschlossenen Ports benötigt complete_port_reset nur je 10 ms Settle (kein 1-ms-Poll).
+        assert_eq!(plat.stall_log, std::vec![50_000, 10_000, 10_000]);
+
+        // Synchroner Pfad `reset_and_enable_port` nutzt dieselben Helper + Poll-Loop sauber mit.
+        plat.stall_log.clear();
+        plat.acked_mask = 0;
+        assert_eq!(
+            h.ctrl.reset_and_enable_port(1, &mut plat),
+            Ok(UsbSpeed::High)
+        );
+        assert_eq!(plat.acked_mask, 0b01);
+        assert_eq!(plat.stall_log, std::vec![1_000, 1_000, 10_000]);
+    }
+
+    #[test]
+    fn complete_port_reset_fails_with_transaction_error_if_ped_remains_zero() {
+        struct OpMemGuard(*mut [u32; 0x140]);
+        impl Drop for OpMemGuard {
+            fn drop(&mut self) {
+                unsafe { drop(std::boxed::Box::from_raw(self.0)) };
+            }
+        }
+
+        let mut h = TestXhciHarness::new();
+        let op_guard = OpMemGuard(std::boxed::Box::into_raw(std::boxed::Box::new(
+            [0u32; 0x140],
+        )));
+        let op_ptr = op_guard.0 as *mut u32;
+        h.ctrl.op_base = op_ptr as usize as u64;
+        h.ctrl.port_count = 1;
+
+        let idx = OP_PORTSC_BASE as usize / 4;
+        // PR=0, PRC=1, aber PED=0 (Link-Training fehlgeschlagen).
+        unsafe {
+            core::ptr::write_volatile(op_ptr.add(idx), PORTSC_CCS | PORTSC_PP | PORTSC_PRC);
+        }
+
+        let mut plat = NopPlat;
+        assert_eq!(
+            h.ctrl.complete_port_reset(1, &mut plat),
+            Err(UsbError::TransactionError)
+        );
     }
 }

@@ -7,7 +7,10 @@
 
 extern crate alloc;
 
+pub mod mount;
 pub mod path;
+pub mod state;
+pub(crate) mod storage_io;
 
 /// `Errno::PeerDead` (identisch zum Kernel-ABI `-2`).
 pub const ERRNO_PEER_DEAD: i64 = -2;

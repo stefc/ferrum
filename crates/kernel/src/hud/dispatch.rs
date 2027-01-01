@@ -1591,6 +1591,48 @@ fn exec_shell_cmd_into_session(
     Some(res)
 }
 
+/// Bereinigt abgezogene USB-Disk-IDs im VFS, zieht fehlende Boot-Mounts nicht-destruktiv nach
+/// und synchronisiert das aktive Session-`cwd` (`#[inline(never)]` schützt Caller-Stackframes).
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+pub(crate) fn finish_usb_rescan_mounts(
+    rt: &mut KernelRuntimeState,
+    detached: &[u32],
+) -> (usize, Option<alloc::string::String>) {
+    let um = rt.vfs.unmount_disk_ids(detached);
+    let remount_log = if um > 0 {
+        let log = rt.vfs.ensure_boot_mounts();
+        rt.sessions.sync_cwd_from_vfs(rt.vfs.cwd());
+        log
+    } else {
+        None
+    };
+    (um, remount_log)
+}
+
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+#[inline(never)]
+pub(crate) fn log_to_serial_and_session(
+    rt: &mut KernelRuntimeState,
+    dir: tty::CompassDir,
+    msg: &str,
+) {
+    serial_write_str(msg);
+    if let Some(sess) = rt.sessions.get_mut(dir) {
+        sess.server.push_log_str(msg);
+    }
+}
+
 /// Führt eine vom Shell-Befehl zurückgelieferte [`crate::shell::ShellAction`] aus (`[TD-23]`).
 #[cfg(any(
     feature = "target-a1181",
@@ -1646,7 +1688,7 @@ fn apply_shell_action(
             let total = drivers::usb::rescan_ports(&mut rt.usb, plat);
             let detached =
                 drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
-            let um = rt.vfs.unmount_disk_ids(&detached);
+            let (um, remount_log) = finish_usb_rescan_mounts(rt, &detached);
             let mut msg = StackBuf::<112>::new();
             let _ = writeln!(
                 msg,
@@ -1656,9 +1698,9 @@ fn apply_shell_action(
                 detached.len(),
                 um
             );
-            serial_write_str(msg.as_str());
-            if let Some(sess) = rt.sessions.get_mut(dir) {
-                sess.server.push_log_str(msg.as_str());
+            log_to_serial_and_session(rt, dir, msg.as_str());
+            if let Some(ref rmsg) = remount_log {
+                log_to_serial_and_session(rt, dir, rmsg);
             }
             rt.hud.refresh_in_place = true;
             rt.hud.panel_rendered_once = false;

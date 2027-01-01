@@ -5,7 +5,7 @@ use alloc::string::String;
 use ferrum_common::drv_ipc::StoragePartWire;
 use ferrum_hal_fs::{FsKind, MountedVolume};
 
-pub use ferrum_vfs_server::{classify_esp_candidate, EspMatchTier, MountMode};
+pub use crate::{classify_esp_candidate, EspMatchTier, MountMode};
 
 /// Maximale gleichzeitige Mounts im VFS-Server.
 pub const MAX_MOUNTS: usize = 8;

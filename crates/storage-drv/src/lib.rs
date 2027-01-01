@@ -30,6 +30,22 @@ impl DiskId {
     }
 }
 
+/// Maximale Anzahl abgezogener `DiskId`s je `OP_BLK_REBIND_USB`-Antwort.
+pub const MAX_REBIND_DETACHED_IDS: usize = 32;
+
+/// Kodiert bis zu [`MAX_REBIND_DETACHED_IDS`] abgezogene `DiskId`s als 32-Bit-Little-Endian in `dst`
+/// und liefert die tatsächlich geschriebene Anzahl (`det_cnt`) zurück.
+pub fn encode_detached_disk_ids(detached: &[u32], dst: &mut [u8]) -> usize {
+    let det_cnt = detached
+        .len()
+        .min(MAX_REBIND_DETACHED_IDS)
+        .min(dst.len() / 4);
+    for (i, &id_u32) in detached.iter().take(det_cnt).enumerate() {
+        dst[i * 4..(i + 1) * 4].copy_from_slice(&id_u32.to_le_bytes());
+    }
+    det_cnt
+}
+
 /// Zerlegt einen Partitionsnamen wie `"usb0p2"` in `("usb0", 1)` (0-basierter Partitionsindex).
 pub fn parse_part_spec(spec: &str) -> Option<(&str, usize)> {
     let p_pos = spec.rfind('p')?;
@@ -102,5 +118,33 @@ mod tests {
         assert_eq!(fmt_size_human(512 * 1024, &mut buf), "512K");
         assert_eq!(fmt_size_human(64 * 1024 * 1024, &mut buf), "64.0M");
         assert_eq!(fmt_size_human(3 * 1024 * 1024 * 1024 / 2, &mut buf), "1.5G");
+    }
+
+    #[test]
+    fn encode_detached_disk_ids_caps_at_32_and_preserves_le_order() {
+        let mut ids = [0u32; 40];
+        for (i, slot) in ids.iter_mut().enumerate() {
+            *slot = DiskId {
+                slot: i as u16,
+                generation: (i + 1) as u16,
+            }
+            .pack();
+        }
+        let mut wire = [0u8; 40 * 4];
+        let cnt = encode_detached_disk_ids(&ids, &mut wire);
+        assert_eq!(cnt, MAX_REBIND_DETACHED_IDS);
+        for (i, expected) in ids.iter().take(32).enumerate() {
+            let decoded = u32::from_le_bytes([
+                wire[i * 4],
+                wire[i * 4 + 1],
+                wire[i * 4 + 2],
+                wire[i * 4 + 3],
+            ]);
+            assert_eq!(decoded, *expected);
+        }
+
+        let mut small = [0u8; 8];
+        assert_eq!(encode_detached_disk_ids(&ids, &mut small), 2);
+        assert_eq!(encode_detached_disk_ids(&[], &mut wire), 0);
     }
 }
