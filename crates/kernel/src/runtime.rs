@@ -40,8 +40,8 @@ use crate::tty;
 pub(crate) static mut TTY_SERVER: tty::TtySessionServer = tty::TtySessionServer::new();
 
 /// Maximale Abmessungen für die `SpriteOverlay Plane` (volle Framebuffer-Auflösung für Fullscreen).
-/// - A1181 / A1278 / QEMU (`1280×800`): `1280×800` (~3,9 MiB Heap, nur 1 Puffer!)
-/// - A1425 / A1502 Retina (`2560×1600`): `2560×1600` (~15,6 MiB Heap, nur 1 Puffer!)
+/// - A1181 / A1278 / QEMU (`1280×800`): `1280×800` (~3,9 MiB permanent; `sprite_prev_buf` nur während aktiver Wechsel)
+/// - A1425 / A1502 Retina (`2560×1600`): `2560×1600` (~15,6 MiB permanent; `sprite_prev_buf` nur während aktiver Wechsel, Freigabe bei `SlidePhase::Idle`)
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
 pub(crate) const SPRITE_MAX_W: usize = 1280;
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
@@ -50,6 +50,16 @@ pub(crate) const SPRITE_MAX_H: usize = 800;
 pub(crate) const SPRITE_MAX_W: usize = 2560;
 #[cfg(any(feature = "target-a1425", feature = "target-a1502"))]
 pub(crate) const SPRITE_MAX_H: usize = 1600;
+#[cfg(any(
+    feature = "target-a1181",
+    feature = "target-a1278",
+    feature = "target-a1425",
+    feature = "target-a1502"
+))]
+const _: () = assert!(
+    SPRITE_MAX_W * SPRITE_MAX_H * core::mem::size_of::<u32>()
+        <= (crate::mm::buddy::PAGE_SIZE << crate::mm::buddy::MAX_ORDER)
+);
 
 /// Maximale Pixelzahl des RAM-Streifenpuffers für das 10-Hz-Footer-Update.
 #[cfg(any(feature = "target-a1181", feature = "target-a1278"))]
@@ -314,7 +324,8 @@ pub(crate) struct HudRuntimeState {
     pub(crate) normal_panel_corner_r: f32,
     pub(crate) slide_phase: SlidePhase,
     pub(crate) sprite_overlay_buf: alloc::vec::Vec<u32>,
-    /// Lazy allozierter zweiter RAM-Puffer für nahtlose gekoppelte Slide-Wechsel.
+    /// Temporärer zweiter RAM-Puffer für nahtlose gekoppelte Slide-/Crossfade-Wechsel
+    /// (on-demand alloziert in `start_coupled_switch`, Freigabe bei `SlidePhase::Idle`).
     pub(crate) sprite_prev_buf: alloc::vec::Vec<u32>,
     pub(crate) footer_band_buf: alloc::vec::Vec<u32>,
     pub(crate) panel_rendered_once: bool,

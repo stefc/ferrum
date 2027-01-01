@@ -11,7 +11,6 @@ pub mod glass;
 pub mod loop_tick;
 pub mod pacing;
 pub mod scroll;
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub mod transition;
 
 /// Dauer der sanften Ausblend-Transition nach den echten Bootsteps (ms).
