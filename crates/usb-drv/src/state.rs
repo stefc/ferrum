@@ -20,7 +20,7 @@ use crate::hc::{
     alloc_inventory_boxed, ensure_pci_d0_user, format_route_path, init_xhci_boxed, ActiveHc,
     HcEntry, PROGIF_EHCI, PROGIF_OHCI, PROGIF_XHCI,
 };
-use crate::hid::{try_bind_keyboard, BoundKeyboard};
+use ferrum_usb_drv::hid::{try_bind_keyboard, BoundKeyboard};
 
 pub struct UsbServerState {
     pub controllers: Vec<HcEntry>,
