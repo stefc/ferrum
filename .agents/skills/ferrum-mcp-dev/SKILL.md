@@ -12,6 +12,9 @@ description: >-
 
 Runbook zum Bauen, Testen und Anbinden lokaler `stdio`-MCP-Server im FerrumOS-Ökosystem.
 
+**Modellwahl (Routine):** Für `--self-test`-Läufe und `mcp_config.json`-Pflege genügt **`Gemini Helium
+(Low)`**; neue MCP-Server-Architektur oder komplexe Rust-Parser mit einem stärkeren Modell umsetzen.
+
 ## 1. Implementierungswahl: Standalone Rust vs. Python (`uv`)
 
 - **Standalone Rust (`tools/<name>/`)** für performance- oder binärkritische Server (z. B. ELF-/PE-Analyse,

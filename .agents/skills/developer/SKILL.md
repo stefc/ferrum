@@ -20,7 +20,14 @@ autonomer Überwachung von CI, Merge-Konflikten und PR-/Review-Kommentaren (§5)
 Rollenteilung: Ein **Implementer-Subagent** (`TypeName: "self"`, Modell laut Nutzerwunsch) erledigt die
 Umsetzung im isolierten Worktree, PR-Erstellung und Überwachung bis zum Merge (§1–§5); der **aufrufende
 Agent** wartet den Merge ab, schließt ggf. das Issue, übernimmt bei Hotfix den Backport nach `dev` und
-räumt auf (§6).
+räumt auf (§6). Standard-Modellwahl (keine Claude-Modelle):
+- **`Effort: Low`**, reine `cargo fmt`-/Doku-Fixes, PR-CI-Monitoring (`gh pr checks --watch`) und
+  Ticket-Abschluss nach Merge: **`Gemini Helium (Low)`**.
+- **Normale / `Medium`-Tickets:** **`Gemini 4 Neon (Medium)`** *(Fallback ohne `Neon`: `Gemini Helium
+  (High)`)*.
+- **Hochrisiko-Bare-Metal** (USB, `VT-d`, SMP, `RW1C`, `16-KiB`-Stack) / `High`-Effort: **`Gemini 4 Neon
+  (High)`** *(Eskalation bei festgefahrenem Debug-Loop: `Gemini 4 Neon (Xhigh)`; Fallback ohne `Neon`:
+  `Gemini Helium (Xhigh)`)*.
 
 ## 0. Modus wählen (Basis-Branch, Worktree & PR-Ziel)
 
@@ -32,6 +39,16 @@ räumt auf (§6).
 
 - **Ref-Schutz:** Niemals einen Branch literal `feature` oder `hotfix` anlegen (Kollision mit `feature/*`
   bzw. `hotfix/*`).
+- **Multi-Ticket-Batch (mehrere `#<N>` gleichzeitig, z. B. `implementiere #107, #109 und #111`):**
+  1. **1 Subagent pro Ticket (parallel):** Für jedes `#<N>` einen eigenen `self`-Subagenten starten (kein
+     Sammel-Branch).
+  2. **1 Worktree pro Ticket:** Jeder Subagent legt seinen eigenen isolierten Worktree
+     `.worktrees/feature-<N>` (Branch `feature/<N>-<slug>` ab `origin/dev`) an und arbeitet strikt darin.
+  3. **1 PR pro Ticket:** Jeder Subagent führt §2–§5 eigenständig aus (Gates, Commit, Push,
+     `gh pr create --base dev`, `gh pr checks <PR> --watch` im Hintergrund, Fix bei roter CI/Konflikten) und
+     wartet bis zum durchgewinkten/gemergten PR.
+  4. **Einzel-Abschluss (§6):** Sobald ein PR gemergt ist, schließt der aufrufende Agent genau dieses Ticket
+     (`gh issue close <N>`) und entfernt `.worktrees/feature-<N>` + Branch.
 - **Sandbox, Auto-Approval & Nightly-`PATH`:** Nur schreibende `git`-Befehle und `gh` mit
   `BypassSandbox: true` — strikt als **getrennte Einzelbefehle** (keine `&&`/`;`-Kette, keine Backticks oder
   `$(...)` in doppelten Anführungszeichen), damit Prefix-Auto-Approval im Subagenten greift. Alle

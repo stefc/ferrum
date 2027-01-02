@@ -7,7 +7,7 @@ description: >-
   Intel-HDA/MacBook audio quirks (`A1181`..`A1502`), GOP bootscreen/`boot.log`/
   `<MODELL>-hardware.yaml`, stack & call-chain checks, Ed25519 `FRLZ4K v2` tamper tests,
   dual-partition `FAT32`+`exFAT` USB tests, Core-2-Duo ISA audits, `make test-qemu-smoke`
-  (`-smp 1` & `-smp 2`), OR finishing/closing out a milestone via `Claude Sonnet (Low)`
+  (`-smp 1` & `-smp 2`), OR finishing/closing out a milestone via `Gemini 4 Neon (Medium)`
   (`/qa`, `/ferrum-milestone-closeout`, Top-5 Tech Debt issues,
   `docs/report/milestone-<N>-abschlussbericht.md`, `docs/topics/vX.Y.Z.md`,
   `docs/roadmap.md`, GitHub milestone close, green CI on `dev`, and handoff to `devop`).
@@ -20,13 +20,17 @@ Zentrales Runbook für **Verifikation & Milestone-Abschluss** in `stefc/ferrum`:
   Audio-, Image- und QEMU-Checks (ergänzt den globalen Host-Skill `rust-uefi-qemu-testing` für
   Rust-Nightly-`PATH`, QEMU-`vvfat`, CachyOS-OVMF-Pfade und `pflash`-`readonly=on`).
 - **Teil B (§9–§15): Milestone-Abschluss (`Closeout`, ehem. `ferrum-milestone-closeout`)** — verbindlicher
-  Abschluss eines Milestones (`M8+`) auf `dev` durch `Claude Sonnet (Low)` inkl. Top-5-Tech-Debt-Issues,
+  Abschluss eines Milestones (`M8+`) auf `dev` durch `Gemini 4 Neon (Medium)` inkl. Top-5-Tech-Debt-Issues,
   Abschlussbericht, `docs/topics/vX.Y.Z.md`, `docs/roadmap.md`, GitHub-Milestone-Abschluss, grünem `dev`-CI
   und Übergabe an `devop`.
 
 ---
 
 # Teil A: Build-, Image- & QEMU/OVMF-Verifikation
+
+**Modellwahl für mechanische Gate-Läufe:** Das Ausführen und Zusammenfassen fester Befehle (`make
+check/test/clippy`, `check-stack-sizes.py`, `check-driver-isolation.py`, `verify-ferrum.py`,
+`smoke-test-qemu.py`) bevorzugt an einen Subagenten mit **`Gemini Helium (Low)`** auslagern.
 
 ## 1. FerrumOS-Build- & Target-Fallen
 
@@ -228,13 +232,13 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.yaml | head -n 40
 Verbindliche Checkliste, um einen FerrumOS-Milestone auf `dev` vollständig, ehrlich verifiziert und
 dokumentiert abzuschließen, bevor das GitHub-Release über `devop` erfolgt.
 
-## 9. Delegation (verbindlich `Claude Sonnet (Low)`)
+## 9. Delegation (verbindlich `Gemini 4 Neon (Medium)`)
 
-Der Milestone-Closeout läuft **immer** in einem Subagenten mit **`Claude Sonnet (Low)`**, nie direkt im
-Hauptagenten:
+Der Milestone-Closeout läuft **immer** in einem Subagenten mit **`Gemini 4 Neon (Medium)`**, nie direkt im
+Hauptagenten *(Fallback ohne `Neon`: `Gemini Helium (High)`; keine Claude-Modelle verwenden)*:
 
-1. Per `invoke_subagent` (`TypeName: "self"`, `Model: "Claude Sonnet (Low)"` bzw. `"inherit"`, falls die
-   Session bereits auf Claude Sonnet (Low) steht) starten; fehlt das Modell, kurz beim Nutzer nachfragen.
+1. Per `invoke_subagent` (`TypeName: "self"`, `Model: "Gemini 4 Neon (Medium)"` bzw. `"inherit"`, falls die
+   Session bereits auf Gemini 4 Neon (Medium) steht) starten; fehlt das Modell, kurz beim Nutzer nachfragen.
 2. Der Subagent führt §10–§15 auf `dev` aus (`rust-analyzer`: `rust_ferrum_audit`, `rust_file_outline`,
    `rust_find_usages`; bei `60-s`-Permission-Timeout sofort Fallback auf `rg -n` + `read_file`-Fenster) und
    meldet Abschlussbericht, Commit-Hash, CI- und Milestone-Status per `send_message`.

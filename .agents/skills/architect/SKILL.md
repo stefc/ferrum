@@ -2,7 +2,7 @@
 name: architect
 description: >-
   Use this skill when the user invokes `/architect` (or `/refine`), asks to refine/plan open
-  GitHub issues labeled `ready` in `stefc/ferrum` (delegating to Gemini Helium scaled by
+  GitHub issues labeled `ready` in `stefc/ferrum` (delegating to Gemini Helium / Neon scaled by
   Effort, writing a 4-sentence summary + full phased plan to the issue without modifying repo
   files, removing `ready` and adding `refined`), OR asks to audit technical debt (`[TD]`/`[PERF]`/`[UX]`)
   against GitHub issues in `stefc/ferrum`, format linked planning GitHub issues, or propose OS
@@ -54,7 +54,8 @@ Repo-Dateien** vorgenommen. Der Plan wird ausschließlich an das jeweilige GitHu
 
 Stelle dem Nutzer die gefundenen `ready`-Issues kompakt als **Mehrfachauswahl-Checkbox-Liste** über
 `ask_question` (`is_multi_select: true`) vor — pro Eintrag mit `#<Nr>`, `Priority`, `Effort`, gewähltem
-Helium-Modell und Titel (z. B. `#76 [Medium/Low · Helium (Low)] ipcbench-Ausgabe modernisieren`). Bei sehr
+Helium-/Neon-Modell und Titel (z. B. `#76 [Medium/Low · Helium (Low)] ipcbench-Ausgabe modernisieren`). Bei
+sehr
 vielen offenen `ready`-Issues (z. B. > 20) sortiere die neuesten bzw. höchstpriorisierten zuerst oder frage
 in übersichtlichen Blöcken. Beginne erst nach der Auswahl mit der Planung.
 
@@ -62,7 +63,7 @@ in übersichtlichen Blöcken. Beginne erst nach der Auswahl mit der Planung.
 Tickets, die bereits `refined` oder `planned` sind, nicht überschreiben, sondern melden, und nur die
 verbleibenden `ready`-Tickets ohne erneute Rückfrage planen.)*
 
-## 3. Planung per Gemini-Helium-Subagent (Effort-Mapping)
+## 3. Planung per Subagent (Effort-Mapping, keine Claude-Modelle)
 
 Definiere einmalig pro `/architect`-Session über `define_subagent` einen dedizierten, strikt lesenden
 Analyse-Subagenten mit MCP-Zugriff:
@@ -78,7 +79,7 @@ Für jedes vom Nutzer bestätigte Ticket wird anschließend `invoke_subagent` mi
 | :--- | :--- |
 | `Low` / `effort:low` | `Gemini Helium (Low)` |
 | `Medium` / `effort:medium` | `Gemini Helium (Medium)` |
-| Alle anderen (`High`, `effort:high`, unbekannt) | `Gemini Helium (High)` |
+| Alle anderen (`High`, `effort:high`, unbekannt) | `Gemini 4 Neon (Medium)` *(Fallback ohne `Neon`: `Gemini Helium (High)`)* |
 
 **Auftrag an den Subagenten:**
 - **Token-Budget-Disziplin (MCP-First / Skeleton-Before-Body):** Nutze für Rust-Code zuerst den
@@ -130,7 +131,7 @@ Für jedes fertig geplante Ticket:
 
 ## 5. Abschlussmeldung
 
-Gib dem Nutzer eine kompakte Übersicht aller geplanten Tickets (Nummer, Titel, genutztes Helium-Modell,
+Gib dem Nutzer eine kompakte Übersicht aller geplanten Tickets (Nummer, Titel, genutztes Modell,
 Anzahl Phasen, neuer Status `refined`) sowie ggf. übersprungener Tickets.
 
 ---
@@ -140,13 +141,13 @@ Anzahl Phasen, neuer Status `refined`) sowie ggf. übersprungener Tickets.
 ## 6. Delegation, Vorbereitung & Duplikat-Abgleich
 
 Das gesamte **Read-Only-Audit (§6–§7) sowie das Ausarbeiten der Ideen (§10)** laufen verbindlich in einem
-Subagenten mit dem Modell **`Gemini Neon (Low)`**, um das Hauptagenten-Kontextfenster zu schonen:
+Subagenten mit dem Modell **`Gemini Helium (Medium)`**, um das Hauptagenten-Kontextfenster zu schonen:
 
-1. **Read-Only-Subagent definieren & starten (`Gemini Neon (Low)`):**
+1. **Read-Only-Subagent definieren & starten (`Gemini Helium (Medium)`):**
    - Falls in der aktuellen Session noch nicht geschehen, einmalig über `define_subagent` registrieren:
      `Name: "architect-rust-researcher"`, `EnableWriteTools: false`, `EnableSubagentTools: false`,
      `EnableMCPTools: true` (schaltet `rust-analyzer` und `ferrum-build-elf` frei).
-   - Per `invoke_subagent` (`TypeName: "architect-rust-researcher"`, `Model: "Gemini Neon (Low)"`) mit
+   - Per `invoke_subagent` (`TypeName: "architect-rust-researcher"`, `Model: "Gemini Helium (Medium)"`) mit
      den Prüfkriterien aus §6, §7 und §10 beauftragen; der Subagent liefert die Top 3–5 belegten
      `[TD-XX]`-Vorschläge plus jeweils 2–4 OS-Beschleunigungs- und UX-Ideen per `send_message` zurück.
    - Der Hauptagent präsentiert den Befund und übergibt freigegebene Findings an `product-owner` (§8)
@@ -197,7 +198,7 @@ Dimensionen (immer mit konkreten Dateipfaden, Zeilen/LOC oder Messwerten belegen
 ## 8. Befund-Format, Kürze-Regel & Ticket-Übergabe (GitHub zuerst)
 
 - **Alleinige Wahrheit ist GitHub:** Neue Findings werden **nicht** in lokale Backlog-Dateien geschrieben,
-  sondern nach Nutzerfreigabe über den Skill `product-owner` (Subagent `Gemini Hydrogen (Low)`) direkt als
+  sondern nach Nutzerfreigabe über den Skill `product-owner` (Subagent `Gemini Helium (Low)`) direkt als
   Issues in `stefc/ferrum` angelegt.
 - Priorisiere nach **Risiko × Hebel**:
   1. Hardware-/Daten-/Speicher-Sicherheit (`WPROT`, `VT-d`, `RW1C`, DMA-Leaks, Stack-Overflow),

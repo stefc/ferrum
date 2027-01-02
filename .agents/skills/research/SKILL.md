@@ -16,6 +16,10 @@ und die Ablage wechselseitig verlinkter GitHub-Tickets im isolierten Git-Worktre
 sobald der Nutzer einen per `/plan` entworfenen Einzel-Feature- oder Architektur-Plan freigibt,
 sofern nicht ausdrücklich die sofortige Code-Umsetzung angefordert wurde.
 
+**Modellwahl (Standard):** **`Gemini 4 Neon (Medium)`** für reguläre Cleanroom- und Feature-Konzepte; bei
+sicherheitskritischen oder tiefen Architektur-Designs **`Gemini 4 Neon (High)`** *(Fallback ohne `Neon`:
+`Gemini Helium (High)` bzw. `(Xhigh)`; keine Claude-Modelle)*.
+
 ## 1. Worktree-Isolation (`.worktrees/research`)
 
 1. **Worktree prüfen oder anlegen:**

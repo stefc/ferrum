@@ -12,6 +12,9 @@ description: >-
 Runbook, um lange USB-Stick-Debug-Schleifen auf echter MacBook-Hardware (`A1181`..`A1708`)
 bereits in der Planungs- und QEMU-Phase abzufangen.
 
+**Modellwahl (Standard):** **`Gemini 4 Neon (High)`** *(Eskalation bei harten Hardware-Fehlern ohne serielle
+Konsole: `Gemini 4 Neon (Xhigh)`; Fallback ohne `Neon`: `Gemini Helium (Xhigh)`; keine Claude-Modelle)*.
+
 ## 1. Pflicht-Checkliste in der Milestone-/Phasen-Planung (vor dem ersten Code)
 
 1. **`<MODELL>-hardware.yaml` der Ziel-MacBooks auswerten:**

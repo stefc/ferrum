@@ -16,6 +16,11 @@ Codebestand und den zukünftigen Milestones in [`docs/roadmap.md`](../../../docs
 **Alleinige Wahrheit ist immer GitHub (`stefc/ferrum`)** — es wird keine lokale Backlog-Markdown-Datei
 geführt.
 
+**Modellwahl (Standard):** GraphQL-Bestandsaufnahmen, Triage-/Label-Prüfungen, `docs/roadmap.md`-Links und
+`wrap-markdown.py`-Checks bevorzugt mit **`Gemini Helium (Low)`** (Subagent `TypeName: "self"`,
+`Model: "Gemini Helium (Low)"`). Nur für nicht-triviale Code-Prüfungen („bereits im Code gelöst?") auf
+`Gemini Helium (Medium)` hochstufen.
+
 ## 1. Bestandsaufnahme (GitHub, Code & `.worktrees/research`)
 
 Bevor Labels, Felder oder `docs/roadmap.md` angepasst werden, den vollständigen IST-Stand erheben:

@@ -5,7 +5,7 @@ description: >-
   triage, watch, prioritize work items in `stefc/ferrum`, OR prepare and kick off the next
   FerrumOS milestone (M8+): creating new GitHub issues in plain language (<= 10 sentences
   with duplicate check), triaging and watching open issues without `ready` (`Issue Type`,
-  `Priority`, `Effort` + 30-min polling via `Gemini Hydrogen (Low)`), prioritizing
+  `Priority`, `Effort` + 30-min polling via `Gemini Helium (Low)`), prioritizing
   `refined` issues by Priority/Effort quotient to label selected tickets `planned`, OR
   running milestone kickoff (`/ferrum-milestone-kickoff`: auditing `dev` readiness,
   `docs/roadmap.md`, open GitHub issues, and `<MODELL>-hardware.yaml`, drafting
@@ -18,7 +18,7 @@ description: >-
 Der PO steuert Intake, Triage, Priorisierung und Milestone-Planung für `stefc/ferrum`:
 - **Teil A (§1–§5): Backlog-Intake, Priorisierung, Triage & Watcher** — formuliert kurze GitHub-Tickets,
   klassifiziert und überwacht offene Tickets bis `ready` und priorisiert `refined`-Tickets nach `Priority /
-  Effort` als `planned` (Delegation über `Gemini Hydrogen (Low)`, ohne Code-/Repo-Edits).
+  Effort` als `planned` (Delegation über `Gemini Helium (Low)`, ohne Code-/Repo-Edits).
 - **Teil B (§6–§9): Milestone-Kickoff & Planung (`M<N>`, ehem. `ferrum-milestone-kickoff`)** — auditiert
   `dev`, Roadmap, GitHub-Backlog und `<MODELL>-hardware.yaml`, erstellt `docs/planning/M<N>.md` samt
   Phasenplänen `1..n` und Blueprint-PNG und holt vor dem ersten Code die Nutzerfreigabe ein (schreibt
@@ -55,8 +55,8 @@ Der PO steuert Intake, Triage, Priorisierung und Milestone-Planung für `stefc/f
 
 Wenn der Nutzer nach `refined`-Tickets bzw. der nächsten Einplanung fragt:
 
-1. **Subagent mit `Gemini Hydrogen (Low)` starten:**
-   - Starte einen Subagenten per `invoke_subagent` (`TypeName: "self"`, `Model: "Gemini Hydrogen (Low)"`).
+1. **Subagent mit `Gemini Helium (Low)` starten:**
+   - Starte einen Subagenten per `invoke_subagent` (`TypeName: "self"`, `Model: "Gemini Helium (Low)"`).
    - Primär MCP-Server `github` nutzen; für `issueFields` (`Priority`, `Effort`) bei Bedarf Fallback über
      `gh api graphql` (`BypassSandbox: true`). Keine Repo-Dateien ändern.
 2. **Offene `refined`-Tickets laden:**
@@ -90,7 +90,7 @@ Wenn der Nutzer nach `refined`-Tickets bzw. der nächsten Einplanung fragt:
 ## 3. Triage & Watcher-Überwachung (ehem. `github-triager-watcher`)
 
 Wenn der Nutzer Triage, Klassifizierung oder Überwachung offener Issues ohne `ready`-Label anfragt
-(bevorzugt als Subagent, z. B. `Gemini Hydrogen (Low)`, mit `EnableMCPTools: true` bzw. `TypeName: "self"`,
+(bevorzugt als Subagent, z. B. `Gemini Helium (Low)`, mit `EnableMCPTools: true` bzw. `TypeName: "self"`,
 ohne Repo-Dateien zu ändern):
 
 ### 3.1 Initialisierung & Schema
@@ -167,15 +167,15 @@ Crates/Specs):
 ## 5. Delegation (verbindlich für Teil A: §1–§3)
 
 - **Neue Tickets eintragen (Abschnitt 1):** Erfolgt **immer** über einen Subagenten mit dem Modell
-  **`Gemini Hydrogen (Low)`**, nie direkt im Hauptagenten:
-  1. Subagent per `invoke_subagent` starten (`TypeName: "self"`, `Model: "Gemini Hydrogen (Low)"`). Ist
-     `Gemini Hydrogen (Low)` nicht verfügbar, beim Nutzer nachfragen.
+  **`Gemini Helium (Low)`**, nie direkt im Hauptagenten:
+  1. Subagent per `invoke_subagent` starten (`TypeName: "self"`, `Model: "Gemini Helium (Low)"`). Ist
+     `Gemini Helium (Low)` nicht verfügbar, beim Nutzer nachfragen.
   2. Prompt enthält: Aufgabe in den Worten des Nutzers, Repo `stefc/ferrum`, Vorgaben aus Abschnitt 1
      (Duplikat-Check, einfache Sprache, max. 10 Sätze, keine eigenmächtige Triage).
   3. Der Subagent liefert nur Ticket-URL + Titel zurück; der PO gibt beides an den Nutzer weiter.
 - **`refined`-Tickets suchen, bewerten & `planned` setzen (Abschnitt 2) sowie Triage & Watcher (Abschnitt
   3):**
-  Erfolgt **immer** über einen Subagenten mit dem Modell **`Gemini Hydrogen (Low)`**.
+  Erfolgt **immer** über einen Subagenten mit dem Modell **`Gemini Helium (Low)`**.
 
 ---
 
@@ -183,6 +183,9 @@ Crates/Specs):
 
 Strukturierter Start-Workflow für den nächsten FerrumOS-Milestone auf `dev`. Schließt nahtlos an `devop`
 an und bereitet die Umsetzung (`developer` Modus B, inkl. `ferrum-hardware-bringup`) vor.
+
+**Modellwahl (Standard Teil B):** **`Gemini 4 Neon (Medium)`** *(Fallback ohne `Neon`: `Gemini Helium
+(High)`; keine Claude-Modelle)* für Hardware-/Feature-Flag-Matrix und konfliktfreie Worktree-Schnitte.
 
 ## 6. Ausgangsstand & Scope-Audit
 
