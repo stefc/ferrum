@@ -171,7 +171,9 @@ ferrum/
 │   └── ...                          # Key-Hilfsskripte, USB-Mount-Helfer & Font-/FGF-Generatoren
 ├── targets/                         # Custom-JSON-Targets (UEFI SSE2/AVX, Bare-Metal core2/ivy/broadwell)
 ├── tools/
-│   └── audio-ddsp/                  # Python-DSP-Optimierung & Rust-Codegen für Boot-Chime-Synth
+│   ├── audio-ddsp/                  # Python-DSP-Optimierung & Rust-Codegen für Boot-Chime-Synth
+│   ├── ferrum-build-elf/            # Standalone-MCP-Server für Cargo-Gates & ELF/PE-Analysen
+│   └── rust-analyzer/               # Standalone-Rust-AST-MCP-Server (tree-sitter-rust)
 ├── .github/                         # CI-/Release-Workflows & Issue-Templates
 ├── AGENTS.md                        # Projektregeln, Sicherheitsleitplanken & Build-Invarianten
 ├── Cargo.toml                       # Cargo-Workspace (10 Crates)
@@ -480,6 +482,9 @@ Standard-MCP-Server in `~/.gemini/antigravity/mcp_config.json` hinterlegen:
 - **Voraussetzungen:** `uv` (`uvx`) für `mcp-server-git`, `node`/`npx` für
   `@modelcontextprotocol/server-github` sowie ein GitHub Personal Access Token (`repo`-Scope; alternativ
   Ausgabe von `gh auth token`).
+- **Lokale FerrumOS-MCP-Server:** Die nativen Rust-MCP-Server `tools/ferrum-build-elf/` und
+  [`tools/rust-analyzer/README.md`](tools/rust-analyzer/README.md) (`ferrum-rust-analyzer`) lassen sich
+  gemeinsam über `make mcp-tools` bauen und direkt in `mcp_config.json` einbinden.
 
 ## Installation CachyOs 
 
