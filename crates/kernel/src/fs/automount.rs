@@ -18,6 +18,8 @@ pub enum EspMatchTier {
     RemovableGenericBoot = 2,
     /// Stufe 1 (exakter MacBook-Test-Stick): `removable` + (`LABEL == FERRUMOS` oder `/FERRUM.TXT`).
     RemovableFerrumOs = 3,
+    /// Höchste Priorität: exakte `UniquePartitionGUID` der vom UEFI-Bootloader gestarteten ESP.
+    ExactBootGuid = 4,
 }
 
 /// Reine Bewertungsfunktion für die 3-stufige Boot-ESP-Auswahl (Host-unit-testbar).
@@ -71,10 +73,11 @@ mod tests {
             classify_esp_candidate(true, "NO NAME", false, true),
             Some(EspMatchTier::RemovableGenericBoot)
         );
-        // Echter FerrumOS-USB-Stick: Stufe 1 (höchste Priorität)
+        // Echter FerrumOS-USB-Stick: Stufe 1 (höchste Fallback-Priorität)
         assert_eq!(
             classify_esp_candidate(true, "FERRUMOS", true, true),
             Some(EspMatchTier::RemovableFerrumOs)
         );
+        assert!(EspMatchTier::ExactBootGuid > EspMatchTier::RemovableFerrumOs);
     }
 }

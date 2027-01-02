@@ -1,20 +1,32 @@
 ---
 name: qa
 description: >-
-  Use this skill when building, verifying, or QEMU/OVMF-testing FerrumOS specifically:
-  dual-EFI/kernel builds (`kernel.ld` rebuilds, host clippy `--lib`), GPT/FAT32 images
-  (`scripts/make-usb-img.sh`, `.VolumeIcon.icns`, `.disk_label*`), Intel-HDA/MacBook audio
-  quirks (`A1181`..`A1502`), GOP bootscreen/`boot.log`/`<MODELL>-hardware.yaml`, stack &
-  call-chain checks, Ed25519 `FRLZ4K v2` tamper tests, dual-partition `FAT32`+`exFAT` USB
-  tests, Core-2-Duo ISA audits, and `make test-qemu-smoke` (`-smp 1` & `-smp 2`).
+  Use this skill when building, verifying, QEMU/OVMF-testing, or closing out a FerrumOS
+  milestone (M8+): dual-EFI/kernel builds (`kernel.ld` rebuilds, host clippy `--lib`),
+  GPT/FAT32 images (`scripts/make-usb-img.sh`, `.VolumeIcon.icns`, `.disk_label*`),
+  Intel-HDA/MacBook audio quirks (`A1181`..`A1502`), GOP bootscreen/`boot.log`/
+  `<MODELL>-hardware.yaml`, stack & call-chain checks, Ed25519 `FRLZ4K v2` tamper tests,
+  dual-partition `FAT32`+`exFAT` USB tests, Core-2-Duo ISA audits, `make test-qemu-smoke`
+  (`-smp 1` & `-smp 2`), OR finishing/closing out a milestone via `Claude Sonnet (Low)`
+  (`/qa`, `/ferrum-milestone-closeout`, Top-5 Tech Debt issues,
+  `docs/report/milestone-<N>-abschlussbericht.md`, `docs/topics/vX.Y.Z.md`,
+  `docs/roadmap.md`, GitHub milestone close, green CI on `dev`, and handoff to `devop`).
 ---
 
-# FerrumOS Build-, Image- & QEMU/OVMF-Verifikation
+# FerrumOS Qualitätssicherung, QEMU-Tests & Milestone-Closeout (`qa`)
 
-Projektspezifisches Runbook für FerrumOS. Die generischen Host-/Sandbox-Schritte
-(Rust-Nightly-`PATH` ohne Rustup-Proxy, QEMU-`vvfat`-Workaround, CachyOS-OVMF-Pfade,
-`readonly=on` nur auf `pflash`, generische KVM-/Monitor-/WAV-Rezepte) stehen im globalen
-Skill `rust-uefi-qemu-testing`.
+Zentrales Runbook für **Verifikation & Milestone-Abschluss** in `stefc/ferrum`:
+- **Teil A (§1–§8): Build-, Image- & QEMU/OVMF-Verifikation** — projektspezifische Build-, Stack-, ISA-,
+  Audio-, Image- und QEMU-Checks (ergänzt den globalen Host-Skill `rust-uefi-qemu-testing` für
+  Rust-Nightly-`PATH`, QEMU-`vvfat`, CachyOS-OVMF-Pfade und `pflash`-`readonly=on`).
+- **Teil B (§9–§15): Milestone-Abschluss (`Closeout`, ehem. `ferrum-milestone-closeout`)** — verbindlicher
+  Abschluss eines Milestones (`M8+`) auf `dev` durch `Claude Sonnet (Low)` inkl. Top-5-Tech-Debt-Issues,
+  Abschlussbericht, `docs/topics/vX.Y.Z.md`, `docs/roadmap.md`, GitHub-Milestone-Abschluss, grünem `dev`-CI
+  und Übergabe an `devop`.
+
+---
+
+# Teil A: Build-, Image- & QEMU/OVMF-Verifikation
 
 ## 1. FerrumOS-Build- & Target-Fallen
 
@@ -206,3 +218,113 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.yaml | head -n 40
   Benchmark-Kommando (`bootchart`, `ipcbench`, `run schedtest`, `faulttest`, …) sowie jeder neue
   Pool-/Eviction-Pfad (`shrink_parked_oom` → Spawn → Exit) muss mindestens einmal im
   automatisierten QEMU-Lauf ausgeführt werden (verhindert stille Regressionen wie `#18`).
+
+---
+
+# Teil B: Milestone-Abschluss (`Closeout`, ehem. `ferrum-milestone-closeout`)
+
+Verbindliche Checkliste, um einen FerrumOS-Milestone auf `dev` vollständig, ehrlich verifiziert und
+dokumentiert abzuschließen, bevor das GitHub-Release über `devop` erfolgt.
+
+## 9. Delegation (verbindlich `Claude Sonnet (Low)`)
+
+Der Milestone-Closeout läuft **immer** in einem Subagenten mit **`Claude Sonnet (Low)`**, nie direkt im
+Hauptagenten:
+
+1. Per `invoke_subagent` (`TypeName: "self"`, `Model: "Claude Sonnet (Low)"` bzw. `"inherit"`, falls die
+   Session bereits auf Claude Sonnet (Low) steht) starten; fehlt das Modell, kurz beim Nutzer nachfragen.
+2. Der Subagent führt §10–§15 auf `dev` aus (`rust-analyzer`: `rust_ferrum_audit`, `rust_file_outline`,
+   `rust_find_usages`; bei `60-s`-Permission-Timeout sofort Fallback auf `rg -n` + `read_file`-Fenster) und
+   meldet Abschlussbericht, Commit-Hash, CI- und Milestone-Status per `send_message`.
+
+## 10. Verifikations-Gates & ehrlicher Hardware-Status auf `dev`
+
+Alle Gates aus Teil A (§1–§8; bevorzugt per MCP `ferrum-build-elf`: `cargo_gate`, `elf_stack_audit`,
+`elf_isa_and_irq_audit`, sonst CLI/Scripts) müssen auf `dev` **grün** sein:
+
+1. **Basis-Matrix:** `make check`, `make test` und `make clippy` (inkl. `cargo clippy -p ferrum-kernel --lib --
+   -D warnings`, `0` Warnungen).
+2. **Release, Stack, ISA & Isolation:** `make image-release` (`BOOTX64.EFI`/`BOOTIA32.EFI`,
+   `kernel.a1181`..`a1502`, `check-stack-sizes.py`), `0` AVX/VEX/SSE4.1 in `BOOTIA32.EFI` + `kernel.a1181`,
+   `python3 scripts/check-driver-isolation.py --strict` (`total_ring0_hal_symbols = 0` auf allen 4 Kerneln)
+   und `scripts/verify-ferrum.py` auf `target/ferrumos.img`.
+3. **QEMU/OVMF-End-to-End:** Kopie von `target/ferrumos.img` in QEMU/OVMF-KVM mit aktiven
+   Milestone-Geräten booten → sauber ins HUD, `RWX = 0`, keine Debug-Overlays, neue Befehle OK.
+4. **Ehrliche Hardware-Status-Aufnahme (`A1181`..`A1502`):**
+   - Pro Zielgerät (**A1181**, **A1278**, **A1425**, **A1502**) exakt belegen, was auf echter Hardware
+     lief und was offen bleibt (niemals ungeprüft abhaken).
+   - Steckt der `FERRUMOS`-Stick: **Partition 1** (`FAT32`: `*-boot.log`, `*-hardware.yaml`) **und**
+     **Partition 2** (`exFAT` `FERRUM-DATA`: `*.bootchart.txt`, `*.ipcbench.txt`) rein lesend
+     (`udisksctl mount -o ro -b /dev/sdX1` bzw. `sdX2`, getrennte Aufrufe mit `BypassSandbox: true`) prüfen,
+     über alle 4 MacBooks auf Ausreißer vergleichen und in `docs/audio-benchmarks.md` + Abschlussbericht
+     festhalten.
+   - **Stick vor Commit/Abschluss immer aushängen:** `sync` und `udisksctl unmount -b <dev>` für **alle**
+     gemounteten Partitionen (`sdX1`, `sdX2`), auch wenn bereits vorab gemountet.
+
+## 11. Abschlussbericht anlegen (`docs/report/milestone-<N>-abschlussbericht.md`)
+
+Erstelle `docs/report/milestone-<N>-abschlussbericht.md` auf Deutsch im etablierten Projektformat
+(Referenz: `docs/report/milestone-7-abschlussbericht.md`):
+
+- **Kopfblock:** Datum, Build-Ziele (Dual-EFI + 4× LZ4-Kernel), `BootInfo`-ABI-Version, Gesamtstatus (inkl.
+  ehrlicher Angabe zu QEMU vs. echter Hardware).
+- **§1 Testzusammenfassung:** Tabelle mit Testprofil/Gerät, Hardware-/QEMU-Topologie, geprüften Schwerpunkten
+  und Ergebnis (`OK` / `Offen`).
+- **§2 Erreichte Ergebnisse:** Geordnet nach den Phasen von `docs/planning/M<N>.md`, inkl. konkreter
+  Dateipfade/Crates, wichtiger Hardware-Fixes und integrierter Tickets.
+- **§3 Durchgeführte Verifikationen:** Konkrete Liste aller tatsächlich gelaufenen Befehle und Gates.
+- **§4 Offene Punkte, Top-5-Tech-Debts & Ausblick:** Ehrliche Follow-ups/Risiken, Verweis auf die neu
+  angelegten Top-5-Tech-Debt-Issues auf GitHub und kurzer Ausblick auf Milestone `M<N+1>`.
+
+## 12. Top-5-Tech-Debt-Audit & GitHub-Issue-Hygiene
+
+Nach Abschluss der Implementierung gezielt den Codebestand des Milestones (`git diff` seit dem letzten
+Release, neu entstandene Workarounds, `TODO`/`FIXME`, Stack-Spitzenwerte, Code-Duplikate, fehlende
+Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulden prüfen:
+
+1. **Top 5 Tech Debts identifizieren & priorisieren:** Genau die **5 wirkungsvollsten / riskantesten**
+   offenen Tech Debts auswählen (mit Begründung, betroffenen Dateien/Crates und Nutzen/Risiko).
+2. **Direkt auf GitHub als Issue (`Technical Debt`) anlegen:** Vorab Duplikat-Check auf GitHub durchführen
+   (GitHub ist die einzige Wahrheit — keine lokale Backlog-Datei pflegen), per `gh issue create -R
+   stefc/ferrum --body-file <tmp>` (`BypassSandbox: true`) anlegen und per GraphQL `updateIssue` direkt den
+   **Issue Type `Technical Debt`** (`IT_kwDOAAcXOM44BiIM`) setzen.
+3. **Milestone-Issues auf GitHub abgleichen:** Prüfen, ob umgesetzte Issues sauber geschlossen bzw. restliche
+   offene Folgepunkte transparent auf GitHub vermerkt sind (niemals Hardware-Tests ungeprüft abhaken).
+
+## 13. Projekt-Doku, GitHub-Milestone & Drei Top-Schwerpunkte (`docs/topics/vX.Y.Z.md`)
+
+1. **`docs/roadmap.md` aktualisieren:** Übersichtstabelle (`✅` nur bei erfülltem Milestone-Ziel) + knappe
+   Zusammenfassung; im Sprint-Abschnitt erledigte Punkte abhaken (`[x]`), offene Hardware-/Follow-up-Punkte
+   ehrlich offen lassen (`[ ]`) und `docs/report/milestone-<N>-abschlussbericht.md` verlinken.
+2. **GitHub-Milestone mit heutigem Enddatum schließen:** Per `gh api repos/stefc/ferrum/milestones/<M_NR> -X
+   PATCH` (`BypassSandbox: true`) auf das **heutige Datum** (`due_on: "<YYYY-MM-DD>T00:00:00Z"`) sowie
+   `state: "closed"` setzen (Enddatum ggf. auch in der Milestone-Beschreibung ergänzen).
+3. **Begleit-Doku prüfen:** `docs/audio-benchmarks.md`, `AGENTS.md`, `ferrum-hardware-bringup/SKILL.md` und
+   `README.md` bei Bedarf ohne lokale Benutzerpfade nachführen.
+4. **Drei Top-Schwerpunkte (`docs/topics/vX.Y.Z.md`, Referenz `docs/topics/v0.5.0.md`):**
+   - **Kopfblock:** Navigationszeile zu vorherigen `docs/topics/v*.md`, Referenz-Branch (`dev` bzw.
+     `release/vX.Y.Z` samt Commit-Hash und Diff-Stat) sowie Leitmotiv.
+   - **Genau drei Themen (`## Thema 1` bis `## Thema 3`):** jeweils (1) Technischer Kontext &
+     Architekturentscheidung, (2) Original-Codeschnipsel direkt aus dem Repo mit Dateipfad und Zeilenangabe
+     (keine erfundenen Beispiele, keine `/home/...`-Pfade), (3) kurze Erläuterung der Mechanik/Invariante.
+
+## 14. Arbeitsbaum-Hygiene, Commit & grünes CI-Gate auf `dev`
+
+1. `git status`, `git diff --stat` und Markdown prüfen: keine Build-Artefakte (`target/`, `dist/`, `*.efi`,
+   `*.img`, `*.icns`), keine `/home/...`-Pfade, keine vergessenen Debug-Logs; alle neuen/bearbeiteten
+   Markdown-Dokumente (`docs/report/milestone-<N>-abschlussbericht.md`, `docs/topics/vX.Y.Z.md`,
+   `docs/roadmap.md`) per `python3 scripts/wrap-markdown.py -w 110 <pfade>` umbrechen und `--check` bestehen.
+2. Gezielt stagen (`git add <pfade>`, niemals `git add -A`), auf `dev` committen (`docs(m<N>):
+   Milestone-<N>-Abschlussbericht und Roadmap-Update`) und nach `origin/dev` pushen — `git add`, `git
+   commit` und `git push` strikt als **getrennte Einzelbefehle** (`BypassSandbox: true`).
+3. **Pflicht-Gate: CI auf `dev` muss grün sein:** Nach dem Push `CI` (`.github/workflows/ci.yml`) abwarten
+   (`gh run list --branch dev --workflow CI --limit 5 --json databaseId,...`, danach `gh run watch <run-id>
+   --exit-status` mit `BypassSandbox: true`). Bei roter CI zuerst auf `dev` beheben, pushen und erneut grün
+   verifizieren.
+
+## 15. Übergang zum Release
+
+- Erst mit Abschluss-Commit **und** nachweislich grünem CI-Lauf auf `dev` ist der Milestone abgeschlossen.
+- **Nicht eigenmächtig zum nächsten Milestone springen.**
+- Auf Nutzerwunsch zum GitHub-Release (`v0.<N>.0`) nahtlos an den Skill `devop` übergeben (`dev` → `main` →
+  `release/vX.Y` → QEMU-Screenshot → Versions- & Icon-Bump auf `dev`).

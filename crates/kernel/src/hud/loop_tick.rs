@@ -281,6 +281,8 @@ fn step_settled_hud_and_shell(
             crate::sched::KernelJob::UsbHotplugCheck => {
                 if drivers::usb::check_root_hotplug_nonblocking(&mut rt.usb) {
                     let total = drivers::usb::rescan_ports(&mut rt.usb, plat);
+                    // Rescan verwirft den HID-Zustand: gehaltene Tasten erhalten nie ein Release.
+                    rt.input.stop_repeat();
                     let detached =
                         drivers::storage::rebind_usb_bot_disks(&mut rt.storage, &mut rt.usb, plat);
                     let (_um, remount_log) = dispatch::finish_usb_rescan_mounts(rt, &detached);

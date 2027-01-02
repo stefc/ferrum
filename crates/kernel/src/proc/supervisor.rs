@@ -372,6 +372,17 @@ pub fn ingest_boot_modules(boot_info: &ferrum_common::BootInfo) -> usize {
         return 0;
     }
 
+    crate::fs::record_boot_esp_hint(hdr.boot_part_guid, hdr.boot_part_start_lba);
+    if hdr.has_boot_part_guid() || hdr.boot_part_start_lba != 0 {
+        let g = hdr.boot_part_guid;
+        let msg = alloc::format!(
+            "[BOOTMOD] boot_part lba={} guid={:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}\n",
+            hdr.boot_part_start_lba,
+            g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]
+        );
+        crate::platform::serial_write_str(&msg);
+    }
+
     let count = (hdr.count as usize).min(MAX_BOOT_MODULES);
     let desc_base =
         (hdr_virt + core::mem::size_of::<BootModuleTableHeader>()) as *const BootModuleDesc;

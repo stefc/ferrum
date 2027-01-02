@@ -430,7 +430,7 @@ pub const PART_FLAG_IS_ESP: u16 = 1 << 2;
 pub const PART_FLAG_IS_FERRUM_TEST: u16 = 1 << 3;
 pub const PART_FLAG_IS_PROTECTED: u16 = 1 << 4;
 
-/// Partitions-Metadaten für `OP_BLK_PART_LIST` (`storage-drv` → `vfs-server`, `64 B`).
+/// Partitions-Metadaten für `OP_BLK_PART_LIST` (`storage-drv` → `vfs-server`, `80 B`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoragePartWire {
@@ -444,10 +444,12 @@ pub struct StoragePartWire {
     pub last_lba: u64,
     pub dev_name: [u8; 16],
     pub part_name: [u8; 16],
+    /// GPT-`UniquePartitionGUID` (Mixed-Endian wie im GPT-Header, `[0; 16]` bei Legacy-MBR).
+    pub unique_guid: [u8; 16],
 }
 
 impl StoragePartWire {
-    pub const SIZE: usize = 64;
+    pub const SIZE: usize = 80;
 
     pub fn pack_disk_id(&self) -> u32 {
         (self.disk_slot as u32) | ((self.disk_gen as u32) << 16)
@@ -469,8 +471,8 @@ impl StoragePartWire {
         crate::uabi::fixed_str_slice(&self.part_name)
     }
 
-    pub fn to_le_bytes(&self) -> [u8; 64] {
-        let mut b = [0u8; 64];
+    pub fn to_le_bytes(&self) -> [u8; 80] {
+        let mut b = [0u8; 80];
         b[0..2].copy_from_slice(&self.disk_slot.to_le_bytes());
         b[2..4].copy_from_slice(&self.disk_gen.to_le_bytes());
         b[4..6].copy_from_slice(&self.part_idx.to_le_bytes());
@@ -480,17 +482,20 @@ impl StoragePartWire {
         b[24..32].copy_from_slice(&self.last_lba.to_le_bytes());
         b[32..48].copy_from_slice(&self.dev_name);
         b[48..64].copy_from_slice(&self.part_name);
+        b[64..80].copy_from_slice(&self.unique_guid);
         b
     }
 
     pub fn from_le_bytes(b: &[u8]) -> Option<Self> {
-        if b.len() < 64 {
+        if b.len() < 80 {
             return None;
         }
         let mut dev_name = [0u8; 16];
         let mut part_name = [0u8; 16];
+        let mut unique_guid = [0u8; 16];
         dev_name.copy_from_slice(&b[32..48]);
         part_name.copy_from_slice(&b[48..64]);
+        unique_guid.copy_from_slice(&b[64..80]);
         Some(Self {
             disk_slot: u16::from_le_bytes([b[0], b[1]]),
             disk_gen: u16::from_le_bytes([b[2], b[3]]),
@@ -502,13 +507,107 @@ impl StoragePartWire {
             last_lba: u64::from_le_bytes([b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]),
             dev_name,
             part_name,
+            unique_guid,
         })
     }
 }
 
 // ---- VFS-Server (`vfs-server.elf`, 0 Hardware-Capabilities!) ----
 
-/// `words[0] == 0`: Mounts zurücksetzen; `words[0] == 1`: bestehende Mounts bewahren und fehlende Boot-Mounts nachziehen.
+/// Steuerflag für [`OP_VFS_SRV_AUTOMOUNT`] (`words[0]` Bit 0): bestehende Mounts bewahren
+/// (`clear_existing = false`), kompatibel zum Legacy-Wert `words[0] == 1`.
+pub const AUTOMOUNT_FLAG_PRESERVE_EXISTING: u64 = 1 << 0;
+/// Steuerflag für [`OP_VFS_SRV_AUTOMOUNT`] (`words[0]` Bit 1): `words[1..=2]` enthalten die
+/// 16-Byte-GPT-`UniquePartitionGUID` der tatsächlich gebooteten ESP.
+pub const AUTOMOUNT_FLAG_HAS_BOOT_GUID: u64 = 1 << 1;
+/// Steuerflag für [`OP_VFS_SRV_AUTOMOUNT`] (`words[0]` Bit 2): `words[3]` enthält die
+/// GPT-Start-LBA der tatsächlich gebooteten ESP als Fallback-Hinweis.
+pub const AUTOMOUNT_FLAG_HAS_BOOT_START_LBA: u64 = 1 << 2;
+
+/// Abwärtskompatibles Register-Paket für [`OP_VFS_SRV_AUTOMOUNT`] (`words[0..5]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VfsAutomountReq {
+    pub clear_existing: bool,
+    pub boot_part_guid: Option<[u8; 16]>,
+    pub boot_part_start_lba: Option<u64>,
+}
+
+impl VfsAutomountReq {
+    /// Kodiert alle Flags sowie den optionalen GUID-/Start-LBA-Hint in `words[0..5]`.
+    pub const fn to_words(self) -> [u64; 5] {
+        let mut flags = if self.clear_existing {
+            0
+        } else {
+            AUTOMOUNT_FLAG_PRESERVE_EXISTING
+        };
+        let (w1, w2) = match self.boot_part_guid {
+            Some(g)
+                if (g[0]
+                    | g[1]
+                    | g[2]
+                    | g[3]
+                    | g[4]
+                    | g[5]
+                    | g[6]
+                    | g[7]
+                    | g[8]
+                    | g[9]
+                    | g[10]
+                    | g[11]
+                    | g[12]
+                    | g[13]
+                    | g[14]
+                    | g[15])
+                    != 0 =>
+            {
+                flags |= AUTOMOUNT_FLAG_HAS_BOOT_GUID;
+                (
+                    u64::from_le_bytes([g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]]),
+                    u64::from_le_bytes([g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]]),
+                )
+            }
+            _ => (0, 0),
+        };
+        let w3 = match self.boot_part_start_lba {
+            Some(lba) if lba != 0 => {
+                flags |= AUTOMOUNT_FLAG_HAS_BOOT_START_LBA;
+                lba
+            }
+            _ => 0,
+        };
+        [flags, w1, w2, w3, 0]
+    }
+
+    /// Dekodiert `words[0..5]` rückwärtskompatibel (inkl. Legacy `[0; 5]` und `[1, 0, 0, 0, 0]`).
+    pub const fn from_words(words: [u64; 5]) -> Self {
+        let clear_existing = (words[0] & AUTOMOUNT_FLAG_PRESERVE_EXISTING) == 0;
+        let boot_part_guid =
+            if (words[0] & AUTOMOUNT_FLAG_HAS_BOOT_GUID) != 0 && (words[1] != 0 || words[2] != 0) {
+                let lo = words[1].to_le_bytes();
+                let hi = words[2].to_le_bytes();
+                Some([
+                    lo[0], lo[1], lo[2], lo[3], lo[4], lo[5], lo[6], lo[7], hi[0], hi[1], hi[2],
+                    hi[3], hi[4], hi[5], hi[6], hi[7],
+                ])
+            } else {
+                None
+            };
+        let boot_part_start_lba =
+            if (words[0] & AUTOMOUNT_FLAG_HAS_BOOT_START_LBA) != 0 && words[3] != 0 {
+                Some(words[3])
+            } else {
+                None
+            };
+        Self {
+            clear_existing,
+            boot_part_guid,
+            boot_part_start_lba,
+        }
+    }
+}
+
+/// `words[0]` Bit 0 (`0`): Mounts zurücksetzen; Bit 0 (`1`): bestehende Mounts bewahren.
+/// Optionale Bits `1..=2` + `words[1..=3]` übergeben Boot-ESP-GUID und Start-LBA ([`VfsAutomountReq`]).
 pub const OP_VFS_SRV_AUTOMOUNT: u16 = 0x0030;
 pub const OP_VFS_SRV_STAT: u16 = 0x0031;
 pub const OP_VFS_SRV_READDIR: u16 = 0x0032;
@@ -544,12 +643,111 @@ pub const VFS_ERR_WRITE_PROTECTED: u64 = 12;
 const _: () = {
     assert!(core::mem::size_of::<StorageCtrlSpecWire>() == StorageCtrlSpecWire::SIZE);
     assert!(core::mem::size_of::<StoragePartWire>() == StoragePartWire::SIZE);
+    assert!(core::mem::align_of::<StoragePartWire>() == 8);
+    assert!(core::mem::offset_of!(StoragePartWire, unique_guid) == 64);
+    assert!(MAX_STORAGE_PART_ENTRIES * StoragePartWire::SIZE <= crate::uabi::DRV_XFER_SHMEM_BYTES);
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn storage_part_wire_80b_layout_and_roundtrip() {
+        assert_eq!(StoragePartWire::SIZE, 80);
+        assert_eq!(size_of::<StoragePartWire>(), 80);
+        assert_eq!(align_of::<StoragePartWire>(), 8);
+        assert_eq!(offset_of!(StoragePartWire, unique_guid), 64);
+        assert!(MAX_STORAGE_PART_ENTRIES * StoragePartWire::SIZE <= 65_536);
+
+        let guid = [
+            0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E,
+            0xC9, 0x3B,
+        ];
+        let mut dev_name = [0u8; 16];
+        dev_name[..6].copy_from_slice(b"usb0p2");
+        let mut part_name = [0u8; 16];
+        part_name[..11].copy_from_slice(b"Ferrum-v014");
+
+        let part = StoragePartWire {
+            disk_slot: 1,
+            disk_gen: 3,
+            part_idx: 1,
+            flags: PART_FLAG_REMOVABLE | PART_FLAG_IS_ESP | PART_FLAG_IS_PROTECTED,
+            logical_block_size: 512,
+            _pad: 0x1234_5678,
+            first_lba: 129_024,
+            last_lba: 255_999,
+            dev_name,
+            part_name,
+            unique_guid: guid,
+        };
+        let raw = part.to_le_bytes();
+        assert_eq!(&raw[64..80], &guid);
+
+        let decoded = StoragePartWire::from_le_bytes(&raw).expect("80-B-Slice dekodierbar");
+        assert_eq!(decoded.disk_slot, 1);
+        assert_eq!(decoded.disk_gen, 3);
+        assert_eq!(decoded.part_idx, 1);
+        assert_eq!(decoded.flags, part.flags);
+        assert_eq!(decoded.logical_block_size, 512);
+        assert_eq!(decoded._pad, 0);
+        assert_eq!(decoded.first_lba, 129_024);
+        assert_eq!(decoded.last_lba, 255_999);
+        assert_eq!(decoded.dev_name_str(), "usb0p2");
+        assert_eq!(decoded.part_name_str(), "Ferrum-v014");
+        assert_eq!(decoded.unique_guid, guid);
+        assert!(StoragePartWire::from_le_bytes(&raw[..79]).is_none());
+    }
+
+    #[test]
+    fn vfs_automount_req_words_preserve_legacy_and_roundtrip_hints() {
+        // Legacy `[0; 5]` -> clear_existing = true, keine Hints
+        assert_eq!(
+            VfsAutomountReq::from_words([0; 5]),
+            VfsAutomountReq {
+                clear_existing: true,
+                boot_part_guid: None,
+                boot_part_start_lba: None,
+            }
+        );
+        // Legacy `[1, 0, 0, 0, 0]` -> clear_existing = false, keine Hints
+        assert_eq!(
+            VfsAutomountReq::from_words([1, 0, 0, 0, 0]),
+            VfsAutomountReq {
+                clear_existing: false,
+                boot_part_guid: None,
+                boot_part_start_lba: None,
+            }
+        );
+
+        let guid = [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0x10, 0x32, 0x54, 0x76, 0x98, 0xBA,
+            0xDC, 0xFE,
+        ];
+        let req = VfsAutomountReq {
+            clear_existing: false,
+            boot_part_guid: Some(guid),
+            boot_part_start_lba: Some(129_024),
+        };
+        let words = req.to_words();
+        assert_eq!(
+            words[0],
+            AUTOMOUNT_FLAG_PRESERVE_EXISTING
+                | AUTOMOUNT_FLAG_HAS_BOOT_GUID
+                | AUTOMOUNT_FLAG_HAS_BOOT_START_LBA
+        );
+        assert_eq!(VfsAutomountReq::from_words(words), req);
+
+        // Null-GUID und Start-LBA 0 werden beim Packen ignoriert.
+        let zero_req = VfsAutomountReq {
+            clear_existing: true,
+            boot_part_guid: Some([0; 16]),
+            boot_part_start_lba: Some(0),
+        };
+        assert_eq!(zero_req.to_words(), [0; 5]);
+    }
 
     #[test]
     fn usb_diag_snapshot_layout_and_wire_roundtrip() {

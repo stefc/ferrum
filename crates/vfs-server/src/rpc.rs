@@ -5,7 +5,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use ferrum_common::drv_ipc::{
-    OP_VFS_SRV_AUTOMOUNT, OP_VFS_SRV_CHECK_VALID_PATH, OP_VFS_SRV_COPY_MOVE,
+    VfsAutomountReq, OP_VFS_SRV_AUTOMOUNT, OP_VFS_SRV_CHECK_VALID_PATH, OP_VFS_SRV_COPY_MOVE,
     OP_VFS_SRV_LIST_MOUNTS, OP_VFS_SRV_MKDIR, OP_VFS_SRV_MKFS_EXFAT, OP_VFS_SRV_MOUNT,
     OP_VFS_SRV_READDIR, OP_VFS_SRV_READ_RANGE, OP_VFS_SRV_RM, OP_VFS_SRV_RMDIR, OP_VFS_SRV_STAT,
     OP_VFS_SRV_SYNC_ALL, OP_VFS_SRV_UMOUNT, OP_VFS_SRV_UNMOUNT_DISK_IDS, OP_VFS_SRV_WRITE_FILE,
@@ -68,8 +68,8 @@ pub extern "C" fn drv_main() -> ! {
                 let _ = sys_reply(msg.reply_cap, 0, [state.mounts.len() as u64, 0, 0, 0, 0]);
             }
             OP_VFS_SRV_AUTOMOUNT => {
-                let clear_existing = msg.words[0] != 1;
-                let (log, cnt) = state.mount_boot_esp_internal(clear_existing, peer_shm_ptr);
+                let req = VfsAutomountReq::from_words(msg.words);
+                let (log, cnt) = state.mount_boot_esp_with_req(req, peer_shm_ptr);
                 let n = if !xfer_ptr.is_null() {
                     let b = log.as_bytes();
                     let k = b.len().min(DRV_XFER_SHMEM_BYTES);

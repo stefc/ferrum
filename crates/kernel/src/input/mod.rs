@@ -228,6 +228,13 @@ impl InputSubsystem {
         self.led_mask != old_led_mask
     }
 
+    /// Beendet eine laufende Tastenwiederholung sofort (z. B. nach USB-Rescan, wenn die
+    /// Release-Events gehaltener Tasten verloren gegangen sind).
+    #[inline]
+    pub fn stop_repeat(&mut self) {
+        self.repeat.stop();
+    }
+
     /// Prüft die Repeat-Engine und reiht ein ggf. fälliges `Repeat`-Event in die Queue ein.
     pub fn poll_repeat(&mut self, now_ms: u64) {
         if let Some(ev) = self.repeat.poll_repeat(now_ms) {

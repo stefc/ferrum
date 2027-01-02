@@ -3,7 +3,17 @@
 //! Blockiert unabhängig von Caller-Flags und Token-Rechten Schreibzugriffe auf
 //! `EFI-System`-Partitionen (Apple-Partitionen sind für Installation/Partitionierung freigegeben).
 
-use ferrum_hal_storage::gpt::{GptDiskLayout, GUID_EFI_SYSTEM};
+use ferrum_common::drv_ipc::{
+    StoragePartWire, PART_FLAG_IS_ESP, PART_FLAG_IS_FERRUM_TEST, PART_FLAG_IS_PROTECTED,
+    PART_FLAG_REMOVABLE, PART_FLAG_RW_ALLOWED,
+};
+use ferrum_common::uabi::copy_fixed_str;
+use ferrum_hal_storage::gpt::{
+    GptDiskLayout, GptPartitionEntry, GptPartitionKind, GUID_EFI_SYSTEM,
+};
+use ferrum_hal_storage::WriteProtectPolicy;
+
+use crate::DiskId;
 
 /// Fehlercode für abgewiesene Schreibzugriffe auf schreibgeschützte Partitionen.
 pub const ERRNO_WRITE_PROTECTED: i64 = -11;
@@ -79,6 +89,64 @@ pub fn authorize_write(
         return Err(-8);
     }
     Ok(())
+}
+
+/// Baut den IPC-Wire-Eintrag [`StoragePartWire`] inkl. `unique_guid` und `WPROT`-Flags für `vfs-server.elf`.
+///
+/// `Apple-APFS`/`HFS+`/`CoreStorage`/`Boot` sowie `EFI-System` erhalten niemals `PART_FLAG_IS_FERRUM_TEST`.
+pub fn build_storage_part_wire(
+    disk_id: DiskId,
+    part_idx: u16,
+    logical_block_size: u32,
+    removable: bool,
+    dev_name: &str,
+    p: &GptPartitionEntry,
+) -> StoragePartWire {
+    let is_protected = WriteProtectPolicy::is_protected_partition_kind(p.kind)
+        || is_immutable_protected_guid(&p.type_guid);
+    let is_apple_or_esp = matches!(
+        p.kind,
+        GptPartitionKind::EfiSystem
+            | GptPartitionKind::AppleApfs
+            | GptPartitionKind::AppleHfsPlus
+            | GptPartitionKind::AppleCoreStorage
+            | GptPartitionKind::AppleBoot
+    );
+    let is_ferrum_test = !is_apple_or_esp
+        && (p.kind == GptPartitionKind::FerrumTest
+            || p.name_str() == "FERRUM-TEST"
+            || p.name_str() == "FERRUM-DATA");
+    let is_ferrum_root = !is_apple_or_esp && p.name_str().eq_ignore_ascii_case("FerrumOS");
+    let rw_allowed = !is_protected && (removable || is_ferrum_test || is_ferrum_root);
+    let mut flags = 0u16;
+    if removable {
+        flags |= PART_FLAG_REMOVABLE;
+    }
+    if rw_allowed {
+        flags |= PART_FLAG_RW_ALLOWED;
+    }
+    if p.kind == GptPartitionKind::EfiSystem {
+        flags |= PART_FLAG_IS_ESP;
+    }
+    if is_ferrum_test {
+        flags |= PART_FLAG_IS_FERRUM_TEST;
+    }
+    if is_protected {
+        flags |= PART_FLAG_IS_PROTECTED;
+    }
+    StoragePartWire {
+        disk_slot: disk_id.slot,
+        disk_gen: disk_id.generation,
+        part_idx,
+        flags,
+        logical_block_size,
+        _pad: 0,
+        first_lba: p.first_lba,
+        last_lba: p.last_lba,
+        dev_name: copy_fixed_str::<16>(dev_name),
+        part_name: copy_fixed_str::<16>(p.name_str()),
+        unique_guid: p.unique_guid,
+    }
 }
 
 #[cfg(test)]
@@ -178,5 +246,116 @@ mod tests {
         assert_eq!(authorize_install_raw_write(&layout, 133_118, 4), Ok(()));
         assert_eq!(authorize_install_raw_write(&layout, 200_000, 1), Ok(()));
         assert_eq!(authorize_install_raw_write(&layout, 0, 0), Err(-3));
+    }
+
+    #[test]
+    fn build_storage_part_wire_forwards_unique_guid_and_protects_apple_and_esp() {
+        use ferrum_hal_storage::gpt::{
+            GptPartitionEntry, GptPartitionKind, GUID_FERRUM_TEST, GUID_MICROSOFT_BASIC_DATA,
+        };
+
+        let make_entry = |kind, type_guid, unique_guid, name: &str| -> GptPartitionEntry {
+            let mut raw_name = [0u8; 36];
+            let bytes = name.as_bytes();
+            raw_name[..bytes.len()].copy_from_slice(bytes);
+            GptPartitionEntry {
+                kind,
+                type_guid,
+                unique_guid,
+                first_lba: 4096,
+                last_lba: 8191,
+                attributes: 0,
+                name: raw_name,
+                name_len: bytes.len() as u8,
+            }
+        };
+
+        let esp_guid = [0xAA; 16];
+        let esp = make_entry(
+            GptPartitionKind::EfiSystem,
+            GUID_EFI_SYSTEM,
+            esp_guid,
+            "FERRUM-DATA",
+        );
+        let esp_wire = build_storage_part_wire(
+            DiskId {
+                slot: 1,
+                generation: 2,
+            },
+            0,
+            512,
+            true,
+            "usb0p1",
+            &esp,
+        );
+        assert_eq!(esp_wire.unique_guid, esp_guid);
+        assert_ne!(esp_wire.flags & PART_FLAG_IS_ESP, 0);
+        assert_ne!(esp_wire.flags & PART_FLAG_IS_PROTECTED, 0);
+        assert_eq!(esp_wire.flags & PART_FLAG_RW_ALLOWED, 0);
+        assert_eq!(esp_wire.flags & PART_FLAG_IS_FERRUM_TEST, 0);
+
+        let apfs_guid = [0xBB; 16];
+        let apfs = make_entry(
+            GptPartitionKind::AppleApfs,
+            GUID_APPLE_APFS,
+            apfs_guid,
+            "FERRUM-DATA",
+        );
+        let apfs_wire = build_storage_part_wire(
+            DiskId {
+                slot: 0,
+                generation: 1,
+            },
+            1,
+            512,
+            false,
+            "sata0p2",
+            &apfs,
+        );
+        assert_eq!(apfs_wire.unique_guid, apfs_guid);
+        assert_eq!(apfs_wire.flags & PART_FLAG_IS_FERRUM_TEST, 0);
+        assert_eq!(apfs_wire.flags & PART_FLAG_RW_ALLOWED, 0);
+
+        let data_guid = [0xCC; 16];
+        let data = make_entry(
+            GptPartitionKind::FerrumTest,
+            GUID_FERRUM_TEST,
+            data_guid,
+            "FERRUM-DATA",
+        );
+        let data_wire = build_storage_part_wire(
+            DiskId {
+                slot: 2,
+                generation: 1,
+            },
+            2,
+            512,
+            false,
+            "sata1p3",
+            &data,
+        );
+        assert_eq!(data_wire.unique_guid, data_guid);
+        assert_ne!(data_wire.flags & PART_FLAG_IS_FERRUM_TEST, 0);
+        assert_ne!(data_wire.flags & PART_FLAG_RW_ALLOWED, 0);
+
+        let basic_data = make_entry(
+            GptPartitionKind::MicrosoftBasicData,
+            GUID_MICROSOFT_BASIC_DATA,
+            data_guid,
+            "FERRUM-DATA",
+        );
+        let basic_wire = build_storage_part_wire(
+            DiskId {
+                slot: 2,
+                generation: 1,
+            },
+            2,
+            512,
+            false,
+            "sata1p3",
+            &basic_data,
+        );
+        assert_ne!(basic_wire.flags & PART_FLAG_IS_FERRUM_TEST, 0);
+        assert_ne!(basic_wire.flags & PART_FLAG_RW_ALLOWED, 0);
     }
 }

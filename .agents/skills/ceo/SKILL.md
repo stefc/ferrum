@@ -40,7 +40,7 @@ Zeitraum) anfordert:
    - In längeren Haupt-Sessions mit mehreren geladenen Skills alle konkreten Tool-Aktionen (`gh issue
      create/edit/close`, `gh pr create/merge/watch`, `gh api graphql`, `gh release`, `git worktree
      add/remove`, `git cherry-pick`, `crates/`-Edits, `docs/planning/`, `docs/research/`, `docs/report/`,
-     `docs/backlog-plan.md`, `make test`/`clippy`/`esp-release`, `smoke-test-qemu.py`, `rsvg-convert`,
+     `make test`/`clippy`/`esp-release`, `smoke-test-qemu.py`, `rsvg-convert`,
      `udisksctl`, `schedule`, `ask_question`, `invoke_subagent`, MCP-Tool-Calls) jeweils dem **zuletzt
      geladenen Skill-Zeitfenster** zuordnen.
 3. **Gruppierung:**

@@ -151,7 +151,6 @@ ferrum/
 │           └── tty/                 # Line-Discipline, Virtuelles Terminal (VT) & Serial-Client
 ├── docs/
 │   ├── roadmap.md                   # Vollständiger Sprint- und Risikoplan (M1–M14)
-│   ├── backlog-plan.md              # Priorisierter Backlog nach Bereich ([TD]/[PERF]/[UX])
 │   ├── audio-benchmarks.md          # Reale Hardware-Messwerte & Bootcharts (A1181–A1502)
 │   ├── arch/                        # Architektur, Zielgeräte-Matrix & Memory-KPIs (inkl. PDF)
 │   ├── spec/                        # Spezifikationen (NVRAM, PROCESS_IPC, FGF, FeTerm, NETWORK)
@@ -161,6 +160,7 @@ ferrum/
 │   └── topics/                      # Release- und Themennotizen (v0.2.0 – v0.12.0)
 ├── scripts/
 │   ├── make-usb-img.sh              # Erstellt bootfähige GPT/FAT32-USB-Images (auch Multi-Target)
+│   ├── make-multi-usb-img.sh        # Multi-Image-USB-Stick mit parallelen Release-ESPs & exFAT-Datenpartition
 │   ├── update-usb-efi.sh            # Aktualisiert EFI-Binaries, Kernel & Labels auf vorhandenem USB-Stick
 │   ├── make-volume-icon.sh          # Apple-EFI-.VolumeIcon.icns-Pipeline (inkl. make-disk-label.sh)
 │   ├── pack-kernel.py               # LZ4-Kernel-Packer, Ed25519-Signierung & Verifikation (FRLZ4K v1/v2)
@@ -440,18 +440,18 @@ sudo nvram -d a4197816-64ad-4d16-b3aa-c177894e8021:BootConfig
 
 ## Agenten-Skills & Entwicklungs-Workflow
 
-Die vier Workspace-Skills unter `.agents/skills/` bilden den gesamten FerrumOS-Milestone-Lebenszyklus ab: von
-der Planung und Hardware-Vorprüfung (`ferrum-milestone-kickoff`) über die 1-Loop-Treiberentwicklung
-(`ferrum-hardware-bringup`) bis zum verifizierten Abschluss mit Abschlussbericht und Top-5-Tech-Debt-Audit
-(`ferrum-milestone-closeout`). Den Abschluss bildet `devop` für Merge nach `main`,
+Die Workspace-Skills unter `.agents/skills/` bilden den gesamten FerrumOS-Lebenszyklus ab: von
+Backlog-Triage und Milestone-Planung (`product-owner`) über die 1-Loop-Treiberentwicklung
+(`ferrum-hardware-bringup` / `developer`) bis zur QA-Verifikation und dem Milestone-Closeout mit
+Abschlussbericht und Top-5-Tech-Debt-Audit (`qa`). Den Abschluss bildet `devop` für Merge nach `main`,
 signierten CI-Release-Build, QEMU-Screenshot, USB-Stick-Sync sowie den Versions- und Icon-Bump für den
 nächsten Milestone auf `dev`.
 
 | Skill | Pfad | Zweck |
 |---|---|---|
-| **`ferrum-milestone-kickoff`** | [`.agents/skills/ferrum-milestone-kickoff/SKILL.md`](.agents/skills/ferrum-milestone-kickoff/SKILL.md) | Prüft `dev`-Stand, `docs/roadmap.md`, `docs/backlog-plan.md` und `<MODELL>-hardware.yaml`, erstellt den Phasenplan `docs/planning/M<N>.md` inkl. QEMU-Topologie und holt vor dem ersten Code die Freigabe ein. |
+| **`product-owner`** | [`.agents/skills/product-owner/SKILL.md`](.agents/skills/product-owner/SKILL.md) | Erfasst/triagiert GitHub-Tickets (`stefc/ferrum`), priorisiert `refined` → `planned` und führt den Milestone-Kickoff (`dev`-Stand, `docs/roadmap.md`, `<MODELL>-hardware.yaml`, Phasenplan `docs/planning/M<N>.md` inkl. QEMU-Topologie & Freigabe) aus. |
 | **`ferrum-hardware-bringup`** | [`.agents/skills/ferrum-hardware-bringup/SKILL.md`](.agents/skills/ferrum-hardware-bringup/SKILL.md) | 1-Loop-Methodik für PCI/MMIO/DMA-Treiber: `AC64`/Cacheline- & `RW1C`-Checkliste, aktive QEMU-Geräte an jedem Controller, On-Screen-Flight-Recorder (First-Error-Freeze + 120-Zeichen-Zeile) und verifizierter `FERRUMOS`-USB-Deploy. |
-| **`ferrum-milestone-closeout`** | [`.agents/skills/ferrum-milestone-closeout/SKILL.md`](.agents/skills/ferrum-milestone-closeout/SKILL.md) | Führt alle Qualitäts-, Stack-, ISA- und QEMU-Gates aus, erstellt `docs/report/milestone-<N>-abschlussbericht.md`, trägt die **Top 5 Tech Debts** in `docs/backlog-plan.md` ein, aktualisiert `docs/roadmap.md` und committet sauber auf `dev`. |
+| **`qa`** | [`.agents/skills/qa/SKILL.md`](.agents/skills/qa/SKILL.md) | Führt alle Qualitäts-, Stack-, ISA- und QEMU-Gates aus und übernimmt den Milestone-Closeout (`Claude Sonnet (Low)`: `docs/report/milestone-<N>-abschlussbericht.md`, Top-5-Tech-Debt-Issues auf GitHub, `docs/roadmap.md`, `dev`-CI-Gate). |
 | **`devop`** | [`.agents/skills/devop/SKILL.md`](.agents/skills/devop/SKILL.md) | Erstellt und mergt den PR `dev` → `main`, triggert `release/vX.Y.Z`, verifiziert signierte `FRLZ4K v2`-Assets, pflegt Release-Notes + QEMU-Screenshot, synct den `FERRUMOS`-Stick und erhöht Version sowie Icon-Farbe auf `dev`. |
 
 ### MCP-Server für `git` & `gh` (optional)

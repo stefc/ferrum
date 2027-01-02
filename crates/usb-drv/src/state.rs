@@ -136,7 +136,7 @@ impl UsbServerState {
             |p, mmio_slot, bar_phys, bar_len| {
                 p.map_and_register_mmio_bar(mmio_slot, bar_phys, bar_len)
             },
-            |p, bar_phys| p.unmap_mmio_bar(bar_phys),
+            |p, bar_phys, mmio_slot| p.unmap_mmio_bar(bar_phys, mmio_slot),
             |p| p.free_all_owned_dma(),
             |pci_slot, bdf, set_bits, clr_bits| {
                 let mut pci = UserPciBus::new(pci_slot, bdf);
@@ -207,7 +207,7 @@ impl UsbServerState {
         ack_irq: FAckIrq,
     ) where
         FMap: FnMut(&mut UserHalPlatform, u32, u64, u64) -> Option<usize>,
-        FUnmap: FnMut(&mut UserHalPlatform, u64) -> bool,
+        FUnmap: FnMut(&mut UserHalPlatform, u64, u32) -> bool,
         FFreeDma: FnMut(&mut UserHalPlatform) -> usize,
         FPciCmd: FnMut(u32, u16, u16, u16),
         FProbe: FnMut(&UsbCtrlSpecWire, u64, &mut UserHalPlatform) -> Option<ActiveHc>,
@@ -242,7 +242,7 @@ impl UsbServerState {
 
             let Some(mut hc) = probe_hc(&spec, bar_va, plat) else {
                 pci_cmd(spec.pci_cap_slot as u32, spec.bdf, 0, 0x0004);
-                let _ = unmap_bar(plat, bar_page_phys);
+                let _ = unmap_bar(plat, bar_page_phys, spec.mmio_cap_slot as u32);
                 continue;
             };
             // Root-Port-Verbindungsmaske VOR der Enumeration festhalten, damit spät
@@ -791,8 +791,8 @@ mod tests {
                         },
                     )
                 },
-                |p, phys| {
-                    p.unmap_mmio_bar_with(phys, |_, _| {
+                |p, phys, h| {
+                    p.unmap_mmio_bar_with(phys, h, |_, _| {
                         unmap_calls.set(unmap_calls.get() + 1);
                     })
                 },
@@ -868,8 +868,8 @@ mod tests {
                         },
                     )
                 },
-                |p, phys| {
-                    p.unmap_mmio_bar_with(phys, |_, _| {
+                |p, phys, h| {
+                    p.unmap_mmio_bar_with(phys, h, |_, _| {
                         unmap_calls.set(unmap_calls.get() + 1);
                     })
                 },

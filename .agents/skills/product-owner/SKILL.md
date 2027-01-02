@@ -2,18 +2,27 @@
 name: product-owner
 description: >-
   Use this skill when the user asks the Product Owner (PO) role to capture, formulate,
-  triage, watch, or prioritize work items in `stefc/ferrum`: creating new GitHub issues
-  in plain language (<= 10 sentences with duplicate check), triaging and watching open
-  issues without `ready` (`Issue Type`, `Priority`, `Effort` + 30-min polling via
-  `Gemini Hydrogen (Low)`), or prioritizing `refined` issues by Priority/Effort quotient
-  to label selected tickets `planned`.
+  triage, watch, prioritize work items in `stefc/ferrum`, OR prepare and kick off the next
+  FerrumOS milestone (M8+): creating new GitHub issues in plain language (<= 10 sentences
+  with duplicate check), triaging and watching open issues without `ready` (`Issue Type`,
+  `Priority`, `Effort` + 30-min polling via `Gemini Hydrogen (Low)`), prioritizing
+  `refined` issues by Priority/Effort quotient to label selected tickets `planned`, OR
+  running milestone kickoff (`/ferrum-milestone-kickoff`: auditing `dev` readiness,
+  `docs/roadmap.md`, open GitHub issues, and `<MODELL>-hardware.yaml`, drafting
+  `docs/planning/M<N>.md` with phased tasks, blueprint PNG, QEMU topologies, and
+  acceptance gates, and obtaining user sign-off).
 ---
 
-# Product Owner (PO)
+# Product Owner (PO) & Milestone-Kickoff (`product-owner`)
 
-Der PO nimmt Aufgaben des Nutzers entgegen, formuliert daraus klare, kurze GitHub-Tickets (`stefc/ferrum`),
-klassifiziert und überwacht offene Tickets bis `ready` und priorisiert später geplante `refined`-Tickets zur
-Umsetzung. Er implementiert nichts und ändert keine Docs/Code, außer der Nutzer fordert es.
+Der PO steuert Intake, Triage, Priorisierung und Milestone-Planung für `stefc/ferrum`:
+- **Teil A (§1–§5): Backlog-Intake, Priorisierung, Triage & Watcher** — formuliert kurze GitHub-Tickets,
+  klassifiziert und überwacht offene Tickets bis `ready` und priorisiert `refined`-Tickets nach `Priority /
+  Effort` als `planned` (Delegation über `Gemini Hydrogen (Low)`, ohne Code-/Repo-Edits).
+- **Teil B (§6–§9): Milestone-Kickoff & Planung (`M<N>`, ehem. `ferrum-milestone-kickoff`)** — auditiert
+  `dev`, Roadmap, GitHub-Backlog und `<MODELL>-hardware.yaml`, erstellt `docs/planning/M<N>.md` samt
+  Phasenplänen `1..n` und Blueprint-PNG und holt vor dem ersten Code die Nutzerfreigabe ein (schreibt
+  ausschließlich Planungsdokumente nach Freigabe, keinen Implementierungscode).
 
 ## Tool-Priorität (MCP-Server `github` zuerst)
 
@@ -26,8 +35,8 @@ Umsetzung. Er implementiert nichts und ändert keine Docs/Code, außer der Nutze
 
 ## 1. Neues Ticket eintragen
 
-1. **Duplikat-Check:** `gh issue list -R stefc/ferrum --state all --search "<Stichwort>"` sowie
-   `docs/backlog-plan.md` prüfen. Bei Treffer: bestehendes Ticket vorschlagen statt neu anlegen.
+1. **Duplikat-Check:** `gh issue list -R stefc/ferrum --state all --search "<Stichwort>"` prüfen (GitHub ist
+   die einzige Backlog-Wahrheit). Bei Treffer: bestehendes Ticket vorschlagen statt neu anlegen.
 2. **IST-Abgleich (kurz):** Betroffene Spec/Code-Stellen token-sparend über `rust_find_symbol` /
    `rust_file_outline` (MCP `rust-analyzer`) bzw. gezieltes `grep` finden, damit das Ticket korrekte
    Begriffe und Dateipfade nennt. Keine lokalen Benutzerpfade verwenden.
@@ -121,8 +130,8 @@ ohne Repo-Dateien zu ändern):
 ### 3.2 Triage-Durchlauf
 
 Filter: offene Issues **ohne** `ready`, **ohne** `refined` und **ohne** `planned` (`refined` und `planned`
-gelten als bereits triagiert). Pro Ticket fehlende Felder ergänzen (Basis: Titel, Body, ggf.
-[`docs/backlog-plan.md`](../../../docs/backlog-plan.md)):
+gelten als bereits triagiert). Pro Ticket fehlende Felder ergänzen (Basis: Titel, Body, betroffene
+Crates/Specs):
 
 1. **Issue Type** (MCP-Tool `update_issue` falls unterstützt, sonst GraphQL `updateIssue` → `issueTypeId`):
    `Bug` (Fehler/Regression), `Feature` (`[PERF-XX]`, `[UX-XX]`, neue Features), `Technical Debt` (`[TD-XX]`,
@@ -151,11 +160,11 @@ gelten als bereits triagiert). Pro Ticket fehlende Felder ergänzen (Basis: Tite
 ## 4. Weitere PO-Aufgaben
 
 - Tickets schärfen (Sätze kürzen, Abnahmekriterien ergänzen) per `gh issue edit`.
-- Backlog abgleichen: Skill `backlog-maintain`; Triage/Watcher: Abschnitt 3 dieses Skills;
-  Refinement/Planung/Tech-Debt: `architect`; Planungsdokumente mit Skizze: `research`.
+- GitHub-Backlog & Roadmap abgleichen: Skill `backlog-maintain`; Triage/Watcher: Abschnitt 3 dieses
+  Skills; Refinement/Planung/Tech-Debt: `architect`; Planungsdokumente mit Skizze: `research`.
 - Scope wahren: Nicht eigenmächtig Milestones vorziehen (`docs/roadmap.md`).
 
-## 5. Delegation (verbindlich)
+## 5. Delegation (verbindlich für Teil A: §1–§3)
 
 - **Neue Tickets eintragen (Abschnitt 1):** Erfolgt **immer** über einen Subagenten mit dem Modell
   **`Gemini Hydrogen (Low)`**, nie direkt im Hauptagenten:
@@ -167,3 +176,96 @@ gelten als bereits triagiert). Pro Ticket fehlende Felder ergänzen (Basis: Tite
 - **`refined`-Tickets suchen, bewerten & `planned` setzen (Abschnitt 2) sowie Triage & Watcher (Abschnitt
   3):**
   Erfolgt **immer** über einen Subagenten mit dem Modell **`Gemini Hydrogen (Low)`**.
+
+---
+
+# Teil B: Milestone-Kickoff & Planung (`M<N>`, ehem. `ferrum-milestone-kickoff`)
+
+Strukturierter Start-Workflow für den nächsten FerrumOS-Milestone auf `dev`. Schließt nahtlos an `devop`
+an und bereitet die Umsetzung (`developer` Modus B, inkl. `ferrum-hardware-bringup`) vor.
+
+## 6. Ausgangsstand & Scope-Audit
+
+1. **Branch & Versionsstand prüfen:** Sicherstellen, dass auf `dev` gearbeitet wird (`git status`, `git
+   branch --show-current`) und der Post-Release-Bump aus `devop` bereits erfolgt ist (`Cargo.toml` =
+   `0.<N>.0`, neue Icon-Farbe in `assets/ferrum.png`, aktualisierte `BOOT_LABEL`-Strings).
+2. **Quellen für den Milestone-Umfang lesen:**
+   - `docs/roadmap.md`: exakte Zielsetzung, Risiken und Checkliste für **Sprint `<N>` / Milestone `M<N>`**.
+   - `docs/report/milestone-<N-1>-abschlussbericht.md`: offene Follow-ups oder bekannte Einschränkungen aus
+     dem Vorgänger-Milestone prüfen.
+   - Offene GitHub-Issues in `stefc/ferrum` (Labels `planned`/`refined`/`ready`, GitHub ist die einzige
+     Backlog-Wahrheit): prüfen, ob 1–3 kleine, architektonisch passende Tickets sinnvoll mitgebündelt werden
+     können (nur nach Rücksprache mit dem Nutzer; keinen Scope-Creep erzeugen).
+3. **Scope strikt abgrenzen:** Immer nur den explizit angefragten Milestone `M<N>` planen — niemals
+   eigenmächtig Arbeit aus `M<N+1>` vorziehen.
+
+## 7. Hardware-, Sicherheits- & Architektur-Vorprüfung
+
+Vor dem Schreiben des Plans alle harten technischen Leitplanken prüfen (bei Treiber-/PCI-/DMA-Milestones
+ergänzend den Skill `ferrum-hardware-bringup` heranziehen). Nutze zur token-sparenden Code-Erhebung
+(Crate-Schnittstellen, Trait-Signaturen, ABI-Typen, Dateischnitte für die Parallelisierungs-Matrix) zuerst
+den MCP-Server `rust-analyzer` (`rust_workspace_map`, `rust_file_outline`, `rust_find_symbol`,
+`rust_find_usages`, `rust_ferrum_audit`) — bei einem `60-s`-Permission-Timeout im Subagenten sofort auf
+`rg -n` + enge `read_file`-Fenster wechseln:
+
+1. **Echte Ziel-Hardware (`<MODELL>-hardware.yaml`) auswerten:** Register-, PCI-ID-, BAR-, `MSI-X`/`MSI`- und
+   `DMAR`/`VT-d`-Werte für `A1181`, `A1278`, `A1425`, `A1502` prüfen (`VT-d_DMA_TRANSLATION_ACTIVE=1` auf
+   `A1502`!). Datenblatt-Fallen vorab identifizieren: `64-Bit`-Deskriptoren (`AC64`),
+   `64-B`-Cacheline-Alignment, `RW1C`/`RW1CS`-Statusregister, Linux-Quirks für die Ziel-PCI-IDs.
+2. **Sicherheits- & Invarianten-Check:**
+   - **Speicher-Sicherheitsregel:** Niemals ungetesteten Storage-/FS-Code gegen interne macOS-Volumes laufen
+     lassen; in QEMU ausschließlich temporäre Test-Images (`/tmp/*.raw`), auf echter Hardware nur
+     `FERRUMOS`-USB-Stick oder dedizierte Testpartition (initial Read-Only!).
+   - **Modellspezifische Cargo-Feature-Flags (`0 B` Fremd-/Altcode):** Physische Schnittstellen je Modell
+     (`A1181`–`A1708`, z. B. `A1425` 7+17-Pin SATA vs. `A1502` 12+16-Pin PCIe/NVMe) abgleichen; Treiber per
+     Feature-Flag pro `kernel.<modell>` zuschneiden (Nachweis über Symbol-Check im DoD).
+   - **Physische Adresszonen & 32-Bit-Trunkierungsschutz (`< 1 MiB` / `< 4 GiB` / `>= 4 GiB`):** Echte
+     `8/16-GiB`-MacBooks (`A1278`, `A1425`, `A1502`) belegen `ZoneNormal` (`>= 4 GiB`) sofort, während
+     Standard-QEMU (`-m 512M`) unter `4 GiB` bleibt. Jede physische Adresse für 16-Bit-Real-Mode (`< 1 MiB`,
+     z. B. `SIPI`-Trampolin `0x8000`), 32-Bit-Protected-Mode (`< 4 GiB`, z. B. Root-`PML4`/`mov cr3, eax`,
+     32-Bit-`GDT`/`IDT`, `BOOTIA32.EFI`-Handoff) oder 32-Bit-DMA-Register zwingend per `ZonePolicy::Dma32Only`
+     allozieren und durch einen Host-Unit-Test mit synthetischer `>= 0x1_0000_0000`-Adresse absichern.
+   - **ABI, Stack & ISA:** Prüfen, ob aktuelle `BootInfo`-ABI v8 (`FERRUM_BOOT_ABI_VERSION = 8`, `400 B` laut
+     `AGENTS.md`) unverändert bleibt oder ein ABI-Bump nötig ist; neuer Code bleibt aus `ferrum-boot` draußen;
+     `16-KiB`-Kernel-Stack (`<= 2.048 B`/Fn, `kernel_main <= 1.536 B`), `alloc_zeroed`-Niche-Falle bei
+     `Option<Enum>`, `A1181` Core-2-Duo-ISA (`0` AVX/SSE4.1).
+
+## 8. Implementierungsplan erstellen (`docs/planning/M<N>.md` + Einzelphasen)
+
+Lege auf Deutsch den Master-Plan `docs/planning/M<N>.md` **und** pro Phase eine eigenständige Detaildatei
+`docs/planning/M<N>-phase-<P>-<slug>.md` an (Referenz: `docs/planning/M7.md`, `M8.md`):
+
+1. **Titel & Zielsetzung:** Kurzer Rückblick (`v0.<N-1>.0`), `M<N>`-Kernziele plus abgestimmte GitHub-Pakete
+   sowie bei Treiber-Milestones eine kompakte Hardware- & Feature-Flag-Matrix (`kernel.<modell>` → aktive
+   Features und ausgeschlossene `0-B`-Module).
+2. **Leitplanken & Invarianten:** Reale Hardware-Topologie (`A1181`–`A1502`), Sicherheitsregeln,
+   ABI-/Speicher-/Stack-/ISA-Grenzen und `RW1C`/DMA-Vorgaben.
+3. **Phasenplan, Pflicht-Blueprint-PNG (`assets/m<N>-*.png`) & Einzeldateien (empfohlen: 4–6 Phasen):**
+   - Erstelle mindestens eine monochrome Blueprint-/Sequenzdiagramm-Zeichnung im Projektstil (helles
+     Punktraster-Papier `#f7f7f5`, schraffierte Schattenboxen, Phasen-Klammern links, zwei schraffierte
+     Zusammenfassungs-Karten unten, `JetBrains Mono` mit `DejaVu Sans Mono Bold` `<tspan>` für `Ϝ`, deckende
+     `#f7f7f5`-Label-Pills über gestrichelten Lifelines, via `rsvg-convert` aus `scratch/` gerendert), prüfe
+     das PNG **immer** visuell per `read_file` auf Überläufe/Randabstände und binde es direkt oben in
+     `docs/planning/M<N>.md` (`![...](../../assets/m<N>-*.png)`) ein.
+   - `M<N>.md` verlinkt alle `M<N>-phase-<P>-<slug>.md` in einer Übersichtstabelle inkl.
+     Parallelisierungs-Matrix (konfliktfreie Dateischnitte für Worktrees/Subagenten).
+   - Jede Phasen-Datei enthält: Ziel & betroffene Crates/Dateien, konkrete
+     Datenstrukturen/Traits/Shell-Befehle
+     sowie Pflicht-Unit-Tests (Parser, `RW1C`-Masken, Layout-Asserts, Fehlerfälle).
+   - **Pflicht-Zeilenumbruch:** `python3 scripts/wrap-markdown.py -w 110 docs/planning/M<N>*.md` und
+     `--check`.
+4. **QEMU-Testtopologie & On-Screen-Diagnose:** Exakte QEMU-Geräteparameter für echte DMA-/I/O-Transfers sowie
+   Diagnose-Plan ohne serielle Konsole auf MacBooks (First-Error-Freeze + ungekürzte `120`-Zeichen-Zeile im
+   HUD-Konsolenband).
+5. **Abnahmekriterien (DoD):** `make check`, `make test`, `make clippy`, `make image-release`
+   (`check-stack-sizes.py`), `A1181`-ISA-Gate, Feature-Isolation-Symbol-Check, QEMU-Smoke-Matrix inkl. `> 4
+   GiB` High-RAM-SMP-Lauf (`-m 5G -smp 2`) und geplante Hardware-Verifikation.
+
+## 9. Abstimmung & Startfreigabe
+
+1. Den fertigen Plan (`docs/planning/M<N>.md`) dem Nutzer kompakt vorstellen und offene Design- oder
+   Scope-Entscheidungen (z. B. optionale Ticket-Pakete, Read-Only vs. Read-Write) explizit klären.
+2. Erst nach Freigabe des Plans `docs/planning/M<N>.md` samt aller `M<N>-phase-*.md` (getrennte
+   `git`-Befehle mit `BypassSandbox: true`, ohne `&&`) auf `dev` committen
+   (`docs(m<N>): Implementierungsplan fuer Milestone <N>`) und für die Umsetzung (Phase 1..n) an `developer`
+   (Modus B) übergeben.
