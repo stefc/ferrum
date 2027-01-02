@@ -17,14 +17,17 @@ Runbook zum Bauen, Testen und Anbinden lokaler `stdio`-MCP-Server im FerrumOS-Ö
 
 ## 1. Implementierungswahl: Standalone Rust vs. Python (`uv`)
 
-- **Standalone Rust (`tools/<name>/`)** für performance- oder binärkritische Server (z. B. ELF-/PE-Analyse,
-  `iced-x86`, `object`, `cargo`-Wrapper):
+- **Standalone Rust (`tools/<name>/`)** für performance-, AST- oder binärkritische Server (z. B.
+  `tools/ferrum-build-elf/` für ELF-/PE-Analyse & `cargo`-Wrapper sowie `tools/rust-analyzer/` für den
+  Read-Only-Rust-AST-Server auf Basis von `tree-sitter-rust`, gemeinsam baubar über `make mcp-tools`):
   - Eigenes Manifest `tools/<name>/Cargo.toml` mit leerem **`[workspace]`** anlegen (trennt den Host-Build
     strikt vom Bare-Metal-Root-`Cargo.toml`, Root-`Cargo.lock` und `rust-toolchain.toml`).
   - Nur **`MIT OR Apache-2.0`**-kompatible Crates verwenden; synchrones `serde_json`-JSON-RPC über
     `stdin`/`stdout` genügt ohne schweren `tokio`-Baum.
   - `/tools/*/target/` in `.gitignore` eintragen.
-- **Python (`scripts/mcp-*.py`)** für schnelle AST-/Text-/Script-Wrapper über `uv run --quiet`:
+- **Python (`scripts/mcp-*.py`)** für schnelle Prototypen oder Übergangs-Fallbacks über `uv run --quiet`
+  *(z. B. `scripts/mcp-rust-analyzer.py` bis zur vollständigen Umstellung aller lokalen `mcp_config.json` auf
+  `tools/rust-analyzer/target/release/ferrum-rust-analyzer`)*:
   - **`mcp 2.x`-Kompatibilität:** `uv` lädt aktuell `mcp 2.x`, in dem `mcp.server.fastmcp.FastMCP` entfernt
     wurde. Immer kompatibel importieren:
     ```python
@@ -41,9 +44,9 @@ Runbook zum Bauen, Testen und Anbinden lokaler `stdio`-MCP-Server im FerrumOS-Ö
 
 - **`stdout` rein halten:** Ausschließlich MCP-JSON-RPC-2.0 auf `stdout`; sämtliche Logs/Diagnosen nach
   `stderr`.
-- **Keine lokalen Benutzerpfade im Repo:** Niemals `/home/...` oder `file://` in `scripts/` oder `tools/`
-  hartcodieren. Default-Workspace relativ zum Skript/Binary auflösen und optional `--workspace` sowie einen
-  `workspace_root`-Parameter je Tool für `.worktrees/<name>` unterstützen.
+- **Keine lokalen Benutzerpfade im Repo:** Niemals absolute Benutzer-Home-Pfade oder Datei-URIs in `scripts/`
+  oder `tools/` hartcodieren. Default-Workspace relativ zum Skript/Binary auflösen und optional `--workspace`
+  sowie einen `workspace_root`-Parameter je Tool für `.worktrees/<name>` unterstützen.
 - **Subagenten mit MCP:** Für rein lesende Subagenten mit MCP-Zugriff `define_subagent` mit
   `EnableWriteTools: false` und `EnableMCPTools: true` nutzen (der eingebaute Typ `research` hat keinen
   MCP-Zugriff).

@@ -81,7 +81,7 @@ help:
 	@echo "  make check           - Prüft Formatierung und Workspace-Builds"
 	@echo "  make fmt             - Formatiert den Code mit rustfmt"
 	@echo "  make clippy          - Startet Clippy für Host-, Kernel- und UEFI-Crates"
-	@echo "  make mcp-tools       - Baut den Standalone-MCP-Server ferrum-build-elf (release)"
+	@echo "  make mcp-tools       - Baut die Standalone-MCP-Server ferrum-build-elf & ferrum-rust-analyzer (release)"
 	@echo "  make clean           - Entfernt Build-Artefakte"
 
 build:
@@ -400,6 +400,7 @@ clippy: clippy-host clippy-targets
 
 mcp-tools:
 	cargo build --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bins
+	cargo build --release --manifest-path tools/rust-analyzer/Cargo.toml
 
 clean:
 	cargo clean
