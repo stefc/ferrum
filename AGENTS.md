@@ -57,9 +57,11 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
   bzw. reinen ASCII-Text verwenden, damit Prefix-Auto-Approval greift und Subagenten nicht in
   `60-s`-Permission-Timeouts laufen).
 - **Dual-EFI & ISA-Grenzen:** `ferrum-boot` baut parallel `target/ferrumOs.efi64` (`BOOTX64.EFI`) und
-  `target/ferrumOs.efi32` (`BOOTIA32.EFI`, `trampoline32.rs`). **Kein AVX2/FMA3 und kein `LZCNT`/`TZCNT`
-  (BMI1)** auf Core 2 Duo (`A1181`) oder Ivy Bridge (`A1278`, `A1425` — `F3 0F BD` wird dort still als
-  `REP BSR` dekodiert; `BSR`/`BSF` mit `mask != 0` nutzen) sowie **kein AVX/SSE4.1/`PCID`/`INVPCID`** auf
+  `target/ferrumOs.efi32` (`BOOTIA32.EFI`, `trampoline32.rs`). **Kein AVX2/FMA3, kein `LZCNT` (`F3 0F BD`)
+  und kein BMI1 (`andn`/`bextr`/`blsi`/`blsmsk`/`blsr`)** auf Core 2 Duo (`A1181`) oder Ivy Bridge
+  (`A1278`, `A1425` — `F3 0F BD` wird dort still als `REP BSR` dekodiert; `BSR`/`BSF` mit `mask != 0`
+  nutzen; LLVM-`rep bsf` `F3 0F BC` / `tzcnt` ist für `x != 0` semantisch identisch zu `bsf` ohne `#UD` und
+  wird von `check-isa-gates` als `[Hinweis]` gezählt) sowie **kein AVX/SSE4.1/`PCID`/`INVPCID`** auf
   `A1181` oder im Bootloader. Intrinsics auch in `unsafe fn` mit `unsafe { ... }` kapseln.
 - **Modellspezifische Kernel (`kernel.<modell>`, Basis `0x04000000`):** `a1181` (`core2`), `a1278`/`a1425`
   (`ivy`), `a1502` (`broadwell`). `scripts/pack-kernel.py` erzeugt `FRLZ4K\0\x01` (Dev) bzw.
@@ -99,7 +101,8 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
   (`0xFFFF_8000_0000_0000`). Shell-Befehle laufen in 8 signierten Ring-3-Utilities (`EFI/FERRUM/*.elf`),
   Treiber (`usb-drv`, `storage-drv`, `vfs-server`, `audio-drv`) in 4 Ring-3-Servern (`EFI/FERRUM/DRV/*.elf`).
   **`ferrum-kernel` darf `0` Symbole aus `ferrum_hal_{usb,storage,fs,audio}` enthalten**
-  (`scripts/check-driver-isolation.py --strict`); alle 12 ELFs strikt `0` AVX/SSE4.1/`lzcnt`/`tzcnt`/`rdtscp`.
+  (`scripts/check-driver-isolation.py --strict`); alle 13 Ring-3-ELFs strikt `0`
+  AVX/SSE4.1/`lzcnt`/BMI1/`rdtscp` (`make isa-check`).
   `SYSCALL`/`SYSRET` wahrt `SWAPGS`, prüft Lower-Half `< 0x0000_8000_0000_0000` (`iretq`-Fallback) und
   maskiert `IA32_SFMASK = IF|DF|TF|AC`.
 - **Zero-SIMD-IRQs & SMP:** Schnelle IRQ-Stubs (`0x30`, `0x27`/`0x2F`, `0x40..=0x4F`, `0xFE`, `0xFF`) sind

@@ -99,7 +99,7 @@ fn run_self_test() -> Result<(), String> {
         ("pinsrd", &[0x66, 0x0f, 0x3a, 0x22, 0xc0, 0x01, 0xc3]),
         ("pextrd", &[0x66, 0x0f, 0x3a, 0x16, 0xc0, 0x01, 0xc3]),
         ("lzcntl", &[0xf3, 0x0f, 0xbd, 0xc0, 0xc3]),
-        ("tzcntl", &[0xf3, 0x0f, 0xbc, 0xc0, 0xc3]),
+        ("blsr (BMI1)", &[0xc4, 0xe2, 0x78, 0xf3, 0xc8, 0xc3]),
         ("invpcid", &[0x66, 0x0f, 0x38, 0x82, 0x01, 0xc3]),
         ("rdtscp", &[0x0f, 0x01, 0xf9, 0xc3]),
     ];
@@ -118,20 +118,26 @@ fn run_self_test() -> Result<(), String> {
         }
     }
 
-    // 2. Core-2-Duo-Positivtests (erlaubte SSE2- und Basis-Opcodes: 0 Fehlalarme)
+    // 2. Core-2-Duo-Positivtests (erlaubte SSE2-/Basis-Opcodes + LLVM rep-bsf/tzcnt als Hinweis)
     let good_core2 = build_stripped_ring3_elf64(&[
         0x66, 0x0f, 0xc5, 0xc0, 0x01, // pextrw
         0x66, 0x0f, 0xda, 0xc1, // pminub
         0x66, 0x0f, 0xde, 0xc1, // pmaxub
         0x0f, 0xbd, 0xc0, // bsrl
         0x0f, 0xbc, 0xc0, // bsfl
+        0xf3, 0x0f, 0xbc, 0xc0, // rep bsf / tzcntl (Hinweis)
         0xc3, // ret
     ]);
     let res_good = audit_binary_bytes(&good_core2, core2_rule, false)?;
-    if !res_good.passed() {
+    if !res_good.passed()
+        || !res_good
+            .isa_notes
+            .iter()
+            .any(|n| n.contains("rep-bsf/tzcnt"))
+    {
         return Err(format!(
-            "Core2-Self-Test: Fehlalarm auf erlaubten SSE2/BSR/BSF-Opcodes: {:?}",
-            res_good.isa_violations
+            "Core2-Self-Test: Fehlalarm oder fehlender rep-bsf-Hinweis: violations={:?}, notes={:?}",
+            res_good.isa_violations, res_good.isa_notes
         ));
     }
 
@@ -143,7 +149,7 @@ fn run_self_test() -> Result<(), String> {
         ("vfmadd231ps", &[0xc4, 0xe2, 0x79, 0xb8, 0xc1, 0xc3]),
         ("vpermq", &[0xc4, 0xe3, 0xfd, 0x00, 0xc0, 0x00, 0xc3]),
         ("lzcnt", &[0xf3, 0x0f, 0xbd, 0xc0, 0xc3]),
-        ("tzcnt", &[0xf3, 0x0f, 0xbc, 0xc0, 0xc3]),
+        ("blsr (BMI1)", &[0xc4, 0xe2, 0x78, 0xf3, 0xc8, 0xc3]),
     ];
     for (name, code) in bad_ivy {
         let elf = build_stripped_ring3_elf64(code);

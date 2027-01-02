@@ -471,6 +471,7 @@ pub fn audit_binary_bytes(
     let mut isa_notes = Vec::new();
     let mut xgetbv_hits: Vec<String> = Vec::new();
     let mut invpcid_hits: Vec<String> = Vec::new();
+    let mut tzcnt_rep_bsf_count: usize = 0;
 
     if rule != IsaRule::Broadwell {
         let bitness = match rule {
@@ -492,8 +493,15 @@ pub fn audit_binary_bytes(
                 &mut isa_violations,
                 &mut xgetbv_hits,
                 &mut invpcid_hits,
+                &mut tzcnt_rep_bsf_count,
             );
         }
+    }
+
+    if tzcnt_rep_bsf_count > 0 {
+        isa_notes.push(format!(
+            "[Hinweis] {tzcnt_rep_bsf_count} LLVM rep-bsf/tzcnt (F3 0F BC; für x!=0 auf Core2/Ivy identisch zu bsf)"
+        ));
     }
 
     match rule {
@@ -638,6 +646,7 @@ fn scan_code_chunk(
     violations: &mut Vec<IsaViolation>,
     xgetbv_hits: &mut Vec<String>,
     invpcid_hits: &mut Vec<String>,
+    tzcnt_rep_bsf_count: &mut usize,
 ) {
     let mut decoder = Decoder::with_ip(bitness, code, base_vaddr, DecoderOptions::NONE);
     let mut instr = Instruction::default();
@@ -654,6 +663,13 @@ fn scan_code_chunk(
                 allow_documented_xgetbv,
                 ..
             } => {
+                // `F3 0F BC` wird von LLVM für `trailing_zeros()` bei bekanntem `x != 0` absichtlich
+                // als `rep bsf` emittiert: semantisch identisch zu `bsf` auf Core 2 Duo (kein `#UD`),
+                // im Gegensatz zu `lzcnt` (`F3 0F BD`) und echten VEX-BMI1-Opcodes (`andn`/`blsr`/…).
+                if mnemonic == Mnemonic::Tzcnt {
+                    *tzcnt_rep_bsf_count += 1;
+                    continue;
+                }
                 if matches!(mnemonic, Mnemonic::Xgetbv | Mnemonic::Xsetbv)
                     && allow_documented_xgetbv
                 {
@@ -674,6 +690,10 @@ fn scan_code_chunk(
             IsaRule::Ivy {
                 allow_gated_invpcid,
             } => {
+                if mnemonic == Mnemonic::Tzcnt {
+                    *tzcnt_rep_bsf_count += 1;
+                    continue;
+                }
                 if mnemonic == Mnemonic::Invpcid && allow_gated_invpcid {
                     let sym = lookup_enclosing_symbol(sym_index, instr.ip())
                         .unwrap_or_else(|| format!("0x{:x}", instr.ip()));
@@ -1160,7 +1180,7 @@ mod tests {
             ("pinsrd", &[0x66, 0x0f, 0x3a, 0x22, 0xc0, 0x01]),
             ("pextrd", &[0x66, 0x0f, 0x3a, 0x16, 0xc0, 0x01]),
             ("lzcntl", &[0xf3, 0x0f, 0xbd, 0xc0]),
-            ("tzcntl", &[0xf3, 0x0f, 0xbc, 0xc0]),
+            ("blsr (BMI1)", &[0xc4, 0xe2, 0x78, 0xf3, 0xc8]),
             ("invpcid", &[0x66, 0x0f, 0x38, 0x82, 0x01]),
             ("rdtscp", &[0x0f, 0x01, 0xf9]),
         ];
@@ -1168,6 +1188,7 @@ mod tests {
             let mut v = Vec::new();
             let mut xg = Vec::new();
             let mut iv = Vec::new();
+            let mut tz = 0usize;
             scan_code_chunk(
                 64,
                 0x401000,
@@ -1180,21 +1201,24 @@ mod tests {
                 &mut v,
                 &mut xg,
                 &mut iv,
+                &mut tz,
             );
             assert_eq!(v.len(), 1, "Core2 hätte {name} erkennen müssen");
         }
 
-        // Erlaubte SSE2-/Basis-Opcodes: pextrw, pminub, pmaxub, bsrl, bsfl
+        // Erlaubte SSE2-/Basis-Opcodes + LLVM rep-bsf (`tzcnt`, F3 0F BC) als Hinweis
         let good_core2 = [
             0x66, 0x0f, 0xc5, 0xc0, 0x01, // pextrw $1, %xmm0, %eax
             0x66, 0x0f, 0xda, 0xc1, // pminub %xmm1, %xmm0
             0x66, 0x0f, 0xde, 0xc1, // pmaxub %xmm1, %xmm0
             0x0f, 0xbd, 0xc0, // bsrl %eax, %eax
             0x0f, 0xbc, 0xc0, // bsfl %eax, %eax
+            0xf3, 0x0f, 0xbc, 0xc0, // rep bsf / tzcntl %eax, %eax (Hinweis)
         ];
         let mut v = Vec::new();
         let mut xg = Vec::new();
         let mut iv = Vec::new();
+        let mut tz = 0usize;
         scan_code_chunk(
             64,
             0x401000,
@@ -1207,18 +1231,21 @@ mod tests {
             &mut v,
             &mut xg,
             &mut iv,
+            &mut tz,
         );
-        assert!(v.is_empty(), "Fehlalarm auf SSE2/BSR/BSF: {v:?}");
+        assert!(v.is_empty(), "Fehlalarm auf SSE2/BSR/BSF/rep-bsf: {v:?}");
+        assert_eq!(tz, 1, "LLVM rep-bsf/tzcnt sollte gezählt werden");
 
-        // Ivy-Test: vfmadd231ps, vpermq, lzcnt, tzcnt verboten; vaddps erlaubt
+        // Ivy-Test: vfmadd231ps, vpermq, lzcnt, blsr (BMI1) verboten; vaddps + rep-bsf erlaubt
         let ivy_bad: &[(&str, &[u8])] = &[
             ("vfmadd231ps", &[0xc4, 0xe2, 0x79, 0xb8, 0xc1]),
             ("vpermq", &[0xc4, 0xe3, 0xfd, 0x00, 0xc0, 0x00]),
             ("lzcnt", &[0xf3, 0x0f, 0xbd, 0xc0]),
-            ("tzcnt", &[0xf3, 0x0f, 0xbc, 0xc0]),
+            ("blsr (BMI1)", &[0xc4, 0xe2, 0x78, 0xf3, 0xc8]),
         ];
         for (name, bytes) in ivy_bad {
             let mut iv_v = Vec::new();
+            let mut iv_tz = 0usize;
             scan_code_chunk(
                 64,
                 0x401000,
@@ -1230,14 +1257,19 @@ mod tests {
                 &mut iv_v,
                 &mut Vec::new(),
                 &mut Vec::new(),
+                &mut iv_tz,
             );
             assert_eq!(iv_v.len(), 1, "Ivy hätte {name} erkennen müssen");
         }
         let mut ivy_good_v = Vec::new();
+        let mut ivy_good_tz = 0usize;
         scan_code_chunk(
             64,
             0x401000,
-            &[0xc5, 0xf8, 0x58, 0xc1], // vaddps
+            &[
+                0xc5, 0xf8, 0x58, 0xc1, // vaddps
+                0xf3, 0x0f, 0xbc, 0xc0, // rep bsf / tzcntl
+            ],
             IsaRule::Ivy {
                 allow_gated_invpcid: true,
             },
@@ -1245,8 +1277,10 @@ mod tests {
             &mut ivy_good_v,
             &mut Vec::new(),
             &mut Vec::new(),
+            &mut ivy_good_tz,
         );
         assert!(ivy_good_v.is_empty());
+        assert_eq!(ivy_good_tz, 1);
     }
 
     #[test]
@@ -1356,6 +1390,7 @@ mod tests {
             0x66, 0x0f, 0xde, 0xc1, // pmaxub
             0x0f, 0xbd, 0xc0, // bsrl
             0x0f, 0xbc, 0xc0, // bsfl
+            0xf3, 0x0f, 0xbc, 0xc0, // rep bsf / tzcntl (Hinweis)
             0xc3, // ret
         ]);
         let res_ok = audit_binary_bytes(
@@ -1368,9 +1403,14 @@ mod tests {
         )
         .unwrap();
         assert!(res_ok.passed(), "Erwartet PASS: {res_ok:?}");
+        assert!(
+            res_ok.isa_notes.iter().any(|n| n.contains("rep-bsf/tzcnt")),
+            "Hinweis für rep-bsf/tzcnt erwartet: {:?}",
+            res_ok.isa_notes
+        );
 
         let bad_elf = crate::test_fixtures::build_stripped_ring3_elf64(&[
-            0xf3, 0x0f, 0xbc, 0xc0, // tzcntl %eax, %eax
+            0xf3, 0x0f, 0xbd, 0xc0, // lzcntl %eax, %eax
             0xc3,
         ]);
         let res_bad = audit_binary_bytes(
@@ -1384,7 +1424,7 @@ mod tests {
         .unwrap();
         assert!(
             !res_bad.passed(),
-            "tzcnt in gestripptem Ring-3-ELF erwartet"
+            "lzcnt in gestripptem Ring-3-ELF erwartet"
         );
         assert_eq!(res_bad.isa_violations.len(), 1);
     }

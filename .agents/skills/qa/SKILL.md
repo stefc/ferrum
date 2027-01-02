@@ -209,11 +209,11 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.yaml | head -n 40
   Zero-SIMD-IRQ-Gate über `make isa-check ISA_CHECK_ARGS=--require-all` (bzw.
   `cargo run --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bin check-isa-gates --
   --require-all` oder das MCP-Tool `elf_isa_and_irq_audit`). Der `iced-x86`-Prüfer verifiziert In-Process
-  ohne `llvm-objdump`/Regex-Workarounds `0` AVX/VEX/SSE4.1/`lzcnt`/`tzcnt`/`rdtscp`/`invpcid` in
+  ohne `llvm-objdump`/Regex-Workarounds `0` AVX/VEX/SSE4.1/`lzcnt`/BMI1/`rdtscp`/`invpcid` in
   `BOOTIA32.EFI`, `kernel.a1181` und allen 13 Ring-3-ELFs (inkl. erlaubter SSE2-Opcodes
-  `pextrw`/`pminub`/`pmaxub` sowie der `4` `CPUID`/`OSXSAVE`-geschützten `xgetbv`/`xsetbv` in
-  `kernel.a1181`), `0` AVX2/FMA3/`lzcnt`/`tzcnt` in `BOOTX64.EFI` und `kernel.a1278`/`a1425`, `0`
-  Ring-0-HAL-Symbole sowie alle 22 Zero-SIMD-IRQ-Stubs.
+  `pextrw`/`pminub`/`pmaxub`, LLVM-`rep bsf`/`tzcnt` `F3 0F BC` als `[Hinweis]` sowie der `4`
+  `CPUID`/`OSXSAVE`-geschützten `xgetbv`/`xsetbv` in `kernel.a1181`), `0` AVX2/FMA3/`lzcnt`/BMI1 in
+  `BOOTX64.EFI` und `kernel.a1278`/`a1425`, `0` Ring-0-HAL-Symbole sowie alle 22 Zero-SIMD-IRQ-Stubs.
 - Bei SMP-, Paging- oder Treiber-Änderungen: `make test-qemu-smoke`
   (`cargo run --release --manifest-path tools/ferrum-smoke-qemu/Cargo.toml -- --image target/ferrumos.img`)
   muss alle `10/10` Fälle
