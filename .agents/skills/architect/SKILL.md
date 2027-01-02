@@ -189,7 +189,7 @@ Dimensionen (immer mit konkreten Dateipfaden, Zeilen/LOC oder Messwerten belegen
    - `VT-d`-/IOMMU-Sicherheit auf `A1502` (`GSTS.TES`), blockierendes Polling statt MSI/MSI-X,
    - Core-2-Duo-ISA-Reinheit (`0` AVX/SSE4.1 in `BOOTIA32.EFI` & `kernel.a1181`), Zero-SIMD-IRQ-Fastpaths
      und strikte `0-B`-Feature-Isolation ausgeschlossener Treiber pro `kernel.<modell>` (per MCP
-     `elf_isa_and_irq_audit` oder Fallback `scripts/check-isa-gates.py` &
+     `elf_isa_and_irq_audit` oder CLI `make isa-check ISA_CHECK_ARGS=--require-all` (`check-isa-gates`) &
      `scripts/check-driver-isolation.py --strict`).
 4. **Doku- & Release-Drift:**
    - Abweichungen zwischen Implementierung und `README.md`, `docs/arch/architecture.md`,

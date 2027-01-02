@@ -52,8 +52,27 @@ pub const EXPECTED_IRQ_STUBS: [&str; 22] = [
     "irq_stub_pci_15",
 ];
 
+pub const EXPECTED_USERUTILS: [&str; 9] = [
+    "coreutils.elf",
+    "shellutils.elf",
+    "procutils.elf",
+    "fsutils.elf",
+    "hwutils.elf",
+    "cpuutils.elf",
+    "kbdutils.elf",
+    "hudutils.elf",
+    "install.elf",
+];
+
+pub const EXPECTED_DRIVERS: [&str; 4] = [
+    "usb-drv.elf",
+    "storage-drv.elf",
+    "vfs-server.elf",
+    "audio-drv.elf",
+];
+
 const EXPECTED_A1181_XGETBV_MAX: usize = 4;
-const EXPECTED_RING3_ELF_COUNT: usize = 13;
+const EXPECTED_RING3_ELF_COUNT: usize = EXPECTED_USERUTILS.len() + EXPECTED_DRIVERS.len();
 
 /// Eingabeparameter für `elf_isa_and_irq_audit`.
 #[derive(Debug, Deserialize)]
@@ -62,6 +81,8 @@ pub struct IsaIrqAuditParams {
     pub target: Option<String>,
     #[serde(default)]
     pub workspace_root: Option<String>,
+    #[serde(default)]
+    pub require_all: bool,
 }
 
 /// ISA-Prüfprofil für ein Binary.
@@ -112,6 +133,12 @@ struct TargetSpec {
     optional_when_all: bool,
 }
 
+struct CollectedTargets {
+    specs: Vec<TargetSpec>,
+    missing_errors: Vec<String>,
+    ring3_note: Option<String>,
+}
+
 /// Führt `elf_isa_and_irq_audit` auf allen oder einem einzelnen Target aus.
 pub fn run_isa_and_irq_audit(
     default_workspace: &Path,
@@ -126,7 +153,11 @@ pub fn run_isa_and_irq_audit(
         .filter(|s| !s.is_empty())
         .unwrap_or("all");
 
-    let (specs, ring3_note) = collect_targets(&ws, target_arg)?;
+    let CollectedTargets {
+        specs,
+        missing_errors,
+        ring3_note,
+    } = collect_targets(&ws, target_arg, params.require_all)?;
     let is_all = target_arg.eq_ignore_ascii_case("all");
 
     let mut out = Vec::new();
@@ -135,6 +166,10 @@ pub fn run_isa_and_irq_audit(
     }
 
     let mut all_ok = true;
+    for err in &missing_errors {
+        all_ok = false;
+        out.push(format!("[FEHLER] {err}"));
+    }
     let mut checked_count = 0usize;
 
     for spec in &specs {
@@ -183,9 +218,10 @@ pub fn run_isa_and_irq_audit(
     Ok((out.join("\n"), all_ok))
 }
 
-fn collect_targets(ws: &Path, target: &str) -> Result<(Vec<TargetSpec>, Option<String>), String> {
+fn collect_targets(ws: &Path, target: &str, require_all: bool) -> Result<CollectedTargets, String> {
     let lower = target.to_ascii_lowercase();
     let mut specs = Vec::new();
+    let mut missing_errors = Vec::new();
     let mut ring3_note = None;
 
     let add_bootia32 = |v: &mut Vec<TargetSpec>| {
@@ -261,9 +297,13 @@ fn collect_targets(ws: &Path, target: &str) -> Result<(Vec<TargetSpec>, Option<S
         });
     };
 
-    let add_ring3 = |v: &mut Vec<TargetSpec>| -> usize {
-        let mut count = 0usize;
-        for (dir_rel, prefix) in [(USERUTILS_DIR_REL, "user"), (DRIVERS_DIR_REL, "drv")] {
+    let add_ring3 = |v: &mut Vec<TargetSpec>| -> (BTreeSet<String>, BTreeSet<String>) {
+        let mut found_user = BTreeSet::new();
+        let mut found_drv = BTreeSet::new();
+        for (dir_rel, prefix, is_user) in [
+            (USERUTILS_DIR_REL, "user", true),
+            (DRIVERS_DIR_REL, "drv", false),
+        ] {
             let dir = ws.join(dir_rel);
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 let mut paths: Vec<PathBuf> = entries
@@ -277,7 +317,11 @@ fn collect_targets(ws: &Path, target: &str) -> Result<(Vec<TargetSpec>, Option<S
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("unknown.elf");
-                    count += 1;
+                    if is_user {
+                        found_user.insert(fname.to_string());
+                    } else {
+                        found_drv.insert(fname.to_string());
+                    }
                     v.push(TargetSpec {
                         label: format!("{prefix}/{fname}"),
                         rel_display: format!("{dir_rel}/{fname}"),
@@ -292,7 +336,7 @@ fn collect_targets(ws: &Path, target: &str) -> Result<(Vec<TargetSpec>, Option<S
                 }
             }
         }
-        count
+        (found_user, found_drv)
     };
 
     match lower.as_str() {
@@ -301,13 +345,39 @@ fn collect_targets(ws: &Path, target: &str) -> Result<(Vec<TargetSpec>, Option<S
             add_bootx64(&mut specs);
             add_a1181(&mut specs);
             add_a1278(&mut specs);
-            add_a1425(&mut specs, true);
+            add_a1425(&mut specs, !require_all);
             add_a1502(&mut specs);
-            let ring3_count = add_ring3(&mut specs);
-            if ring3_count != EXPECTED_RING3_ELF_COUNT {
-                ring3_note = Some(format!(
-                    "[HINWEIS] Ring-3-ELF-Anzahl: {ring3_count} gefunden (erwartet {EXPECTED_RING3_ELF_COUNT} = 9 User-Utilities inkl. install.elf + 4 Treiber)."
-                ));
+            let (found_user, found_drv) = add_ring3(&mut specs);
+            if require_all {
+                let missing_user: Vec<&str> = EXPECTED_USERUTILS
+                    .iter()
+                    .copied()
+                    .filter(|name| !found_user.contains(*name))
+                    .collect();
+                if !missing_user.is_empty() {
+                    missing_errors.push(format!(
+                        "Fehlende Ring-3-Userutils-ELFs unter {USERUTILS_DIR_REL}/: {}",
+                        missing_user.join(", ")
+                    ));
+                }
+                let missing_drv: Vec<&str> = EXPECTED_DRIVERS
+                    .iter()
+                    .copied()
+                    .filter(|name| !found_drv.contains(*name))
+                    .collect();
+                if !missing_drv.is_empty() {
+                    missing_errors.push(format!(
+                        "Fehlende Ring-3-Driver-ELFs unter {DRIVERS_DIR_REL}/: {}",
+                        missing_drv.join(", ")
+                    ));
+                }
+            } else {
+                let ring3_count = found_user.len() + found_drv.len();
+                if ring3_count != EXPECTED_RING3_ELF_COUNT {
+                    ring3_note = Some(format!(
+                        "[HINWEIS] Ring-3-ELF-Anzahl: {ring3_count} gefunden (erwartet {EXPECTED_RING3_ELF_COUNT} = 9 User-Utilities inkl. install.elf + 4 Treiber)."
+                    ));
+                }
             }
         }
         "bootia32" | "bootia32.efi" | "efi32" => add_bootia32(&mut specs),
@@ -317,8 +387,8 @@ fn collect_targets(ws: &Path, target: &str) -> Result<(Vec<TargetSpec>, Option<S
         "a1425" | "kernel.a1425" => add_a1425(&mut specs, false),
         "a1502" | "kernel.a1502" => add_a1502(&mut specs),
         "ring3" | "userutils" | "drivers" => {
-            let count = add_ring3(&mut specs);
-            if count == 0 {
+            let (found_user, found_drv) = add_ring3(&mut specs);
+            if found_user.is_empty() && found_drv.is_empty() {
                 return Err(
                     "Keine Ring-3-ELFs unter target/userutils/ oder target/drivers/ gefunden."
                         .to_string(),
@@ -360,7 +430,11 @@ fn collect_targets(ws: &Path, target: &str) -> Result<(Vec<TargetSpec>, Option<S
         }
     }
 
-    Ok((specs, ring3_note))
+    Ok(CollectedTargets {
+        specs,
+        missing_errors,
+        ring3_note,
+    })
 }
 
 /// Auditiert ein vollständiges ELF64- oder PE32/PE32+-Binary in-process.
@@ -1272,5 +1346,124 @@ mod tests {
                 .any(|e| e.contains("irq_stub_apic_spurious") && e.contains("0x80B")),
             "Fehlende Spurious-EOI-Erkennung: {irq_errs:?}"
         );
+    }
+
+    #[test]
+    fn stripped_ring3_elf_is_audited_via_pt_load_fallback() {
+        let good_elf = crate::test_fixtures::build_stripped_ring3_elf64(&[
+            0x66, 0x0f, 0xc5, 0xc0, 0x01, // pextrw
+            0x66, 0x0f, 0xda, 0xc1, // pminub
+            0x66, 0x0f, 0xde, 0xc1, // pmaxub
+            0x0f, 0xbd, 0xc0, // bsrl
+            0x0f, 0xbc, 0xc0, // bsfl
+            0xc3, // ret
+        ]);
+        let res_ok = audit_binary_bytes(
+            &good_elf,
+            IsaRule::Core2 {
+                bitness: 64,
+                allow_documented_xgetbv: false,
+            },
+            false,
+        )
+        .unwrap();
+        assert!(res_ok.passed(), "Erwartet PASS: {res_ok:?}");
+
+        let bad_elf = crate::test_fixtures::build_stripped_ring3_elf64(&[
+            0xf3, 0x0f, 0xbc, 0xc0, // tzcntl %eax, %eax
+            0xc3,
+        ]);
+        let res_bad = audit_binary_bytes(
+            &bad_elf,
+            IsaRule::Core2 {
+                bitness: 64,
+                allow_documented_xgetbv: false,
+            },
+            false,
+        )
+        .unwrap();
+        assert!(
+            !res_bad.passed(),
+            "tzcnt in gestripptem Ring-3-ELF erwartet"
+        );
+        assert_eq!(res_bad.isa_violations.len(), 1);
+    }
+
+    #[test]
+    fn require_all_enforces_a1425_and_exact_ring3_lists() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferrum_build_elf_reqall_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::test_fixtures::write_selftest_workspace(&dir).unwrap();
+        let cache = BinaryCache::new();
+
+        // Vollständiger Workspace besteht mit require_all = true
+        let (out_full, ok_full) = run_isa_and_irq_audit(
+            &dir,
+            &cache,
+            IsaIrqAuditParams {
+                target: Some("all".to_string()),
+                workspace_root: None,
+                require_all: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            ok_full,
+            "Vollständiger Workspace muss bestehen:\n{out_full}"
+        );
+        assert!(out_full.contains("(19 Binaries geprüft)"));
+
+        // Fehlendes kernel.a1425: bei require_all=false [SKIP], bei require_all=true [FEHLER]
+        std::fs::remove_file(dir.join(KERNEL_A1425_REL)).unwrap();
+        let (out_opt, ok_opt) = run_isa_and_irq_audit(
+            &dir,
+            &cache,
+            IsaIrqAuditParams {
+                target: Some("all".to_string()),
+                workspace_root: None,
+                require_all: false,
+            },
+        )
+        .unwrap();
+        assert!(ok_opt, "Ohne require_all darf a1425 fehlen:\n{out_opt}");
+        assert!(out_opt.contains("[SKIP] kernel.a1425"));
+
+        let (out_strict_a1425, ok_strict_a1425) = run_isa_and_irq_audit(
+            &dir,
+            &cache,
+            IsaIrqAuditParams {
+                target: Some("all".to_string()),
+                workspace_root: None,
+                require_all: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            !ok_strict_a1425,
+            "Mit require_all muss fehlendes a1425 scheitern:\n{out_strict_a1425}"
+        );
+        assert!(out_strict_a1425.contains("[FEHLER] kernel.a1425"));
+
+        // Fehlendes install.elf + fehlendes audio-drv.elf melden exakte Dateinamen
+        std::fs::remove_file(dir.join(USERUTILS_DIR_REL).join("install.elf")).unwrap();
+        std::fs::remove_file(dir.join(DRIVERS_DIR_REL).join("audio-drv.elf")).unwrap();
+        let (out_missing_elfs, ok_missing_elfs) = run_isa_and_irq_audit(
+            &dir,
+            &cache,
+            IsaIrqAuditParams {
+                target: Some("all".to_string()),
+                workspace_root: None,
+                require_all: true,
+            },
+        )
+        .unwrap();
+        assert!(!ok_missing_elfs);
+        assert!(out_missing_elfs.contains("install.elf"));
+        assert!(out_missing_elfs.contains("audio-drv.elf"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

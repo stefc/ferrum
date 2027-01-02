@@ -279,6 +279,10 @@ fn tool_definitions() -> Value {
                     "workspace_root": {
                         "type": "string",
                         "description": "Optionaler alternativer Workspace-Pfad (z. B. für Git-Worktrees)."
+                    },
+                    "require_all": {
+                        "type": "boolean",
+                        "description": "Erzwingt bei target='all' Existenz von kernel.a1425 sowie aller 13 benannten Ring-3-ELFs (Standard: false)."
                     }
                 }
             }

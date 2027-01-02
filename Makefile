@@ -202,8 +202,10 @@ stack-check:
 driver-isolation-check:
 	python3 scripts/check-driver-isolation.py --strict
 
+ISA_CHECK_ARGS ?=
+
 isa-check:
-	python3 scripts/check-isa-gates.py
+	cargo run --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bin check-isa-gates -- $(ISA_CHECK_ARGS)
 
 kernels-release:
 	$(MAKE) PROFILE=release kernels
@@ -397,7 +399,7 @@ clippy-targets:
 clippy: clippy-host clippy-targets
 
 mcp-tools:
-	cargo build --release --manifest-path tools/ferrum-build-elf/Cargo.toml
+	cargo build --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bins
 
 clean:
 	cargo clean

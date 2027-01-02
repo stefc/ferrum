@@ -102,7 +102,9 @@ nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback 
 4. `make esp-release` (bei Milestone-Abnahme/Hotfix `make image-release`) +
    `check-driver-isolation.py --strict` (`0` Ring-0-HAL-Symbole) + `check-stack-sizes.py`
    (`<= 2.048 B`/Fn, `kernel_main <= 1.536 B`)
-5. `make isa-check` (bzw. `scripts/check-isa-gates.py` / `\b(lzcnt|tzcnt)[bwlq]?\b`)
+5. `make isa-check` (bzw. `make isa-check ISA_CHECK_ARGS=--require-all` /
+   `cargo run --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bin check-isa-gates --
+   --require-all` oder MCP `elf_isa_and_irq_audit`)
 6. `make test-qemu-smoke` → **alle Tests grün**; neue/geänderte Kommandos und Fehlerpfade aktiv prüfen
    (geänderte Marker in `scripts/smoke-test-qemu.py` mitziehen).
 7. `cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 --check` + `! rg -n "file://|/home/"`

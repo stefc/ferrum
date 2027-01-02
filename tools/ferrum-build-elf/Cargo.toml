@@ -6,7 +6,8 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Standalone-MCP-Server für FerrumOS Cargo-Gates und In-Process-ELF/PE-Analysen"
+default-run = "ferrum-build-elf"
+description = "Standalone-MCP-Server und CLI-Gate-Suite für FerrumOS Cargo-Gates und In-Process-ELF/PE-Analysen"
 
 [dependencies]
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info"] }

@@ -53,8 +53,8 @@ Vor dem Start des Releases auf `dev` sicherstellen:
    `ferrum-milestone-closeout`) ist durchlaufen
    (`docs/report/milestone-<N>-abschlussbericht.md` vorhanden, `docs/roadmap.md` aktualisiert, alle Gates
    `make check`, `make test`, `make clippy`, `make image-release` inkl. `scripts/check-stack-sizes.py`
-   und Core-2-Duo-ISA-Check grün) **und** der GitHub-Actions-`CI`-Lauf auf `dev` ist für den
-   aktuellen Stand nachweislich grün (`success`).
+   und `make isa-check ISA_CHECK_ARGS=--require-all` bzw. MCP `elf_isa_and_irq_audit` grün) **und** der
+   GitHub-Actions-`CI`-Lauf auf `dev` ist für den aktuellen Stand nachweislich grün (`success`).
 2. **Sauberer Git-Stand:** `git status` auf `dev` prüfen – keine uncommitteten Release-Dateien,
    keine Build-Artefakte oder lokalen Benutzerpfade. Falls parallele lokale Änderungen im Working Tree
    liegen, niemals blind `git add -A` verwenden, sondern ausschließlich gezielt stagen (`git add <pfade>`).
@@ -65,7 +65,8 @@ Vor dem Start des Releases auf `dev` sicherstellen:
 4. **`release.yml`-Artefakt- & SemVer-Audit (Pflicht vor PR `dev` → `main`!):**
    - Prüfe `.github/workflows/release.yml` gezielt auf Vollständigkeit gegenüber neuen Artefakt-Klassen
      des abgeschlossenen Milestones: alle Build-Targets (`make release`, `make kernels-release`,
-     `make userutils-release`, `make drivers-release`), alle Parameter an `scripts/make-usb-img.sh`
+     `make userutils-release`, `make drivers-release`, `make isa-check ISA_CHECK_ARGS=--require-all`), alle
+     Parameter an `scripts/make-usb-img.sh`
      (inkl. `target/drivers`), vollständige Signaturprüfung über
      `python3 scripts/verify-ferrum.py --pubkey config/kernel-signing.pub "${EFI_OUT}" "${IMG_OUT}"` sowie
      SemVer-`TAG="v${PKG_VER}"` und `BOOT_LABEL` aus `Cargo.toml` (zwingend für zweistellige
@@ -119,7 +120,8 @@ git push origin origin/main:refs/heads/release/vX.Y
 
 - **Release-Gates in `release.yml` (ab `v0.6.0`):** Das Workflow-Secret `FERRUM_SIGNING_KEY` muss zu
   `config/kernel-signing.pub` passen; gebaut wird mit `REQUIRE_SIGNED=1`, Dual-EFI (`BOOTX64.EFI` +
-  `BOOTIA32.EFI`), `scripts/check-stack-sizes.py` sowie kryptografischer `FRLZ4K v2`-Prüfung aller
+  `BOOTIA32.EFI`), `scripts/check-stack-sizes.py`, `make isa-check ISA_CHECK_ARGS=--require-all`
+  (`tools/ferrum-build-elf` `check-isa-gates`) sowie kryptografischer `FRLZ4K v2`-Prüfung aller
   vier Kernels (`a1181`..`a1502`).
 - Workflow überwachen (`gh run list --branch release/vX.Y` / `gh run watch <id> --exit-status`), bis der
   `Release`-Workflow grün durchgelaufen ist und Tag **`vX.Y.Z`** erzeugt hat.

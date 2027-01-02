@@ -205,15 +205,15 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.yaml | head -n 40
   Roh-PCM-Samples ohne Clipping (`peak <= 32767`, beim Ring-DMA z. B. `ring_repeats=0`,
   `block_repeats=0`).
 - Bei Kernel-Builds: ELF64-Audio-Isolation (`realtek` nur in `kernel.a1181`, `intel-hda` nur in
-  `kernel.a1278`/`kernel.a1425`, `cirrus` nur in `kernel.a1502`) und für `BOOTIA32.EFI` +
-  `target/x86_64-unknown-none-core2/release/ferrum-kernel` per `/usr/bin/llvm-objdump -d` +
-  Python-Regex prüfen, dass **0** AVX/VEX/SSE4.1-Instruktionen vorliegen (für `LZCNT`/`TZCNT`
-  **AT&T-Suffix-Regex `\b(lzcnt|tzcnt)[bwlq]?\b`** nutzen, da `llvm-objdump` z. B. `tzcntl` ausgibt,
-  und neue Module explizit gegen vorbestehende Altlast prüfen; in `kernel.a1181` sind
-  seit M10 **`4`** `CPUID`/`OSXSAVE`-geschützte `xgetbv`/`xsetbv` erwartet: `2` in `ap1_asm_entry`
-  und `2` aus dem in `graphics::diag` / `diag_cmds` ge-inlineten Check; kein POSIX
-  `grep -E '\t...'` nutzen; in der SSE4.1-Regex **`pextr[bdq]`** statt `pextr[bwdq]` sowie keine
-  SSE2-Opcodes wie `pminub`/`pmaxub` aufnehmen, da `pextrw`/`pminub`/`pmaxub` SSE2 sind).
+  `kernel.a1278`/`kernel.a1425`, `cirrus` nur in `kernel.a1502`) sowie vollständiges ISA-, Isolations- &
+  Zero-SIMD-IRQ-Gate über `make isa-check ISA_CHECK_ARGS=--require-all` (bzw.
+  `cargo run --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bin check-isa-gates --
+  --require-all` oder das MCP-Tool `elf_isa_and_irq_audit`). Der `iced-x86`-Prüfer verifiziert In-Process
+  ohne `llvm-objdump`/Regex-Workarounds `0` AVX/VEX/SSE4.1/`lzcnt`/`tzcnt`/`rdtscp`/`invpcid` in
+  `BOOTIA32.EFI`, `kernel.a1181` und allen 13 Ring-3-ELFs (inkl. erlaubter SSE2-Opcodes
+  `pextrw`/`pminub`/`pmaxub` sowie der `4` `CPUID`/`OSXSAVE`-geschützten `xgetbv`/`xsetbv` in
+  `kernel.a1181`), `0` AVX2/FMA3/`lzcnt`/`tzcnt` in `BOOTX64.EFI` und `kernel.a1278`/`a1425`, `0`
+  Ring-0-HAL-Symbole sowie alle 22 Zero-SIMD-IRQ-Stubs.
 - Bei SMP-, Paging- oder Treiber-Änderungen: `make test-qemu-smoke`
   (`cargo run --release --manifest-path tools/ferrum-smoke-qemu/Cargo.toml -- --image target/ferrumos.img`)
   muss alle `10/10` Fälle
@@ -252,9 +252,11 @@ Alle Gates aus Teil A (§1–§8; bevorzugt per MCP `ferrum-build-elf`: `cargo_g
    --
    -D warnings`, `0` Warnungen).
 2. **Release, Stack, ISA & Isolation:** `make image-release` (`BOOTX64.EFI`/`BOOTIA32.EFI`,
-   `kernel.a1181`..`a1502`, `check-stack-sizes.py`), `0` AVX/VEX/SSE4.1 in `BOOTIA32.EFI` + `kernel.a1181`,
-   `python3 scripts/check-driver-isolation.py --strict` (`total_ring0_hal_symbols = 0` auf allen 4 Kerneln)
-   und `scripts/verify-ferrum.py` auf `target/ferrumos.img`.
+   `kernel.a1181`..`a1502`, `check-stack-sizes.py`), `make isa-check ISA_CHECK_ARGS=--require-all`
+   (`check-isa-gates` / MCP `elf_isa_and_irq_audit`: `0` verbotene ISA-Instruktionen über Dual-EFI, alle 4
+   Kernel und alle 13 Ring-3-ELFs, `0` Ring-0-HAL-Symbole, 22 Zero-SIMD-IRQ-Stubs),
+   `python3 scripts/check-driver-isolation.py --strict` und `scripts/verify-ferrum.py` auf
+   `target/ferrumos.img`.
 3. **QEMU/OVMF-End-to-End:** Kopie von `target/ferrumos.img` in QEMU/OVMF-KVM mit aktiven
    Milestone-Geräten booten → sauber ins HUD, `RWX = 0`, keine Debug-Overlays, neue Befehle OK.
 4. **Ehrliche Hardware-Status-Aufnahme (`A1181`..`A1502`):**
