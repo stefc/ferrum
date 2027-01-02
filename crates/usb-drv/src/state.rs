@@ -915,7 +915,7 @@ mod tests {
             |p, h, phys, len| {
                 p.map_and_register_mmio_bar_with(h, phys, len, |_| 0x0000_4200_0000_0000, |_, _| {})
             },
-            |p, phys| p.unmap_mmio_bar_with(phys, |_, _| {}),
+            |p, phys, h| p.unmap_mmio_bar_with(phys, h, |_, _| {}),
             |p| p.free_all_owned_dma_with(|_, _| {}),
             |_, _, _, _| {},
             |_, _, _| {
@@ -1001,7 +1001,7 @@ mod tests {
                     |_, _| {},
                 )
             },
-            |p, phys| p.unmap_mmio_bar_with(phys, |_, _| {}),
+            |p, phys, h| p.unmap_mmio_bar_with(phys, h, |_, _| {}),
             |p| p.free_all_owned_dma_with(|_, _| {}),
             |_, _, _, _| {},
             move |spec, _, _| {
@@ -1149,7 +1149,7 @@ mod tests {
                     |_, _| {},
                 )
             },
-            |p, phys| p.unmap_mmio_bar_with(phys, |_, _| {}),
+            |p, phys, h| p.unmap_mmio_bar_with(phys, h, |_, _| {}),
             |p| p.free_all_owned_dma_with(|_, _| {}),
             |_, _, _, _| {},
             move |spec, _, _| {
