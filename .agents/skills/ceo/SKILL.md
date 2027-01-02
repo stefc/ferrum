@@ -16,7 +16,7 @@ und Workflow-Berichte aus den lokalen Session-Protokollen, ohne Produktivcode zu
 
 **Modellwahl (Standard):** **`Gemini Helium (Low)`** (sowohl für interaktive Reports als auch für den
 monatlichen Automatiklauf des Model-Token-Reports), da die Zahlen vorab per Python-Skript deterministisch
-berechnet werden und der Agent primär Aufbereitung und `wrap-markdown.py`-Prüfung übernimmt.
+berechnet werden und der Agent primär Aufbereitung und `wrap-markdown`-Prüfung übernimmt.
 
 ## Aktion: Skill Usage Report
 
@@ -86,7 +86,8 @@ zuordnendem Skill) fragt:
    - Top-Ergebnis (meistgenutztes Skript + zugehörige Skills), Top-10-Skript-Tabelle und Aufschlüsselung
      nach Skill ausgeben.
    - Keine `file://`- oder `/home/...`-Pfade in die Repo-Datei schreiben; vor Abschluss mit
-     `scripts/wrap-markdown.py -w 110` formatieren und per `--check` + `! rg -n "file://|/home/"` prüfen.
+     `cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110` formatieren und per `--check` +
+     `! rg -n "file://|/home/"` prüfen.
 
 ## Aktion: Model-Token-Report (monatlich)
 
@@ -119,7 +120,7 @@ Beauftragung über `/schedule` bzw. einen wiederkehrenden Timer (z. B. `0 9 1 * 
    - Keine `file://`- oder `/home/...`-Pfade in die Repo-Datei schreiben; Repo-Verweise nur relativ
      (z. B. `[llm.md](llm.md)`). Vor Abschluss zwingend formatieren und prüfen:
      ```bash
-     python3 scripts/wrap-markdown.py -w 110 docs/arch/<monat>-model-token.md
-     python3 scripts/wrap-markdown.py -w 110 --check docs/arch/<monat>-model-token.md
+     cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 docs/arch/<monat>-model-token.md
+     cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 --check docs/arch/<monat>-model-token.md
      ! rg -n "file://|/home/" docs/arch/<monat>-model-token.md
      ```

@@ -22,6 +22,8 @@
 
 ## Zusammenfassung nach Modellfamilie (19.–31.12.2026)
 
+![Modell-Token-Verbrauch nach Modellfamilie – Dezember 2026](../../assets/december-model-token-pie.png)
+
 | Modellfamilie | Calls | Input (Mio.) | Output (Mio.) | Input + Output (Mio.) | Anteil I/O | Cache Read (Mio.) | Gesamt (Mio.) | Anteil Gesamt |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Gemini Helium** | 4.227 | 52,0 | 5,6 | 57,6 | 47,09 % | 815,6 | 873,2 | 40,25 % |
