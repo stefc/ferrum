@@ -131,11 +131,14 @@ Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf ec
   nur den Erst-Mount, sondern auch einen Folge-Rescan (`usb --rescan`) + erneuten Block-Zugriff prüfen.
 - **Storage (ab M8):** Sowohl `ICH9 AHCI` als auch `-device nvme` ausschließlich mit separaten
   temporären Test-Images (`/tmp/*.raw`) in QEMU einbinden (niemals echte Host-/Mac-Volumes!).
-- **Core-2-Duo- & Ivy-Bridge-ISA-Gate (`A1181`–`A1425`):** `BOOTIA32.EFI` und
-  `x86_64-unknown-none-core2/release/ferrum-kernel`
-  per `/usr/bin/llvm-objdump -d` auf `0` AVX/VEX/SSE4.1/`invpcid`-Instruktionen sowie `core2`- **und**
-  `ivy/ferrum-kernel` auf `0` `lzcnt`/`tzcnt`-Instruktionen prüfen; SMP-/Scheduler-Änderungen zusätzlich
-  mit expliziter QEMU-HT-Topologie (`-smp 4,cores=2,threads=2`) testen.
+- **Core-2-Duo- & Ivy-Bridge-ISA-Gate (`A1181`–`A1425`):** `make isa-check ISA_CHECK_ARGS=--require-all`
+  (bzw. `cargo run --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bin check-isa-gates --
+  --require-all` oder das MCP-Tool `elf_isa_and_irq_audit`) prüft In-Process via `iced-x86` beide
+  Bootloader (`BOOTIA32.EFI`, `BOOTX64.EFI`), alle 4 Kernel (`a1181`..`a1502`) und alle 13 Ring-3-ELFs auf
+  `0` verbotene AVX/VEX/SSE4.1/`invpcid`/`lzcnt`/BMI1/`rdtscp`-Instruktionen (LLVM-`rep bsf`/`tzcnt`
+  `F3 0F BC` wird als `[Hinweis]` gezählt, da für `x != 0` identisch zu `bsf`) sowie Treiber-Isolation und
+  Zero-SIMD-IRQs; SMP-/Scheduler-Änderungen zusätzlich mit expliziter QEMU-HT-Topologie
+  (`-smp 4,cores=2,threads=2`) testen.
 - **QEMU-`-smbios`- & Image-Pfad-Stolpersteine:** In `-smbios`-Argumenten müssen Kommas in
   Apple-Modellstrings verdoppelt werden (`MacBookPro9,,2`, `MacBookPro12,,1`, `MacBook5,,2`).
   Beim Prüfen von `target/ferrumos.img` per `mcopy` liegen `.disk_label*` unter `::/EFI/BOOT/`.

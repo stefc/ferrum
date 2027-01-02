@@ -561,7 +561,7 @@ gewachsenen Desktop-Kerneln der 1980er/1990er Jahre.
    (`BSR`/`BSF` statt `LZCNT`-Falle, `ARAT`-geprüftes `HLT`-Idle, `Lazy-CR3` bei fehlendem `PCID`,
    `xAPIC`/`x2APIC`-Abstraktion, `FXSAVE64` vs. `XSAVEOPT64`) sowie reale Apple-EFI-Eigenheiten (z. B.
    Erhalt von `VT-d GSTS.IRES = 1` auf `A1278`–`A1502`), abgesichert durch automatisierte
-   `check-isa-gates.py`-Läufe
+   `check-isa-gates`-Läufe
    über Dual-EFI, alle 4 Kernel und alle Ring-3-Binaries.
 
 ### 4. Ehrliche Grenzen: Wo Linux, macOS, Windows & QNX weit voraus sind

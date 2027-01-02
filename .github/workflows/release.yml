@@ -67,7 +67,7 @@ jobs:
           make userutils-release
           make drivers-release
           make fonts-release
-          python3 scripts/check-isa-gates.py
+          make isa-check ISA_CHECK_ARGS=--require-all
 
       - name: Cleanup temporary signing key
         if: always()

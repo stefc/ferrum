@@ -295,6 +295,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache ferrum-build-elf dependencies & artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/ferrum-build-elf
+          shared-key: ci-ferrum-build-elf
+          save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' }}
+
       - name: Download dev-keys
         uses: actions/download-artifact@v4
         with:
@@ -408,8 +418,8 @@ jobs:
 
       - name: Verify Core-2-Duo & Ivy-Bridge ISA gates
         run: |
-          python3 scripts/check-isa-gates.py --self-test
-          python3 scripts/check-isa-gates.py --require-all
+          cargo run --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bin check-isa-gates -- --self-test
+          cargo run --release --manifest-path tools/ferrum-build-elf/Cargo.toml --bin check-isa-gates -- --require-all
 
   ci-status:
     name: ci-status

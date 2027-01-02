@@ -1,50 +1,11 @@
 //! CLI-Einstiegspunkt, Workspace-Erkennung und `--self-test` über reales `stdio` für `ferrum-build-elf`.
 
-mod cache;
-mod cargo_gate;
-mod footprint;
-mod isa_irq;
-mod mcp;
-mod stack;
-mod test_fixtures;
-
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use ferrum_build_elf::{cache, is_ferrum_root, mcp, resolve_default_workspace, test_fixtures};
 use serde_json::{json, Value};
-
-fn is_ferrum_root(dir: &Path) -> bool {
-    dir.join("Makefile").is_file()
-        && dir.join("Cargo.toml").is_file()
-        && dir
-            .join("crates")
-            .join("kernel")
-            .join("Cargo.toml")
-            .is_file()
-}
-
-/// Löst den Standard-Workspace relativ zu `std::env::current_exe()` (mit Fallback auf `current_dir`) auf.
-fn resolve_default_workspace() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        let canon = std::fs::canonicalize(&exe).unwrap_or(exe);
-        for ancestor in canon.ancestors() {
-            if is_ferrum_root(ancestor) {
-                return ancestor.to_path_buf();
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        let canon = std::fs::canonicalize(&cwd).unwrap_or(cwd);
-        for ancestor in canon.ancestors() {
-            if is_ferrum_root(ancestor) {
-                return ancestor.to_path_buf();
-            }
-        }
-        return canon;
-    }
-    PathBuf::from(".")
-}
 
 struct CliArgs {
     workspace: PathBuf,
