@@ -88,7 +88,8 @@ nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback 
 5. `make isa-check` (bzw. `scripts/check-isa-gates.py` / `\b(lzcnt|tzcnt)[bwlq]?\b`)
 6. `make test-qemu-smoke` → **alle Tests grün**; neue/geänderte Kommandos und Fehlerpfade aktiv prüfen
    (geänderte Marker in `scripts/smoke-test-qemu.py` mitziehen).
-7. `wrap-markdown.py -w 110 --check` + `! rg -n "file://|/home/"` auf geänderte Doku.
+7. `cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 --check` + `! rg -n "file://|/home/"`
+   auf geänderte Doku.
 
 ## 3. Mit Ziel-Branch synchron bleiben
 
@@ -100,7 +101,8 @@ nachfolgenden `make`-/`scripts/check-*.py`-Aufrufe dienen als direkter Fallback 
 
 - **Dokumentation mitziehen:** Betroffene Benutzer- und Projekt-Doku (z. B. `docs/manual/*`,
   `README.md`, `docs/spec/*`) immer prüfen und bei neuen/geänderten Befehlen, Shortcuts oder
-  Verhalten direkt im selben PR aktualisieren (`wrap-markdown.py -w 110 --check`).
+  Verhalten direkt im selben PR aktualisieren
+  (`cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 --check`).
 - Branch pushen (`git -C <wt> push -u origin <branch>`) und Pull Request gegen `<base>` (`dev` in Modus
   A/B, `release/vX.Y` in Modus C) als **zwei getrennte `run_command`-Aufrufe** (ohne `&&`!) öffnen:
   `gh pr create --repo stefc/ferrum --base <base> ... --body-file <tmp-Datei>` (Body mit `Refs #<N>`

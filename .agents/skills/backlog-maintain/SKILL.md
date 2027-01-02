@@ -125,8 +125,8 @@ inhaltlich umzuschreiben.
 Führe nach jeder Änderung an `docs/roadmap.md` innerhalb der Sandbox diese Prüfungen aus:
 
 ```bash
-python3 scripts/wrap-markdown.py -w 110 docs/roadmap.md
-python3 scripts/wrap-markdown.py -w 110 --check docs/roadmap.md
+cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 docs/roadmap.md
+cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 --check docs/roadmap.md
 ! rg -n "file://|/home/" docs/roadmap.md
 ```
 

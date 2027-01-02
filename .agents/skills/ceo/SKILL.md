@@ -56,7 +56,7 @@ Zeitraum) anfordert:
     lokalen Benutzerpfade (`file://` oder `/home/...`) in die Markdown-Datei schreiben.
   - Vor Abschluss zwingend formatieren und prüfen:
     ```bash
-    python3 scripts/wrap-markdown.py -w 110 docs/arch/<monat>-skill-usage.md
-    python3 scripts/wrap-markdown.py -w 110 --check docs/arch/<monat>-skill-usage.md
+    cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 docs/arch/<monat>-skill-usage.md
+    cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 --check docs/arch/<monat>-skill-usage.md
     ! rg -n "file://|/home/" docs/arch/<monat>-skill-usage.md
     ```
