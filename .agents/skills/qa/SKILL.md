@@ -172,7 +172,8 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.yaml | head -n 40
   darf **kein** `K`-Byte auf `COM1` erscheinen (Abbruch vor dem Entpacken).
 - **Automatisierter Ring-3-Utility-Tamper-Negativtest (`EFI/FERRUM/*.elf`, `[TD-27]`):**
   `make test-qemu-tamper` (bzw.
-  `python3 scripts/smoke-test-qemu.py --image target/ferrumos.img --filter tamper`, auch Teil von
+  `cargo run --release --manifest-path tools/ferrum-smoke-qemu/Cargo.toml -- --image target/ferrumos.img --filter tamper`,
+  auch Teil von
   `make test-qemu-smoke`) kopiert `target/ferrumos.img` isoliert in ein temporäres Verzeichnis,
   injiziert per `mcopy` drei 1-Bit-Flips (`PT_LOAD` in `coreutils.elf`, `SIG1` in `zz_badsig.elf`,
   `APP1`-Capabilities in `zz_badcap.elf`) und verifiziert Ende-zu-Ende über `COM1`, dass alle drei
@@ -210,7 +211,8 @@ mtype -i /tmp/test.img@@1048576 ::/QEMU-hardware.yaml | head -n 40
   `grep -E '\t...'` nutzen; in der SSE4.1-Regex **`pextr[bdq]`** statt `pextr[bwdq]` sowie keine
   SSE2-Opcodes wie `pminub`/`pmaxub` aufnehmen, da `pextrw`/`pminub`/`pmaxub` SSE2 sind).
 - Bei SMP-, Paging- oder Treiber-Änderungen: `make test-qemu-smoke`
-  (`python3 scripts/smoke-test-qemu.py --image target/ferrumos.img`) muss alle `10/10` Fälle
+  (`cargo run --release --manifest-path tools/ferrum-smoke-qemu/Cargo.toml -- --image target/ferrumos.img`)
+  muss alle `10/10` Fälle
   (`-smp 2`, `-smp 1` und **`-smp 4,cores=2,threads=2` HT** über `a1278`, `a1502` `512B`/`4096B`
   und `a1181` `core2duo` **sowie** den `> 4 GiB`-High-RAM-Fall `a1278 (High-RAM 5G ZoneNormal + AP1) -smp 2`;
   auf Low-RAM-CI-Hosts `< 6 GiB MemAvailable` automatisch übersprungen) bestehen.

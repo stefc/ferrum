@@ -138,7 +138,7 @@ Kein Controller darf in QEMU mit `0` Geräten „leer“ mitlaufen, bevor auf ec
   Beim Prüfen von `target/ferrumos.img` per `mcopy` liegen `.disk_label*` unter `::/EFI/BOOT/`.
 - **Automatisierte SMP- & High-RAM-Smoke-Matrix (`make test-qemu-smoke`):** Nach Änderungen an `arch/smp.rs`,
   `mm/paging.rs`, `arch/gdt.rs` oder Treiber-Bindungen
-  `python3 scripts/smoke-test-qemu.py --image target/ferrumos.img`
+  `cargo run --release --manifest-path tools/ferrum-smoke-qemu/Cargo.toml -- --image target/ferrumos.img`
   ausführen (`a1278` `AHCI+xHCI+EHCI+FAT32/exFAT`, **`a1278` `-m 5G -smp 2` High-RAM `ZoneNormal` + `AP1`**,
   `a1502` `NVMe 512B/4096B Bus04`, `a1181` `core2duo TCG + OHCI`, jeweils `-smp 2` und `-smp 1`).
   Typische `AP1`-Fallen: Root-`PML4` (`CR3`) zwingend `< 4 GiB` (`ZoneDma32Only`) für `mov cr3, eax`,

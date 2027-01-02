@@ -245,10 +245,10 @@ run-debug: esp
 	./scripts/run-qemu.sh $(ESP_DIR)
 
 test-qemu-smoke: image-release
-	python3 scripts/smoke-test-qemu.py --image $(IMG_OUT)
+	cargo run --release --manifest-path tools/ferrum-smoke-qemu/Cargo.toml -- --image $(IMG_OUT)
 
 test-qemu-tamper: image-release
-	python3 scripts/smoke-test-qemu.py --image $(IMG_OUT) --filter tamper
+	cargo run --release --manifest-path tools/ferrum-smoke-qemu/Cargo.toml -- --image $(IMG_OUT) --filter tamper
 
 test:
 	cargo test -p ferrum-font --no-default-features --features tier1
