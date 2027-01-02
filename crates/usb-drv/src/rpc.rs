@@ -4,9 +4,9 @@ use alloc::vec::Vec;
 
 use ferrum_common::drv_ipc::{
     UsbBotDevWire, UsbBotScsiFlags, UsbCtrlSpecWire, UsbDiagSnapshot, MAX_USB_BOT_DEVICES,
-    MAX_USB_DRV_CONTROLLERS, OP_USB_ACK_IRQ, OP_USB_BOOT_SUMMARY, OP_USB_BOT_LIST,
-    OP_USB_BOT_SCSI_CMD, OP_USB_CHECK_HOTPLUG, OP_USB_DIAG_SNAPSHOT, OP_USB_FORMAT_INFO,
-    OP_USB_INIT_CONTROLLERS, OP_USB_PING, OP_USB_POLL_HID, OP_USB_RESCAN, OP_USB_STATUS,
+    MAX_USB_DRV_CONTROLLERS, OP_USB_BOOT_SUMMARY, OP_USB_BOT_LIST, OP_USB_BOT_SCSI_CMD,
+    OP_USB_CHECK_HOTPLUG, OP_USB_DIAG_SNAPSHOT, OP_USB_FORMAT_INFO, OP_USB_INIT_CONTROLLERS,
+    OP_USB_PING, OP_USB_POLL_HID, OP_USB_RESCAN, OP_USB_STATUS,
 };
 use ferrum_common::uabi::{
     CAP_DRV_DMA_POOL, CAP_DRV_PEER_SHMEM, CAP_DRV_XFER_SHMEM, DRV_XFER_SHMEM_BYTES,
@@ -14,15 +14,12 @@ use ferrum_common::uabi::{
 };
 use ferrum_common::HalPlatform;
 use ferrum_user_rt::hal_plat::UserHalPlatform;
-use ferrum_user_rt::irq_wait::IrqPulseHandle;
 use ferrum_user_rt::syscall::{sys_mem_map, sys_recv, sys_reply, sys_yield, MEM_MAP_FLAG_WRITE};
 
 use ferrum_usb_drv::bot::{execute_bot_scsi_rpc, BOT_RPC_ERR_INVALID_ARG};
 use ferrum_usb_drv::hid::poll_hid_batch;
 use ferrum_usb_drv::state::UsbServerState;
-
-const PULSE_USB_IRQ: u64 = 1 << 0;
-const PULSE_USB_TICK: u64 = 1 << 1;
+use ferrum_usb_drv::PULSE_USB_IRQ;
 
 /// Haupteinstiegspunkt des Ring-3-USB-Treiber-Servers (`APP1` Applet `0`).
 #[no_mangle]
@@ -44,7 +41,7 @@ pub extern "C" fn drv_main() -> ! {
     let mut state = UsbServerState::new();
 
     loop {
-        let msg = sys_recv(PULSE_USB_IRQ | PULSE_USB_TICK, 0);
+        let msg = sys_recv(PULSE_USB_IRQ, 0);
         if msg.status != 0 {
             sys_yield();
             continue;
@@ -52,12 +49,7 @@ pub extern "C" fn drv_main() -> ! {
         if msg.is_pulse {
             if (msg.pulse_bits & PULSE_USB_IRQ) != 0 {
                 state.irq_events = state.irq_events.wrapping_add(1);
-                for entry in &mut state.controllers {
-                    let _ = entry.hc.as_ctrl_mut().ack_interrupts();
-                    if entry.spec.irq_cap_slot != 0 && entry.spec.irq_cap_slot != u8::MAX {
-                        let _ = IrqPulseHandle::new(entry.spec.irq_cap_slot as u32).ack();
-                    }
-                }
+                state.ack_controller_irq();
             }
             continue;
         }
@@ -237,18 +229,6 @@ pub extern "C" fn drv_main() -> ! {
                         0,
                     ],
                 );
-            }
-            OP_USB_ACK_IRQ => {
-                let vec = (msg.words[0] & 0xFF) as u8;
-                let mut matched = 0u64;
-                let mut any_sts = 0u32;
-                for entry in &mut state.controllers {
-                    if entry.spec.irq_vector == vec || vec == 0 {
-                        any_sts |= entry.hc.as_ctrl_mut().ack_interrupts();
-                        matched += 1;
-                    }
-                }
-                let _ = sys_reply(msg.reply_cap, 0, [matched, any_sts as u64, 0, 0, 0]);
             }
             OP_USB_BOT_LIST => {
                 let use_peer = msg.words[0] != 0;

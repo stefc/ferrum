@@ -10,9 +10,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use ferrum_common::drv_ipc::{
     UsbCtrlSpecWire, UsbDiagSnapshot, UsbHidTransitionWire, MAX_USB_DRV_CONTROLLERS,
-    MAX_USB_HID_BATCH, OP_USB_ACK_IRQ, OP_USB_BOOT_SUMMARY, OP_USB_CHECK_HOTPLUG,
-    OP_USB_DIAG_SNAPSHOT, OP_USB_FORMAT_INFO, OP_USB_INIT_CONTROLLERS, OP_USB_POLL_HID,
-    OP_USB_RESCAN,
+    MAX_USB_HID_BATCH, OP_USB_BOOT_SUMMARY, OP_USB_CHECK_HOTPLUG, OP_USB_DIAG_SNAPSHOT,
+    OP_USB_FORMAT_INFO, OP_USB_INIT_CONTROLLERS, OP_USB_POLL_HID, OP_USB_RESCAN,
 };
 use ferrum_common::HalPlatform;
 use ferrum_hal::bus::pci::HybridPciBus;
@@ -85,8 +84,6 @@ pub struct UsbSubsystem {
     pub keyboard_count: usize,
     pub diag: UsbDiagSnapshot,
     pub boot_summary: String,
-    pub irq_vectors: Vec<(u8, bool)>,
-    pub empty_level_irq_streak: [u8; 16],
 }
 
 impl UsbSubsystem {
@@ -97,8 +94,6 @@ impl UsbSubsystem {
             keyboard_count: 0,
             diag: empty_diag_snapshot(),
             boot_summary: String::new(),
-            irq_vectors: Vec::new(),
-            empty_level_irq_streak: [0; 16],
         }
     }
 
@@ -254,7 +249,7 @@ fn clear_pending_respawn_cache() {
 }
 
 /// Übernimmt einen ausstehenden Respawn-Cache lock-frei geprüft in [`UsbSubsystem`] und setzt
-/// `empty_level_irq_streak` sowie veraltete Fehlerzustände zurück.
+/// veraltete Zähler/Diagnosezustände konsistent zurück.
 #[inline]
 pub fn apply_pending_respawn_cache(sub: &mut UsbSubsystem) {
     if !RESPAWN_CACHE_PENDING.load(Ordering::Acquire) {
@@ -277,7 +272,6 @@ fn apply_pending_respawn_cache_slow(sub: &mut UsbSubsystem) {
         sub.keyboard_count = cache.keyboard_count;
         sub.diag = cache.diag;
         sub.boot_summary = cache.boot_summary;
-        sub.empty_level_irq_streak = [0; 16];
     }
 }
 
@@ -385,7 +379,6 @@ pub fn init_all<P: HalPlatform, F: FnMut()>(
                 break;
             };
             let irq_slot = if irq_vector != 0 {
-                sub.irq_vectors.push((irq_vector, is_level));
                 supv.push_hw_cap(
                     ServiceId::Usb,
                     HandleEntry::IrqControl {
@@ -521,44 +514,6 @@ pub fn rescan_ports(sub: &mut UsbSubsystem, _plat: &mut dyn HalPlatform) -> usiz
     sub.device_count
 }
 
-/// Quittiert ausstehende PCI-USB-IRQs (`0x40..=0x4F`) über `usb-drv.elf` und demaskiert
-/// Level-getriggerte I/O-APIC-GSIs anschließend sauber.
-pub fn poll_pending_irqs(sub: &mut UsbSubsystem) -> u32 {
-    apply_pending_respawn_cache(sub);
-    let mut pending = crate::arch::irq::take_pci_irq_pending();
-    if pending == 0 {
-        return 0;
-    }
-    let mut handled = 0u32;
-    while pending != 0 {
-        let slot = pending.trailing_zeros() as u8;
-        pending &= pending - 1;
-        let vector = crate::arch::irq::VEC_PCI_BASE.wrapping_add(slot);
-        let any_sts =
-            call_service_words(ServiceId::Usb, OP_USB_ACK_IRQ, [vector as u64, 0, 0, 0, 0])
-                .map(|r| r.words[1])
-                .unwrap_or(0);
-        if sub.irq_vectors.iter().any(|&(v, lvl)| v == vector && lvl) {
-            let s_idx = (slot as usize).min(15);
-            if any_sts != 0 {
-                sub.empty_level_irq_streak[s_idx] = 0;
-                pci_irq::unmask_after_ack(vector);
-            } else {
-                // Scream-Guard für Shared-Level-GSIs (z. B. A1278 EHCI GSI 16/23 mit `OP_USBINTR=0`):
-                // Wenn ein anderes PCI-Gerät auf derselben Leitung permanent LOW hält, nach 4 leeren
-                // Auslösungen maskiert lassen (verhindert `PCI_IRQ_PENDING`-Dauer-Breakout / `999 fps`).
-                sub.empty_level_irq_streak[s_idx] =
-                    sub.empty_level_irq_streak[s_idx].saturating_add(1);
-                if sub.empty_level_irq_streak[s_idx] < 4 {
-                    pci_irq::unmask_after_ack(vector);
-                }
-            }
-        }
-        handled += 1;
-    }
-    handled
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -625,7 +580,6 @@ mod tests {
         sub.device_count = 7;
         sub.keyboard_count = 2;
         sub.boot_summary = String::from("stale-boot-summary");
-        sub.empty_level_irq_streak = [4; 16];
         sub.diag = UsbDiagSnapshot {
             controller_count: 3,
             device_count: 7,
@@ -643,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn respawn_cache_updates_counts_summary_diag_and_resets_irq_streak() {
+    fn respawn_cache_updates_counts_summary_diag_without_stale_leak() {
         let _guard = RESPAWN_TEST_LOCK.lock().unwrap();
         clear_pending_respawn_cache();
 
@@ -684,12 +638,11 @@ mod tests {
         assert_eq!(sub.keyboard_count, 1);
         assert_eq!(sub.boot_summary, "[USB] 1 controller(s) active (Ring 3)\n");
         assert_eq!(sub.diag, fresh_diag);
-        assert_eq!(sub.empty_level_irq_streak, [0; 16]);
 
         // Zweiter Aufruf läuft ohne PENDING als No-Op und überschreibt keine späteren Felder.
-        sub.empty_level_irq_streak[0] = 2;
+        sub.device_count = 4;
         apply_pending_respawn_cache(&mut sub);
-        assert_eq!(sub.empty_level_irq_streak[0], 2);
+        assert_eq!(sub.device_count, 4);
     }
 
     #[test]
@@ -712,9 +665,8 @@ mod tests {
         assert_eq!(sub.keyboard_count, 0);
         assert_eq!(sub.boot_summary, "");
         assert_eq!(sub.diag, empty_diag_snapshot());
-        assert_eq!(sub.empty_level_irq_streak, [0; 16]);
 
-        // Auch `poll_pending_irqs` synchronisiert einen ausstehenden Cache vor `pending == 0`.
+        // Auch `poll_hid_keyboards` und `rescan_ports` übernehmen einen ausstehenden Cache.
         let cache = build_respawn_cache_with(
             &[dummy_spec()],
             |_| None,
@@ -722,10 +674,22 @@ mod tests {
         );
         store_pending_respawn_cache(cache);
         let mut sub2 = make_stale_subsystem();
-        assert_eq!(poll_pending_irqs(&mut sub2), 0);
+        let mut input_sys = crate::input::InputSubsystem::new();
+        let mut plat = crate::platform::KernelHalPlatform::new(2_000_000_000);
+        assert_eq!(
+            poll_hid_keyboards(&mut sub2, &mut input_sys, 1, &mut plat),
+            0
+        );
         assert!(!RESPAWN_CACHE_PENDING.load(Ordering::Acquire));
         assert_eq!(sub2.controller_count, 0);
-        assert_eq!(sub2.empty_level_irq_streak, [0; 16]);
+        assert_eq!(sub2.keyboard_count, 0);
+
+        store_pending_respawn_cache(PendingUsbRespawnCache::zeroed());
+        let mut sub3 = make_stale_subsystem();
+        assert_eq!(rescan_ports(&mut sub3, &mut plat), 0);
+        assert!(!RESPAWN_CACHE_PENDING.load(Ordering::Acquire));
+        assert_eq!(sub3.controller_count, 0);
+        assert_eq!(sub3.device_count, 0);
 
         *SAVED_USB_SPECS.lock() = Vec::new();
     }

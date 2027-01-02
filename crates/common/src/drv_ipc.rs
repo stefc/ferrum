@@ -44,7 +44,6 @@ pub const OP_USB_INIT_CONTROLLERS: u16 = 0x0010;
 pub const OP_USB_POLL_HID: u16 = 0x0011;
 pub const OP_USB_CHECK_HOTPLUG: u16 = 0x0012;
 pub const OP_USB_FORMAT_INFO: u16 = 0x0014;
-pub const OP_USB_ACK_IRQ: u16 = 0x0015;
 pub const OP_USB_BOOT_SUMMARY: u16 = 0x0016;
 pub const OP_USB_DIAG_SNAPSHOT: u16 = 0x0017;
 pub const OP_USB_BOT_LIST: u16 = 0x0020;

@@ -322,6 +322,7 @@ pub const OP_DMA_FREE_BY_ID: u16 = 0x0305;
 pub const OP_HEAP_ALLOC_PAGES: u16 = 0x0310;
 
 /// Feste Capability-Slots für Ring-3-Treiber-Server (`usb-drv`, `storage-drv`, `vfs-server`, `audio-drv`).
+pub const CAP_DRV_SELF_EP: u32 = 13;
 pub const CAP_DRV_HEAP_POOL: u32 = 15;
 pub const CAP_DRV_DMA_POOL: u32 = 16;
 pub const CAP_DRV_XFER_SHMEM: u32 = 17;
@@ -600,5 +601,13 @@ mod tests {
             _reserved: 0,
         };
         assert_eq!(ExecArgsHeader::from_le_bytes(&hdr.to_le_bytes()), Some(hdr));
+    }
+
+    #[test]
+    fn driver_capability_slots_are_disjoint() {
+        assert_ne!(CAP_DRV_SELF_EP, CAP_CLOCK_PAGE);
+        assert_ne!(CAP_DRV_SELF_EP, 14);
+        assert!(CAP_DRV_SELF_EP < CAP_DRV_HEAP_POOL);
+        assert!(CAP_DRV_HW_BASE > CAP_DRV_PEER_EP);
     }
 }

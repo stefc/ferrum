@@ -441,17 +441,6 @@ pub unsafe fn route_device_irq(
     }
 }
 
-/// Demaskiert einen Level-getriggerten PCI-`INTx`-I/O-APIC-Eintrag nach dem
-/// Löschen des Controller-Statusregisters (`ack_interrupts()`).
-pub fn unmask_after_ack(vector: u8) {
-    let (ioapic_base, redtbl_lo_reg) = irq::get_pci_vec_ioapic(vector);
-    if ioapic_base != 0 {
-        unsafe {
-            apic::set_ioapic_entry_masked(ioapic_base, redtbl_lo_reg, false);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

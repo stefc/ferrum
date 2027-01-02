@@ -50,6 +50,9 @@ pub struct HcEntry {
     pub hc: ActiveHc,
     pub inventory: Box<UsbBusInventory>,
     pub last_root_conn_mask: u32,
+    pub empty_level_irq_streak: u8,
+    pub irq_bound: bool,
+    pub irq_scream_masked: bool,
 }
 
 impl crate::hid::UsbControllerSlot for HcEntry {

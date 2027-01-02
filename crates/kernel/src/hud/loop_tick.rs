@@ -260,11 +260,12 @@ fn step_settled_hud_and_shell(
 
     drain_service_log_inbox(rt);
 
-    if drivers::usb::poll_pending_irqs(&mut rt.usb) > 0 {
+    if crate::ipc::irq_ctrl::drain_pending_pci_irqs_to_pulses() > 0 {
         if let Some(h) = rt.usb_hid_task {
             rt.sched.wake_now(h);
         }
     }
+    drivers::usb::apply_pending_respawn_cache(&mut rt.usb);
 
     let mut footer_sched_handle = None;
     let mut rtc_solar_due = false;
