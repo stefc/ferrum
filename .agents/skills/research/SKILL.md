@@ -104,8 +104,8 @@ Reihenfolge zur Vermeidung eines Henne-Ei-Problems zwischen Ticketnummer `#<N>` 
    - Prüfe auf verbotene lokale Pfade und sauberen Zeilenumbruch (`<= 110` Zeichen für
      Fließtext/Listen/Alerts):
      ```bash
-     python3 scripts/wrap-markdown.py -w 110 <wt>/docs/research/<slug>-plan.md
-     python3 scripts/wrap-markdown.py -w 110 --check <wt>/docs/research/<slug>-plan.md
+     cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 <wt>/docs/research/<slug>-plan.md
+     cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 --check <wt>/docs/research/<slug>-plan.md
      ! rg -n "file://|/home/" <wt>/docs/research/<slug>-plan.md
      ```
    - Stage **ausschließlich** die zu diesem Thema gehörenden Dateien (`docs/research/<slug>-plan.md`

@@ -242,7 +242,8 @@ Hauptagenten:
 Alle Gates aus Teil A (§1–§8; bevorzugt per MCP `ferrum-build-elf`: `cargo_gate`, `elf_stack_audit`,
 `elf_isa_and_irq_audit`, sonst CLI/Scripts) müssen auf `dev` **grün** sein:
 
-1. **Basis-Matrix:** `make check`, `make test` und `make clippy` (inkl. `cargo clippy -p ferrum-kernel --lib --
+1. **Basis-Matrix:** `make check`, `make test` und `make clippy` (inkl. `cargo clippy -p ferrum-kernel --lib
+   --
    -D warnings`, `0` Warnungen).
 2. **Release, Stack, ISA & Isolation:** `make image-release` (`BOOTX64.EFI`/`BOOTIA32.EFI`,
    `kernel.a1181`..`a1502`, `check-stack-sizes.py`), `0` AVX/VEX/SSE4.1 in `BOOTIA32.EFI` + `kernel.a1181`,
@@ -313,7 +314,8 @@ Hardware-Tests oder Sicherheits-/Performance-Kompromisse) auf technische Schulde
 1. `git status`, `git diff --stat` und Markdown prüfen: keine Build-Artefakte (`target/`, `dist/`, `*.efi`,
    `*.img`, `*.icns`), keine `/home/...`-Pfade, keine vergessenen Debug-Logs; alle neuen/bearbeiteten
    Markdown-Dokumente (`docs/report/milestone-<N>-abschlussbericht.md`, `docs/topics/vX.Y.Z.md`,
-   `docs/roadmap.md`) per `python3 scripts/wrap-markdown.py -w 110 <pfade>` umbrechen und `--check` bestehen.
+   `docs/roadmap.md`) per `cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 <pfade>`
+   umbrechen und `--check` bestehen.
 2. Gezielt stagen (`git add <pfade>`, niemals `git add -A`), auf `dev` committen (`docs(m<N>):
    Milestone-<N>-Abschlussbericht und Roadmap-Update`) und nach `origin/dev` pushen — `git add`, `git
    commit` und `git push` strikt als **getrennte Einzelbefehle** (`BypassSandbox: true`).

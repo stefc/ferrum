@@ -252,7 +252,8 @@ Lege auf Deutsch den Master-Plan `docs/planning/M<N>.md` **und** pro Phase eine 
    - Jede Phasen-Datei enthält: Ziel & betroffene Crates/Dateien, konkrete
      Datenstrukturen/Traits/Shell-Befehle
      sowie Pflicht-Unit-Tests (Parser, `RW1C`-Masken, Layout-Asserts, Fehlerfälle).
-   - **Pflicht-Zeilenumbruch:** `python3 scripts/wrap-markdown.py -w 110 docs/planning/M<N>*.md` und
+   - **Pflicht-Zeilenumbruch:**
+     `cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 docs/planning/M<N>*.md` und
      `--check`.
 4. **QEMU-Testtopologie & On-Screen-Diagnose:** Exakte QEMU-Geräteparameter für echte DMA-/I/O-Transfers sowie
    Diagnose-Plan ohne serielle Konsole auf MacBooks (First-Error-Freeze + ungekürzte `120`-Zeichen-Zeile im

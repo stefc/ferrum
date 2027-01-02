@@ -6,8 +6,8 @@ description: Projektregeln, Sicherheitsleitplanken und Build-Invarianten für Ϝ
 
 ## Sprache & Kommunikation
 - **Deutsch & Markdown:** Antworte auf Deutsch; Repo-Doku (`README.md`, `docs/*`) und Code-Kommentare auf
-  Deutsch. Neue/bearbeitete Markdown-Dateien vor Abnahme mit `python3 scripts/wrap-markdown.py -w 110 <pfade>`
-  formatieren (`--check`).
+  Deutsch. Neue/bearbeitete Markdown-Dateien vor Abnahme mit
+  `cargo run --manifest-path tools/wrap-markdown/Cargo.toml -- -w 110 <pfade>` formatieren (`--check`).
 - **Blueprint-Skizzen:** Milestone-Pläne (`docs/planning/M<N>.md`) erhalten mindestens eine monochrome
   Blueprint-PNG unter `assets/*.png`; bei Research-Plänen (`docs/research/<slug>-plan.md`) optional. PNGs via
   `rsvg-convert` im `#f7f7f5`-Punktraster rendern und per `read_file` prüfen.
